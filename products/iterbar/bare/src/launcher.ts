@@ -129,14 +129,14 @@ export const LAUNCHED_ENV = "ITERBAR_LAUNCHER_VERSION";
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
 
-/** The signals that stop the launcher; while npm runs the CLI, each is passed on to npm. */
+/** The signals that stop the launcher; while npm runs the CLI, each is passed on to npm (SIGHUP as SIGTERM). */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
  * Runs the CLI at `version` through npm with `args` and this process's terminal and stdin, passing stop signals on.
- * Resolves with how npm ended: its exit code, or the signal that ended it.
+ * Resolves with how npm ended (its exit code, or the signal that ended it) and the stop signal this process got, if any.
  */
-export async function runWithNpm(version: string, args: readonly string[]): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+export async function runWithNpm(version: string, args: readonly string[]): Promise<{ code: number | null; signal: NodeJS.Signals | null; stoppedBy?: NodeJS.Signals }> {
   const npmCli = findNpmCli();
   const spec = `${CLI_PACKAGE}@${version}`;
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
@@ -144,22 +144,29 @@ export async function runWithNpm(version: string, args: readonly string[]): Prom
   const argv = npmRunArgs(version, args);
   const [command, commandArgs] = npmCli ? [process.execPath, [npmCli, ...argv]] : ["npm", argv];
   const child = spawn(command, commandArgs, { stdio: "inherit", env: { ...process.env, [LAUNCHED_ENV]: version } });
+  // npm passes SIGINT and SIGTERM on to the command it runs, but not SIGHUP: a hangup reaches npm as SIGTERM.
+  let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
-    child.kill(signal);
+    stoppedBy ??= signal;
+    child.kill(signal === "SIGHUP" ? "SIGTERM" : signal);
   };
   for (const signal of STOP_SIGNALS) process.on(signal, pass);
   try {
     return await new Promise((resolve, reject) => {
       child.once("error", (error) => reject(new LauncherError(`could not start npm: ${error.message}`)));
-      child.once("exit", (code, signal) => resolve({ code, signal }));
+      child.once("exit", (code, signal) => resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) }));
     });
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, pass);
   }
 }
 
-/** Ends this process as npm ended: with its exit code, or by the signal that ended it (128 + its number if it lives). */
-function exitLike({ code, signal }: { code: number | null; signal: NodeJS.Signals | null }): void {
+/**
+ * Ends this process as npm ended: with its exit code, or by the signal that ended it (128 + its number if it lives).
+ * Stopped by a signal itself, it ends by that signal once npm has ended.
+ */
+function exitLike({ code, signal, stoppedBy }: { code: number | null; signal: NodeJS.Signals | null; stoppedBy?: NodeJS.Signals }): void {
+  if (stoppedBy !== undefined) signal = stoppedBy;
   if (signal === null) {
     process.exitCode = code ?? 1;
     return;

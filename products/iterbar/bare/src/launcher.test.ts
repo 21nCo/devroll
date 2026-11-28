@@ -55,7 +55,7 @@ async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ npmCli:
     mode === "fail"
       ? 'process.stderr.write("npm error 404 Not Found\\n"); process.exit(1);'
       : mode === "hang"
-      ? "setInterval(() => {}, 1000);"
+      ? `for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { require("node:fs").appendFileSync(${JSON.stringify(log)} + ".signals", signal + "\\n"); process.exit(1); }); setInterval(() => {}, 1000);`
       : 'const args = process.argv.slice(process.argv.indexOf("--") + 2); process.stdout.write(JSON.stringify({ via: "npm", args })); process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));',
   ].join("\n"));
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
@@ -195,7 +195,7 @@ describe("the iterbar command", () => {
     expect(existsSync(log)).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32")("passes a stop signal to npm and then ends by it", async () => {
+  it.skipIf(process.platform === "win32").each([["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["SIGHUP", "SIGTERM"]] as const)("passes %s to npm (as %s) and then ends by it", async (sent, received) => {
     const bin = await installCopy(temporary);
     const { npmCli, log } = await fakeNpm("hang");
     const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
@@ -205,8 +205,9 @@ describe("the iterbar command", () => {
     while ((await fetchCall()) === undefined) await new Promise((resolve) => setTimeout(resolve, 20));
     const pid = (await fetchCall())!.pid;
     const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("exit", (code, signal) => resolve([code, signal])));
-    launcher.kill("SIGTERM");
-    expect(await ended).toEqual([null, "SIGTERM"]);
+    launcher.kill(sent);
+    expect(await ended).toEqual([null, sent]);
+    expect((await readFile(`${log}.signals`, "utf8")).trim()).toBe(received);
     expect(stderr).toBe("");
     const alive = () => {
       try {
