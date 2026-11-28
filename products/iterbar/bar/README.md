@@ -280,11 +280,16 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   value) are redacted before they are attached: a logged object's members
   whose names hold `password`, `secret`, `token`, `auth`, `api key`,
   `access key`, `cookie`, `session` or card data become `[REDACTED]`, at any
-  depth, and so do credentials written out in text (`Bearer …`, `Basic …`,
-  the rest of an `Authorization:` or `Cookie:` line, `token=…`,
-  `"password": "…"`, and the members of JSON text), the argument logged
-  after a name (`console.log("token:", value)`), URL user names, passwords
-  and `key` parameters, and card numbers.
+  depth, and so do credentials written out in text (`Bearer …`, `Basic …`
+  and the other HTTP schemes in any case, the rest of an `Authorization:` or
+  `Cookie:` line, `token=…`, `"password": "…"`, and the members of JSON
+  text, escaped or not), URL user info (everything before the host's last
+  `@`, with or without a scheme), sensitive query parameters and `key`
+  (percent-encoded or not), and card numbers. A console call is redacted as
+  the message it prints, its format placeholders filled in, so an argument
+  that a name or header elsewhere in the call makes sensitive is masked whole
+  (`console.log("token:", value)`, `console.log("Authorization: Bearer %s",
+  value)`).
   Redaction goes by name: a secret logged on its own, with nothing naming it,
   is attached as it is.
 - If catchfn cannot load on the page (it reads globals such as

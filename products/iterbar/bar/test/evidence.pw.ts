@@ -546,6 +546,33 @@ test("console arguments and error details are attached with their credentials re
   expect(error.stack ?? "").not.toContain("test-token-value");
 });
 
+test("credentials a console call spells out across its format and arguments are redacted in the posted attachment", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  // One obviously fake value, built in the page so no committed literal looks like a credential.
+  await page.evaluate(() => {
+    const fake = ["test", "leak", "value"].join("-");
+    console.log("Authorization: Bearer %s", fake);
+    console.log(`retrying with bearer ${fake}`);
+    console.log(`GET https://${["test-user", `p@${fake}`].join(":")}@example.test/api`);
+  });
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("3 events in the last 30 s");
+  await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toContain("test-leak-value");
+  const file = readEvidence(daemon.posts[0]!.evidence);
+  expect(file.events.filter((event) => event.kind === "console").map((event) => event.args)).toEqual([
+    ["Authorization: [REDACTED]", "[REDACTED]"],
+    ["retrying with bearer [REDACTED]"],
+    ["GET https://example.test/api"],
+  ]);
+});
+
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   // Installed before any of the page's scripts, so catchfn finds it when it loads.

@@ -51,7 +51,8 @@ describe("redactText", () => {
   it("takes time linear in the text, also for the longest entry catchfn records", () => {
     const words = [
       "a".repeat(10_000), "token".repeat(2000), `${"x-".repeat(5000)}=`, "password ".repeat(1100), "a.".repeat(5000),
-      `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000),
+      `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000), "//".repeat(5000),
+      `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
     ];
     const started = performance.now();
     for (const text of words) redactText(text);
@@ -104,5 +105,48 @@ describe("redactEvent", () => {
     // Still catchfn evidence events v1, and the recorded events are left as they were.
     for (const event of [redactedConsole, redactedError]) expect(validateEvidenceEvent(event)).toEqual([]);
     expect(JSON.stringify(consoleEvent)).toContain(fake("token"));
+  });
+});
+
+describe("console redaction as the printed message", () => {
+  // One obviously fake value, built at runtime, that must never come out.
+  const leak = fake("leak");
+  const userinfo = (password: string): string => ["test-user", password].join(":");
+  const consoleArgs = (args: unknown[]): unknown =>
+    (redactEvent({ schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log", args } as EvidenceEvent) as { args: unknown }).args;
+  const cases: [string, unknown[], unknown[]][] = [
+    ["a placeholder after Bearer", ["Authorization: Bearer %s", leak], [`Authorization: ${REDACTED}`, REDACTED]],
+    ["a placeholder inside a Cookie line", ["Cookie: sid=%s; theme=dark", leak], [`Cookie: ${REDACTED}`, REDACTED]],
+    ["a Set-Cookie line", ["Set-Cookie: sid=%s", leak], [`Set-Cookie: ${REDACTED}`, REDACTED]],
+    ["a Proxy-Authorization value in the argument", ["Proxy-Authorization: %s", `Basic ${leak}`], ["Proxy-Authorization: %s", REDACTED]],
+    ["the argument after a header name", ["Authorization:", `Bearer ${leak}`], ["Authorization:", REDACTED]],
+    ["a lowercase scheme", [`sending bearer ${leak}`], [`sending bearer ${REDACTED}`]],
+    ["an uppercase scheme", [`BEARER ${leak}`], [`BEARER ${REDACTED}`]],
+    ["a scheme and its credential in two arguments", ["retrying with bearer", leak], ["retrying with bearer", REDACTED]],
+    ["a Digest line", [`digest username="ann", response="${leak}"`], [`digest ${REDACTED}`]],
+    ["user info holding @", [`https://${userinfo(`p@${leak}`)}@example.test/x`], ["https://example.test/x"]],
+    ["scheme-relative user info", [`//${userinfo(leak)}@example.test/x`], ["//example.test/x"]],
+    ["WebSocket user info", [`ws://${userinfo(leak)}@example.test/socket`], ["ws://example.test/socket"]],
+    ["a percent-encoded parameter name", [`GET /api?access%5Ftoken=${leak}&%6Bey=${leak}&page=2`], [`GET /api?access%5Ftoken=${REDACTED}&%6Bey=${REDACTED}&page=2`]],
+    ["escaped JSON", [`sent {\\"token\\":\\"${leak}\\"}`], [`sent {\\"token\\":\\"${REDACTED}\\"}`]],
+    ["doubly escaped JSON", [`sent {\\\\\\"token\\\\\\":\\\\\\"${leak}\\\\\\"}`], [`sent {\\\\\\"token\\\\\\":\\\\\\"${REDACTED}\\\\\\"}`]],
+    ["a quoted value with an escaped line break", [`password: "a\\\n${leak}"`], [`password: "${REDACTED}"`]],
+    ["an object taken by %o", ["session: %o", { id: leak }], ["session: %o", REDACTED]],
+    ["%j and a non-sensitive second placeholder", ["token: %j, page %d", leak, 2], ["token: %j, page %d", REDACTED, 2]],
+    ["a name taken by a placeholder", ["%s: %s", "password", leak], ["%s: %s", "password", REDACTED]],
+    ["a name in the format before %c", ["%ctoken: %s", "color: red", leak], ["%ctoken: %s", "color: red", REDACTED]],
+    ["an object after a name", ["token:", { a: leak }], ["token:", REDACTED]],
+  ];
+
+  it.each(cases)("masks %s", (_name, args, expected) => {
+    const redacted = consoleArgs(args);
+    expect(JSON.stringify(redacted)).not.toContain(leak);
+    expect(redacted).toEqual(expected);
+  });
+
+  it("keeps prose and the values nothing names", () => {
+    expect(consoleArgs(["basic setup done", "token expired"])).toEqual(["basic setup done", "token expired"]);
+    expect(consoleArgs(["user %s logged in %d times", "ann", 3])).toEqual(["user %s logged in %d times", "ann", 3]);
+    expect(consoleArgs(["100%% done, %s", "ok", "extra"])).toEqual(["100%% done, %s", "ok", "extra"]);
   });
 });

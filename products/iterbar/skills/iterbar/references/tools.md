@@ -80,7 +80,9 @@ The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
 with sensitive values as `[REDACTED]`, and never a body. Console arguments and error details are redacted by name: object
 members named like a password, secret, token, auth, API or access key, cookie, session or card field, and such
-credentials written out in text, read `[REDACTED]`; a value logged with nothing naming it is kept. `omittedEvents` counts the window's oldest events left out to
+credentials written out in text (header lines, HTTP auth schemes in any case, URL user info, sensitive query parameters,
+escaped JSON members), read `[REDACTED]`. A console call is redacted as the message it prints, so an argument named
+elsewhere in the call (`console.log("Authorization: Bearer %s", value)`) is masked whole; a value logged with nothing naming it is kept. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 
 ## `get_batch`
