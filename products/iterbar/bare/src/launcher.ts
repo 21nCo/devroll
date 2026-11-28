@@ -3,9 +3,10 @@
 // `npm exec --package=@iterbar/cli@<version>` would). The CLI is then loaded into this same process, so it alone reads
 // the terminal and stdin (the MCP server talks over them), gets every signal and sets the exit code. This package
 // depends on none of the CLI's packages, so `import ... from "iterbar"` never installs them. Only node: modules here.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -132,20 +133,54 @@ export function npmLocateArgs(version: string): string[] {
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
 
+/** Thrown once a stop signal has been raised again on this process: nothing is left to print. */
+class StoppedError extends Error {}
+
+/** The signals that stop the launcher; while npm fetches the CLI, each is passed on to npm first. */
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 /**
  * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
- * PATH it reports, so nothing reaches an MCP client before the server starts.
+ * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in an empty folder of its own,
+ * so a copy of the CLI somewhere in the current project's tree (nested under another package, off npm's PATH) never
+ * stands in for the fetch. A stop signal while npm runs stops npm too, and then this process, as the signal would have.
  */
-export function fetchCli(version: string): string {
+export async function fetchCli(version: string): Promise<string> {
   const npmCli = findNpmCli();
   const spec = `${CLI_PACKAGE}@${version}`;
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const [command, argv] = npmCli ? [process.execPath, [npmCli, ...npmLocateArgs(version)]] : ["npm", npmLocateArgs(version)];
-  const result = spawnSync(command, argv, { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+  const cwd = mkdtempSync(path.join(tmpdir(), "iterbar-fetch-"));
+  const child = spawn(command, argv, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+  let stoppedBy: NodeJS.Signals | undefined;
+  const stop = (signal: NodeJS.Signals) => {
+    stoppedBy ??= signal;
+    child.kill(signal);
+  };
+  for (const signal of STOP_SIGNALS) process.on(signal, stop);
+  let stdout = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  let result: { status: number | null; error?: Error };
+  try {
+    result = await new Promise((resolve) => {
+      child.once("error", (error) => resolve({ status: null, error }));
+      child.once("close", (status) => resolve({ status }));
+    });
+  } finally {
+    for (const signal of STOP_SIGNALS) process.off(signal, stop);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+  if (stoppedBy !== undefined) {
+    // With its handler gone, the signal ends this process as it would have without the fetch.
+    process.kill(process.pid, stoppedBy);
+    throw new StoppedError();
+  }
   if (result.error) throw new LauncherError(`could not start npm: ${result.error.message}`);
   if (result.status !== 0) throw new LauncherError(`npm could not fetch ${spec}.`);
-  const reported = result.stdout.trim().split(/\r?\n/u).at(-1) ?? "";
+  const reported = stdout.trim().split(/\r?\n/u).at(-1) ?? "";
   const file = cliInPath(reported, version);
   if (file === undefined) throw new LauncherError(`npm fetched ${spec}, but its ${CLI_BIN} command was not found.`);
   return file;
@@ -160,8 +195,9 @@ export async function run(manifestUrl: URL): Promise<void> {
   let file: string;
   try {
     const version = ownVersion(manifestUrl);
-    file = installedCli(version, manifestUrl) ?? fetchCli(version);
+    file = installedCli(version, manifestUrl) ?? (await fetchCli(version));
   } catch (error) {
+    if (error instanceof StoppedError) return;
     process.stderr.write(`${error instanceof LauncherError ? `iterbar: ${error.message}` : String(error instanceof Error ? error.message : error)}\n`);
     process.exitCode = 1;
     return;

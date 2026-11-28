@@ -216,21 +216,33 @@ describe("iterbar init", () => {
     const codex = capture();
     expect(await runInit(["--root", root, "--agent", "codex"], codex.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
     expect(codex.out()).toContain(`command = "node"\n    args = [${JSON.stringify(projectCli)}, "mcp", "--root", ${JSON.stringify(root)}]`);
-    // The front door (0.2.0 on) has no dist/cli.js: with no @iterbar/cli in the project, Codex runs it through npx.
+    // The front door (0.2.0 on) has no dist/cli.js: Codex runs its launcher by path, which runs the CLI at exactly its
+    // version. Without that file, Codex gets the npx entry.
     await rm(join(root, "node_modules", "iterbar", "dist"), { recursive: true });
+    const codexArgs = (out: string) => out.slice(out.indexOf("[mcp_servers.iterbar]"));
+    const noLauncher = capture();
+    await writeFile(join(root, "node_modules", "iterbar", "package.json"), JSON.stringify({ name: "iterbar", version: "0.2.0", bin: { iterbar: "./bin/iterbar.mjs" } }));
+    expect(await runInit(["--root", root, "--agent", "codex"], noLauncher.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(noLauncher.out())).toContain(`command = "npx"\n    args = ["-y", "iterbar", "mcp", "--root", ${JSON.stringify(root)}]`);
+    const launcherFile = join(root, "node_modules", "iterbar", "bin", "iterbar.mjs");
+    await mkdir(dirname(launcherFile), { recursive: true });
+    await writeFile(launcherFile, "");
     const frontDoor = capture();
     expect(await runInit(["--root", root, "--agent", "codex"], frontDoor.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
-    expect(frontDoor.out()).toContain(`command = "npx"\n    args = ["-y", "iterbar", "mcp", "--root", ${JSON.stringify(root)}]`);
-    // With @iterbar/cli installed too, Codex runs that copy by its absolute path.
+    expect(codexArgs(frontDoor.out())).toContain(`command = "node"\n    args = [${JSON.stringify(launcherFile)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // With @iterbar/cli installed too, the front door still decides: it runs the CLI only at its own version.
     const ownCli = join(root, "node_modules", "@iterbar", "cli", "dist", "cli.js");
     await mkdir(dirname(ownCli), { recursive: true });
     await writeFile(join(root, "node_modules", "@iterbar", "cli", "package.json"), JSON.stringify({ name: "@iterbar/cli", bin: { iterbar: "./dist/cli.js" } }));
     await writeFile(ownCli, "");
     const both = capture();
     expect(await runInit(["--root", root, "--agent", "codex"], both.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
-    expect(both.out()).toContain(`command = "node"\n    args = [${JSON.stringify(ownCli)}, "mcp", "--root", ${JSON.stringify(root)}]`);
-    // A project with only @iterbar/cli installed has the iterbar command too: npx runs it.
+    expect(codexArgs(both.out())).toContain(`command = "node"\n    args = [${JSON.stringify(launcherFile)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // A project with only @iterbar/cli installed has the iterbar command too: npx runs it, and Codex its file.
     await rm(join(root, "node_modules", "iterbar"), { recursive: true });
+    const onlyCli = capture();
+    expect(await runInit(["--root", root, "--agent", "codex"], onlyCli.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(onlyCli.out())).toContain(`command = "node"\n    args = [${JSON.stringify(ownCli)}, "mcp", "--root", ${JSON.stringify(root)}]`);
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: cli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual(MCP_COMMAND);
   });

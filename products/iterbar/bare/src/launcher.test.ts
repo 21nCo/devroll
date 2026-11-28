@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs } from "./launcher.js";
@@ -40,20 +41,22 @@ async function installCopy(folder: string): Promise<string> {
 }
 
 /**
- * A stand-in npm whose `exec` logs its arguments and prints a PATH whose node_modules/.bin sits next to a fake CLI at
- * `cliVersion`; it fails when `cliVersion` is null.
+ * A stand-in npm whose `exec` logs its arguments and folder and prints a PATH whose node_modules/.bin sits next to a
+ * fake CLI at `cliVersion`; it fails when `cliVersion` is null, and with "hang" writes its pid and never ends.
  */
-async function fakeNpm(cliVersion: string | null): Promise<{ npmCli: string; log: string }> {
+async function fakeNpm(cliVersion: string | null | "hang"): Promise<{ npmCli: string; log: string }> {
   const npmDir = join(temporary, "npm", "bin");
   await mkdir(npmDir, { recursive: true });
   const cache = join(temporary, "npx-cache");
-  if (cliVersion !== null) await fakeCli(cache, cliVersion);
+  if (cliVersion !== null && cliVersion !== "hang") await fakeCli(cache, cliVersion);
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
-    `require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));`,
+    `require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }));`,
     cliVersion === null
       ? 'process.stderr.write("npm error 404\\n"); process.exit(1);'
+      : cliVersion === "hang"
+      ? "setInterval(() => {}, 1000);"
       : `process.stdout.write(${JSON.stringify(`${join(cache, "node_modules", ".bin")}${process.platform === "win32" ? ";" : ":"}/usr/bin\n`)});`,
   ].join("\n"));
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
@@ -166,7 +169,12 @@ describe("the iterbar command", () => {
     const output = JSON.parse(result.stdout) as { file: string; args: string[] };
     expect(output.args).toEqual(["init", "--agent", "claude"]);
     expect(output.file).toBe(join(temporary, "npx-cache", "node_modules", "@iterbar", "cli", "dist", "cli.js"));
-    expect(JSON.parse(await readFile(log, "utf8"))).toEqual(npmLocateArgs(version));
+    const asked = JSON.parse(await readFile(log, "utf8")) as { args: string[]; cwd: string };
+    expect(asked.args).toEqual(npmLocateArgs(version));
+    // npm ran in an empty folder of its own, gone afterwards: no copy in the caller's project tree stands in.
+    expect(asked.cwd).not.toBe(process.cwd());
+    expect(basename(asked.cwd)).toMatch(/^iterbar-fetch-/u);
+    expect(existsSync(asked.cwd)).toBe(false);
   });
 
   it("exits 1 with a message when npm cannot fetch the CLI", async () => {
@@ -184,6 +192,30 @@ describe("the iterbar command", () => {
     const result = runBin(bin, [], { npm_execpath: npmCli });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`iterbar: npm fetched @iterbar/cli@${version}, but its iterbar command was not found.`);
+  });
+
+  it.skipIf(process.platform === "win32")("stops npm and then itself when it is stopped during the fetch", async () => {
+    const bin = await installCopy(temporary);
+    const { npmCli, log } = await fakeNpm("hang");
+    const launcher = spawn(process.execPath, [bin, "mcp"], { env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    while (!existsSync(log)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const { pid } = JSON.parse(await readFile(log, "utf8")) as { pid: number };
+    const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("exit", (code, signal) => resolve([code, signal])));
+    launcher.kill("SIGTERM");
+    expect(await ended).toEqual([null, "SIGTERM"]);
+    expect(stderr).toBe("");
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let tries = 0; alive() && tries < 50; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(alive()).toBe(false);
   });
 
   it("runs the workspace CLI from this checkout", () => {

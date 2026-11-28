@@ -104,6 +104,28 @@ function mcpLaunch(root: string, cliPath: string | null): McpLaunch {
 }
 
 /**
+ * The file of the project's own `iterbar` command, by absolute path: the front door's when the project installs it
+ * (its launcher runs the CLI at exactly its version; an `iterbar` before 0.2.0 was the CLI itself), else
+ * `@iterbar/cli`'s. `undefined` when neither is installed with the command.
+ */
+function projectCommand(root: string): string | undefined {
+  for (const name of COMMAND_PACKAGES) {
+    const packageDir = join(root, "node_modules", ...name.split("/"));
+    let bin: unknown;
+    try {
+      bin = (JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { bin?: unknown }).bin;
+    } catch {
+      continue;
+    }
+    const file = typeof bin === "object" && bin !== null ? (bin as Record<string, unknown>).iterbar : undefined;
+    if (typeof file !== "string") continue;
+    const path = resolve(packageDir, file);
+    if (isInside(packageDir, path) && existsSync(path)) return path;
+  }
+  return undefined;
+}
+
+/**
  * Whether the package installed at `manifest` provides the `iterbar` command: the front door or the CLI, not the
  * contracts package that was published as `iterbar` before them.
  */
@@ -459,10 +481,9 @@ export async function runInit(args: readonly string[], io: InitIo = process, env
       } else {
         say(`  MCP server: add to ${join(env.codexHome ?? join(env.home, ".codex"), "config.toml")}:`);
         // Codex's config is the user's, so Codex starts the server from any folder, where npx would not find the
-        // project's own install: that install's CLI is named by its absolute path instead (`@iterbar/cli`, or an
-        // `iterbar` from before 0.2.0, which was the CLI itself).
-        const projectCli = COMMAND_PACKAGES.map((name) => join(root, "node_modules", ...name.split("/"), "dist", "cli.js")).find((file) => existsSync(file));
-        const codexLaunch = launch === MCP_COMMAND && projectCli !== undefined ? { command: "node", args: [projectCli, "mcp"] } : launch;
+        // project's own install: the command npx would run there is named by its absolute path instead.
+        const projectCli = launch === MCP_COMMAND ? projectCommand(root) : undefined;
+        const codexLaunch = projectCli !== undefined ? { command: "node", args: [projectCli, "mcp"] } : launch;
         const args = [...codexLaunch.args, "--root", root].map((arg) => JSON.stringify(arg)).join(", ");
         say(`    [mcp_servers.iterbar]\n    command = ${JSON.stringify(codexLaunch.command)}\n    args = [${args}]\n    tool_timeout_sec = 1900`);
       }
