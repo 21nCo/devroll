@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs } from "./launcher.js";
+import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs, reportedPath, windowsShell } from "./launcher.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
@@ -156,8 +156,18 @@ describe("the iterbar command", () => {
     const fetch = ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`];
     // A builtin of a named shell prints the PATH: nothing npm would look up on it (project bins first) runs.
     expect(npmLocateArgs(version, "linux")).toEqual([...fetch, "--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"']);
-    expect(npmLocateArgs(version, "win32", { ComSpec: "C:\\Windows\\system32\\cmd.exe" })).toEqual([...fetch, "--script-shell=C:\\Windows\\system32\\cmd.exe", "--call", "echo %PATH%"]);
-    expect(npmLocateArgs(version, "win32", {})).toEqual([...fetch, "--script-shell=cmd.exe", "--call", "echo %PATH%"]);
+    expect(npmLocateArgs(version, "win32", { ComSpec: "C:\\Windows\\system32\\cmd.exe" })).toEqual([...fetch, "--script-shell=C:\\Windows\\system32\\cmd.exe", "--call", "set PATH"]);
+    // Never a cmd.exe looked up by name: else System32 under SystemRoot, else none.
+    expect(npmLocateArgs(version, "win32", { ComSpec: "cmd.exe", SystemRoot: "C:\\Windows" })).toEqual([...fetch, "--script-shell=C:\\Windows\\System32\\cmd.exe", "--call", "set PATH"]);
+    expect(npmLocateArgs(version, "win32", {})).toBeUndefined();
+    expect(windowsShell({ windir: "D:\\Win" })).toBe("D:\\Win\\System32\\cmd.exe");
+  });
+
+  it("reads the PATH the probe printed", () => {
+    expect(reportedPath("npm warn something\n/a/.bin:/usr/bin\n", "linux")).toBe("/a/.bin:/usr/bin");
+    // cmd.exe's `set PATH` prints every variable starting with PATH; the value is printed as is, & included.
+    expect(reportedPath("Path=C:\\R&D\\node_modules\\.bin;C:\\Windows\r\nPATHEXT=.COM;.EXE\r\n", "win32")).toBe("C:\\R&D\\node_modules\\.bin;C:\\Windows");
+    expect(reportedPath("PATHEXT=.COM\r\n", "win32")).toBe("");
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {

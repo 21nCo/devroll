@@ -130,15 +130,32 @@ export function findNpmCli(options: {
  * npm check the registry's metadata every time, so a version published after npm last cached the package's metadata is
  * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message.
  *
- * The PATH is printed by a builtin of a shell named here (/bin/sh's `printf`; cmd.exe's `echo` on Windows), not by a
- * program npm looks up: npm puts the project's node_modules/.bin first on that PATH, where any dependency can link a
- * `node`, even with install scripts off.
+ * The PATH is printed by a builtin of a shell named here by its absolute path (/bin/sh's `printf`; on Windows
+ * cmd.exe's `set PATH`, which prints `Path=...` without reading the value as a command), not by a program npm looks
+ * up: npm puts the project's node_modules/.bin first on that PATH, where any dependency can link a `node`, even with
+ * install scripts off. `undefined` on Windows when no cmd.exe is known by path.
  */
-export function npmLocateArgs(version: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
-  const probe = platform === "win32"
-    ? [`--script-shell=${env.ComSpec ?? env.COMSPEC ?? "cmd.exe"}`, "--call", "echo %PATH%"]
-    : ["--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"'];
-  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`, ...probe];
+export function npmLocateArgs(version: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+  const fetch = ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`];
+  if (platform !== "win32") return [...fetch, "--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"'];
+  const shell = windowsShell(env);
+  return shell === undefined ? undefined : [...fetch, `--script-shell=${shell}`, "--call", "set PATH"];
+}
+
+/** Windows' cmd.exe by absolute path: ComSpec, else System32 under the Windows folder; `undefined` if neither is. */
+export function windowsShell(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const comSpec = env.ComSpec ?? env.COMSPEC;
+  if (comSpec && path.win32.isAbsolute(comSpec)) return comSpec;
+  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR;
+  return root && path.win32.isAbsolute(root) ? path.win32.join(root, "System32", "cmd.exe") : undefined;
+}
+
+/** The PATH in what the probe printed: on Windows the value of its `Path=` line (any case), else its last line. */
+export function reportedPath(stdout: string, platform: NodeJS.Platform = process.platform): string {
+  const lines = stdout.split(/\r?\n/u).filter((line) => line.trim() !== "");
+  if (platform !== "win32") return lines.at(-1)?.trim() ?? "";
+  const line = lines.find((candidate) => /^path=/iu.test(candidate));
+  return line === undefined ? "" : line.slice("path=".length).trim();
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -195,13 +212,15 @@ export async function fetchCli(version: string): Promise<string> {
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const npm = (args: string[]): [string, string[]] => (npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args]);
-  const result = await runNpm(...npm(npmLocateArgs(version)));
+  const args = npmLocateArgs(version);
+  if (args === undefined) throw new LauncherError(`could not find cmd.exe (ComSpec and SystemRoot are unset). Run npx ${spec} instead.`);
+  const result = await runNpm(...npm(args));
   if (result.error) throw new LauncherError(`could not start npm: ${result.error.message}`);
   if (result.status !== 0) {
     throw new LauncherError(`npm could not fetch ${spec} from the registry (offline?). The iterbar command fetches the CLI `
       + `on first use; to run without the registry, install it in the project: npm install --save-dev ${spec}`);
   }
-  const reported = result.stdout.trim().split(/\r?\n/u).at(-1) ?? "";
+  const reported = reportedPath(result.stdout);
   const file = cliInPath(reported, version);
   // npm takes a copy already in the project's tree for the request, even one nested under another package, whose
   // command npm leaves off its PATH.
