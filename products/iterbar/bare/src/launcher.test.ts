@@ -2,10 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, posix as posixPath, resolve, win32 as winPath } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binFile, cliInPath, findNpmCli, installedCli, npmFolder, npmLocateArgs } from "./launcher.js";
+import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs } from "./launcher.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
@@ -130,17 +130,6 @@ describe("installedCli", () => {
   });
 });
 
-describe("npmFolder", () => {
-  it("is the project holding the package, else the caller's folder", () => {
-    const posix = (dir: string, cwd = "/work") => npmFolder(dir, cwd, posixPath);
-    expect(posix("/repo/node_modules/iterbar")).toBe("/repo");
-    expect(posix("/repo/node_modules/.pnpm/iterbar@0.2.0/node_modules/iterbar")).toBe("/repo");
-    expect(posix("/home/u/.npm/_npx/0123abcd/node_modules/iterbar")).toBe("/work");
-    expect(posix("/repo/products/iterbar/bare")).toBe("/work");
-    expect(npmFolder("C:\\repo\\node_modules\\iterbar", "C:\\work", winPath)).toBe("C:\\repo");
-  });
-});
-
 describe("findNpmCli", () => {
   it("prefers the npm that started the command", () => {
     const exists = (file: string) => file === "/npm/bin/npm-cli.js";
@@ -182,12 +171,8 @@ describe("the iterbar command", () => {
     expect(output.file).toBe(join(temporary, "npx-cache", "node_modules", "@iterbar", "cli", "dist", "cli.js"));
     const asked = JSON.parse(await readFile(log, "utf8")) as { args: string[]; cwd: string };
     expect(asked.args).toEqual(npmLocateArgs(version));
-    // npm runs in the project the command is installed in, where the project's npm config applies, even when the
-    // command is started from another folder.
+    // npm runs in the caller's folder, where the project's npm config applies as it does to npx.
     expect(asked.cwd).toBe(temporary);
-    const elsewhere = join(temporary, "npm");
-    expect(runBin(bin, ["mcp"], { npm_execpath: npmCli }, elsewhere).status).toBe(0);
-    expect((JSON.parse(await readFile(log, "utf8")) as { cwd: string }).cwd).toBe(temporary);
   });
 
   it("exits 1 with a message when npm cannot fetch the CLI", async () => {

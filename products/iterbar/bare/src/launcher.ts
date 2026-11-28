@@ -4,7 +4,7 @@
 // the terminal and stdin (the MCP server talks over them), gets every signal and sets the exit code. This package
 // depends on none of the CLI's packages, so `import ... from "iterbar"` never installs them. Only node: modules here.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
@@ -135,34 +135,23 @@ export class LauncherError extends Error {}
 /** Thrown once a stop signal has been raised again on this process: nothing is left to print. */
 class StoppedError extends Error {}
 
-/**
- * The folder npm fetches the CLI from, so it reads the right project's npm config: the project this package is
- * installed in (the folder holding the first node_modules on its path), even when the command is started elsewhere (as
- * an agent may start an MCP server by this file's path); otherwise, as for npx's own copy, the caller's folder.
- */
-export function npmFolder(packageDir: string, cwd: string = process.cwd(), paths: PathApi = path): string {
-  const parts = paths.resolve(packageDir).split(paths.sep);
-  const index = parts.indexOf("node_modules");
-  if (index <= 0 || parts.includes("_npx")) return cwd;
-  return parts.slice(0, index).join(paths.sep) || paths.sep;
-}
-
 /** The signals that stop the launcher; while npm fetches the CLI, each is passed on to npm first. */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
  * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
- * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in `cwd` ({@link npmFolder}), so
- * the project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx there. A stop signal
+ * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
+ * project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx. (An MCP entry
+ * that runs this command by path sets the project as the server's working folder, as `iterbar init` writes it.) A stop signal
  * while npm runs stops npm too, and then this process, as the signal would have.
  */
-export async function fetchCli(version: string, cwd: string = process.cwd()): Promise<string> {
+export async function fetchCli(version: string): Promise<string> {
   const npmCli = findNpmCli();
   const spec = `${CLI_PACKAGE}@${version}`;
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const [command, argv] = npmCli ? [process.execPath, [npmCli, ...npmLocateArgs(version)]] : ["npm", npmLocateArgs(version)];
-  const child = spawn(command, argv, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(command, argv, { stdio: ["ignore", "pipe", "inherit"] });
   let stoppedBy: NodeJS.Signals | undefined;
   const stop = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
@@ -209,7 +198,7 @@ export async function run(manifestUrl: URL): Promise<void> {
   let file: string;
   try {
     const version = ownVersion(manifestUrl);
-    file = installedCli(version, manifestUrl) ?? (await fetchCli(version, npmFolder(path.dirname(realpathSync(fileURLToPath(manifestUrl))))));
+    file = installedCli(version, manifestUrl) ?? (await fetchCli(version));
   } catch (error) {
     if (error instanceof StoppedError) return;
     process.stderr.write(`${error instanceof LauncherError ? `iterbar: ${error.message}` : String(error instanceof Error ? error.message : error)}\n`);

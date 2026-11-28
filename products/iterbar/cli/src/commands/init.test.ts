@@ -230,6 +230,8 @@ describe("iterbar init", () => {
     const frontDoor = capture();
     expect(await runInit(["--root", root, "--agent", "codex"], frontDoor.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
     expect(codexArgs(frontDoor.out())).toContain(`command = "node"\n    args = [${JSON.stringify(launcherFile)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // The project is the server's working folder, so the launcher fetches the CLI with the project's npm config.
+    expect(codexArgs(frontDoor.out())).toContain(`]\n    cwd = ${JSON.stringify(root)}\n    tool_timeout_sec = 1900`);
     // With @iterbar/cli installed too, the front door still decides: it runs the CLI only at its own version.
     const ownCli = join(root, "node_modules", "@iterbar", "cli", "dist", "cli.js");
     await mkdir(dirname(ownCli), { recursive: true });

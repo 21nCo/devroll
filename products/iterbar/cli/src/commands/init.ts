@@ -485,7 +485,9 @@ export async function runInit(args: readonly string[], io: InitIo = process, env
         const projectCli = launch === MCP_COMMAND ? projectCommand(root) : undefined;
         const codexLaunch = projectCli !== undefined ? { command: "node", args: [projectCli, "mcp"] } : launch;
         const args = [...codexLaunch.args, "--root", root].map((arg) => JSON.stringify(arg)).join(", ");
-        say(`    [mcp_servers.iterbar]\n    command = ${JSON.stringify(codexLaunch.command)}\n    args = [${args}]\n    tool_timeout_sec = 1900`);
+        // The project is also the server's working folder, so npx and the iterbar command's first fetch of the CLI
+        // use the project's npm config (a registry mirror, say) wherever Codex itself was started.
+        say(`    [mcp_servers.iterbar]\n    command = ${JSON.stringify(codexLaunch.command)}\n    args = [${args}]\n    cwd = ${JSON.stringify(root)}\n    tool_timeout_sec = 1900`);
       }
     }
     say("\nNext: start your dev server with the Iterbar plugin, open the page, and paste this into your agent:");
