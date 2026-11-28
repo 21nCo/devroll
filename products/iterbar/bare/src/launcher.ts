@@ -126,6 +126,12 @@ export function npmRunArgs(version: string, args: readonly string[]): string[] {
  */
 export const LAUNCHED_ENV = "ITERBAR_LAUNCHER_VERSION";
 
+/**
+ * The folder this command ran in, for the CLI npm runs: `npm exec` starts it in an npm workspace package's own folder,
+ * and the CLI goes back to this one (from 0.2.0 on).
+ */
+export const CWD_ENV = "ITERBAR_LAUNCHER_CWD";
+
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
 
@@ -143,7 +149,7 @@ export async function runWithNpm(version: string, args: readonly string[]): Prom
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const argv = npmRunArgs(version, args);
   const [command, commandArgs] = npmCli ? [process.execPath, [npmCli, ...argv]] : ["npm", argv];
-  const child = spawn(command, commandArgs, { stdio: "inherit", env: { ...process.env, [LAUNCHED_ENV]: version } });
+  const child = spawn(command, commandArgs, { stdio: "inherit", env: { ...process.env, [LAUNCHED_ENV]: version, [CWD_ENV]: process.cwd() } });
   // npm passes SIGINT and SIGTERM on to the command it runs, but not SIGHUP: a hangup reaches npm as SIGTERM.
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {

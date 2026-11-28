@@ -41,30 +41,46 @@ async function installCopy(folder: string): Promise<string> {
 }
 
 /**
- * A stand-in npm. It logs every call's arguments, folder, pid and launcher marker. `exec` "runs" the CLI: it prints
- * the arguments after the command as JSON and exits with FAKE_CLI_EXIT (0 by default); with "fail" it fails as npm does
- * when it cannot fetch, and with "hang" it never ends.
+ * A stand-in npm, a fixed script set up by its environment: it logs every call's arguments, folder, pid, launcher
+ * marker and launcher folder to FAKE_NPM_LOG. `exec` "runs" the CLI: it prints the arguments after the command as JSON
+ * and exits with FAKE_CLI_EXIT (0 by default); with FAKE_NPM_MODE "fail" it fails as npm does when it cannot fetch,
+ * and with "hang" it records the stop signal it gets (after setting its handlers, before logging its call).
  */
-async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ npmCli: string; log: string }> {
+const FAKE_NPM = `const fs = require("node:fs");
+const log = process.env.FAKE_NPM_LOG;
+const mode = process.env.FAKE_NPM_MODE;
+if (mode === "hang") {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      fs.appendFileSync(log + ".signals", signal + "\\n");
+      process.exit(1);
+    });
+  }
+}
+fs.appendFileSync(log, JSON.stringify({
+  args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid,
+  launched: process.env.ITERBAR_LAUNCHER_VERSION ?? null, launcherCwd: process.env.ITERBAR_LAUNCHER_CWD ?? null,
+}) + "\\n");
+if (mode === "fail") {
+  process.stderr.write("npm error 404 Not Found\\n");
+  process.exit(1);
+} else if (mode === "hang") {
+  setInterval(() => {}, 1000);
+} else {
+  process.stdout.write(JSON.stringify({ via: "npm", args: process.argv.slice(process.argv.indexOf("--") + 2) }));
+  process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));
+}
+`;
+
+/** Sets the stand-in npm up; `env` is what a command needs to use it. */
+async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ env: NodeJS.ProcessEnv; log: string }> {
   const npmDir = join(temporary, "npm", "bin");
   await mkdir(npmDir, { recursive: true });
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
-  await writeFile(npmCli, [
-    // In "hang" mode the signal handlers come first, so the call is logged (the tests' readiness mark) only once a
-    // signal sent after it is recorded.
-    mode === "hang"
-      ? `for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { require("node:fs").appendFileSync(${JSON.stringify(log)} + ".signals", signal + "\\n"); process.exit(1); });`
-      : "",
-    `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, launched: process.env.ITERBAR_LAUNCHER_VERSION ?? null }) + "\\n");`,
-    mode === "fail"
-      ? 'process.stderr.write("npm error 404 Not Found\\n"); process.exit(1);'
-      : mode === "hang"
-      ? "setInterval(() => {}, 1000);"
-      : 'const args = process.argv.slice(process.argv.indexOf("--") + 2); process.stdout.write(JSON.stringify({ via: "npm", args })); process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));',
-  ].join("\n"));
+  await writeFile(npmCli, FAKE_NPM);
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
-  return { npmCli, log };
+  return { env: { npm_execpath: npmCli, FAKE_NPM_LOG: log, FAKE_NPM_MODE: mode }, log };
 }
 
 /**
@@ -78,8 +94,10 @@ function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** The fake npm's calls, in order. */
-async function npmCalls(log: string): Promise<{ args: string[]; cwd: string; pid: number; launched: string | null }[]> {
-  return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; pid: number; launched: string | null });
+type NpmCall = { args: string[]; cwd: string; pid: number; launched: string | null; launcherCwd: string | null };
+
+async function npmCalls(log: string): Promise<NpmCall[]> {
+  return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as NpmCall);
 }
 
 /** Runs a command in `cwd`, by default the test's own folder, so the workspace's @iterbar/cli is not the caller's. */
@@ -164,8 +182,8 @@ describe("the iterbar command", () => {
   it("runs this version through npm when no CLI is installed, or a different version is", async () => {
     const bin = await installCopy(temporary);
     await fakeCli(temporary, "0.0.1");
-    const { npmCli, log } = await fakeNpm();
-    const result = runBin(bin, ["init", "--agent", "claude"], { npm_execpath: npmCli });
+    const { env: npmEnv, log } = await fakeNpm();
+    const result = runBin(bin, ["init", "--agent", "claude"], npmEnv);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ via: "npm", args: ["init", "--agent", "claude"] });
     const calls = await npmCalls(log);
@@ -173,18 +191,20 @@ describe("the iterbar command", () => {
     // In the caller's folder, where the project's npm config applies as it does to npx, marked as launched.
     expect(calls[0]!.cwd).toBe(temporary);
     expect(calls[0]!.launched).toBe(version);
+    // The folder the CLI goes back to, where npm starts it in an npm workspace package's own folder.
+    expect(calls[0]!.launcherCwd).toBe(temporary);
   });
 
   it("exits as the CLI npm ran did", async () => {
     const bin = await installCopy(temporary);
-    const { npmCli } = await fakeNpm();
-    expect(runBin(bin, ["mcp"], { npm_execpath: npmCli, FAKE_CLI_EXIT: "3" }).status).toBe(3);
+    const { env: npmEnv } = await fakeNpm();
+    expect(runBin(bin, ["mcp"], { ...npmEnv, FAKE_CLI_EXIT: "3" }).status).toBe(3);
   });
 
   it("exits as npm did when npm cannot fetch the CLI, with npm's message", async () => {
     const bin = await installCopy(temporary);
-    const { npmCli } = await fakeNpm("fail");
-    const result = runBin(bin, ["--help"], { npm_execpath: npmCli });
+    const { env: npmEnv } = await fakeNpm("fail");
+    const result = runBin(bin, ["--help"], npmEnv);
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("npm error 404");
@@ -192,8 +212,8 @@ describe("the iterbar command", () => {
 
   it("stops instead of starting npm again when npm ran it in place of the CLI", async () => {
     const bin = await installCopy(temporary);
-    const { npmCli, log } = await fakeNpm();
-    const result = runBin(bin, ["mcp"], { npm_execpath: npmCli, ITERBAR_LAUNCHER_VERSION: version });
+    const { env: npmEnv, log } = await fakeNpm();
+    const result = runBin(bin, ["mcp"], { ...npmEnv, ITERBAR_LAUNCHER_VERSION: version });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`iterbar: npm ran this command again instead of @iterbar/cli@${version}`);
     expect(result.stderr).toContain(`npm install --save-dev @iterbar/cli@${version}`);
@@ -202,8 +222,8 @@ describe("the iterbar command", () => {
 
   it.skipIf(process.platform === "win32").each([["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["SIGHUP", "SIGTERM"]] as const)("passes %s to npm (as %s) and then ends by it", async (sent, received) => {
     const bin = await installCopy(temporary);
-    const { npmCli, log } = await fakeNpm("hang");
-    const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
+    const { env: npmEnv, log } = await fakeNpm("hang");
+    const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv(npmEnv), stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     const fetchCall = async () => (existsSync(log) ? (await npmCalls(log)).find((call) => call.args[0] === "exec") : undefined);
