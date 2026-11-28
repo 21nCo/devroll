@@ -33,6 +33,8 @@ pnpm install
 pnpm validate
 ```
 
+To run one package's tests from a fresh checkout, let turbo build what they import first, for example `pnpm exec turbo run test --filter=iterbar --filter=@iterbar/cli`; the packages' own `test` scripts only run their tests.
+
 `pnpm validate` lints, typechecks, tests and builds every workspace, then packs the public packages and installs them in a clean external consumer. The **Verify** workflow runs the same command on every pull request and on `main`.
 
 ## Publishing packages

@@ -90,7 +90,9 @@ export function agentSteps(agent: AgentName, root: string | null, cli: AgentCli 
     text: `node ${quote(cli.path)} init --agent ${name}`,
   }] : [])];
   const copySkill = (folder: string): Snippet => ({
-    caption: "Copy the skill out of the CLI's package, in the project's folder:",
+    caption: cli
+      ? "Copy the skill out of the CLI's package, in the project's folder:"
+      : "Copy the skill out of the CLI's package (@iterbar/cli, installed in the project as above), in the project's folder:",
     text: `mkdir -p ${folder}\ncp -R ${launch.skill} ${folder}/`,
   });
   const mcpArgs = (rootArg: string) => [...launch.args, "mcp", "--root", rootArg];

@@ -2,10 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs } from "./launcher.js";
+import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs, shellWord } from "./launcher.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
@@ -102,9 +102,9 @@ describe("cliInPath", () => {
   it("takes the first .bin folder whose @iterbar/cli has the exact version", async () => {
     await fakeCli(join(temporary, "old"), "0.0.1");
     const file = await fakeCli(join(temporary, "new"), version);
-    const pathValue = ["/usr/bin", join(temporary, "old", "node_modules", ".bin"), join(temporary, "new", "node_modules", ".bin")].join(":");
-    expect(cliInPath(pathValue, version, { platform: "linux" })).toBe(file);
-    expect(cliInPath(pathValue, "9.9.9", { platform: "linux" })).toBeUndefined();
+    const pathValue = ["/usr/bin", join(temporary, "old", "node_modules", ".bin"), join(temporary, "new", "node_modules", ".bin")].join(delimiter);
+    expect(cliInPath(pathValue, version)).toBe(file);
+    expect(cliInPath(pathValue, "9.9.9")).toBeUndefined();
   });
 
   it("splits a Windows PATH on semicolons", () => {
@@ -153,7 +153,12 @@ describe("findNpmCli", () => {
 
 describe("the iterbar command", () => {
   it("asks npm for exactly this version of @iterbar/cli", () => {
-    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
+    // Node.js by its absolute path: a bare `node` would be looked up by npm, project bins first.
+    expect(npmLocateArgs(version, "/usr/local/bin/node", "linux")).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`, "--", "/usr/local/bin/node", "-p", "process.env.PATH"]);
+    // npm hands the command to its shell unquoted, so a path with spaces is quoted for that shell.
+    expect(npmLocateArgs(version, "C:\\Program Files\\nodejs\\node.exe", "win32").at(-3)).toBe('"C:\\Program Files\\nodejs\\node.exe"');
+    expect(shellWord("/Users/a b/it's/node", "darwin")).toBe("'/Users/a b/it'\\''s/node'");
+    expect(shellWord("C:\\nodejs\\node.exe", "win32")).toBe("C:\\nodejs\\node.exe");
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {

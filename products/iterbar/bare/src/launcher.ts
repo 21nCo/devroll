@@ -128,10 +128,18 @@ export function findNpmCli(options: {
  * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. `--prefer-online` with
  * `--no-prefer-offline` (which a prefer-offline setting in an .npmrc or the environment would otherwise win over) makes
  * npm check the registry's metadata every time, so a version published after npm last cached the package's metadata is
- * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message.
+ * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message. The command npm runs
+ * is this Node.js by its absolute path, never a `node` npm would look up (a project dependency's bin comes first there).
+ * npm joins the command into a script for its shell without quoting it, so the path is quoted here for that shell.
  */
-export function npmLocateArgs(version: string): string[] {
-  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
+export function npmLocateArgs(version: string, nodePath: string = process.execPath, platform: NodeJS.Platform = process.platform): string[] {
+  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`, "--", shellWord(nodePath, platform), "-p", "process.env.PATH"];
+}
+
+/** `word` as one word for npm's script shell: cmd.exe on Windows (a path never holds `"`), else sh. */
+export function shellWord(word: string, platform: NodeJS.Platform = process.platform): string {
+  if (/^[\w@%+=:,./\\-]+$/u.test(word)) return word;
+  return platform === "win32" ? `"${word}"` : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
