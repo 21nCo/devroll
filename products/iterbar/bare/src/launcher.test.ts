@@ -51,11 +51,16 @@ async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ npmCli:
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
+    // In "hang" mode the signal handlers come first, so the call is logged (the tests' readiness mark) only once a
+    // signal sent after it is recorded.
+    mode === "hang"
+      ? `for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { require("node:fs").appendFileSync(${JSON.stringify(log)} + ".signals", signal + "\\n"); process.exit(1); });`
+      : "",
     `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, launched: process.env.ITERBAR_LAUNCHER_VERSION ?? null }) + "\\n");`,
     mode === "fail"
       ? 'process.stderr.write("npm error 404 Not Found\\n"); process.exit(1);'
       : mode === "hang"
-      ? `for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { require("node:fs").appendFileSync(${JSON.stringify(log)} + ".signals", signal + "\\n"); process.exit(1); }); setInterval(() => {}, 1000);`
+      ? "setInterval(() => {}, 1000);"
       : 'const args = process.argv.slice(process.argv.indexOf("--") + 2); process.stdout.write(JSON.stringify({ via: "npm", args })); process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));',
   ].join("\n"));
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
