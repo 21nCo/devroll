@@ -145,7 +145,14 @@ describe("console redaction as the printed message", () => {
     ["a JSON key with a sensitive word before a dot", [JSON.stringify({ "session.id": leak })], [`{"session.id":"${REDACTED}"}`]],
     ["a JSON key spelled with an escape", [`{"pass\\u0077ord":"${leak}"}`], [`{"password":"${REDACTED}"}`]],
     ["a scheme spelled with a JSON escape", [`{"note":"\\u0042earer ${leak}"}`], [`{"note":"Bearer ${REDACTED}"}`]],
-    ["a format text named by an argument", ["%s: " + leak, "token"], [REDACTED, "token"]],
+    ["a format text named by an argument", ["%s: " + leak, "token"], [`%s: ${REDACTED}`, "token"]],
+    ["a credential running from an argument into the format", ["Bearer %s" + leak, "prefix"], [`Bearer ${REDACTED}`, REDACTED]],
+    ["a name split by a placeholder", ["pass%s: " + leak, "word"], [`pass%s: ${REDACTED}`, "word"]],
+    ["a scheme after a scheme-like word", [`token Bearer ${leak}`, `Negotiate Bearer ${leak}`], [`token ${REDACTED} ${REDACTED}`, `Negotiate ${REDACTED} ${REDACTED}`]],
+    ["a key parameter after another parameter", [`GET /api?page=2;key=${leak}`], [`GET /api?page=2;key=${REDACTED}`]],
+    ["a key parameter inside a parameter value", [`GET /login?next=/x?key=${leak}&page=2`], [`GET /login?next=/x?key=${REDACTED}&page=2`]],
+    ["an embedded JSON member named before a dot", [`saved {"session.id":"${leak}","user":"ann"}`], [`saved {"session.id":"${REDACTED}","user":"ann"}`]],
+    ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 
   it.each(cases)("masks %s", (_name, args, expected) => {

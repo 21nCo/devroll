@@ -40,8 +40,10 @@ const WORD_SCHEME = /^(?:basic|token)$/i;
  * last `@`, so a password holding `@` goes too. catchfn's `redactUrl` strips it from network URLs.
  */
 const URL_USERINFO = /\/\/[^\s/?#"'<>\\]*@/g;
-/** A query or cookie parameter: its name (percent-encoded or not) and its value. */
-const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=([^&#\s"']*)/g;
+/** A query or cookie parameter's name (percent-encoded or not) and `=`; its value follows. */
+const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
+/** A parameter's value, to the next parameter. */
+const PARAMETER_VALUE = /[^&#;\s"']*/y;
 /** A console format placeholder. */
 const PLACEHOLDER = /%[sdifoOjc%]/g;
 /** Card numbers, which catchfn's `redactString` masks too. */
@@ -116,8 +118,12 @@ function namedValues(text: string, masks: Mask[]): void {
     const nameEnd = match.index + match[1]!.length + name.length;
     // An unquoted header name starts a header line (`Cookie: "a"; b=c`); a quoted one is a JSON member.
     const header = HEADER_NAME.test(name) && !/["']/.test(match[3]!) && !/["']/.test(match[1]!);
-    const cause = nameEnd - name.length;
-    const sensitive = SENSITIVE_NAME.test(name);
+    // A quoted member name is judged whole (`"session.id":`), escaped or not; the last word is all an unquoted one has.
+    const quote = /["']/.exec(match[3]!)?.[0];
+    const before = quote ? text.slice(Math.max(0, nameEnd - 200), nameEnd - name.length) : "";
+    const open = quote && !/[\r\n]/.test(before.slice(before.lastIndexOf(quote))) ? before.lastIndexOf(quote) : -1;
+    const cause = open === -1 ? nameEnd - name.length : nameEnd - name.length - before.length + open + 1;
+    const sensitive = SENSITIVE_NAME.test(text.slice(cause, nameEnd));
     const [start, end] = sensitive ? valueAt(text, match.index + match[0].length, header) : [0, 0];
     if (end <= start || /^%[sdifoOjc]$/.test(text.slice(start, end))) {
       // No value here (or a format placeholder, whose argument is masked instead): an empty mask still marks the
@@ -143,10 +149,13 @@ function basicCredentials(value: string): boolean {
 /** Credentials written out with their scheme (`bearer …`), a URL's user info and sensitive parameters, and card numbers. */
 function writtenCredentials(text: string, masks: Mask[]): void {
   let lineMasked = 0;
-  for (const match of text.matchAll(SCHEME_CREDENTIAL)) {
+  SCHEME_CREDENTIAL.lastIndex = 0;
+  for (let match = SCHEME_CREDENTIAL.exec(text); match; match = SCHEME_CREDENTIAL.exec(text)) {
     const [whole, scheme, value] = match as unknown as [string, string, string];
-    if (match.index < lineMasked || (WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value))) continue;
     const start = match.index + whole.length - value.length;
+    // The value may itself be a scheme (`token Bearer …`), so the scan goes on from it.
+    SCHEME_CREDENTIAL.lastIndex = start;
+    if (match.index < lineMasked || (WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value))) continue;
     REST_OF_LINE.lastIndex = start;
     // A Digest line is masked to its end once, so a repeated scheme on it is not scanned again.
     const end = /^digest$/i.test(scheme) ? (lineMasked = start + REST_OF_LINE.exec(text)![0].length) : start + value.length;
@@ -155,17 +164,22 @@ function writtenCredentials(text: string, masks: Mask[]): void {
   for (const match of text.matchAll(URL_USERINFO)) {
     masks.push({ start: match.index + 2, end: match.index + match[0].length, replacement: "", cause: match.index });
   }
-  for (const match of text.matchAll(PARAMETER)) {
-    const [whole, name, value] = match as unknown as [string, string, string];
+  PARAMETER.lastIndex = 0;
+  for (let match = PARAMETER.exec(text); match; match = PARAMETER.exec(text)) {
+    const name = match[1]!;
     let decoded = name;
     try {
       decoded = decodeURIComponent(name.replaceAll("+", " "));
     } catch {
       // Not valid percent-encoding: the name as written.
     }
-    if (value && (SENSITIVE_NAME.test(decoded) || /^\s*key\s*$/i.test(decoded))) {
-      const end = match.index + whole.length;
-      masks.push({ start: end - value.length, end, replacement: REDACTED, cause: match.index });
+    if (SENSITIVE_NAME.test(decoded) || /^\s*key\s*$/i.test(decoded)) {
+      // A public parameter's value is scanned on, for a parameter inside it (`?next=/x?key=…`).
+      const start = PARAMETER.lastIndex;
+      PARAMETER_VALUE.lastIndex = start;
+      const end = start + PARAMETER_VALUE.exec(text)![0].length;
+      if (end > start) masks.push({ start, end, replacement: REDACTED, cause: match.index });
+      PARAMETER.lastIndex = end;
     }
   }
   for (const match of text.matchAll(CARD_NUMBER)) {
@@ -178,6 +192,11 @@ function masksIn(text: string): Mask[] {
   const found: Mask[] = [];
   namedValues(text, found);
   writtenCredentials(text, found);
+  return mergeMasks(found);
+}
+
+/** `found` in order and not overlapping: overlapping ones are joined into one, `[REDACTED]` unless they agree. */
+function mergeMasks(found: Mask[]): Mask[] {
   found.sort((a, b) => a.start - b.start);
   const masks: Mask[] = [];
   for (const mask of found) {
@@ -209,14 +228,18 @@ function applyMasks(text: string, masks: readonly Mask[]): string {
  * rejection reason that is not an `Error` into the message) is redacted member by member.
  */
 export function redactText(text: string): string {
-  if (/^\s*[[{]/.test(text)) {
-    try {
-      return JSON.stringify(redactValue(JSON.parse(text) as SerializedValue));
-    } catch {
-      // Not JSON after all: redacted as text.
-    }
+  const json = parsedJson(text);
+  return json === undefined ? applyMasks(text, masksIn(text)) : JSON.stringify(redactValue(json));
+}
+
+/** `text` parsed, when it is a JSON object or array. */
+function parsedJson(text: string): SerializedValue | undefined {
+  if (!/^\s*[[{]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text) as SerializedValue;
+  } catch {
+    return undefined; // Not JSON after all: redacted as text.
   }
-  return applyMasks(text, masksIn(text));
 }
 
 /** How an argument reads in the message a console call prints, for finding the names before it. */
@@ -224,24 +247,49 @@ function rendered(arg: SerializedValue): string {
   return typeof arg === "string" ? arg : arg === null || typeof arg !== "object" ? String(arg) : STAND_IN;
 }
 
+/** A part of a console call's format string: where it is in the format and in the message the call prints. */
+interface FormatPart {
+  message: [number, number];
+  format: [number, number];
+  /** Literal text, printed as written; otherwise a placeholder or `%%`. */
+  literal: boolean;
+}
+
+/** Where message position `at` is in the format string: inside literal text exactly, else at a placeholder's start or end. */
+function inFormat(parts: readonly FormatPart[], at: number, end: boolean): number {
+  let part = end ? undefined : parts.find((each) => at < each.message[1]);
+  for (let index = parts.length - 1; end && index >= 0 && !part; index -= 1) if (at > parts[index]!.message[0]) part = parts[index];
+  if (!part) return parts.at(-1)?.format[1] ?? 0;
+  if (part.literal) return part.format[0] + Math.min(at, part.message[1]) - part.message[0];
+  return end ? part.format[1] : part.format[0];
+}
+
+/**
+ * The format string redacted on its own and with every mask of the printed message that reaches its literal text,
+ * mapped back onto it (`console.log("Bearer %s…", value)`). JSON text that such a mask reaches is masked whole.
+ */
+function redactFormat(format: string, parts: readonly FormatPart[], masks: readonly Mask[]): string {
+  const reaching = masks.filter((mask) => parts.some((part) => part.literal && mask.start < part.message[1] && mask.end > part.message[0]));
+  const json = parsedJson(format);
+  const filled = parts.some((part) => !part.literal);
+  if (json !== undefined) return reaching.length && filled ? REDACTED : JSON.stringify(redactValue(json));
+  const mapped = reaching.map((mask) => ({ ...mask, start: inFormat(parts, mask.start, false), end: inFormat(parts, mask.end, true) }));
+  return applyMasks(format, mergeMasks([...masksIn(format), ...mapped]));
+}
+
 /**
  * Console arguments, each redacted at least as {@link redactValue} redacts it alone, and also as part of the message
  * they print: the format's placeholders are filled in and the other arguments follow, each argument's place recorded,
  * and that message is scanned as one text. An argument that a sensitive name, header or scheme outside it reaches
  * (`console.log("Authorization: Bearer %s", value)`, `console.log("token:", value)`), or that a masked value runs out
- * of, is masked whole; so is the format when a name in an argument reaches its text (`console.log("%s: …", "token")`).
+ * of, is masked whole; the format's text keeps the masks that reach it.
  */
 function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   let message = "";
   const spans = new Map<number, [number, number]>();
-  const literals: [number, number][] = [];
-  const append = (index: number): void => {
-    const text = rendered(args[index]!);
-    spans.set(index, [message.length, message.length + text.length]);
-    message += text;
-  };
-  const literal = (text: string): void => {
-    literals.push([message.length, message.length + text.length]);
+  const parts: FormatPart[] = [];
+  const add = (text: string, format: [number, number], literal: boolean): void => {
+    parts.push({ message: [message.length, message.length + text.length], format, literal });
     message += text;
   };
   let taken = 0;
@@ -252,25 +300,31 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
     for (const placeholder of format.matchAll(PLACEHOLDER)) {
       const [written] = placeholder;
       if (written !== "%%" && taken >= args.length) break;
-      literal(format.slice(copied, placeholder.index) + (written === "%%" ? "%" : ""));
+      add(format.slice(copied, placeholder.index), [copied, placeholder.index], true);
       copied = placeholder.index + written.length;
-      if (written === "%c") taken += 1; // Its argument is CSS, not printed: redacted on its own.
-      else if (written !== "%%") append(taken++);
+      const at: [number, number] = [placeholder.index, copied];
+      if (written === "%%") {
+        add("%", at, false);
+      } else if (written === "%c") {
+        add("", at, false); // Its argument is CSS, not printed: redacted on its own.
+        taken += 1;
+      } else {
+        spans.set(taken, [message.length, message.length + rendered(args[taken]!).length]);
+        add(rendered(args[taken]!), at, false);
+        taken += 1;
+      }
     }
-    literal(format.slice(copied));
+    add(format.slice(copied), [copied, format.length], true);
   }
   for (let index = taken; index < args.length; index += 1) {
     if (message) message += " ";
-    append(index);
+    spans.set(index, [message.length, message.length + rendered(args[index]!).length]);
+    message += rendered(args[index]!);
   }
 
   const masks = masksIn(message);
-  const inArgument = (position: number): boolean => [...spans.values()].some(([from, to]) => position >= from && position < to);
   return args.map((arg, index) => {
-    if (index === 0 && typeof format === "string") {
-      const named = masks.some((mask) => inArgument(mask.cause) && literals.some(([from, to]) => mask.start < to && mask.end > from));
-      return named ? REDACTED : redactText(format);
-    }
+    if (index === 0 && typeof format === "string") return redactFormat(format, parts, masks);
     const span = spans.get(index);
     const reached = span && masks.some((mask) =>
       (mask.start === span[0] || (mask.end > span[0] && mask.start < span[1])) && (mask.cause < span[0] || mask.end > span[1]));
