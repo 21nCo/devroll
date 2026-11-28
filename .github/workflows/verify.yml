@@ -30,4 +30,7 @@ jobs:
       - name: Build audited native dependencies
         run: pnpm -r rebuild esbuild better-sqlite3
       - name: Lint, typecheck, test, build and verify packed packages
+        env:
+          # Iterbar CLI tests rebuild output used by other workspace tests.
+          TURBO_CONCURRENCY: "1"
         run: pnpm validate
