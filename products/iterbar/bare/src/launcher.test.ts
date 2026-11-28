@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs } from "./launcher.js";
+import { binFile, cliInPath, findNpmCli, installedCli, npmLocateArgs, projectNpmrc } from "./launcher.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
@@ -52,7 +52,7 @@ async function fakeNpm(cliVersion: string | null | "hang"): Promise<{ npmCli: st
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
-    `require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }));`,
+    `require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, files: require("node:fs").readdirSync("."), npmrc: require("node:fs").existsSync(".npmrc") ? require("node:fs").readFileSync(".npmrc", "utf8") : null }));`,
     cliVersion === null
       ? 'process.stderr.write("npm error 404\\n"); process.exit(1);'
       : cliVersion === "hang"
@@ -73,8 +73,8 @@ function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
-function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env) });
+function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
+  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd });
 }
 
 describe("binFile", () => {
@@ -130,6 +130,28 @@ describe("installedCli", () => {
   });
 });
 
+describe("projectNpmrc", () => {
+  const tree = (files: string[]) => ({ exists: (file: string) => files.includes(file), readFile: (file: string) => {
+    if (file === "/repo/package.json") return JSON.stringify({ workspaces: ["apps/*"] });
+    if (files.includes(file)) return "{}";
+    throw new Error("ENOENT");
+  } });
+
+  it("takes the project root's .npmrc, else the npm workspace root's", () => {
+    const own = tree(["/repo/package.json", "/repo/.npmrc", "/repo/apps/web/package.json", "/repo/apps/web/.npmrc"]);
+    expect(projectNpmrc("/repo/apps/web/src", own.exists, own.readFile)).toBe(resolve("/repo/apps/web/.npmrc"));
+    const root = tree(["/repo/package.json", "/repo/.npmrc", "/repo/apps/web/package.json"]);
+    expect(projectNpmrc("/repo/apps/web/src", root.exists, root.readFile)).toBe(resolve("/repo/.npmrc"));
+  });
+
+  it("ignores an .npmrc above a project that is not a workspace of it, and finds none outside a project", () => {
+    const files = ["/home/.npmrc", "/home/app/package.json"];
+    const fs = { exists: (file: string) => files.includes(file), readFile: () => "{}" };
+    expect(projectNpmrc("/home/app", fs.exists, fs.readFile)).toBeUndefined();
+    expect(projectNpmrc("/tmp/x", () => false, fs.readFile)).toBeUndefined();
+  });
+});
+
 describe("findNpmCli", () => {
   it("prefers the npm that started the command", () => {
     const exists = (file: string) => file === "/npm/bin/npm-cli.js";
@@ -175,6 +197,21 @@ describe("the iterbar command", () => {
     expect(asked.cwd).not.toBe(process.cwd());
     expect(basename(asked.cwd)).toMatch(/^iterbar-fetch-/u);
     expect(existsSync(asked.cwd)).toBe(false);
+  });
+
+  it("fetches with the caller's project .npmrc, in a project root of its own even when TMPDIR is inside a project", async () => {
+    const bin = await installCopy(temporary);
+    const { npmCli, log } = await fakeNpm(version);
+    const project = join(temporary, "project");
+    await mkdir(join(project, "packages", "app", "src"), { recursive: true });
+    await writeFile(join(project, "package.json"), JSON.stringify({ private: true, workspaces: ["packages/*"] }));
+    await writeFile(join(project, ".npmrc"), "@iterbar:registry=https://mirror.example.invalid/\n");
+    await writeFile(join(project, "packages", "app", "package.json"), JSON.stringify({ name: "app" }));
+    const result = runBin(bin, ["mcp"], { npm_execpath: npmCli, TMPDIR: join(project, "packages", "app"), TMP: join(project, "packages", "app"), TEMP: join(project, "packages", "app") }, join(project, "packages", "app", "src"));
+    expect(result.status).toBe(0);
+    const asked = JSON.parse(await readFile(log, "utf8")) as { cwd: string; files: string[]; npmrc: string | null };
+    expect(asked.files.sort()).toEqual([".npmrc", "package.json"]);
+    expect(asked.npmrc).toBe("@iterbar:registry=https://mirror.example.invalid/\n");
   });
 
   it("exits 1 with a message when npm cannot fetch the CLI", async () => {
