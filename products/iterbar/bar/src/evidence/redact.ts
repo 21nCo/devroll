@@ -31,8 +31,8 @@ const REST_OF_LINE = /[^\r\n]*/y;
  */
 const SCHEME_CREDENTIAL = /\b(bearer|basic|digest|negotiate|token)[ \t]+([\w.~+/-]+=*)/gi;
 /**
- * Schemes that are also ordinary words: followed by a plain lowercase word they are prose (`basic setup`), unless that
- * word is Basic credentials (base64 of `user:password`).
+ * Schemes that are also ordinary words: written in lowercase and followed by a plain lowercase word they are prose
+ * (`basic setup`), unless that word is Basic credentials (base64 of `user:password`).
  */
 const WORD_SCHEME = /^(?:basic|token)$/i;
 /**
@@ -123,7 +123,9 @@ function namedValues(text: string, masks: Mask[]): void {
     const before = quote ? text.slice(Math.max(0, nameEnd - 200), nameEnd - name.length) : "";
     const open = quote && !/[\r\n]/.test(before.slice(before.lastIndexOf(quote))) ? before.lastIndexOf(quote) : -1;
     const cause = open === -1 ? nameEnd - name.length : nameEnd - name.length - before.length + open + 1;
-    const sensitive = SENSITIVE_NAME.test(text.slice(cause, nameEnd));
+    // A JSON escape in the name (`"pass\u0077ord"`) is read as the character it stands for.
+    const key = text.slice(cause, nameEnd).replace(/\\+u([\da-f]{4})/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
+    const sensitive = SENSITIVE_NAME.test(key);
     const [start, end] = sensitive ? valueAt(text, match.index + match[0].length, header) : [0, 0];
     if (end <= start || /^%[sdifoOjc]$/.test(text.slice(start, end))) {
       // No value here (or a format placeholder, whose argument is masked instead): an empty mask still marks the
@@ -155,7 +157,8 @@ function writtenCredentials(text: string, masks: Mask[]): void {
     const start = match.index + whole.length - value.length;
     // The value may itself be a scheme (`token Bearer …`), so the scan goes on from it.
     SCHEME_CREDENTIAL.lastIndex = start;
-    if (match.index < lineMasked || (WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value))) continue;
+    const prose = scheme === scheme.toLowerCase() && WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value);
+    if (match.index < lineMasked || prose) continue;
     REST_OF_LINE.lastIndex = start;
     // A Digest line is masked to its end once, so a repeated scheme on it is not scanned again.
     const end = /^digest$/i.test(scheme) ? (lineMasked = start + REST_OF_LINE.exec(text)![0].length) : start + value.length;
@@ -167,12 +170,8 @@ function writtenCredentials(text: string, masks: Mask[]): void {
   PARAMETER.lastIndex = 0;
   for (let match = PARAMETER.exec(text); match; match = PARAMETER.exec(text)) {
     const name = match[1]!;
-    let decoded = name;
-    try {
-      decoded = decodeURIComponent(name.replaceAll("+", " "));
-    } catch {
-      // Not valid percent-encoding: the name as written.
-    }
+    // Each valid escape is decoded on its own, so a malformed one elsewhere in the name (`%74oken%ZZ`) does not hide it.
+    const decoded = name.replaceAll("+", " ").replace(/%([\da-f]{2})/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
     if (SENSITIVE_NAME.test(decoded) || /^\s*key\s*$/i.test(decoded)) {
       // A public parameter's value is scanned on, for a parameter inside it (`?next=/x?key=…`).
       const start = PARAMETER.lastIndex;
@@ -314,7 +313,9 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
       if (written === "%%") {
         add("%", at, false);
       } else if (written === "%c") {
-        add("", at, false); // Its argument is CSS, not printed: redacted on its own.
+        // Its argument is CSS, not printed: redacted on its own, or masked whole when a name before it takes it.
+        spans.set(taken, [message.length, message.length]);
+        add("", at, false);
         taken += 1;
       } else {
         spans.set(taken, [message.length, message.length + rendered(args[taken]!).length]);

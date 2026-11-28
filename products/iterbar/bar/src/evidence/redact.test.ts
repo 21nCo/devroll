@@ -58,10 +58,16 @@ describe("redactText", () => {
     for (const text of words) redactText(text);
     // A full buffer of long scheme-like messages, as the recorder redacts them on one send.
     for (let event = 0; event < 100; event += 1) redactText("digest x ".repeat(1100));
-    const placeholders = { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log", args: ["%%token:x,".repeat(900)] } as EvidenceEvent;
-    for (let event = 0; event < 100; event += 1) redactEvent(placeholders);
     // A backtracking scan took over a second on one such word.
     expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it("takes time linear in a console format's placeholders", () => {
+    const placeholders = { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log", args: ["%%token:x,".repeat(3000)] } as EvidenceEvent;
+    const started = performance.now();
+    for (let event = 0; event < 10; event += 1) redactEvent(placeholders);
+    // Matching each mask against every part took over three seconds.
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 });
 
@@ -152,6 +158,11 @@ describe("console redaction as the printed message", () => {
     ["a name split by a placeholder", ["pass%s: " + leak, "word"], [`pass%s: ${REDACTED}`, "word"]],
     ["a scheme after a scheme-like word", [`token Bearer ${leak}`, `Negotiate Bearer ${leak}`], [`token ${REDACTED} ${REDACTED}`, `Negotiate ${REDACTED} ${REDACTED}`]],
     ["a key parameter after another parameter", [`GET /api?page=2;key=${leak}`], [`GET /api?page=2;key=${REDACTED}`]],
+    ["a %c argument a name takes", ["token: %c", `--private: ${leak}`], ["token: %c", REDACTED]],
+    ["a JSON format with an escaped name", ['{"pass\\u0077ord":"%s"}', leak], ['{"password":"[REDACTED]"}', REDACTED]],
+    ["an escaped JSON name inside a longer line", [`saved {"pass\\u0077ord":"${leak}"}`], [`saved {"pass\\u0077ord":"${REDACTED}"}`]],
+    ["a lowercase value after a capitalized Token", [`HTTP Token ${leak.replaceAll("-", "")}`], [`HTTP Token ${REDACTED}`]],
+    ["a parameter name with a malformed escape", [`GET /api?%74oken%ZZ=${leak}`], [`GET /api?%74oken%ZZ=${REDACTED}`]],
     ["a key value holding a semicolon", [`GET /api?key=prefix;${leak}&ok=1`], [`GET /api?key=${REDACTED}&ok=1`]],
     ["a key parameter inside a parameter value", [`GET /login?next=/x?key=${leak}&page=2`], [`GET /login?next=/x?key=${REDACTED}&page=2`]],
     ["an embedded JSON member named before a dot", [`saved {"session.id":"${leak}","user":"ann"}`], [`saved {"session.id":"${REDACTED}","user":"ann"}`]],
