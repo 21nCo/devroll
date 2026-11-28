@@ -4,9 +4,8 @@
 // the terminal and stdin (the MCP server talks over them), gets every signal and sets the exit code. This package
 // depends on none of the CLI's packages, so `import ... from "iterbar"` never installs them. Only node: modules here.
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -136,34 +135,14 @@ export class LauncherError extends Error {}
 /** Thrown once a stop signal has been raised again on this process: nothing is left to print. */
 class StoppedError extends Error {}
 
-/**
- * The project npm config (`.npmrc`) npm would read when started in `cwd`: the one in its project root, the nearest
- * folder up from `cwd` with a package.json or node_modules, or else in the npm workspace root above it. `undefined`
- * when there is none. The fetch runs in a folder of its own, so this file is copied there: a registry mirror, scoped
- * registry, auth or proxy the project sets still applies.
- */
-export function projectNpmrc(cwd: string, exists: (file: string) => boolean = existsSync, readFile: ReadFile = readFileSync): string | undefined {
-  let projectRoot: string | undefined;
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    if (projectRoot === undefined && (exists(path.join(dir, "package.json")) || exists(path.join(dir, "node_modules")))) {
-      projectRoot = dir;
-      if (exists(path.join(dir, ".npmrc"))) return path.join(dir, ".npmrc");
-    } else if (projectRoot !== undefined && Array.isArray((readManifest(path.join(dir, "package.json"), readFile) as { workspaces?: unknown } | undefined)?.workspaces)) {
-      return exists(path.join(dir, ".npmrc")) ? path.join(dir, ".npmrc") : undefined;
-    }
-    if (path.dirname(dir) === dir) return undefined;
-  }
-}
-
 /** The signals that stop the launcher; while npm fetches the CLI, each is passed on to npm first. */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
  * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
- * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in an empty project of its own
- * (a package.json, so npm never takes a project above it for the root, and the caller's project `.npmrc`), so a copy of
- * the CLI somewhere in the caller's project tree (nested under another package, off npm's PATH) never stands in for
- * the fetch. A stop signal while npm runs stops npm too, and then this process, as the signal would have.
+ * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
+ * project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx. A stop signal
+ * while npm runs stops npm too, and then this process, as the signal would have.
  */
 export async function fetchCli(version: string): Promise<string> {
   const npmCli = findNpmCli();
@@ -171,16 +150,7 @@ export async function fetchCli(version: string): Promise<string> {
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const [command, argv] = npmCli ? [process.execPath, [npmCli, ...npmLocateArgs(version)]] : ["npm", npmLocateArgs(version)];
-  const cwd = mkdtempSync(path.join(tmpdir(), "iterbar-fetch-"));
-  try {
-    writeFileSync(path.join(cwd, "package.json"), '{ "private": true }\n');
-    const npmrc = projectNpmrc(process.cwd());
-    if (npmrc !== undefined) copyFileSync(npmrc, path.join(cwd, ".npmrc"));
-  } catch (error) {
-    rmSync(cwd, { recursive: true, force: true });
-    throw error;
-  }
-  const child = spawn(command, argv, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(command, argv, { stdio: ["ignore", "pipe", "inherit"] });
   let stoppedBy: NodeJS.Signals | undefined;
   const stop = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
@@ -199,7 +169,6 @@ export async function fetchCli(version: string): Promise<string> {
     });
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, stop);
-    rmSync(cwd, { recursive: true, force: true });
   }
   if (stoppedBy !== undefined) {
     // With its handler gone, the signal ends this process as it would have without the fetch.
@@ -210,7 +179,12 @@ export async function fetchCli(version: string): Promise<string> {
   if (result.status !== 0) throw new LauncherError(`npm could not fetch ${spec}.`);
   const reported = stdout.trim().split(/\r?\n/u).at(-1) ?? "";
   const file = cliInPath(reported, version);
-  if (file === undefined) throw new LauncherError(`npm fetched ${spec}, but its ${CLI_BIN} command was not found.`);
+  // npm takes a copy already in the project's tree for the request, even one nested under another package, whose
+  // command npm leaves off its PATH.
+  if (file === undefined) {
+    throw new LauncherError(`npm found ${spec}, but not its ${CLI_BIN} command on its PATH (a copy nested in this project's `
+      + `node_modules does that). Install it in the project with: npm install --save-dev ${spec}`);
+  }
   return file;
 }
 
