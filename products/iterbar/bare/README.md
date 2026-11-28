@@ -11,8 +11,8 @@ npx iterbar dev                   # the daemon, when no Iterbar dev-server plugi
 ```
 
 The `iterbar` command runs the Iterbar command line, [`@iterbar/cli`](https://www.npmjs.com/package/@iterbar/cli), at
-exactly this package's version: the copy installed in the project when there is one, or else the one npm fetches the
-first time it runs (as `npx @iterbar/cli@<version>` would), loaded into the same process. Its help, commands and
+exactly this package's version: the copy installed in the project when there is one, or else through npm, exactly as
+`npx @iterbar/cli@<version>` runs it (npm fetches it the first time, with your npm settings). Its help, commands and
 options are the CLI's; see the [CLI's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/cli/README.md)
 and the agent skill's
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md).

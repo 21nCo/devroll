@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binFile, cliInNpxFolder, findNpmCli, installedCli, npmFetchArgs, npxFolder, windowsShell } from "./launcher.js";
+import { binFile, findNpmCli, installedCli, npmRunArgs } from "./launcher.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
@@ -41,30 +41,25 @@ async function installCopy(folder: string): Promise<string> {
 }
 
 /**
- * A stand-in npm. It logs every call's arguments, folder and pid. `config get cache` prints its cache folder, whose npx
- * folder for this version's request already holds a fake CLI at `cliVersion` (as `npm exec` would leave it); `exec`
- * fails when `cliVersion` is null, and with "hang" never ends.
+ * A stand-in npm. It logs every call's arguments, folder, pid and launcher marker. `exec` "runs" the CLI: it prints
+ * the arguments after the command as JSON and exits with FAKE_CLI_EXIT (0 by default); with "fail" it fails as npm does
+ * when it cannot fetch, and with "hang" it never ends.
  */
-async function fakeNpm(cliVersion: string | null | "hang"): Promise<{ npmCli: string; log: string; cache: string }> {
+async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ npmCli: string; log: string }> {
   const npmDir = join(temporary, "npm", "bin");
   await mkdir(npmDir, { recursive: true });
-  const cache = join(temporary, "npm-cache");
-  // What `npm exec --package=@iterbar/cli@<this version>` would install, at the version given.
-  if (cliVersion !== null && cliVersion !== "hang") await fakeCli(npxFolder(cache, `@iterbar/cli@${version}`), cliVersion);
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
-    `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }) + "\\n");`,
-    `if (process.argv[2] === "config") { process.stdout.write(${JSON.stringify(`${cache}
-`)}); process.exit(0); }`,
-    cliVersion === null
-      ? 'process.stderr.write("npm error 404\\n"); process.exit(1);'
-      : cliVersion === "hang"
+    `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, launched: process.env.ITERBAR_LAUNCHER_VERSION ?? null }) + "\\n");`,
+    mode === "fail"
+      ? 'process.stderr.write("npm error 404 Not Found\\n"); process.exit(1);'
+      : mode === "hang"
       ? "setInterval(() => {}, 1000);"
-      : "",
+      : 'const args = process.argv.slice(process.argv.indexOf("--") + 2); process.stdout.write(JSON.stringify({ via: "npm", args })); process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));',
   ].join("\n"));
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
-  return { npmCli, log, cache };
+  return { npmCli, log };
 }
 
 /**
@@ -78,8 +73,8 @@ function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** The fake npm's calls, in order. */
-async function npmCalls(log: string): Promise<{ args: string[]; cwd: string; pid: number }[]> {
-  return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; pid: number });
+async function npmCalls(log: string): Promise<{ args: string[]; cwd: string; pid: number; launched: string | null }[]> {
+  return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; pid: number; launched: string | null });
 }
 
 /** Runs a command in `cwd`, by default the test's own folder, so the workspace's @iterbar/cli is not the caller's. */
@@ -100,23 +95,6 @@ describe("binFile", () => {
     expect(binFile("/p", { bin: { iterbar: "../cli.js" } })).toBeUndefined();
     expect(binFile("/p", { bin: { iterbar: "." } })).toBeUndefined();
     expect(binFile("/p", { bin: { iterbar: "/elsewhere/cli.js" } })).toBeUndefined();
-  });
-});
-
-describe("npxFolder", () => {
-  it("is the folder npm exec installs a request into", () => {
-    // As npm 10 and 11 named it for `npm exec --package=@iterbar/core@0.0.1` on a real machine.
-    expect(npxFolder("/home/u/.npm", "@iterbar/core@0.0.1")).toBe(join("/home/u/.npm", "_npx", "781eb6755e465c47"));
-  });
-
-  it("holds the CLI only at the exact version, with its command file", async () => {
-    const folder = join(temporary, "npx");
-    expect(cliInNpxFolder(folder, version)).toBeUndefined();
-    const file = await fakeCli(folder, version);
-    expect(cliInNpxFolder(folder, version)).toBe(file);
-    expect(cliInNpxFolder(folder, "9.9.9")).toBeUndefined();
-    await rm(file);
-    expect(cliInNpxFolder(folder, version)).toBeUndefined();
   });
 });
 
@@ -155,15 +133,8 @@ describe("findNpmCli", () => {
 });
 
 describe("the iterbar command", () => {
-  it("asks npm for exactly this version of @iterbar/cli in a given cache, running only a shell builtin", () => {
-    const fetch = ["exec", "--yes", "--prefer-online", "--no-prefer-offline", "--cache=/c a/npm", `--package=@iterbar/cli@${version}`];
-    // A no-op builtin of a shell named by path: nothing npm would look up on its PATH (project bins first) runs.
-    expect(npmFetchArgs(version, "/c a/npm", "linux")).toEqual([...fetch, "--script-shell=/bin/sh", "--call", ":"]);
-    expect(npmFetchArgs(version, "/c a/npm", "win32", { ComSpec: "C:\\Windows\\system32\\cmd.exe" })).toEqual([...fetch, "--script-shell=C:\\Windows\\system32\\cmd.exe", "--call", "rem"]);
-    // Never a cmd.exe looked up by name: else System32 under SystemRoot, else none.
-    expect(npmFetchArgs(version, "/c a/npm", "win32", { ComSpec: "cmd.exe", SystemRoot: "C:\\Windows" })).toEqual([...fetch, "--script-shell=C:\\Windows\\System32\\cmd.exe", "--call", "rem"]);
-    expect(npmFetchArgs(version, "/c a/npm", "win32", {})).toBeUndefined();
-    expect(windowsShell({ windir: "D:\\Win" })).toBe("D:\\Win\\System32\\cmd.exe");
+  it("asks npm to run exactly this version of @iterbar/cli, as npx would", () => {
+    expect(npmRunArgs(version, ["mcp", "--root", "/a b"])).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`, "--", "iterbar", "mcp", "--root", "/a b"]);
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -185,48 +156,51 @@ describe("the iterbar command", () => {
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["mcp"] });
   });
 
-  it("fetches this version through npm when no CLI is installed, or a different version is", async () => {
+  it("runs this version through npm when no CLI is installed, or a different version is", async () => {
     const bin = await installCopy(temporary);
     await fakeCli(temporary, "0.0.1");
-    const { npmCli, log, cache } = await fakeNpm(version);
-    const result = runBin(bin, ["init", "--agent", "claude"], { npm_execpath: npmCli }, temporary);
+    const { npmCli, log } = await fakeNpm();
+    const result = runBin(bin, ["init", "--agent", "claude"], { npm_execpath: npmCli });
     expect(result.status).toBe(0);
-    const output = JSON.parse(result.stdout) as { file: string; args: string[] };
-    expect(output.args).toEqual(["init", "--agent", "claude"]);
-    expect(output.file).toBe(join(npxFolder(cache, `@iterbar/cli@${version}`), "node_modules", "@iterbar", "cli", "dist", "cli.js"));
+    expect(JSON.parse(result.stdout)).toEqual({ via: "npm", args: ["init", "--agent", "claude"] });
     const calls = await npmCalls(log);
-    // The cache first, then the fetch into that very cache.
-    expect(calls.map((call) => call.args)).toEqual([["config", "get", "cache", "--workspaces=false"], npmFetchArgs(version, cache)]);
-    // npm runs in the caller's folder, where the project's npm config applies as it does to npx.
-    expect(calls.every((call) => call.cwd === temporary)).toBe(true);
+    expect(calls.map((call) => call.args)).toEqual([npmRunArgs(version, ["init", "--agent", "claude"])]);
+    // In the caller's folder, where the project's npm config applies as it does to npx, marked as launched.
+    expect(calls[0]!.cwd).toBe(temporary);
+    expect(calls[0]!.launched).toBe(version);
   });
 
-  it("exits 1 with a message when npm cannot fetch the CLI", async () => {
+  it("exits as the CLI npm ran did", async () => {
     const bin = await installCopy(temporary);
-    const { npmCli } = await fakeNpm(null);
+    const { npmCli } = await fakeNpm();
+    expect(runBin(bin, ["mcp"], { npm_execpath: npmCli, FAKE_CLI_EXIT: "3" }).status).toBe(3);
+  });
+
+  it("exits as npm did when npm cannot fetch the CLI, with npm's message", async () => {
+    const bin = await installCopy(temporary);
+    const { npmCli } = await fakeNpm("fail");
     const result = runBin(bin, ["--help"], { npm_execpath: npmCli });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`iterbar: npm could not fetch @iterbar/cli@${version} from the registry (offline?).`);
-    expect(result.stderr).toContain(`npm install --save-dev @iterbar/cli@${version}`);
+    expect(result.stderr).toContain("npm error 404");
   });
 
-  it("exits 1 when npm's npx cache has no copy of the CLI at this version", async () => {
+  it("stops instead of starting npm again when npm ran it in place of the CLI", async () => {
     const bin = await installCopy(temporary);
-    const { npmCli } = await fakeNpm("0.0.1");
-    const result = runBin(bin, [], { npm_execpath: npmCli });
+    const { npmCli, log } = await fakeNpm();
+    const result = runBin(bin, ["mcp"], { npm_execpath: npmCli, ITERBAR_LAUNCHER_VERSION: version });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`iterbar: npm found @iterbar/cli@${version} in this project or a global install, not in its npx cache.`);
+    expect(result.stderr).toContain(`iterbar: npm ran this command again instead of @iterbar/cli@${version}`);
     expect(result.stderr).toContain(`npm install --save-dev @iterbar/cli@${version}`);
+    expect(existsSync(log)).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32")("stops npm and then itself when it is stopped during the fetch", async () => {
+  it.skipIf(process.platform === "win32")("passes a stop signal to npm and then ends by it", async () => {
     const bin = await installCopy(temporary);
     const { npmCli, log } = await fakeNpm("hang");
     const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-    // The fetch is npm's second call, after `config get cache`.
     const fetchCall = async () => (existsSync(log) ? (await npmCalls(log)).find((call) => call.args[0] === "exec") : undefined);
     while ((await fetchCall()) === undefined) await new Promise((resolve) => setTimeout(resolve, 20));
     const pid = (await fetchCall())!.pid;
