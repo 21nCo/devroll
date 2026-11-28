@@ -52,10 +52,12 @@ describe("redactText", () => {
     const words = [
       "a".repeat(10_000), "token".repeat(2000), `${"x-".repeat(5000)}=`, "password ".repeat(1100), "a.".repeat(5000),
       `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000), "//".repeat(5000),
-      `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
+      `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), "digest x ".repeat(1100), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
     ];
     const started = performance.now();
     for (const text of words) redactText(text);
+    // A full buffer of long scheme-like messages, as the recorder redacts them on one send.
+    for (let event = 0; event < 100; event += 1) redactText("digest x ".repeat(1100));
     // A backtracking scan took over a second on one such word.
     expect(performance.now() - started).toBeLessThan(250);
   });
@@ -136,12 +138,26 @@ describe("console redaction as the printed message", () => {
     ["a name taken by a placeholder", ["%s: %s", "password", leak], ["%s: %s", "password", REDACTED]],
     ["a name in the format before %c", ["%ctoken: %s", "color: red", leak], ["%ctoken: %s", "color: red", REDACTED]],
     ["an object after a name", ["token:", { a: leak }], ["token:", REDACTED]],
+    ["a named argument holding a separator", ["password:", `prefix,${leak}`], ["password:", REDACTED]],
+    ["a placeholder value holding a separator", ["password: %s", `prefix,${leak}`], ["password: %s", REDACTED]],
+    ["a placeholder value starting with a line break", ["token: %s", `\n${leak}`], ["token: %s", REDACTED]],
+    ["a header value holding a line break", ["Cookie: %s", `a\n${leak}`], ["Cookie: %s", REDACTED]],
+    ["a JSON key with a sensitive word before a dot", [JSON.stringify({ "session.id": leak })], [`{"session.id":"${REDACTED}"}`]],
+    ["a JSON key spelled with an escape", [`{"pass\\u0077ord":"${leak}"}`], [`{"password":"${REDACTED}"}`]],
+    ["a scheme spelled with a JSON escape", [`{"note":"\\u0042earer ${leak}"}`], [`{"note":"Bearer ${REDACTED}"}`]],
+    ["a format text named by an argument", ["%s: " + leak, "token"], [REDACTED, "token"]],
   ];
 
   it.each(cases)("masks %s", (_name, args, expected) => {
     const redacted = consoleArgs(args);
     expect(JSON.stringify(redacted)).not.toContain(leak);
     expect(redacted).toEqual(expected);
+  });
+
+  it("masks Basic credentials whose base64 is all lowercase", () => {
+    const lowercase = Buffer.from(["j", "a"].join(":")).toString("base64");
+    expect(lowercase).toMatch(/^[a-z]+$/);
+    expect(redactText(`basic ${lowercase}`)).toBe(`basic ${REDACTED}`);
   });
 
   it("keeps prose and the values nothing names", () => {
