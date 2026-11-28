@@ -125,12 +125,18 @@ export function findNpmCli(options: {
 }
 
 /**
- * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. The version is exact, so
- * npm may use its cached metadata (`--prefer-offline`): a cached CLI starts without waiting on the registry, and a
- * cache miss still fetches.
+ * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. With `cached`, npm may use
+ * its cached metadata (`--prefer-offline`; the version is exact): a cached CLI then starts without waiting on the
+ * registry. Without it, npm revalidates its metadata, which finds a version published after it last cached it.
  */
-export function npmLocateArgs(version: string): string[] {
-  return ["exec", "--yes", "--prefer-offline", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
+export function npmLocateArgs(version: string, cached = true): string[] {
+  return ["exec", "--yes", ...(cached ? ["--prefer-offline"] : []), `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
+}
+
+/** Whether npm is set to offline mode (`--offline` or npm_config_offline), where asking the registry again is pointless. */
+function npmOffline(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.npm_config_offline ?? env.NPM_CONFIG_OFFLINE;
+  return value !== undefined && value !== "" && value !== "false";
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -143,18 +149,10 @@ class StoppedError extends Error {}
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
- * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
- * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
- * project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx. (An MCP entry
- * that runs this command by path sets the project as the server's working folder, as `iterbar init` writes it.) A stop signal
- * while npm runs stops npm too, and then this process, as the signal would have.
+ * Runs npm with stdout collected and stderr shown. A stop signal while it runs stops npm too, and then this process, as
+ * the signal would have.
  */
-export async function fetchCli(version: string): Promise<string> {
-  const npmCli = findNpmCli();
-  const spec = `${CLI_PACKAGE}@${version}`;
-  if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
-  // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
-  const [command, argv] = npmCli ? [process.execPath, [npmCli, ...npmLocateArgs(version)]] : ["npm", npmLocateArgs(version)];
+async function runNpm(command: string, argv: string[]): Promise<{ status: number | null; stdout: string; error?: Error }> {
   const child = spawn(command, argv, { stdio: ["ignore", "pipe", "inherit"] });
   let stoppedBy: NodeJS.Signals | undefined;
   const stop = (signal: NodeJS.Signals) => {
@@ -180,9 +178,28 @@ export async function fetchCli(version: string): Promise<string> {
     process.kill(process.pid, stoppedBy);
     throw new StoppedError();
   }
+  return { ...result, stdout };
+}
+
+/**
+ * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
+ * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
+ * project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx. (An MCP entry
+ * that runs this command by path sets the project as the server's working folder, as `iterbar init` writes it.)
+ */
+export async function fetchCli(version: string): Promise<string> {
+  const npmCli = findNpmCli();
+  const spec = `${CLI_PACKAGE}@${version}`;
+  if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
+  // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
+  const npm = (args: string[]): [string, string[]] => (npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args]);
+  // Cache first; when that fails (metadata cached before this version was published gives ETARGET), once more with the
+  // registry, unless npm is set to offline mode.
+  let result = await runNpm(...npm(npmLocateArgs(version)));
+  if (!result.error && result.status !== 0 && !npmOffline()) result = await runNpm(...npm(npmLocateArgs(version, false)));
   if (result.error) throw new LauncherError(`could not start npm: ${result.error.message}`);
   if (result.status !== 0) throw new LauncherError(`npm could not fetch ${spec}.`);
-  const reported = stdout.trim().split(/\r?\n/u).at(-1) ?? "";
+  const reported = result.stdout.trim().split(/\r?\n/u).at(-1) ?? "";
   const file = cliInPath(reported, version);
   // npm takes a copy already in the project's tree for the request, even one nested under another package, whose
   // command npm leaves off its PATH.
