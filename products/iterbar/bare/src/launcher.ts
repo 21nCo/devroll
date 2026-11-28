@@ -4,7 +4,7 @@
 // the terminal and stdin (the MCP server talks over them), gets every signal and sets the exit code. This package
 // depends on none of the CLI's packages, so `import ... from "iterbar"` never installs them. Only node: modules here.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
@@ -77,21 +77,38 @@ export function installedCli(version: string, from: string | URL, readFile: Read
 }
 
 /**
- * The command file of the CLI that npm fetched, found through the PATH `npm exec` reported: the first
- * <folder>/node_modules/.bin entry whose <folder>/node_modules/@iterbar/cli is the CLI at `version`.
+ * The command file of the CLI at `version` in npm's npx cache (`<cache>/_npx/<id>/node_modules/@iterbar/cli`, where
+ * `npm exec` installs what it fetches), the most recently installed copy when there are several; undefined when none is.
  */
-export function cliInPath(pathValue: string, version: string, options: { readonly platform?: NodeJS.Platform; readonly readFile?: ReadFile } = {}): string | undefined {
-  const paths = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
-  const readFile = options.readFile ?? readFileSync;
-  for (const folder of pathValue.split(paths.delimiter)) {
-    if (paths.basename(folder) !== ".bin" || paths.basename(paths.dirname(folder)) !== "node_modules") continue;
-    const packageDir = paths.join(paths.dirname(folder), ...CLI_PACKAGE.split("/"));
-    const manifest = readManifest(paths.join(packageDir, "package.json"), readFile);
-    if (!isCli(manifest, version)) continue;
-    const file = binFile(packageDir, manifest, paths);
-    if (file !== undefined) return file;
+export function cliInNpxCache(cacheDir: string, version: string, fs: { readonly readdir?: (dir: string) => string[]; readonly readFile?: ReadFile; readonly mtime?: (file: string) => number; readonly exists?: (file: string) => boolean } = {}): string | undefined {
+  const readdir = fs.readdir ?? ((dir: string) => readdirSync(dir));
+  const readFile = fs.readFile ?? readFileSync;
+  const mtime = fs.mtime ?? ((file: string) => statSync(file).mtimeMs);
+  const exists = fs.exists ?? existsSync;
+  const npx = path.join(cacheDir, "_npx");
+  let entries: string[];
+  try {
+    entries = readdir(npx);
+  } catch {
+    return undefined;
   }
-  return undefined;
+  let best: { file: string; time: number } | undefined;
+  for (const entry of entries) {
+    const packageDir = path.join(npx, entry, "node_modules", ...CLI_PACKAGE.split("/"));
+    const manifestFile = path.join(packageDir, "package.json");
+    const manifest = readManifest(manifestFile, readFile);
+    if (!isCli(manifest, version)) continue;
+    const file = binFile(packageDir, manifest);
+    if (file === undefined || !exists(file)) continue;
+    let time = 0;
+    try {
+      time = mtime(manifestFile);
+    } catch {
+      // Unknown: oldest.
+    }
+    if (best === undefined || time > best.time) best = { file, time };
+  }
+  return best?.file;
 }
 
 /**
@@ -125,21 +142,21 @@ export function findNpmCli(options: {
 }
 
 /**
- * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. `--prefer-online` with
- * `--no-prefer-offline` (which a prefer-offline setting in an .npmrc or the environment would otherwise win over) makes
- * npm check the registry's metadata every time, so a version published after npm last cached the package's metadata is
- * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message.
+ * The npm arguments that install the CLI at `version` into npm's npx cache. `--prefer-online` with `--no-prefer-offline`
+ * (which a prefer-offline setting in an .npmrc or the environment would otherwise win over) makes npm check the
+ * registry's metadata every time, so a version published after npm last cached the package's metadata is always found.
+ * npm's offline mode is left alone: then the fetch fails with the launcher's message.
  *
- * The PATH is printed by a builtin of a shell named here by its absolute path (/bin/sh's `printf`; on Windows
- * cmd.exe's `set PATH`, which prints `Path=...` without reading the value as a command), not by a program npm looks
- * up: npm puts the project's node_modules/.bin first on that PATH, where any dependency can link a `node`, even with
- * install scripts off. `undefined` on Windows when no cmd.exe is known by path.
+ * The command npm then runs is a no-op builtin of a shell named here by its absolute path (`:` in /bin/sh; `rem` in
+ * cmd.exe on Windows): no program is looked up on npm's PATH, which starts with the project's node_modules/.bin, where
+ * any dependency can link a `node`, even with install scripts off; and nothing it prints is read. `undefined` on Windows
+ * when no cmd.exe is known by path.
  */
-export function npmLocateArgs(version: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+export function npmFetchArgs(version: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] | undefined {
   const fetch = ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`];
-  if (platform !== "win32") return [...fetch, "--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"'];
+  if (platform !== "win32") return [...fetch, "--script-shell=/bin/sh", "--call", ":"];
   const shell = windowsShell(env);
-  return shell === undefined ? undefined : [...fetch, `--script-shell=${shell}`, "--call", "set PATH"];
+  return shell === undefined ? undefined : [...fetch, `--script-shell=${shell}`, "--call", "rem"];
 }
 
 /** Windows' cmd.exe by absolute path: ComSpec, else System32 under the Windows folder; `undefined` if neither is. */
@@ -150,13 +167,8 @@ export function windowsShell(env: NodeJS.ProcessEnv = process.env): string | und
   return root && path.win32.isAbsolute(root) ? path.win32.join(root, "System32", "cmd.exe") : undefined;
 }
 
-/** The PATH in what the probe printed: on Windows the value of its `Path=` line (any case), else its last line. */
-export function reportedPath(stdout: string, platform: NodeJS.Platform = process.platform): string {
-  const lines = stdout.split(/\r?\n/u).filter((line) => line.trim() !== "");
-  if (platform !== "win32") return lines.at(-1)?.trim() ?? "";
-  const line = lines.find((candidate) => /^path=/iu.test(candidate));
-  return line === undefined ? "" : line.slice("path=".length).trim();
-}
+/** The npm arguments that print npm's cache folder, whose `_npx` folder holds what `npm exec` installs. */
+export const NPM_CACHE_ARGS: readonly string[] = ["config", "get", "cache"];
 
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
@@ -201,8 +213,8 @@ async function runNpm(command: string, argv: string[]): Promise<{ status: number
 }
 
 /**
- * The command file of the CLI at `version`, fetched by npm. npm's own messages go to stderr; stdout carries only the
- * PATH it reports, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
+ * The command file of the CLI at `version`, fetched by npm into its npx cache and found there. npm's messages go to
+ * stderr and its stdout is collected, so nothing reaches an MCP client before the server starts. npm runs in the caller's folder, so the
  * project's npm config (registry, scoped registries, auth, proxy, CA) applies exactly as it does to npx. (An MCP entry
  * that runs this command by path sets the project as the server's working folder, as `iterbar init` writes it.)
  */
@@ -212,7 +224,7 @@ export async function fetchCli(version: string): Promise<string> {
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const npm = (args: string[]): [string, string[]] => (npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args]);
-  const args = npmLocateArgs(version);
+  const args = npmFetchArgs(version);
   if (args === undefined) throw new LauncherError(`could not find cmd.exe (ComSpec and SystemRoot are unset). Run npx ${spec} instead.`);
   const result = await runNpm(...npm(args));
   if (result.error) throw new LauncherError(`could not start npm: ${result.error.message}`);
@@ -220,12 +232,15 @@ export async function fetchCli(version: string): Promise<string> {
     throw new LauncherError(`npm could not fetch ${spec} from the registry (offline?). The iterbar command fetches the CLI `
       + `on first use; to run without the registry, install it in the project: npm install --save-dev ${spec}`);
   }
-  const reported = reportedPath(result.stdout);
-  const file = cliInPath(reported, version);
-  // npm takes a copy already in the project's tree for the request, even one nested under another package, whose
-  // command npm leaves off its PATH.
+  // npm's own output, so in its encoding (UTF-8) whatever the shell's code page.
+  const cache = await runNpm(...npm([...NPM_CACHE_ARGS]));
+  const cacheDir = cache.status === 0 ? cache.stdout.trim().split(/\r?\n/u).at(-1)?.trim() : undefined;
+  if (!cacheDir) throw new LauncherError(`npm fetched ${spec}, but did not say where its cache is (npm config get cache).`);
+  const file = cliInNpxCache(cacheDir, version);
+  // npm takes a copy already in the project's tree for the request, even one nested under another package, and then
+  // installs nothing in its npx cache.
   if (file === undefined) {
-    throw new LauncherError(`npm found ${spec}, but not its ${CLI_BIN} command on its PATH (a copy nested in this project's `
+    throw new LauncherError(`npm found ${spec}, but not in its npx cache (a copy nested in this project's `
       + `node_modules does that). Install it in the project with: npm install --save-dev ${spec}`);
   }
   return file;
