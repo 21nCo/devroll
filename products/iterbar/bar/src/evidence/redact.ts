@@ -42,8 +42,8 @@ const WORD_SCHEME = /^(?:basic|token)$/i;
 const URL_USERINFO = /\/\/[^\s/?#"'<>\\]*@/g;
 /** A query or cookie parameter's name (percent-encoded or not) and `=`; its value follows. */
 const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
-/** A parameter's value, to the next parameter. */
-const PARAMETER_VALUE = /[^&#;\s"']*/y;
+/** A sensitive parameter's value, to the next `&` (a `;` is part of it, as `URLSearchParams` reads it). */
+const PARAMETER_VALUE = /[^&#\s"']*/y;
 /** A console format placeholder. */
 const PLACEHOLDER = /%[sdifoOjc%]/g;
 /** Card numbers, which catchfn's `redactString` masks too. */
@@ -255,25 +255,33 @@ interface FormatPart {
   literal: boolean;
 }
 
-/** Where message position `at` is in the format string: inside literal text exactly, else at a placeholder's start or end. */
-function inFormat(parts: readonly FormatPart[], at: number, end: boolean): number {
-  let part = end ? undefined : parts.find((each) => at < each.message[1]);
-  for (let index = parts.length - 1; end && index >= 0 && !part; index -= 1) if (at > parts[index]!.message[0]) part = parts[index];
-  if (!part) return parts.at(-1)?.format[1] ?? 0;
-  if (part.literal) return part.format[0] + Math.min(at, part.message[1]) - part.message[0];
-  return end ? part.format[1] : part.format[0];
-}
-
 /**
  * The format string redacted on its own and with every mask of the printed message that reaches its literal text,
- * mapped back onto it (`console.log("Bearer %s…", value)`). JSON text that such a mask reaches is masked whole.
+ * mapped back onto it (`console.log("Bearer %s…", value)`). JSON text with placeholders that such a mask reaches is
+ * masked whole. The masks are in order and apart, so the parts are swept once.
  */
 function redactFormat(format: string, parts: readonly FormatPart[], masks: readonly Mask[]): string {
-  const reaching = masks.filter((mask) => parts.some((part) => part.literal && mask.start < part.message[1] && mask.end > part.message[0]));
+  const mapped: Mask[] = [];
+  let first = 0;
+  for (const mask of masks) {
+    while (first < parts.length && parts[first]!.message[1] <= mask.start) first += 1;
+    let last = first;
+    let reaches = false;
+    for (let index = first; index < parts.length && parts[index]!.message[0] < mask.end; index += 1) {
+      if (parts[index]!.literal && parts[index]!.message[1] > mask.start) reaches = true;
+      last = index;
+    }
+    if (!reaches) continue;
+    // A position inside literal text maps exactly; one inside a placeholder's value, to the placeholder's start or end.
+    const [from, to] = [parts[first]!, parts[last]!];
+    mapped.push({
+      ...mask,
+      start: from.format[0] + (from.literal ? mask.start - from.message[0] : 0),
+      end: to.literal ? to.format[0] + Math.min(mask.end, to.message[1]) - to.message[0] : to.format[1],
+    });
+  }
   const json = parsedJson(format);
-  const filled = parts.some((part) => !part.literal);
-  if (json !== undefined) return reaching.length && filled ? REDACTED : JSON.stringify(redactValue(json));
-  const mapped = reaching.map((mask) => ({ ...mask, start: inFormat(parts, mask.start, false), end: inFormat(parts, mask.end, true) }));
+  if (json !== undefined) return mapped.length && parts.some((part) => !part.literal) ? REDACTED : JSON.stringify(redactValue(json));
   return applyMasks(format, mergeMasks([...masksIn(format), ...mapped]));
 }
 
@@ -323,12 +331,19 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   }
 
   const masks = masksIn(message);
+  // The arguments a mask from outside reaches. Spans and masks are both in order, so the masks are swept once.
+  const reached = new Set<number>();
+  let next = 0;
+  for (const [index, [from, to]] of spans) {
+    while (next < masks.length && masks[next]!.end < from) next += 1;
+    for (let at = next; at < masks.length && (masks[at]!.start < to || masks[at]!.start === from); at += 1) {
+      const mask = masks[at]!;
+      if ((mask.start === from || mask.end > from) && (mask.cause < from || mask.end > to)) reached.add(index);
+    }
+  }
   return args.map((arg, index) => {
     if (index === 0 && typeof format === "string") return redactFormat(format, parts, masks);
-    const span = spans.get(index);
-    const reached = span && masks.some((mask) =>
-      (mask.start === span[0] || (mask.end > span[0] && mask.start < span[1])) && (mask.cause < span[0] || mask.end > span[1]));
-    return reached ? REDACTED : redactValue(arg);
+    return reached.has(index) ? REDACTED : redactValue(arg);
   });
 }
 
@@ -353,6 +368,21 @@ export function redactValue(value: SerializedValue): SerializedValue {
  * events already carry catchfn's redaction (URLs and headers), and no bodies or payloads.
  */
 export function redactEvent(event: EvidenceEvent): EvidenceEvent {
+  try {
+    return redactedEvent(event);
+  } catch {
+    // Text it cannot redact (JSON nested deeper than the stack allows) is masked whole, and the attachment kept.
+    if (event.kind === "console") return { ...event, args: event.args.map(() => REDACTED) };
+    if (event.kind !== "error") return event;
+    const masked = { ...event, message: REDACTED };
+    if (event.name !== undefined) masked.name = REDACTED;
+    if (event.stack !== undefined) masked.stack = REDACTED;
+    if (event.value !== undefined) masked.value = REDACTED;
+    return masked;
+  }
+}
+
+function redactedEvent(event: EvidenceEvent): EvidenceEvent {
   if (event.kind === "console") return { ...event, args: redactArgs(event.args) };
   if (event.kind !== "error") return event;
   const redacted = { ...event, message: redactText(event.message) };

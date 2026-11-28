@@ -58,6 +58,8 @@ describe("redactText", () => {
     for (const text of words) redactText(text);
     // A full buffer of long scheme-like messages, as the recorder redacts them on one send.
     for (let event = 0; event < 100; event += 1) redactText("digest x ".repeat(1100));
+    const placeholders = { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log", args: ["%%token:x,".repeat(900)] } as EvidenceEvent;
+    for (let event = 0; event < 100; event += 1) redactEvent(placeholders);
     // A backtracking scan took over a second on one such word.
     expect(performance.now() - started).toBeLessThan(250);
   });
@@ -150,6 +152,7 @@ describe("console redaction as the printed message", () => {
     ["a name split by a placeholder", ["pass%s: " + leak, "word"], [`pass%s: ${REDACTED}`, "word"]],
     ["a scheme after a scheme-like word", [`token Bearer ${leak}`, `Negotiate Bearer ${leak}`], [`token ${REDACTED} ${REDACTED}`, `Negotiate ${REDACTED} ${REDACTED}`]],
     ["a key parameter after another parameter", [`GET /api?page=2;key=${leak}`], [`GET /api?page=2;key=${REDACTED}`]],
+    ["a key value holding a semicolon", [`GET /api?key=prefix;${leak}&ok=1`], [`GET /api?key=${REDACTED}&ok=1`]],
     ["a key parameter inside a parameter value", [`GET /login?next=/x?key=${leak}&page=2`], [`GET /login?next=/x?key=${REDACTED}&page=2`]],
     ["an embedded JSON member named before a dot", [`saved {"session.id":"${leak}","user":"ann"}`], [`saved {"session.id":"${REDACTED}","user":"ann"}`]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
@@ -165,6 +168,13 @@ describe("console redaction as the printed message", () => {
     const lowercase = Buffer.from(["j", "a"].join(":")).toString("base64");
     expect(lowercase).toMatch(/^[a-z]+$/);
     expect(redactText(`basic ${lowercase}`)).toBe(`basic ${REDACTED}`);
+  });
+
+  it("masks an event whole, and keeps it, when its JSON is nested too deep to redact", () => {
+    const deep = `${"[".repeat(50_000)}${JSON.stringify({ token: leak })}${"]".repeat(50_000)}`;
+    const errorEvent = { schemaVersion: 1, kind: "error", seq: 1, timestamp: 2, source: "error", message: deep } as EvidenceEvent;
+    expect(JSON.stringify(consoleArgs([deep]))).not.toContain(leak);
+    expect(JSON.stringify(redactEvent(errorEvent))).not.toContain(leak);
   });
 
   it("keeps prose and the values nothing names", () => {
