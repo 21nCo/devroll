@@ -14,6 +14,7 @@ allowBuilds:
 patchedDependencies:
   modern-screenshot@4.7.0: patches/modern-screenshot@4.7.0.patch
 
+minimumReleaseAgeStrict: true
 # 21n product scopes and packages published by the npm maintainer 21native.
 minimumReleaseAgeExclude:
   - '@21n/*'
@@ -32,6 +33,7 @@ minimumReleaseAgeExclude:
   - '@contentfn/*'
   - '@datafn/*'
   - '@devfn/*'
+  - '@diffpanel/*'
   - '@docsfn/*'
   - '@drawfn/*'
   - '@extfn/*'
