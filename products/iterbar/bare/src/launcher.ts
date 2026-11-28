@@ -124,9 +124,13 @@ export function findNpmCli(options: {
   return exists(bundled) ? bundled : undefined;
 }
 
-/** The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. */
+/**
+ * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. The version is exact, so
+ * npm may use its cached metadata (`--prefer-offline`): a cached CLI starts without waiting on the registry, and a
+ * cache miss still fetches.
+ */
 export function npmLocateArgs(version: string): string[] {
-  return ["exec", "--yes", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
+  return ["exec", "--yes", "--prefer-offline", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */

@@ -148,7 +148,7 @@ describe("findNpmCli", () => {
 
 describe("the iterbar command", () => {
   it("asks npm for exactly this version of @iterbar/cli", () => {
-    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
+    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", "--prefer-offline", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
