@@ -1,5 +1,5 @@
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, evidenceWindowSchema } from "@iterbar/core";
-import { validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
+import { ConsoleCollector, NetworkCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeEvidence, EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
@@ -150,5 +150,58 @@ describe("EvidenceRecorder.acquire", () => {
     const recorder = new EvidenceRecorder({ sources: () => [broken, fixedSource([event])] });
     recorder.acquire();
     expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual([event]);
+  });
+
+  it("puts back what catchfn's console collector replaced before it failed part-way, and the other collectors run", () => {
+    const info = Object.getOwnPropertyDescriptor(console, "info")!;
+    const { log, error } = console;
+    const { fetch } = globalThis;
+    // console.log is replaced before console.info, which cannot be.
+    Object.defineProperty(console, "info", { ...info, writable: false });
+    try {
+      const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(10), new NetworkCollector(10)] });
+      const release = recorder.acquire();
+      expect(console.log).toBe(log);
+      expect(console.error).toBe(error);
+      expect(globalThis.fetch).not.toBe(fetch);
+      release();
+      expect(console.log).toBe(log);
+      expect(globalThis.fetch).toBe(fetch);
+      // Starting again fails the same way and leaves nothing behind either.
+      recorder.acquire()();
+      expect(console.log).toBe(log);
+      expect(globalThis.fetch).toBe(fetch);
+    } finally {
+      Object.defineProperty(console, "info", info);
+    }
+  });
+
+  it("puts back on the last release what could not be put back when a collector failed, unless the page replaced it", () => {
+    const warn = Object.getOwnPropertyDescriptor(console, "warn")!;
+    const debug = Object.getOwnPropertyDescriptor(console, "debug")!;
+    const left = () => {};
+    // Replaces two methods and locks them, then fails.
+    const locking: EvidenceSource = {
+      start: () => {
+        for (const key of ["warn", "debug"] as const) Object.defineProperty(console, key, { ...warn, value: left, writable: false });
+        throw new Error("cannot patch");
+      },
+      stop: () => {},
+      collect: () => [],
+    };
+    const pageOwn = () => {};
+    try {
+      const recorder = new EvidenceRecorder({ sources: () => [locking] });
+      const release = recorder.acquire();
+      expect(console.warn).toBe(left);
+      Object.defineProperty(console, "warn", { ...warn, value: left, writable: true });
+      Object.defineProperty(console, "debug", { ...debug, value: pageOwn, writable: true });
+      release();
+      expect(console.warn).toBe(warn.value);
+      expect(console.debug).toBe(pageOwn);
+    } finally {
+      Object.defineProperty(console, "warn", warn);
+      Object.defineProperty(console, "debug", debug);
+    }
   });
 });

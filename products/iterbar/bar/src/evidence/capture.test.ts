@@ -24,7 +24,8 @@ const log = (text: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "console", seq: seq++, timestamp: Date.now(), level: "error", args: [text] });
 
 async function texts(capture: EvidenceCapture): Promise<string[] | null> {
-  const snapshot = await capture.ready();
+  await capture.ready();
+  const snapshot = capture.snapshot;
   if (!snapshot) return null;
   const file = JSON.parse(await snapshot.file.text()) as EvidenceFile;
   return file.events.map((event) => (event.kind === "console" ? String(event.args[0]) : event.kind));
@@ -75,7 +76,8 @@ describe("EvidenceCapture", () => {
     now = START + 5000;
     vi.advanceTimersByTime(1000);
     expect(capture.state).toBe("ready");
-    expect((await capture.ready())?.window.end).toBe("2026-11-28T10:00:05.000Z");
+    await capture.ready();
+    expect(capture.snapshot?.window.end).toBe("2026-11-28T10:00:05.000Z");
   });
 
   it("gives no evidence once removed, before or after it is ready", async () => {
@@ -83,15 +85,19 @@ describe("EvidenceCapture", () => {
     const early = new EvidenceCapture(recorder, { signal: new AbortController().signal });
     early.remove();
     expect(early.state).toBe("removed");
-    expect(await early.ready()).toBeNull();
+    await early.ready();
+    expect(early.snapshot).toBeNull();
 
     const late = new EvidenceCapture(recorder, { signal: new AbortController().signal });
     vi.advanceTimersByTime(5000);
     expect(late.state).toBe("ready");
+    await late.ready();
+    expect(late.snapshot?.window.eventCount).toBe(1);
     late.remove();
     expect(late.state).toBe("removed");
     expect(late.eventCount).toBe(0);
-    expect(await late.ready()).toBeNull();
+    await late.ready();
+    expect(late.snapshot).toBeNull();
   });
 
   it("stops when the comment is withdrawn, and settles at once for one already withdrawn", async () => {
@@ -100,11 +106,13 @@ describe("EvidenceCapture", () => {
     const capture = new EvidenceCapture(recorder, { signal: withdraw.signal });
     withdraw.abort();
     expect(capture.state).toBe("removed");
-    expect(await capture.ready()).toBeNull();
+    await capture.ready();
+    expect(capture.snapshot).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
 
     const withdrawn = new EvidenceCapture(recorder, { signal: withdraw.signal });
     expect(withdrawn.state).toBe("removed");
-    expect(await withdrawn.ready()).toBeNull();
+    await withdrawn.ready();
+    expect(withdrawn.snapshot).toBeNull();
   });
 });

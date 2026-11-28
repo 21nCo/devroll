@@ -71,6 +71,54 @@ function hostOf(url: string, base: string | undefined): URL | null {
   }
 }
 
+/** A page global a collector may replace, and its value before the collector started. */
+interface PageSlot {
+  readonly owner: object;
+  readonly key: string;
+  readonly value: unknown;
+}
+
+/**
+ * The page globals catchfn's collectors replace: the console methods, `fetch`, `XMLHttpRequest`'s `open` and `send`,
+ * and `WebSocket` with its `send`, as they are now.
+ */
+function pageSlots(): PageSlot[] {
+  const page = globalThis as Record<string, unknown>;
+  const prototypeOf = (name: string): object | undefined => {
+    const constructor = page[name];
+    return typeof constructor === "function" ? (constructor as { prototype?: object }).prototype : undefined;
+  };
+  const owners: [object | undefined, readonly string[]][] = [
+    [page.console as object | undefined, ["log", "info", "warn", "error", "debug"]],
+    [page, ["fetch", "WebSocket"]],
+    [prototypeOf("XMLHttpRequest"), ["open", "send"]],
+    [prototypeOf("WebSocket"), ["send"]],
+  ];
+  const slots: PageSlot[] = [];
+  for (const [owner, keys] of owners) {
+    if (typeof owner !== "object" || owner === null) continue;
+    for (const key of keys) {
+      try {
+        slots.push({ owner, key, value: Reflect.get(owner, key) as unknown });
+      } catch {
+        // An accessor that throws is nothing a collector could have replaced.
+      }
+    }
+  }
+  return slots;
+}
+
+/** Whether `slot` holds its saved value again, putting it back when it does not. */
+function restoreSlot(slot: PageSlot): boolean {
+  try {
+    if (Reflect.get(slot.owner, slot.key) === slot.value) return true;
+    Reflect.set(slot.owner, slot.key, slot.value);
+    return Reflect.get(slot.owner, slot.key) === slot.value;
+  } catch {
+    return false;
+  }
+}
+
 /** Orders events as they happened across collectors: by time, then by catchfn's capture order. */
 function byTime(a: EvidenceEvent, b: EvidenceEvent): number {
   return a.timestamp - b.timestamp || a.seq - b.seq;
@@ -88,6 +136,11 @@ export class EvidenceRecorder {
   /** Hosts (`127.0.0.1:<port>`) of the daemons the bar talks to. Kept once added: older requests stay in the buffers. */
   readonly #ownHosts = new Set<string>();
   readonly #now: () => number;
+  /**
+   * Globals a collector that failed to start had replaced and that could not be put back then, with what it left
+   * there: tried again on the last release, while that is still what they hold.
+   */
+  #leftovers: { readonly slot: PageSlot; readonly left: unknown }[] = [];
 
   constructor(options: { readonly sources?: () => EvidenceSource[]; readonly now?: () => number } = {}) {
     this.#createSources = options.sources ?? catchfnSources;
@@ -106,13 +159,7 @@ export class EvidenceRecorder {
   acquire(): () => void {
     this.#sources ??= this.#createSources();
     if (this.#users === 0) {
-      for (const source of this.#sources) {
-        try {
-          source.start();
-        } catch {
-          // A collector that cannot start records nothing; the others still run.
-        }
-      }
+      for (const source of this.#sources) this.#start(source);
     }
     this.#users += 1;
     let released = false;
@@ -128,7 +175,45 @@ export class EvidenceRecorder {
           // Already restored as far as it can be.
         }
       }
+      this.#leftovers = this.#leftovers.filter(({ slot, left }) => {
+        try {
+          // Replaced by the page since: no longer the collector's to undo.
+          if (Reflect.get(slot.owner, slot.key) !== left) return false;
+        } catch {
+          return false;
+        }
+        return !restoreSlot(slot);
+      });
     };
+  }
+
+  /**
+   * Starts one collector. One that cannot start records nothing, and the others still run. catchfn's console and
+   * network collectors replace the page's functions one by one and can throw part-way (a console method or
+   * `XMLHttpRequest.prototype.send` that is not writable, as on a locked-down page) with nothing set to undo the ones
+   * already replaced, so the page's globals are put back as they were before it started.
+   */
+  #start(source: EvidenceSource): void {
+    const before = pageSlots();
+    try {
+      source.start();
+      return;
+    } catch {
+      // Undone below.
+    }
+    try {
+      source.stop();
+    } catch {
+      // The globals are put back below.
+    }
+    for (const slot of before) {
+      if (restoreSlot(slot)) continue;
+      try {
+        this.#leftovers.push({ slot, left: Reflect.get(slot.owner, slot.key) as unknown });
+      } catch {
+        // Unreadable now: nothing to compare with on release.
+      }
+    }
   }
 
   /** Leaves out the requests and WebSocket traffic to the daemon at `url`: they are the bar's own. */

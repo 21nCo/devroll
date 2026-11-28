@@ -90,9 +90,16 @@ export class EvidenceCapture {
     this.#finish(true);
   }
 
-  /** The snapshot to send: waits until it is ready, and gives `null` when the evidence was removed meanwhile or before. */
-  async ready(): Promise<EvidenceSnapshot | null> {
+  /**
+   * The snapshot to send, read when the comment is posted: `null` while it is being collected and once it is removed,
+   * also after being ready, so a removal at any moment before the post wins.
+   */
+  get snapshot(): EvidenceSnapshot | null {
+    return this.#state === "ready" ? this.#snapshot : null;
+  }
+
+  /** Settles once the evidence is ready or removed; read {@link snapshot} right before posting, not earlier. */
+  async ready(): Promise<void> {
     await this.#settled;
-    return this.#snapshot;
   }
 }

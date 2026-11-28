@@ -989,12 +989,13 @@ export class IterbarBarElement extends ElementBase {
     this.#sendEvidence = evidence;
     if (evidence) this.#composer.evidence.setCollecting(true);
     try {
-      const [screenshot, collected] = await Promise.all([pick.screenshot, evidence ? evidence.ready() : null]);
+      const [screenshot] = await Promise.all([pick.screenshot, evidence?.ready()]);
       // Cancelled, Escaped or replaced while the screenshot or evidence was being taken: the comment was withdrawn.
       if (this.#pick !== pick) return;
       if (this.#sendEvidence === evidence) this.#sendEvidence = null;
-      // Evidence turned off meanwhile: the comment goes without.
-      const snapshot = this.#evidence ? collected : null;
+      // Read now, right before the post: evidence removed (turned off) at any moment until here goes without, even when
+      // it was ready earlier and evidence has been turned back on since.
+      const snapshot = this.#evidence ? evidence?.snapshot ?? null : null;
       this.#composer.evidence.setCollecting(false);
       this.#postingPick = pick;
       this.#composer.setBusy(true, false);
@@ -1160,9 +1161,10 @@ export class IterbarBarElement extends ElementBase {
       draft.error = null;
       this.#renderDrafts();
       try {
-        const [screenshot, collected] = await Promise.all([draft.pick.screenshot, draft.evidence && evidence ? evidence.ready() : null]);
-        // Removed, or evidence turned off, while it was being collected or an earlier draft posted: it goes without.
-        const snapshot = draft.evidence && this.#evidence ? collected : null;
+        const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
+        // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
+        // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
+        const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
         const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
           { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.

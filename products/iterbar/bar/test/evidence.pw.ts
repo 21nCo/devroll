@@ -239,6 +239,67 @@ test("turning evidence off stops a send and a Send all still collecting, the bat
   expect(daemon.posts[4]!.evidence).toBeNull();
 });
 
+test("evidence removed after it was ready is not posted, even when evidence is turned back on before the post", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  // The screenshot waits for the images in the picked element: a held image keeps the post back past the window.
+  const held = (path: string): Promise<() => void> => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const body = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#c60"/></svg>';
+    return page.route(`${fixtureServer.origin}${path}`, async (route) => {
+      await released;
+      await route.fulfill({ status: 200, contentType: "image/svg+xml", headers: { "cache-control": "no-store" }, body });
+    }).then(() => release);
+  };
+  const releaseAlone = await held("/held-alone.svg");
+  const releaseBatch = await held("/held-batch.svg");
+  await open(page, openFixture, daemon);
+  await page.evaluate(() => document.querySelector("main")!.insertAdjacentHTML("afterbegin", `
+    <button type="button" data-testid="alone"><img src="/held-alone.svg" width="4" height="4" alt=""> Alone</button>
+    <button type="button" data-testid="batch"><img src="/held-batch.svg" width="4" height="4" alt=""> Batch</button>`));
+  const setEvidence = (on: boolean) => page.evaluate((value) => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = value;
+  }, on);
+  await page.evaluate(() => console.error("an error on the page"));
+
+  // Sent on its own: the evidence is ready 5 s after Send while the screenshot is still held.
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("alone").click();
+  await inBar(page, "[data-role=composer-text]").fill("Sent alone");
+  const sentAt = await page.evaluate(() => Date.now());
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await page.waitForFunction((readyBy) => Date.now() > readyBy, sentAt + 6_500, { timeout: EVIDENCE_SEND_TIMEOUT_MS });
+  expect(daemon.posts).toHaveLength(0);
+  await setEvidence(false);
+  await setEvidence(true);
+  releaseAlone();
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  expect(daemon.posts[0]!.draft.text).toBe("Sent alone");
+  expect(daemon.posts[0]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[0]!.evidence).toBeNull();
+
+  // Send all: the batch's evidence is ready (its line says attached) while the draft's screenshot is held.
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("batch").click();
+  await inBar(page, "[data-role=composer-text]").fill("Sent in a batch");
+  await inBar(page, "[data-role=composer-text]").press("Control+Enter");
+  await expect(inBar(page, "[data-section=composer]")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft [data-role=draft-evidence]")).toHaveText(/^Evidence: \d+ events? attached$/, { timeout: EVIDENCE_SEND_TIMEOUT_MS });
+  expect(daemon.posts).toHaveLength(1);
+  await setEvidence(false);
+  await setEvidence(true);
+  releaseBatch();
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(2);
+  expect(daemon.posts[1]!.draft.text).toBe("Sent in a batch");
+  expect(daemon.posts[1]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[1]!.evidence).toBeNull();
+});
+
 test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
@@ -274,4 +335,39 @@ test("the collectors run only while a bar that uses evidence is in the page, and
   expect(await patched()).toEqual({ fetch: false, console: false });
   await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
   expect(await patched()).toEqual({ fetch: true, console: true });
+});
+
+test("on a page whose console.info and XMLHttpRequest send cannot be replaced, what the collectors had replaced is put back and the others record", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
+  // As on a locked-down page: catchfn replaces console.log before console.info, and fetch and open before send.
+  await page.evaluate(() => {
+    const state = window as unknown as { originals: unknown[] };
+    state.originals = [console.log, console.error, window.fetch, XMLHttpRequest.prototype.open];
+    Object.defineProperty(console, "info", { value: console.info, writable: false, configurable: true });
+    Object.defineProperty(XMLHttpRequest.prototype, "send", { value: XMLHttpRequest.prototype.send, writable: false, configurable: true });
+  });
+  const restored = () => page.evaluate(() => {
+    const { originals } = window as unknown as { originals: unknown[] };
+    return [console.log, console.error, window.fetch, XMLHttpRequest.prototype.open].map((now, index) => now === originals[index]);
+  });
+
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  expect(await restored()).toEqual([true, true, true, true]);
+
+  // The error collector still records.
+  await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { message: "an uncaught error", error: new Error("an uncaught error") })));
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("On a locked-down page");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const file = readEvidence(daemon.posts[0]!.evidence);
+  expect(file.events.map((event) => event.kind)).toContain("error");
+  expect(file.events.some((event) => event.kind === "console")).toBe(false);
+
+  await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
+  expect(await restored()).toEqual([true, true, true, true]);
 });
