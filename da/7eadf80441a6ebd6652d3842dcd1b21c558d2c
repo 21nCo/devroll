@@ -1,0 +1,29 @@
+products/iterbar/bar/src/element.ts
+  s_567599b16799ba::t_6d47d5ebbd1182 992,996-998,1164-1167
+products/iterbar/bar/src/evidence/capture.test.ts
+  s_567599b16799ba::t_e52bfb12cc2e16 27-28,79-80,88-89,94-95,99-100,109-110,115-116
+products/iterbar/bar/src/evidence/capture.ts
+  s_567599b16799ba::t_d6f085294a501f 93-102
+products/iterbar/bar/src/evidence/recorder.test.ts
+  s_567599b16799ba::t_042939035a2f17 2,154-206
+products/iterbar/bar/src/evidence/recorder.ts
+  s_567599b16799ba::t_f3a00c7afe3499 74-121,139-143,162,178-186,190-218
+products/iterbar/bar/test/evidence.pw.ts
+  s_567599b16799ba::t_dbbe3d1ee1c53a 242-302,339-373
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da7eadf80441a6ebd6652d3842dcd1b21c558d2c",
+  "prompts": {},
+  "sessions": {
+    "s_567599b16799ba": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8fe1e1a1-1c01-4d0e-8b8d-1a8758a19767",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
