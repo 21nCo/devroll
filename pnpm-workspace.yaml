@@ -30,6 +30,7 @@ minimumReleaseAgeExclude:
   - '@cifn/*'
   - '@clifn/*'
   - '@cmsfn/*'
+  - '@compfn/*'
   - '@contentfn/*'
   - '@datafn/*'
   - '@devfn/*'
@@ -62,6 +63,7 @@ minimumReleaseAgeExclude:
   - '@superfunctions/*'
   - '@testfn/*'
   - '@uifn/*'
+  - '@userfn/*'
   - '@watchfn/*'
   - authfn
   - billfn
