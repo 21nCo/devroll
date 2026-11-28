@@ -21,3 +21,23 @@ test("every release target has a publish tag trigger and a matching public packa
     assert.equal(manifest.repository?.directory, target.path, `${target.name} repository.directory must be ${target.path}`);
   }
 });
+
+test("iterbar, @iterbar/core and @iterbar/cli release together at one version", async () => {
+  const targets = await readJson("release-packages.json");
+  const family = ["@iterbar/core", "@iterbar/cli", "iterbar"].map((name) => {
+    const target = targets.find((candidate) => candidate.name === name);
+    assert(target, `${name} must be a release target`);
+    return target;
+  });
+  const manifests = await Promise.all(family.map((target) => readJson(`${target.path}/package.json`)));
+  const versions = new Set(manifests.map((manifest) => manifest.version));
+  assert.equal(versions.size, 1, `iterbar, @iterbar/core and @iterbar/cli must share one version, found ${[...versions].join(", ")}`);
+  const [, cli, bare] = manifests;
+  // The front door pins the contracts (pnpm packs workspace:* as the exact version) and runs the CLI at its own
+  // version; the CLI is an optional peer only, so installing iterbar never installs it or its dependencies.
+  assert.deepEqual(bare.dependencies, { "@iterbar/core": "workspace:*" });
+  assert.deepEqual(bare.peerDependencies, { "@iterbar/cli": "workspace:^" });
+  assert.deepEqual(bare.peerDependenciesMeta, { "@iterbar/cli": { optional: true } });
+  assert.deepEqual(bare.bin, { iterbar: "./bin/iterbar.mjs" });
+  assert.deepEqual(cli.bin, { iterbar: "./dist/cli.js" });
+});

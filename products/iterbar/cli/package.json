@@ -1,7 +1,7 @@
 {
-  "name": "iterbar",
-  "version": "0.1.0",
-  "description": "Iterbar command line: the daemon, the MCP server for coding agents, `iterbar init`, and the bundled agent skill.",
+  "name": "@iterbar/cli",
+  "version": "0.2.0",
+  "description": "Iterbar command line: the daemon, the MCP server for coding agents, `iterbar init`, and the bundled agent skill. `npx iterbar` runs it.",
   "type": "module",
   "license": "MIT",
   "files": [
@@ -23,7 +23,8 @@
       "types": "./dist/daemon.d.ts",
       "import": "./dist/daemon.js",
       "default": "./dist/daemon.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=22.13"
@@ -37,7 +38,7 @@
     "build": "tsup && node scripts/bundle-skill.mjs",
     "clean": "rm -rf dist coverage skills",
     "lint": "eslint src",
-    "test": "pnpm --filter iterbar... build && vitest run",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

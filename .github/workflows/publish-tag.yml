@@ -10,6 +10,7 @@ on:
       - 'diffpanel-presentation-v*.*.*'
       - 'diffpanel-storage-v*.*.*'
       - 'iterbar-core-v*.*.*'
+      - 'iterbar-cli-v*.*.*'
       - 'iterbar-v*.*.*'
   workflow_dispatch:
     inputs:
@@ -71,6 +72,28 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
 
+      - name: Require the Iterbar packages it runs and re-exports on npm at its version
+        if: steps.resolve.outputs.pkg_name == 'iterbar'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.resolve.outputs.pkg_version }}
+        # iterbar pins @iterbar/core and runs @iterbar/cli at its own version, so both are released first, at that version.
+        run: |
+          set -euo pipefail
+          for name in @iterbar/core @iterbar/cli; do
+            part="${name#@iterbar/}"
+            local_version="$(node -p 'require(process.argv[1]).version' "./products/iterbar/${part}/package.json")"
+            if [[ "${local_version}" != "${PACKAGE_VERSION}" ]]; then
+              echo "${name} is ${local_version} at this tag; iterbar ${PACKAGE_VERSION} needs the same version." >&2
+              exit 1
+            fi
+            published="$(npm view "${name}@${PACKAGE_VERSION}" version 2>/dev/null || true)"
+            if [[ "${published}" != "${PACKAGE_VERSION}" ]]; then
+              echo "${name}@${PACKAGE_VERSION} is not on npm yet. Release it first (tag iterbar-${part}-v${PACKAGE_VERSION}), then this tag." >&2
+              exit 1
+            fi
+          done
+
       - name: Install locked dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts
 
@@ -104,9 +127,10 @@ jobs:
           set -euo pipefail
           pack_dir="${RUNNER_TEMP}/diffpanel-pack"
           mkdir -p "${pack_dir}"
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
-            # The Iterbar CLI has a workspace devDependency (@iterbar/core, bundled at build time): pnpm writes its
-            # version into the packed manifest, where npm pack would leave the workspace reference.
+          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" || "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
+            # Both have workspace references (iterbar pins @iterbar/core and names @iterbar/cli as its optional peer;
+            # the CLI bundles @iterbar/core at build time): pnpm writes their versions into the packed manifest, where
+            # npm pack would leave the workspace references.
             pnpm pack --pack-destination "${pack_dir}" --json
           else
             npm pack --pack-destination "${pack_dir}" --json
@@ -129,9 +153,20 @@ jobs:
           if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/storage" ]]; then
             npm rebuild better-sqlite3
           fi
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
+          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
             # The Iterbar CLI has no root export: run its command instead.
-            node node_modules/iterbar/dist/cli.js --help
+            node node_modules/@iterbar/cli/dist/cli.js --help
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
+            # The contracts import, without installing the CLI or its dependencies; the command then fetches the CLI
+            # (released first, at this version) from npm and runs it.
+            node --input-type=module --eval 'const m = await import("iterbar"); if (typeof m.parseMessage !== "function") throw new Error("iterbar does not export @iterbar/core")'
+            for name in @iterbar/cli ws @modelcontextprotocol/sdk; do
+              if [[ -e "node_modules/${name}" ]]; then
+                echo "Installing iterbar must not install ${name}" >&2
+                exit 1
+              fi
+            done
+            node node_modules/iterbar/bin/iterbar.mjs --help | grep -q 'Usage: iterbar <command>'
           else
             node --input-type=module --eval 'await import(process.argv[1])' "${{ steps.resolve.outputs.pkg_name }}"
           fi

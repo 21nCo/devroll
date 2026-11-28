@@ -40,8 +40,8 @@ function shellWord(path: string): string {
   return /^[\w@%+=:,./-]+$/u.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
 }
 
-/** The skill as the installed `iterbar` package carries it, relative to the project root. */
-const PACKAGED_SKILL = "node_modules/iterbar/skills/iterbar";
+/** The skill as the installed CLI package (`@iterbar/cli`) carries it, relative to the project root. */
+const PACKAGED_SKILL = "node_modules/@iterbar/cli/skills/iterbar";
 
 /** The CLI the dev server runs the daemon from: its `dist/cli.js`. */
 export interface AgentCli {
@@ -51,7 +51,8 @@ export interface AgentCli {
 /**
  * How the manual snippets start the CLI. With the CLI the dev server runs (its path, from the Iterbar Vite plugin),
  * `node` runs that file: the same version as the daemon, from a checkout or an install alike, and its own bundled
- * skill is copied. Without it, the published `iterbar` package through npx, and the installed package's skill.
+ * skill is copied. Without it, the published `iterbar` package through npx (which runs `@iterbar/cli`), and the
+ * installed CLI package's skill.
  */
 function launcher(cli: AgentCli | null): { run: string; command: string; args: readonly string[]; skill: string } {
   if (!cli) return { run: "npx -y iterbar", command: "npx", args: ["-y", "iterbar"], skill: PACKAGED_SKILL };
@@ -62,8 +63,8 @@ function launcher(cli: AgentCli | null): { run: string; command: string; args: r
 
 /**
  * The setup steps for each agent, as products/iterbar/skills/iterbar/references/setup.md gives them: `npx iterbar init`
- * (the `iterbar` package carries the skill) does both in one go, and in a pnpm project, where only a direct dependency
- * puts the command on the path, `pnpm add -D iterbar` first. When the dev server says which CLI it runs (`cli`), a
+ * (the CLI it runs carries the skill) does both in one go, and in a pnpm project, where only a direct dependency puts
+ * the command on the path, `pnpm add -D @iterbar/cli` first. When the dev server says which CLI it runs (`cli`), a
  * third form runs that one, and the manual steps use it too. `root` is the project's absolute path when the bar knows
  * it; otherwise the snippets keep the references' placeholders.
  */
@@ -78,8 +79,8 @@ export function agentSteps(agent: AgentName, root: string | null, cli: AgentCli 
     text: `npx iterbar init --agent ${name}`,
   }, {
     caption: `In a pnpm project, first add the CLI to the project, ${folder} (pnpm gives a package's command only to direct `
-      + "dependencies; at the root of a pnpm workspace, use pnpm add -Dw iterbar):",
-    text: "pnpm add -D iterbar",
+      + "dependencies; at the root of a pnpm workspace, use pnpm add -Dw @iterbar/cli):",
+    text: "pnpm add -D @iterbar/cli",
   }, {
     caption: "Then, once the install has succeeded, run init with it:",
     text: `pnpm exec iterbar init --agent ${name}`,
@@ -89,7 +90,9 @@ export function agentSteps(agent: AgentName, root: string | null, cli: AgentCli 
     text: `node ${quote(cli.path)} init --agent ${name}`,
   }] : [])];
   const copySkill = (folder: string): Snippet => ({
-    caption: "Copy the skill out of the CLI's package, in the project's folder:",
+    caption: cli
+      ? "Copy the skill out of the CLI's package, in the project's folder:"
+      : "Copy the skill out of the CLI's package (@iterbar/cli, installed in the project as above), in the project's folder:",
     text: `mkdir -p ${folder}\ncp -R ${launch.skill} ${folder}/`,
   });
   const mcpArgs = (rootArg: string) => [...launch.args, "mcp", "--root", rootArg];

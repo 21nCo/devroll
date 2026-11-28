@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bundledSkill, MCP_COMMAND, parseInitArgs, runInit } from "./init.js";
 
@@ -166,7 +166,7 @@ describe("iterbar init", () => {
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [cli, "mcp"] });
     // Run through npx with that package in the way, the entry names this CLI's version so npx fetches it instead.
     const viaNpx = capture();
-    const npxCli = join(base, "cache", "_npx", "1", "node_modules", "iterbar", "dist", "cli.js");
+    const npxCli = join(base, "cache", "_npx", "1", "node_modules", "@iterbar", "cli", "dist", "cli.js");
     expect(await runInit(["--root", root, "--force"], viaNpx.io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar.args[1]).toMatch(/^iterbar@\d+\.\d+\.\d+/);
     expect(viaNpx.out()).not.toContain("with node");
@@ -176,24 +176,28 @@ describe("iterbar init", () => {
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar.args[1]).not.toBe("iterbar@0.0.9");
     // npx installed it from a tarball: it cannot be fetched by version, so it runs by its path.
     await mkdir(join(base, "cache", "_npx", "1", "node_modules"), { recursive: true });
-    await writeFile(join(base, "cache", "_npx", "1", "node_modules", ".package-lock.json"), JSON.stringify({ packages: { "node_modules/iterbar": { resolved: "file:../iterbar-0.1.0.tgz" } } }));
+    await writeFile(join(base, "cache", "_npx", "1", "node_modules", ".package-lock.json"), JSON.stringify({ packages: { "node_modules/@iterbar/cli": { resolved: "file:../iterbar-cli-0.1.0.tgz" } } }));
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [npxCli, "mcp"] });
     // A tarball from any https URL is not the registry's copy either; the registry's own tarball of this version is.
     const lockResolved = (resolved: string) => writeFile(join(base, "cache", "_npx", "1", "node_modules", ".package-lock.json"),
-      JSON.stringify({ packages: { "node_modules/iterbar": { resolved } } }));
-    await lockResolved("https://example.com/iterbar-preview.tgz");
+      JSON.stringify({ packages: { "node_modules/@iterbar/cli": { resolved } } }));
+    await lockResolved("https://example.com/iterbar-cli-preview.tgz");
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [npxCli, "mcp"] });
     const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+    // The front door's tarball of this version is not the CLI's.
     await lockResolved(`https://registry.npmjs.org/iterbar/-/iterbar-${version}.tgz`);
+    expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
+    expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [npxCli, "mcp"] });
+    await lockResolved(`https://registry.npmjs.org/@iterbar/cli/-/cli-${version}.tgz`);
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar.args[1]).toBe(`iterbar@${version}`);
     // A URL request is not a registry install, even when the URL looks like the registry's tarball.
-    await writeFile(join(base, "cache", "_npx", "1", "package.json"), JSON.stringify({ dependencies: { iterbar: `https://example.com/preview/iterbar/-/iterbar-${version}.tgz` } }));
+    await writeFile(join(base, "cache", "_npx", "1", "package.json"), JSON.stringify({ dependencies: { "@iterbar/cli": `https://example.com/preview/@iterbar/cli/-/cli-${version}.tgz` } }));
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [npxCli, "mcp"] });
-    await writeFile(join(base, "cache", "_npx", "1", "package.json"), JSON.stringify({ dependencies: { iterbar: "^0.1.0" } }));
+    await writeFile(join(base, "cache", "_npx", "1", "package.json"), JSON.stringify({ dependencies: { "@iterbar/cli": "^0.1.0" } }));
     // A pinned entry is kept by an init that does not pin itself (run from a checkout): the user may have pinned it.
     await writeFile(join(root, ".mcp.json"), JSON.stringify({ mcpServers: { iterbar: { command: "npx", args: ["-y", "iterbar@0.0.9", "mcp"] } } }));
     const checkout = capture();
@@ -205,12 +209,44 @@ describe("iterbar init", () => {
     expect(await runInit(["--root", root, "--force"], installed.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual(MCP_COMMAND);
     // Codex starts the server from any folder, so its config names the project's install by its absolute path.
+    // An iterbar from before 0.2.0 was the CLI itself, with its own dist/cli.js.
     const projectCli = join(root, "node_modules", "iterbar", "dist", "cli.js");
     await mkdir(join(root, "node_modules", "iterbar", "dist"), { recursive: true });
     await writeFile(projectCli, "");
     const codex = capture();
     expect(await runInit(["--root", root, "--agent", "codex"], codex.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
     expect(codex.out()).toContain(`command = "node"\n    args = [${JSON.stringify(projectCli)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // The front door (0.2.0 on) has no dist/cli.js: Codex runs its launcher by path, which runs the CLI at exactly its
+    // version. Without that file, Codex gets the npx entry.
+    await rm(join(root, "node_modules", "iterbar", "dist"), { recursive: true });
+    const codexArgs = (out: string) => out.slice(out.indexOf("[mcp_servers.iterbar]"));
+    const noLauncher = capture();
+    await writeFile(join(root, "node_modules", "iterbar", "package.json"), JSON.stringify({ name: "iterbar", version: "0.2.0", bin: { iterbar: "./bin/iterbar.mjs" } }));
+    expect(await runInit(["--root", root, "--agent", "codex"], noLauncher.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(noLauncher.out())).toContain(`command = "npx"\n    args = ["-y", "iterbar", "mcp", "--root", ${JSON.stringify(root)}]`);
+    const launcherFile = join(root, "node_modules", "iterbar", "bin", "iterbar.mjs");
+    await mkdir(dirname(launcherFile), { recursive: true });
+    await writeFile(launcherFile, "");
+    const frontDoor = capture();
+    expect(await runInit(["--root", root, "--agent", "codex"], frontDoor.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(frontDoor.out())).toContain(`command = "node"\n    args = [${JSON.stringify(launcherFile)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // The project is the server's working folder, so the launcher fetches the CLI with the project's npm config.
+    expect(codexArgs(frontDoor.out())).toContain(`]\n    cwd = ${JSON.stringify(root)}\n    tool_timeout_sec = 1900`);
+    // With @iterbar/cli installed too, the front door still decides: it runs the CLI only at its own version.
+    const ownCli = join(root, "node_modules", "@iterbar", "cli", "dist", "cli.js");
+    await mkdir(dirname(ownCli), { recursive: true });
+    await writeFile(join(root, "node_modules", "@iterbar", "cli", "package.json"), JSON.stringify({ name: "@iterbar/cli", bin: { iterbar: "./dist/cli.js" } }));
+    await writeFile(ownCli, "");
+    const both = capture();
+    expect(await runInit(["--root", root, "--agent", "codex"], both.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(both.out())).toContain(`command = "node"\n    args = [${JSON.stringify(launcherFile)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    // A project with only @iterbar/cli installed has the iterbar command too: npx runs it, and Codex its file.
+    await rm(join(root, "node_modules", "iterbar"), { recursive: true });
+    const onlyCli = capture();
+    expect(await runInit(["--root", root, "--agent", "codex"], onlyCli.io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(codexArgs(onlyCli.out())).toContain(`command = "node"\n    args = [${JSON.stringify(ownCli)}, "mcp", "--root", ${JSON.stringify(root)}]`);
+    expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: cli })).toBe(0);
+    expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual(MCP_COMMAND);
   });
 
   it("moves an entry an earlier init wrote under @iterbar/cli to the new name, and keeps a customized one", async () => {

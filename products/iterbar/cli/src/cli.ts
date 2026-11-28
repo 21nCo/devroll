@@ -32,4 +32,17 @@ async function main(args: readonly string[]): Promise<number> {
   }
 }
 
+// Run by the iterbar package's command through npm: `npm exec` starts a command in an npm workspace package's own folder,
+// not the folder it was run from. Back to that folder, so a relative or omitted --root means the same with and without
+// a local copy of this CLI. Removed once read, so nothing this CLI starts inherits it.
+const launcherCwd = process.env.ITERBAR_LAUNCHER_CWD;
+delete process.env.ITERBAR_LAUNCHER_CWD;
+if (launcherCwd) {
+  try {
+    process.chdir(launcherCwd);
+  } catch {
+    // Gone since: stay where npm started the command.
+  }
+}
+
 process.exitCode = await main(process.argv.slice(2));

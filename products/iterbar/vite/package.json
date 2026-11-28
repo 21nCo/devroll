@@ -50,7 +50,7 @@
   },
   "dependencies": {
     "@iterbar/bar": "workspace:*",
-    "iterbar": "workspace:*",
+    "@iterbar/cli": "workspace:*",
     "@iterbar/core": "workspace:*",
     "magic-string": "^0.30.21"
   },

@@ -1,20 +1,29 @@
-# iterbar
+# @iterbar/cli
 
 The Iterbar command line: the local daemon that stores the feedback left in the Iterbar dev bar, the MCP server
 that lets a coding agent read and answer it, and `iterbar init`, which sets a project up for an agent. The package
 also carries the `iterbar` agent skill.
 
+Run it through Iterbar's front door, the [`iterbar`](https://www.npmjs.com/package/iterbar) package, whose `iterbar`
+command runs this CLI at the same version (fetching it on first use), or install it in the project:
+
 ```bash
 npx iterbar init --agent claude   # or codex, cursor, all: installs the skill and registers the MCP server
 npx iterbar mcp                   # the MCP server (what init registers, as "npx -y iterbar mcp")
 npx iterbar dev                   # the daemon, when no Iterbar dev-server plugin starts it
+
+npm install --save-dev @iterbar/cli   # a project copy: the iterbar command, node_modules/@iterbar/cli/dist/cli.js
 ```
 
-Run `iterbar <command> --help` for each command's options. The Vite plugin (`@iterbar/vite`) starts the daemon
-with the dev server and shows the bar.
+`npx @iterbar/cli <command>` runs it too. Run `iterbar <command> --help` for each command's options. The Vite plugin
+(`@iterbar/vite`) starts the daemon with the dev server and shows the bar. `iterbar`, `@iterbar/core` and this
+package are released together at one version.
+
+The library entries `@iterbar/cli/store` (the feedback store) and `@iterbar/cli/daemon` (`startDaemon`) are what
+`iterbar/store` and `iterbar/daemon` re-export.
 
 The complete setup guide is the skill's `references/setup.md`: `skills/iterbar/references/setup.md` in this package
-(`node_modules/iterbar/skills/iterbar/references/setup.md` in a project), or
+(`node_modules/@iterbar/cli/skills/iterbar/references/setup.md` in a project), or
 [on GitHub](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md). It covers
 npm projects with no global `iterbar` command, registering the MCP server by hand for you or for the whole project,
 checking it with `claude mcp get iterbar`, and approving the project's server in Claude Code, `claude -p` included.

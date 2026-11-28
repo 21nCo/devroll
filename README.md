@@ -7,7 +7,7 @@ Devroll is a monorepo of developer tools from 21n that share code. Each tool kee
 | Tool | What it does | Packages | Docs |
 | --- | --- | --- | --- |
 | Diffpanel | Local-first, agent-generated code review chapters across editor surfaces | `diffpanel`, `@diffpanel/*` | [products/diffpanel](products/diffpanel/README.md) |
-| Iterbar (planned) | Dev-mode bar for switching design variants, annotating UI and sending feedback with runtime evidence to local coding agents | `iterbar` | |
+| Iterbar (planned) | Dev-mode bar for switching design variants, annotating UI and sending feedback with runtime evidence to local coding agents | `iterbar`, `@iterbar/*` | [products/iterbar/bare](products/iterbar/bare/README.md) |
 
 ## Layout
 
@@ -33,6 +33,8 @@ pnpm install
 pnpm validate
 ```
 
+To run one package's tests from a fresh checkout, let turbo build what they import first, for example `pnpm exec turbo run test --filter=iterbar --filter=@iterbar/cli`; the packages' own `test` scripts only run their tests.
+
 `pnpm validate` lints, typechecks, tests and builds every workspace, then packs the public packages and installs them in a clean external consumer. The **Verify** workflow runs the same command on every pull request and on `main`.
 
 ## Publishing packages
@@ -43,5 +45,7 @@ Public packages are released by pushing a package-specific version tag in the fo
 git tag devroll-v0.0.1
 git push origin devroll-v0.0.1
 ```
+
+Iterbar's three published packages are released together at one version, in this order, each tag after the previous one's run has published: `iterbar-core-v<version>`, `iterbar-cli-v<version>`, then `iterbar-v<version>`. `iterbar` is the front door: its root export is `@iterbar/core`, pinned to the same version, and its `iterbar` command runs `@iterbar/cli` at the same version, so its run checks that both are already on npm. `scripts/release-targets.test.mjs` fails when the three versions differ.
 
 To add a package to the release flow, add it to `release-packages.json` and add its `<slug>-v*.*.*` trigger to `.github/workflows/publish-tag.yml`; `scripts/release-targets.test.mjs` fails when the two drift apart. A failed run can be retried from the workflow's manual dispatch with the existing tag, run on that tag (`gh workflow run publish-tag.yml --ref <tag> -f release_tag=<tag>`) so npm provenance records the published commit.

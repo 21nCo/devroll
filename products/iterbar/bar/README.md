@@ -314,7 +314,7 @@ Removing the element closes the stream and cancels every timer.
   MCP client: the one-time `npx iterbar init` command, to run in the project's
   folder (named when the bar knows it). In a pnpm project, which gives a
   package's command only to direct dependencies, it is two steps: `pnpm add -D
-  iterbar` (`pnpm add -Dw iterbar` at a workspace root), then, once that has
+  @iterbar/cli` (`pnpm add -Dw @iterbar/cli` at a workspace root), then, once that has
   succeeded, `pnpm exec iterbar init`. When the dev server reports the CLI it
   runs, a third form runs that one (`node <its path> init`). The `npx` and `pnpm`
   commands carry no `cd`, `&&` or quoting, so they run unchanged in POSIX shells
@@ -348,5 +348,5 @@ Removing the element closes the stream and cancels every timer.
   excerpts and screenshot scaling.
 - `pnpm test:browser`: Playwright tests in Chromium, against a fake daemon
   built from Playwright routes and against the real daemon from the
-  `iterbar` CLI package. Install the browser once with
+  `@iterbar/cli` package. Install the browser once with
   `pnpm exec playwright install chromium`.
