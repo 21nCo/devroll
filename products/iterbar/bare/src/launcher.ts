@@ -77,8 +77,29 @@ export function installedCli(version: string, from: string | URL, readFile: Read
 }
 
 /**
- * The command file of the CLI at `version` in npm's npx cache (`<cache>/_npx/<id>/node_modules/@iterbar/cli`, where
- * `npm exec` installs what it fetches), the most recently installed copy when there are several; undefined when none is.
+ * Whether the npx folder `folder` holds the registry's copy of the CLI at `version`, as `npm exec
+ * --package=@iterbar/cli@<version>` installs it: npx records a registry request (a version or range, never a path, URL,
+ * git or alias spec) in its package.json, and its lockfile resolves the package to the registry's tarball of this
+ * version (`…/@iterbar/cli/-/cli-<version>.tgz`, from a mirror too). A copy npx installed from a tarball or folder,
+ * even one declaring the same name and version, is not it.
+ */
+function registryCopy(folder: string, version: string, readFile: ReadFile): boolean {
+  const request = (readManifest(path.join(folder, "package.json"), readFile) as { dependencies?: Record<string, unknown> } | undefined)?.dependencies?.[CLI_PACKAGE];
+  if (typeof request !== "string" || /[:/\\]/u.test(request) || request.startsWith(".")) return false;
+  const lock = readManifest(path.join(folder, "node_modules", ".package-lock.json"), readFile) as { packages?: Record<string, { resolved?: unknown }> } | undefined;
+  const resolved = lock?.packages?.[`node_modules/${CLI_PACKAGE}`]?.resolved;
+  if (typeof resolved !== "string" || !/^https?:\/\//u.test(resolved)) return false;
+  try {
+    return new URL(resolved).pathname.endsWith(`/${CLI_PACKAGE}/-/${CLI_PACKAGE.split("/").at(-1)}-${version}.tgz`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The command file of the registry's CLI at `version` in npm's npx cache (`<cache>/_npx/<id>/node_modules/@iterbar/cli`,
+ * where `npm exec` installs what it fetches), the most recently installed copy when there are several; undefined when
+ * there is none.
  */
 export function cliInNpxCache(cacheDir: string, version: string, fs: { readonly readdir?: (dir: string) => string[]; readonly readFile?: ReadFile; readonly mtime?: (file: string) => number; readonly exists?: (file: string) => boolean } = {}): string | undefined {
   const readdir = fs.readdir ?? ((dir: string) => readdirSync(dir));
@@ -94,10 +115,11 @@ export function cliInNpxCache(cacheDir: string, version: string, fs: { readonly 
   }
   let best: { file: string; time: number } | undefined;
   for (const entry of entries) {
-    const packageDir = path.join(npx, entry, "node_modules", ...CLI_PACKAGE.split("/"));
+    const folder = path.join(npx, entry);
+    const packageDir = path.join(folder, "node_modules", ...CLI_PACKAGE.split("/"));
     const manifestFile = path.join(packageDir, "package.json");
     const manifest = readManifest(manifestFile, readFile);
-    if (!isCli(manifest, version)) continue;
+    if (!isCli(manifest, version) || !registryCopy(folder, version, readFile)) continue;
     const file = binFile(packageDir, manifest);
     if (file === undefined || !exists(file)) continue;
     let time = 0;
@@ -167,8 +189,11 @@ export function windowsShell(env: NodeJS.ProcessEnv = process.env): string | und
   return root && path.win32.isAbsolute(root) ? path.win32.join(root, "System32", "cmd.exe") : undefined;
 }
 
-/** The npm arguments that print npm's cache folder, whose `_npx` folder holds what `npm exec` installs. */
-export const NPM_CACHE_ARGS: readonly string[] = ["config", "get", "cache"];
+/**
+ * The npm arguments that print npm's cache folder, whose `_npx` folder holds what `npm exec` installs. `npm config`
+ * refuses to run inside an npm workspace member unless told it is not about workspaces.
+ */
+export const NPM_CACHE_ARGS: readonly string[] = ["config", "get", "cache", "--workspaces=false"];
 
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
@@ -255,7 +280,9 @@ export async function run(manifestUrl: URL): Promise<void> {
   let file: string;
   try {
     const version = ownVersion(manifestUrl);
-    file = installedCli(version, manifestUrl) ?? (await fetchCli(version));
+    // The copy installed next to this package, else one the caller's project has (this package may be installed
+    // globally), else the registry's.
+    file = installedCli(version, manifestUrl) ?? installedCli(version, pathToFileURL(path.join(process.cwd(), "package.json"))) ?? (await fetchCli(version));
   } catch (error) {
     if (error instanceof StoppedError) return;
     process.stderr.write(`${error instanceof LauncherError ? `iterbar: ${error.message}` : String(error instanceof Error ? error.message : error)}\n`);

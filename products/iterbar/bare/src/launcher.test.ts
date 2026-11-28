@@ -30,6 +30,18 @@ async function fakeCli(folder: string, cliVersion: string): Promise<string> {
   return join(dir, "dist", "cli.js");
 }
 
+/**
+ * A registry copy of the CLI at `cliVersion` as `npm exec` leaves it in `<cache>/_npx/<id>`: the request in the npx
+ * folder's package.json, the registry tarball in its lockfile (or `resolved`, for a copy from elsewhere).
+ */
+async function fakeNpxCopy(cache: string, id: string, cliVersion: string, resolved = `https://registry.npmjs.org/@iterbar/cli/-/cli-${cliVersion}.tgz`, request = `^${cliVersion}`): Promise<string> {
+  const folder = join(cache, "_npx", id);
+  const file = await fakeCli(folder, cliVersion);
+  await writeFile(join(folder, "package.json"), JSON.stringify({ dependencies: { "@iterbar/cli": request } }));
+  await writeFile(join(folder, "node_modules", ".package-lock.json"), JSON.stringify({ packages: { "node_modules/@iterbar/cli": { version: cliVersion, resolved } } }));
+  return file;
+}
+
 /** A copy of this package (its manifest, bin and built dist) installed in `<folder>/node_modules/iterbar`. */
 async function installCopy(folder: string): Promise<string> {
   const target = join(folder, "node_modules", "iterbar");
@@ -49,7 +61,7 @@ async function fakeNpm(cliVersion: string | null | "hang"): Promise<{ npmCli: st
   const npmDir = join(temporary, "npm", "bin");
   await mkdir(npmDir, { recursive: true });
   const cache = join(temporary, "npm-cache");
-  if (cliVersion !== null && cliVersion !== "hang") await fakeCli(join(cache, "_npx", "0123abcd"), cliVersion);
+  if (cliVersion !== null && cliVersion !== "hang") await fakeNpxCopy(cache, "0123abcd", cliVersion);
   const log = join(temporary, "npm-args.json");
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
@@ -81,7 +93,8 @@ async function npmCalls(log: string): Promise<{ args: string[]; cwd: string; pid
   return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; pid: number });
 }
 
-function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
+/** Runs a command in `cwd`, by default the test's own folder, so the workspace's @iterbar/cli is not the caller's. */
+function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string = temporary) {
   return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd });
 }
 
@@ -102,11 +115,12 @@ describe("binFile", () => {
 });
 
 describe("cliInNpxCache", () => {
-  it("takes the newest copy of the CLI at the exact version in npm's npx cache", async () => {
+  it("takes the newest registry copy of the CLI at the exact version in npm's npx cache", async () => {
     const cache = join(temporary, "cache");
-    await fakeCli(join(cache, "_npx", "aaa"), "0.0.1");
-    const older = await fakeCli(join(cache, "_npx", "bbb"), version);
-    const newer = await fakeCli(join(cache, "_npx", "ccc"), version);
+    await fakeNpxCopy(cache, "aaa", "0.0.1");
+    const older = await fakeNpxCopy(cache, "bbb", version);
+    const newer = await fakeNpxCopy(cache, "ccc", version);
+    await utimes(join(cache, "_npx", "ccc", "node_modules", "@iterbar", "cli", "package.json"), new Date(), new Date());
     await utimes(join(cache, "_npx", "bbb", "node_modules", "@iterbar", "cli", "package.json"), new Date(1_000), new Date(1_000));
     expect(cliInNpxCache(cache, version)).toBe(newer);
     expect(older).not.toBe(newer);
@@ -114,9 +128,27 @@ describe("cliInNpxCache", () => {
     expect(cliInNpxCache(join(temporary, "no-cache"), version)).toBeUndefined();
   });
 
-  it("skips a copy whose command file is missing", async () => {
+  it("takes a copy from a registry mirror", async () => {
     const cache = join(temporary, "cache");
-    const file = await fakeCli(join(cache, "_npx", "aaa"), version);
+    const file = await fakeNpxCopy(cache, "aaa", version, `https://mirror.example.invalid/npm/@iterbar/cli/-/cli-${version}.tgz`);
+    expect(cliInNpxCache(cache, version)).toBe(file);
+  });
+
+  it("never takes a copy npx installed from a tarball, folder or URL, even a newer one with the same version", async () => {
+    const cache = join(temporary, "cache");
+    const registry = await fakeNpxCopy(cache, "aaa", version);
+    await utimes(join(cache, "_npx", "aaa", "node_modules", "@iterbar", "cli", "package.json"), new Date(1_000), new Date(1_000));
+    await fakeNpxCopy(cache, "bbb", version, `file:../preview/iterbar-cli-${version}.tgz`, `file:../preview/iterbar-cli-${version}.tgz`);
+    await fakeNpxCopy(cache, "ccc", version, `https://example.invalid/@iterbar/cli/-/cli-${version}.tgz`, `https://example.invalid/@iterbar/cli/-/cli-${version}.tgz`);
+    await fakeNpxCopy(cache, "ddd", version, `https://example.invalid/preview.tgz`);
+    expect(cliInNpxCache(cache, version)).toBe(registry);
+  });
+
+  it("skips a copy with no lockfile or no command file", async () => {
+    const cache = join(temporary, "cache");
+    await fakeNpxCopy(cache, "aaa", version);
+    await rm(join(cache, "_npx", "aaa", "node_modules", ".package-lock.json"));
+    const file = await fakeNpxCopy(cache, "bbb", version);
     await rm(file);
     expect(cliInNpxCache(cache, version)).toBeUndefined();
   });
@@ -177,6 +209,16 @@ describe("the iterbar command", () => {
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["mcp", "--root", "/work/shop"] });
   });
 
+  it("runs the CLI the caller's project has installed, when this package is installed elsewhere", async () => {
+    const bin = await installCopy(join(temporary, "global"));
+    const project = join(temporary, "project");
+    const file = await fakeCli(project, version);
+    const result = runBin(bin, ["mcp"], { npm_execpath: join(temporary, "missing", "npm-cli.js") }, project);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ file, args: ["mcp"] });
+  });
+
   it("fetches this version through npm when no CLI is installed, or a different version is", async () => {
     const bin = await installCopy(temporary);
     await fakeCli(temporary, "0.0.1");
@@ -187,7 +229,7 @@ describe("the iterbar command", () => {
     expect(output.args).toEqual(["init", "--agent", "claude"]);
     expect(output.file).toBe(join(cache, "_npx", "0123abcd", "node_modules", "@iterbar", "cli", "dist", "cli.js"));
     const calls = await npmCalls(log);
-    expect(calls.map((call) => call.args)).toEqual([npmFetchArgs(version), ["config", "get", "cache"]]);
+    expect(calls.map((call) => call.args)).toEqual([npmFetchArgs(version), ["config", "get", "cache", "--workspaces=false"]]);
     // npm runs in the caller's folder, where the project's npm config applies as it does to npx.
     expect(calls.every((call) => call.cwd === temporary)).toBe(true);
   });
@@ -214,7 +256,7 @@ describe("the iterbar command", () => {
   it.skipIf(process.platform === "win32")("stops npm and then itself when it is stopped during the fetch", async () => {
     const bin = await installCopy(temporary);
     const { npmCli, log } = await fakeNpm("hang");
-    const launcher = spawn(process.execPath, [bin, "mcp"], { env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
+    const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv({ npm_execpath: npmCli }), stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     while (!existsSync(log)) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -236,7 +278,7 @@ describe("the iterbar command", () => {
   });
 
   it("runs the workspace CLI from this checkout", () => {
-    const result = runBin(join(packageDir, "bin", "iterbar.mjs"), ["--help"], {});
+    const result = runBin(join(packageDir, "bin", "iterbar.mjs"), ["--help"], {}, packageDir);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Usage: iterbar <command>");
     expect(result.stdout).toContain("init");
