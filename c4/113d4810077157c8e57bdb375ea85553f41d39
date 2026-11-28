@@ -1,0 +1,29 @@
+products/iterbar/bar/README.md
+  s_39a868e1585a27::t_a1d485cdfba753 279-287
+products/iterbar/bar/package.json
+  s_39a868e1585a27::t_fc287eb09583ef 32
+products/iterbar/bar/src/evidence/recorder.test.ts
+  s_39a868e1585a27::t_caa81df487e1e4 126-142
+products/iterbar/bar/src/evidence/recorder.ts
+  s_39a868e1585a27::t_afdda174517c39 47-50,52,55-57,59-60,157,176,189,192-201
+products/iterbar/bar/src/evidence/redact.test.ts
+  s_39a868e1585a27::t_2ccdb6d85ca8b3 10,20-40,47,58,70
+products/iterbar/bar/src/evidence/redact.ts
+  s_39a868e1585a27::t_f5916d1f67f8d4 8,11-13,16-22,24-28,32-66,68-75,78,86,102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4113d4810077157c8e57bdb375ea85553f41d39",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
