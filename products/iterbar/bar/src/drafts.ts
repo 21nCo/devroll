@@ -88,9 +88,10 @@ export class DraftTray {
   }
 
   /**
-   * Brings each shown draft's evidence line up to date in place, with `drafts` when given (their evidence changed, the
-   * rest as rendered), so an open draft editor is never replaced. While a draft's evidence window is not open yet, its
-   * count of recent events keeps being refreshed, as long as the tray is in the document.
+   * Brings each shown draft's evidence up to date in place, with `drafts` when given (their evidence changed, the rest
+   * as rendered), so an open draft editor is never replaced: its line, and its Remove evidence button, which goes once
+   * the evidence has (focus on it moves to the same draft's Remove). While a draft's evidence window is not open yet,
+   * its count of recent events keeps being refreshed, as long as the tray is in the document.
    */
   refreshEvidence(drafts?: readonly DraftView[]): void {
     if (drafts) {
@@ -99,8 +100,15 @@ export class DraftTray {
     }
     const recent = this.#drafts.some((draft) => draft.evidence?.state === "pending") ? this.#options.recentEvidence() : 0;
     for (const draft of this.#drafts) {
-      const line = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(draft.id)}"] [data-role=draft-evidence]`);
+      const row = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(draft.id)}"]`);
+      const line = row?.querySelector<HTMLElement>("[data-role=draft-evidence]");
       if (line) line.textContent = draftEvidenceText(draft.evidence, recent);
+      const removeEvidence = draft.evidence ? null : row?.querySelector<HTMLElement>("[data-role=draft-evidence-remove]");
+      if (removeEvidence) {
+        const focused = (this.element.getRootNode() as Document | ShadowRoot).activeElement === removeEvidence;
+        removeEvidence.remove();
+        if (focused) row!.querySelector<HTMLElement>("[data-role=draft-remove]")?.focus();
+      }
     }
     const live = this.element.isConnected && this.#drafts.some((draft) => draft.evidence?.state === "pending");
     if (live) {

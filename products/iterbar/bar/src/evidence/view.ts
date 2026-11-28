@@ -49,6 +49,10 @@ export class EvidenceToggle {
   #timer: ReturnType<typeof setInterval> | null = null;
   #collecting = false;
   #enabled = true;
+  /** The composer is open (between {@link start} and {@link reset}). */
+  #open = false;
+  /** The bar is out of the document: the count waits for {@link resume}. */
+  #paused = false;
 
   constructor(recentCount: () => number) {
     this.#recentCount = recentCount;
@@ -65,30 +69,51 @@ export class EvidenceToggle {
     return this.#enabled && this.#checkbox.checked;
   }
 
-  /** Off (the bar records no evidence), the option is hidden and no comment is attached any. */
+  /**
+   * Off (the bar records no evidence), the option is hidden and no comment is attached any; on again with the composer
+   * open, its count is brought up to date and kept so.
+   */
   setEnabled(enabled: boolean): void {
     this.#enabled = enabled;
     this.element.hidden = !enabled;
-    if (!enabled) this.#stopCount();
+    this.#follow();
   }
 
   /** Starts keeping the count up to date (the composer opened); calling it again only refreshes the count. */
   start(): void {
-    if (!this.#enabled) return;
-    this.#render();
-    this.#timer ??= setInterval(() => this.#render(), EVIDENCE_COUNT_REFRESH_MS);
+    this.#open = true;
+    this.#follow();
   }
 
   /** Stops the count and ticks the box again for the next comment (the composer closed). */
   reset(): void {
-    this.#stopCount();
+    this.#open = false;
+    this.#follow();
     this.#checkbox.checked = true;
     this.setCollecting(false);
   }
 
-  #stopCount(): void {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#timer = null;
+  /** The bar left the document: the count stops, even when the composer stays open for a comment being posted. */
+  pause(): void {
+    this.#paused = true;
+    this.#follow();
+  }
+
+  /** The bar is back in the document: a composer still open counts again. */
+  resume(): void {
+    this.#paused = false;
+    this.#follow();
+  }
+
+  /** Keeps the count refreshed while the composer is open, evidence on and the bar in the document, and only then. */
+  #follow(): void {
+    if (this.#open && this.#enabled && !this.#paused) {
+      this.#render();
+      this.#timer ??= setInterval(() => this.#render(), EVIDENCE_COUNT_REFRESH_MS);
+    } else if (this.#timer !== null) {
+      clearInterval(this.#timer);
+      this.#timer = null;
+    }
   }
 
   /** While a comment is being sent the choice is fixed; `collecting` says its evidence is still being gathered. */

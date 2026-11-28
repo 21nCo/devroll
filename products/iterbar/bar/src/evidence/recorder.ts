@@ -78,18 +78,28 @@ interface PageSlot {
   readonly value: unknown;
 }
 
+/** `owner[key]`, or `undefined` when reading it throws (an accessor a locked-down page made throw). */
+function read(owner: object, key: PropertyKey): unknown {
+  try {
+    return Reflect.get(owner, key) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The page globals catchfn's collectors replace: the console methods, `fetch`, `XMLHttpRequest`'s `open` and `send`,
- * and `WebSocket` with its `send`, as they are now.
+ * and `WebSocket` with its `send`, as they are now. A global that cannot be read is left out: no collector could have
+ * replaced it.
  */
 function pageSlots(): PageSlot[] {
-  const page = globalThis as Record<string, unknown>;
-  const prototypeOf = (name: string): object | undefined => {
-    const constructor = page[name];
-    return typeof constructor === "function" ? (constructor as { prototype?: object }).prototype : undefined;
+  const page = globalThis;
+  const prototypeOf = (name: string): unknown => {
+    const constructor = read(page, name);
+    return typeof constructor === "function" ? read(constructor, "prototype") : undefined;
   };
-  const owners: [object | undefined, readonly string[]][] = [
-    [page.console as object | undefined, ["log", "info", "warn", "error", "debug"]],
+  const owners: [unknown, readonly string[]][] = [
+    [read(page, "console"), ["log", "info", "warn", "error", "debug"]],
     [page, ["fetch", "WebSocket"]],
     [prototypeOf("XMLHttpRequest"), ["open", "send"]],
     [prototypeOf("WebSocket"), ["send"]],
@@ -119,6 +129,15 @@ function restoreSlot(slot: PageSlot): boolean {
   }
 }
 
+/** A page global a collector replaced: what the page had there before (`slot.value`), and what the collector put. */
+interface Patch {
+  readonly slot: PageSlot;
+  readonly installed: unknown;
+}
+
+/** How many collectors that could not be stopped cleanly are kept for the events they recorded before. */
+const MAX_RETIRED_SOURCES = 8;
+
 /** Orders events as they happened across collectors: by time, then by catchfn's capture order. */
 function byTime(a: EvidenceEvent, b: EvidenceEvent): number {
   return a.timestamp - b.timestamp || a.seq - b.seq;
@@ -132,13 +151,20 @@ function byTime(a: EvidenceEvent, b: EvidenceEvent): number {
 export class EvidenceRecorder {
   readonly #createSources: () => EvidenceSource[];
   #sources: EvidenceSource[] | null = null;
+  /**
+   * Collectors whose stop threw part-way: catchfn's then still counts itself as started and would record nothing if
+   * started again, so a fresh set replaces them on the next start. They are still read for what they recorded before.
+   */
+  #retired: EvidenceSource[] = [];
+  /** What each running collector replaced when it started, put back on the last release if it is still there. */
+  readonly #patches = new Map<EvidenceSource, readonly Patch[]>();
   #users = 0;
   /** Hosts (`127.0.0.1:<port>`) of the daemons the bar talks to. Kept once added: older requests stay in the buffers. */
   readonly #ownHosts = new Set<string>();
   readonly #now: () => number;
   /**
-   * Globals a collector that failed to start had replaced and that could not be put back then, with what it left
-   * there: tried again on the last release, while that is still what they hold.
+   * Globals a collector replaced that could not be put back then (the page made them read-only), with what the
+   * collector left there: tried again on the last release, while that is still what they hold.
    */
   #leftovers: { readonly slot: PageSlot; readonly left: unknown }[] = [];
 
@@ -154,11 +180,18 @@ export class EvidenceRecorder {
 
   /**
    * Starts the collectors for one user (a bar), unless they already run; the returned function releases that use, and
-   * the last release stops them, restoring what they patched. Recorded events are kept across a stop.
+   * the last release stops them, restoring what they patched. Recorded events are kept across a stop. Neither ever
+   * throws: a collector that cannot start or stop on this page records nothing, and the bar works without it.
    */
   acquire(): () => void {
-    this.#sources ??= this.#createSources();
     if (this.#users === 0) {
+      if (this.#sources === null) {
+        try {
+          this.#sources = this.#createSources();
+        } catch {
+          this.#sources = [];
+        }
+      }
       for (const source of this.#sources) this.#start(source);
     }
     this.#users += 1;
@@ -167,23 +200,7 @@ export class EvidenceRecorder {
       if (released) return;
       released = true;
       this.#users -= 1;
-      if (this.#users > 0) return;
-      for (const source of this.#sources ?? []) {
-        try {
-          source.stop();
-        } catch {
-          // Already restored as far as it can be.
-        }
-      }
-      this.#leftovers = this.#leftovers.filter(({ slot, left }) => {
-        try {
-          // Replaced by the page since: no longer the collector's to undo.
-          if (Reflect.get(slot.owner, slot.key) !== left) return false;
-        } catch {
-          return false;
-        }
-        return !restoreSlot(slot);
-      });
+      if (this.#users === 0) this.#stopAll();
     };
   }
 
@@ -191,12 +208,17 @@ export class EvidenceRecorder {
    * Starts one collector. One that cannot start records nothing, and the others still run. catchfn's console and
    * network collectors replace the page's functions one by one and can throw part-way (a console method or
    * `XMLHttpRequest.prototype.send` that is not writable, as on a locked-down page) with nothing set to undo the ones
-   * already replaced, so the page's globals are put back as they were before it started.
+   * already replaced, so the page's globals are put back as they were before it started. What a collector that started
+   * replaced is remembered, so the last release can put it back even when the collector's own stop cannot.
    */
   #start(source: EvidenceSource): void {
     const before = pageSlots();
     try {
       source.start();
+      this.#patches.set(source, before.flatMap((slot) => {
+        const installed = read(slot.owner, slot.key);
+        return installed === slot.value ? [] : [{ slot, installed }];
+      }));
       return;
     } catch {
       // Undone below.
@@ -216,6 +238,47 @@ export class EvidenceRecorder {
     }
   }
 
+  /**
+   * Stops every collector (the last user left). A global that still holds what a collector put there gets the page's
+   * own back, also when the collector's stop threw part-way (a global the page made read-only since); one that holds
+   * something else was replaced by the page since and is left alone. A collector whose stop threw is replaced by a
+   * fresh one on the next start.
+   */
+  #stopAll(): void {
+    let broken = false;
+    for (const source of this.#sources ?? []) {
+      try {
+        source.stop();
+      } catch {
+        broken = true;
+      }
+      for (const { slot, installed } of this.#patches.get(source) ?? []) {
+        let current: unknown;
+        try {
+          current = Reflect.get(slot.owner, slot.key) as unknown;
+        } catch {
+          continue;
+        }
+        if (current !== installed) continue;
+        if (!restoreSlot(slot)) this.#leftovers.push({ slot, left: installed });
+      }
+    }
+    this.#patches.clear();
+    if (broken && this.#sources) {
+      this.#retired = [...this.#retired, ...this.#sources].slice(-MAX_RETIRED_SOURCES);
+      this.#sources = null;
+    }
+    this.#leftovers = this.#leftovers.filter(({ slot, left }) => {
+      try {
+        // Replaced by the page since: no longer the collector's to undo.
+        if (Reflect.get(slot.owner, slot.key) !== left) return false;
+      } catch {
+        return false;
+      }
+      return !restoreSlot(slot);
+    });
+  }
+
   /** Leaves out the requests and WebSocket traffic to the daemon at `url`: they are the bar's own. */
   ignoreDaemon(url: string): void {
     const parsed = hostOf(url, undefined);
@@ -226,7 +289,7 @@ export class EvidenceRecorder {
   events(since: number, until: number): EvidenceEvent[] {
     const base = typeof location === "undefined" ? undefined : location.href;
     const events: EvidenceEvent[] = [];
-    for (const source of this.#sources ?? []) {
+    for (const source of [...this.#retired, ...(this.#sources ?? [])]) {
       let collected: readonly EvidenceEvent[];
       try {
         collected = source.collect({ since, until });

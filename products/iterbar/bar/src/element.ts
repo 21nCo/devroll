@@ -641,7 +641,8 @@ export class IterbarBarElement extends ElementBase {
     this.#sendEvidence?.remove();
     this.#batchEvidence?.capture.remove();
     for (const draft of this.#drafts) draft.evidence = false;
-    this.#renderDrafts();
+    // In place: a draft being edited keeps its editor.
+    this.#refreshDraftEvidence();
   }
 
   /**
@@ -726,8 +727,10 @@ export class IterbarBarElement extends ElementBase {
     // The page's console, network, error and WebSocket collectors run while a bar that uses them is in it; an `evidence`
     // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
     if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
-    // Drafts kept while the bar was out of the document count recent events again.
+    // Drafts kept, and a composer kept open for a comment being posted, while the bar was out of the document count
+    // recent events again.
     this.#tray.refreshEvidence();
+    this.#composer.evidence.resume();
     // The pins enter the top layer before the toolbar, so the toolbar and its sheet always paint over them.
     this.#pins.attach();
     this.#raise();
@@ -790,6 +793,8 @@ export class IterbarBarElement extends ElementBase {
     this.#connection = null;
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
+    // The composer stays while its comment is being posted (see #leavePicking), but its count stops with the bar.
+    this.#composer.evidence.pause();
     if (this.#reportTimer) clearTimeout(this.#reportTimer);
     this.#reportTimer = null;
     this.#followComposer(false);
@@ -1097,10 +1102,10 @@ export class IterbarBarElement extends ElementBase {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft?.evidence || this.#sendingBatch) return;
     draft.evidence = false;
-    this.#renderDrafts();
+    // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
+    // the same draft's Remove.
+    this.#refreshDraftEvidence();
     this.#announce("Evidence removed from the draft.");
-    // The button went with the evidence: focus goes to the same draft's Remove.
-    this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-remove]`)?.focus();
   }
 
   #editDraft(id: string, text: string): void {

@@ -371,3 +371,146 @@ test("on a page whose console.info and XMLHttpRequest send cannot be replaced, w
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true, true]);
 });
+
+test("turning evidence off and removing a draft's evidence update the tray in place: a draft being edited keeps its editor", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await inBar(page, "[data-role=comment]").click();
+  for (const [testId, text] of [["first", "Being edited"], ["second", "Evidence removed"], ["third", "Evidence turned off"]] as const) {
+    await page.getByTestId(testId).click();
+    await inBar(page, "[data-role=composer-text]").fill(text);
+    await inBar(page, "[data-role=composer-text]").press("Control+Enter");
+    await expect(inBar(page, "[data-section=composer]")).toBeHidden();
+  }
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  const rows = inBar(page, ".draft");
+  const evidenceLine = (index: number) => rows.nth(index).locator("[data-role=draft-evidence]");
+  await expect(rows.nth(1).locator("[data-role=draft-evidence-remove]")).toHaveCount(1);
+
+  await rows.nth(0).locator("[data-role=draft-edit]").click();
+  const editor = rows.nth(0).locator("[data-role=draft-text]");
+  await editor.fill("Unsaved edit");
+  await editor.evaluate((area) => {
+    (area as HTMLTextAreaElement & { original?: boolean }).original = true;
+    (area as HTMLTextAreaElement).setSelectionRange(2, 7);
+  });
+  const editorState = () => editor.evaluate((area) => {
+    const textArea = area as HTMLTextAreaElement & { original?: boolean };
+    return { original: textArea.original, value: textArea.value, start: textArea.selectionStart, end: textArea.selectionEnd };
+  });
+  const kept = { original: true, value: "Unsaved edit", start: 2, end: 7 };
+
+  // Another draft's Remove evidence: that draft's line and button change, the editor stays.
+  await rows.nth(1).locator("[data-role=draft-evidence-remove]").click();
+  await expect(evidenceLine(1)).toHaveText("No evidence attached");
+  await expect(rows.nth(1).locator("[data-role=draft-evidence-remove]")).toHaveCount(0);
+  await expect(rows.nth(1).locator("[data-role=draft-remove]")).toBeFocused();
+  expect(await editorState()).toEqual(kept);
+  await expect(evidenceLine(2)).toContainText("Evidence attached when sent");
+
+  // Evidence turned off: every other draft loses its evidence in place, the editor stays and keeps its focus.
+  await editor.focus();
+  await page.evaluate(() => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = false;
+  });
+  await expect(evidenceLine(2)).toHaveText("No evidence attached");
+  await expect(rows.nth(2).locator("[data-role=draft-evidence-remove]")).toHaveCount(0);
+  expect(await editorState()).toEqual(kept);
+  await expect(editor).toBeFocused();
+  // Saved, the edited draft shows it has no evidence either.
+  await rows.nth(0).locator("[data-role=draft-save]").click();
+  await expect(evidenceLine(0)).toHaveText("No evidence attached");
+  await expect(rows.nth(0).locator("[data-role=draft-evidence-remove]")).toHaveCount(0);
+});
+
+test("the composer's count stops when the bar leaves the page with a comment being posted, and resumes on its return and when evidence is back on", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await page.evaluate(() => console.error("before the comment"));
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  // Unticked, so the post is not held for the window's last 5 s; the count is still refreshed.
+  await inBar(page, "[data-role=composer-evidence]").uncheck();
+  await inBar(page, "[data-role=composer-text]").fill("Posted while the bar leaves");
+
+  // Counts the refreshes of the composer's count, even once the bar is out of the document.
+  await page.evaluate(() => {
+    const bar = document.querySelector("iterbar-bar")!;
+    const scope = window as unknown as { bar: Element; refreshes: number };
+    scope.bar = bar;
+    scope.refreshes = 0;
+    new MutationObserver(() => { scope.refreshes += 1; })
+      .observe(bar.shadowRoot!.querySelector("[data-role=composer-evidence-count]")!, { childList: true, characterData: true, subtree: true });
+  });
+  const refreshes = () => page.evaluate(() => (window as unknown as { refreshes: number }).refreshes);
+  const resetRefreshes = () => page.evaluate(() => { (window as unknown as { refreshes: number }).refreshes = 0; });
+  await expect.poll(refreshes, { timeout: 3_000 }).toBeGreaterThan(0);
+
+  let release = () => {};
+  daemon.holdFeedback = new Promise((resolve) => {
+    release = resolve;
+  });
+  daemon.failFeedback = 500;
+  const posting = () => daemon.requests.filter((request) => request.method === "POST" && request.path === "/feedback").length;
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(posting, { timeout: 5_000 }).toBe(1);
+
+  // The bar leaves while the comment is being posted: the composer stays for the answer, its count stops, also after
+  // the post failed.
+  await page.evaluate(() => (window as unknown as { bar: Element }).bar.remove());
+  await resetRefreshes();
+  daemon.holdFeedback = null;
+  release();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { bar: Element }).bar.shadowRoot!.querySelector("[data-role=composer-error]")!.textContent), { timeout: 5_000 }).not.toBe("");
+  await page.waitForTimeout(2_500);
+  expect(await refreshes()).toBe(0);
+
+  // Back in the page with the composer still open, it counts again.
+  daemon.failFeedback = null;
+  await page.evaluate(() => document.body.append((window as unknown as { bar: Element }).bar));
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await expect.poll(refreshes, { timeout: 3_000 }).toBeGreaterThan(1);
+  await inBar(page, "[data-role=composer-evidence]").check();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
+
+  // Evidence off hides the option; back on, the count is brought up to date and follows the page again.
+  const setEvidence = (on: boolean) => page.evaluate((value) => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = value;
+  }, on);
+  await setEvidence(false);
+  await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeHidden();
+  await setEvidence(true);
+  await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeVisible();
+  await page.evaluate(() => console.error("after evidence was back on"));
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("2 events in the last 30 s");
+});
+
+test("on a page whose XMLHttpRequest throws when read, the bar still connects, the other collectors record and nothing stays patched", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
+  await page.evaluate(() => {
+    const state = window as unknown as { originals: unknown[] };
+    state.originals = [console.log, console.error, window.fetch];
+    Object.defineProperty(window, "XMLHttpRequest", { configurable: true, get: () => { throw new Error("locked"); } });
+  });
+  const restored = () => page.evaluate(() => {
+    const { originals } = window as unknown as { originals: unknown[] };
+    return [console.log, console.error, window.fetch].map((now, index) => now === originals[index]);
+  });
+
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  // The network collector failed after replacing fetch, which is put back; the console collector records.
+  expect((await restored())[2]).toBe(true);
+  await page.evaluate(() => console.error("on a locked-down page"));
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
+
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
+  expect(await restored()).toEqual([true, true, true]);
+});

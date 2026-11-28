@@ -204,4 +204,71 @@ describe("EvidenceRecorder.acquire", () => {
       Object.defineProperty(console, "debug", debug);
     }
   });
+
+  it("never throws when a page global cannot be read: the collectors that can start record, and nothing stays patched", async () => {
+    const { log } = console;
+    const { fetch } = globalThis;
+    // A locked-down page whose XMLHttpRequest throws when read: catchfn's network collector fails after replacing fetch.
+    Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, get: () => { throw new Error("locked"); } });
+    try {
+      const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(10), new NetworkCollector(10)] });
+      let release: () => void = () => {};
+      expect(() => { release = recorder.acquire(); }).not.toThrow();
+      expect(globalThis.fetch).toBe(fetch);
+      const at = Date.now();
+      console.log("recorded on a locked-down page");
+      expect(recorder.events(at - 1000, at + 1000).map((event) => event.kind)).toEqual(["console"]);
+      expect(() => release()).not.toThrow();
+      expect(console.log).toBe(log);
+    } finally {
+      Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+    }
+  });
+
+  it("puts back what the collectors replaced when the page locked some of it after they started, and records again after", () => {
+    const info = Object.getOwnPropertyDescriptor(console, "info")!;
+    const fetchSlot = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
+    const { log, error } = console;
+    // A minimal XMLHttpRequest, so the network collector replaces its open and send after fetch.
+    class FakeRequest {
+      open(): void {}
+      send(): void {}
+    }
+    const { open, send } = FakeRequest.prototype;
+    Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, writable: true, value: FakeRequest });
+    const lock = (writable: boolean) => {
+      Object.defineProperty(console, "info", { ...info, value: console.info, writable });
+      Object.defineProperty(globalThis, "fetch", { ...fetchSlot, value: globalThis.fetch, writable });
+    };
+    try {
+      const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(10), new NetworkCollector(10)] });
+      const release = recorder.acquire();
+      expect(console.log).not.toBe(log);
+      expect(FakeRequest.prototype.open).not.toBe(open);
+      // The page makes console.info and fetch read-only while they hold the collectors' functions: their own stop
+      // throws part-way, before it gets to console.warn or XMLHttpRequest.
+      lock(false);
+      expect(() => release()).not.toThrow();
+      expect(console.log).toBe(log);
+      expect(console.error).toBe(error);
+      expect(FakeRequest.prototype.open).toBe(open);
+      expect(FakeRequest.prototype.send).toBe(send);
+      expect(console.info).not.toBe(info.value);
+      // Unlocked again, a new use records (catchfn's stopped collector would not), and its release puts back the rest.
+      lock(true);
+      const releaseAgain = recorder.acquire();
+      const at = Date.now();
+      console.log("recorded after the restart");
+      expect(recorder.events(at - 1000, at + 1000).filter((event) => event.kind === "console")).toHaveLength(1);
+      releaseAgain();
+      expect(console.log).toBe(log);
+      expect(console.info).toBe(info.value);
+      expect(globalThis.fetch).toBe(fetchSlot.value);
+      expect(FakeRequest.prototype.open).toBe(open);
+    } finally {
+      Object.defineProperty(console, "info", info);
+      Object.defineProperty(globalThis, "fetch", fetchSlot);
+      Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+    }
+  });
 });
