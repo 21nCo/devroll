@@ -1,0 +1,23 @@
+products/iterbar/bare/src/launcher.test.ts
+  s_404997fa14c6c9::t_a40d4f326e4a15 8,44-46,48,54-57,59,62,76-77,136-137,159,162-163,165,167-170,173,175-181,185,188,190-191,193,195,198
+products/iterbar/bare/src/launcher.ts
+  s_404997fa14c6c9::t_0b969a01b758a7 2-6,9,112-116,118-119,123-125,127,132,136-137,139-147,150,152-154,157,161-165,167-168,172-173,180-192
+products/iterbar/bare/README.md
+  s_404997fa14c6c9::t_734747bd00a279 14-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf774ea6fe61ff64937b839c464e4266381330c7",
+  "prompts": {},
+  "sessions": {
+    "s_404997fa14c6c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb71a446-38ba-4274-9eec-e562ce17f87b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

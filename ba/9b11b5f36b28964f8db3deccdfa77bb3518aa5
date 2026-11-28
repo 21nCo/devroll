@@ -1,0 +1,25 @@
+products/iterbar/bare/src/launcher.ts
+  s_404997fa14c6c9::t_4cd130ffdb6164 7,143-145,148,154,201
+products/iterbar/cli/src/commands/init.test.ts
+  s_404997fa14c6c9::t_ef7a547407e74b 233-234
+products/iterbar/cli/src/commands/init.ts
+  s_404997fa14c6c9::t_4cd130ffdb6164 488-490
+products/iterbar/bare/src/launcher.test.ts
+  s_404997fa14c6c9::t_4cd130ffdb6164 5,8,174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ba9b11b5f36b28964f8db3deccdfa77bb3518aa5",
+  "prompts": {},
+  "sessions": {
+    "s_404997fa14c6c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb71a446-38ba-4274-9eec-e562ce17f87b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
