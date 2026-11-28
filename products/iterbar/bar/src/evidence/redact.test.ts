@@ -1,0 +1,108 @@
+import { validateEvidenceEvent, type EvidenceEvent } from "catchfn";
+import { describe, expect, it } from "vitest";
+import { REDACTED, redactEvent, redactText, redactValue } from "./redact.js";
+
+// Obviously fake values, built at runtime so no committed literal looks like a credential.
+const fake = (name: string): string => ["test", name, "value"].join("-");
+const basic = Buffer.from(fake("basic")).toString("base64");
+
+describe("redactText", () => {
+  it("replaces credentials written out in text and keeps the rest", () => {
+    expect(redactText(`authorization: Bearer ${fake("bearer")}`)).toBe(`authorization: ${REDACTED}`);
+    expect(redactText(`Cookie: sid=${fake("cookie")}; theme=dark`)).toBe(`Cookie: ${REDACTED}`);
+    expect(redactText(`{"password":"${fake("password")} with spaces","user":"ann"}`)).toBe(`{"password":"${REDACTED}","user":"ann"}`);
+    expect(redactText(`GET /api?access_token=${fake("token")}&page=2`)).toBe(`GET /api?access_token=${REDACTED}&page=2`);
+    expect(redactText("card 4111 1111 1111 1111")).toBe("card XXXX-XXXX-XXXX-XXXX");
+    expect(redactText(`token=${REDACTED}`)).toBe(`token=${REDACTED}`);
+    // A stack keeps the line numbers of files whose names are sensitive words.
+    expect(redactText("at load (http://localhost:5173/src/auth.ts:12:5)")).toBe("at load (http://localhost:5173/src/auth.ts:12:5)");
+    expect(redactText("Saved the draft")).toBe("Saved the draft");
+  });
+
+  it("redacts a named header's whole value, quoted values with escaped quotes, JSON text and `api key` spelled with a space", () => {
+    expect(redactText("Authorization: Bearer small")).toBe(`Authorization: ${REDACTED}`);
+    expect(redactText(`Authorization: Basic ${basic}`)).toBe(`Authorization: ${REDACTED}`);
+    expect(redactText(`Cookie: sid="${fake("cookie")}"; theme=dark`)).toBe(`Cookie: ${REDACTED}`);
+    expect(redactText(`"authorization": "Bearer ${fake("bearer")}", "user": "ann"`)).toBe(`"authorization": "${REDACTED}", "user": "ann"`);
+    expect(redactText(`saved {"password":"hello\\"${fake("password")}","user":"ann"}`)).toBe(`saved {"password":"${REDACTED}","user":"ann"}`);
+    expect(redactText(JSON.stringify({ password: `hello"${fake("password")}` }))).toBe(`{"password":"${REDACTED}"}`);
+    expect(redactText(JSON.stringify({ token: [fake("nested")], reason: "timeout" }))).toBe(`{"token":"${REDACTED}","reason":"timeout"}`);
+    expect(redactText(`api key: ${fake("key")}`)).toBe(`api key: ${REDACTED}`);
+    expect(redactText(`note: token=${fake("token")}`)).toBe(`note: token=${REDACTED}`);
+    expect(redactText("[vite] connected.")).toBe("[vite] connected.");
+  });
+
+  it("redacts a sensitive member's whole value inside a longer text: nested, multiline, or to the end when it never closes", () => {
+    expect(redactText(`saved {"token":[["${fake("one")}"],"${fake("two")}"],"user":"ann"}`)).toBe(`saved {"token":${REDACTED},"user":"ann"}`);
+    expect(redactText(`saved {"password":{"hint":"${fake("hint")}","note":"}"},"user":"ann"}`)).toBe(`saved {"password":${REDACTED},"user":"ann"}`);
+    expect(redactText(`saved {\n  "token": [\n    "${fake("one")}"\n  ],\n  "user": "ann"\n}`)).toBe(`saved {\n  "token": ${REDACTED},\n  "user": "ann"\n}`);
+    expect(redactText(`cut {"token":["${fake("one")}", "${fake("two")}`)).toBe(`cut {"token":${REDACTED}`);
+    expect(redactText(`secret: correct horse ${fake("words")}, user=ann`)).toBe(`secret: ${REDACTED}, user=ann`);
+  });
+
+  it("redacts header lines whole, written-out credentials of any length, and URL user names, passwords and key parameters", () => {
+    expect(redactText(`Cookie: "${fake("one")}"; theme=${fake("two")}`)).toBe(`Cookie: ${REDACTED}`);
+    expect(redactText("retrying with Bearer small")).toBe(`retrying with Bearer ${REDACTED}`);
+    expect(redactText(`retrying with Basic ${basic}`)).toBe(`retrying with Basic ${REDACTED}`);
+    const userinfo = ["test-user", fake("password")].join(":");
+    expect(redactText(`GET https://${userinfo}@example.test/api?key=${fake("key")}&public=1`)).toBe(`GET https://example.test/api?key=${REDACTED}&public=1`);
+  });
+
+  it("takes time linear in the text, also for the longest entry catchfn records", () => {
+    const words = [
+      "a".repeat(10_000), "token".repeat(2000), `${"x-".repeat(5000)}=`, "password ".repeat(1100), "a.".repeat(5000),
+      `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000),
+    ];
+    const started = performance.now();
+    for (const text of words) redactText(text);
+    // A backtracking scan took over a second on one such word.
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+});
+
+describe("redactValue", () => {
+  it("replaces members under sensitive keys at any depth, and redacts every string", () => {
+    const value = [{ authorization: fake("auth"), nested: { apiKey: fake("key"), note: `Bearer ${fake("bearer")}` }, list: [`password=${fake("password")}`], count: 2 }];
+    expect(redactValue(value)).toEqual([{ authorization: REDACTED, nested: { apiKey: REDACTED, note: `Bearer ${REDACTED}` }, list: [`password=${REDACTED}`], count: 2 }]);
+    expect(redactValue({ "api key": fake("key"), title: "Draft" })).toEqual({ "api key": REDACTED, title: "Draft" });
+    const userinfo = ["test-user", fake("password")].join(":");
+    expect(redactValue({ url: `/api?key=${fake("key")}&public=1`, href: `https://${userinfo}@example.test/x` }))
+      .toEqual({ url: `/api?key=${REDACTED}&public=1`, href: "https://example.test/x" });
+  });
+});
+
+describe("redactEvent", () => {
+  it("redacts console arguments and error details, and leaves network events as catchfn redacted them", () => {
+    const consoleEvent: EvidenceEvent = {
+      schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log",
+      args: ["signed in", { user: "ann", token: fake("token"), headers: { Cookie: fake("cookie") } }],
+    };
+    const errorEvent: EvidenceEvent = {
+      schemaVersion: 1, kind: "error", seq: 1, timestamp: 2, source: "unhandledrejection", name: `token=${fake("name")}`,
+      message: `request failed: secret=${fake("secret")}`, stack: `Error: password: ${fake("password")}\n    at send (app.ts:3:1)`,
+      value: { session: fake("session"), reason: "timeout" },
+    };
+    const networkEvent: EvidenceEvent = {
+      schemaVersion: 1, kind: "network", seq: 2, timestamp: 3, transport: "fetch", method: "GET", url: "/api/fail", status: 500,
+    };
+
+    const redactedConsole = redactEvent(consoleEvent);
+    expect(redactedConsole).toEqual({ ...consoleEvent, args: ["signed in", { user: "ann", token: REDACTED, headers: { Cookie: REDACTED } }] });
+    const redactedError = redactEvent(errorEvent);
+    expect(redactedError).toEqual({
+      ...errorEvent, name: `token=${REDACTED}`, message: `request failed: secret=${REDACTED}`, stack: `Error: password: ${REDACTED}\n    at send (app.ts:3:1)`,
+      value: { session: REDACTED, reason: "timeout" },
+    });
+    expect(redactEvent(networkEvent)).toBe(networkEvent);
+    // A value logged in the argument after its name, or taken by a placeholder right after it, is masked whole.
+    const split = (args: EvidenceEvent & { kind: "console" } extends { args: infer A } ? A : never): unknown =>
+      (redactEvent({ ...consoleEvent, args }) as { args: unknown }).args;
+    expect(split(["token:", fake("token")])).toEqual(["token:", REDACTED]);
+    expect(split(["Authorization: %s", `Bearer ${fake("bearer")}`])).toEqual(["Authorization: %s", REDACTED]);
+    expect(split(["user %s, password: %s, %d%%", "ann", fake("password"), 3])).toEqual(["user %s, password: %s, %d%%", "ann", REDACTED, 3]);
+    expect(split(["count:", 3])).toEqual(["count:", 3]);
+    // Still catchfn evidence events v1, and the recorded events are left as they were.
+    for (const event of [redactedConsole, redactedError]) expect(validateEvidenceEvent(event)).toEqual([]);
+    expect(JSON.stringify(consoleEvent)).toContain(fake("token"));
+  });
+});

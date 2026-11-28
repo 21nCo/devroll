@@ -95,12 +95,48 @@ describe("EvidenceRecorder.snapshot", () => {
     expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual(page);
   });
 
+  it("redacts console arguments and error details in the attachment, and counts the recorded events as they were", async () => {
+    const fakeToken = ["test", "token", "value"].join("-");
+    const logged: EvidenceEvent = {
+      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "log",
+      args: ["signed in", { authorization: fakeToken, user: "ann" }, `Bearer ${fakeToken}`],
+    };
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged])], now: () => ANCHOR });
+    recorder.acquire();
+
+    const snapshot = recorder.snapshot(ANCHOR);
+    const text = await snapshot.file.text();
+    expect(text).not.toContain(fakeToken);
+    expect((JSON.parse(text) as EvidenceFile).events).toEqual([
+      { ...logged, args: ["signed in", { authorization: "[REDACTED]", user: "ann" }, "Bearer [REDACTED]"] },
+    ]);
+    expect(snapshot.window.eventCount).toBe(1);
+    expect(recorder.recentCount()).toBe(1);
+  });
+
   it("is an empty attachment, not none, when the window holds no events", async () => {
     const recorder = new EvidenceRecorder({ sources: () => [fixedSource([])] });
     recorder.acquire();
     const snapshot = recorder.snapshot(ANCHOR);
     expect(snapshot.window.eventCount).toBe(0);
     expect((await readFile(snapshot.file)).events).toEqual([]);
+  });
+});
+
+describe("pageEvidence", () => {
+  it("records from the moment a bar acquires it, as soon as the bar's module has loaded", async () => {
+    vi.resetModules();
+    const { debug } = console;
+    const { pageEvidence } = await import("./recorder.js");
+    const release = pageEvidence().acquire();
+    try {
+      expect(console.debug).not.toBe(debug);
+      console.debug("right after the bar connects");
+      expect(pageEvidence().events(0, Date.now()).filter((event) => event.kind === "console")).toHaveLength(1);
+    } finally {
+      release();
+    }
+    expect(console.debug).toBe(debug);
   });
 });
 

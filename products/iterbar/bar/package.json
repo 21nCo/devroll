@@ -29,7 +29,7 @@
     "directory": "products/iterbar/bar"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap --clean --loader .woff2=dataurl",
+    "build": "tsup src/index.ts --format esm --no-splitting --dts --sourcemap --clean --loader .woff2=dataurl",
     "clean": "rm -rf dist coverage test-results playwright-report",
     "lint": "eslint src test playwright.config.ts vitest.config.ts",
     "test": "vitest run",

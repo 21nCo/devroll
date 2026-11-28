@@ -514,3 +514,56 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true]);
 });
+
+test("console arguments and error details are attached with their credentials redacted", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  // Obviously fake values, built in the page so no committed literal looks like a credential.
+  await page.evaluate(() => {
+    const fake = (name: string) => ["test", name, "value"].join("-");
+    console.log("signed in", { user: "ann", authorization: fake("authorization"), profile: { password: fake("password") } });
+    console.error(`request failed: Bearer ${fake("bearer")}`);
+    window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
+  });
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("3 events in the last 30 s");
+  await inBar(page, "[data-role=composer-text]").fill("Redacted evidence");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+
+  const text = daemon.posts[0]!.evidence!.toString("utf8");
+  expect(text).not.toMatch(/test-(?:authorization|password|bearer|token)-value/);
+  const file = readEvidence(daemon.posts[0]!.evidence);
+  const logged = file.events.filter((event) => event.kind === "console").map((event) => event.args);
+  expect(logged).toEqual([
+    ["signed in", { user: "ann", authorization: "[REDACTED]", profile: { password: "[REDACTED]" } }],
+    ["request failed: Bearer [REDACTED]"],
+  ]);
+  const error = file.events.find((event) => event.kind === "error") as unknown as { message: string; stack?: string };
+  expect(error.message).toContain("token=[REDACTED]");
+  expect(error.stack ?? "").not.toContain("test-token-value");
+});
+
+test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  // Installed before any of the page's scripts, so catchfn finds it when it loads.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "XMLHttpRequest", { configurable: true, get: () => { throw new Error("locked"); } });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await open(page, openFixture, daemon);
+
+  await page.evaluate(() => console.error("not recorded"));
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("0 events in the last 30 s");
+  await inBar(page, "[data-role=composer-text]").fill("Without collectors");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  expect(daemon.posts[0]!.draft.text).toBe("Without collectors");
+  expect(readEvidence(daemon.posts[0]!.evidence).events).toEqual([]);
+  expect(errors).toEqual([]);
+});

@@ -276,6 +276,20 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
 - Network events are request metadata only: method, URL, status, timing and
   headers, never a body. catchfn redacts sensitive URL parameters and the
   `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
+- Console arguments and error details (name, message, stack and a thrown
+  value) are redacted before they are attached: a logged object's members
+  whose names hold `password`, `secret`, `token`, `auth`, `api key`,
+  `access key`, `cookie`, `session` or card data become `[REDACTED]`, at any
+  depth, and so do credentials written out in text (`Bearer …`, `Basic …`,
+  the rest of an `Authorization:` or `Cookie:` line, `token=…`,
+  `"password": "…"`, and the members of JSON text), the argument logged
+  after a name (`console.log("token:", value)`), URL user names, passwords
+  and `key` parameters, and card numbers.
+  Redaction goes by name: a secret logged on its own, with nothing naming it,
+  is attached as it is.
+- If catchfn cannot load on the page (it reads globals such as
+  `XMLHttpRequest` when it loads), the bar works without evidence: comments
+  are sent with an empty attachment.
 - The bar's own traffic is left out: its daemon's requests and WebSocket, and
   the dev server's `/__iterbar/` endpoints. A screenshot's image and font
   requests, made when an element is picked, go through the page's `fetch` and

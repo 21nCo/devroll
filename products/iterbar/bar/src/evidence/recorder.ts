@@ -1,12 +1,7 @@
-import {
-  ConsoleCollector,
-  ErrorCollector,
-  NetworkCollector,
-  WebSocketCollector,
-  type CollectWindow,
-  type EvidenceEvent,
-} from "catchfn";
+import type * as Catchfn from "catchfn";
+import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
+import { redactEvent } from "./redact.js";
 
 /** Newest events each collector keeps; older ones are dropped as new ones arrive. */
 export const EVIDENCE_BUFFER_SIZE = 500;
@@ -49,15 +44,25 @@ export interface EvidenceSource {
 const OWN_PATH = "/__iterbar/";
 
 /**
- * catchfn's console, network, error and WebSocket collectors. The network collector keeps catchfn's defaults: URLs and
- * headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and never a request or response body.
+ * catchfn, or `null` when it cannot load on this page. catchfn reads page globals such as `XMLHttpRequest` when it
+ * loads, and on a page where reading one throws, a static import would stop the whole bar from loading. So it is
+ * imported dynamically and awaited here: the bar still finishes loading only once catchfn has (bundled with the bar,
+ * that takes no request), so a bar that connects starts the collectors at once, as with a static import.
+ */
+const catchfn: typeof Catchfn | null = await import("catchfn").then((module) => module, () => null);
+
+/**
+ * catchfn's console, network, error and WebSocket collectors, or none when catchfn cannot load. The network collector
+ * keeps catchfn's defaults: URLs and headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and
+ * never a request or response body.
  */
 function catchfnSources(): EvidenceSource[] {
+  if (!catchfn) return [];
   return [
-    new ConsoleCollector(EVIDENCE_BUFFER_SIZE),
-    new NetworkCollector(EVIDENCE_BUFFER_SIZE),
-    new ErrorCollector(EVIDENCE_BUFFER_SIZE),
-    new WebSocketCollector(EVIDENCE_BUFFER_SIZE),
+    new catchfn.ConsoleCollector(EVIDENCE_BUFFER_SIZE),
+    new catchfn.NetworkCollector(EVIDENCE_BUFFER_SIZE),
+    new catchfn.ErrorCollector(EVIDENCE_BUFFER_SIZE),
+    new catchfn.WebSocketCollector(EVIDENCE_BUFFER_SIZE),
   ];
 }
 
@@ -285,7 +290,7 @@ export class EvidenceRecorder {
     if (parsed) this.#ownHosts.add(parsed.host);
   }
 
-  /** The page's events whose time lies in `[since, until]`, oldest first. */
+  /** The page's events whose time lies in `[since, until]`, oldest first, as recorded (unredacted: count them only). */
   events(since: number, until: number): EvidenceEvent[] {
     const base = typeof location === "undefined" ? undefined : location.href;
     const events: EvidenceEvent[] = [];
@@ -311,12 +316,12 @@ export class EvidenceRecorder {
 
   /**
    * The evidence of a comment made at `anchor`: the events from {@link EVIDENCE_WINDOW_BEFORE_MS} before it to
-   * {@link EVIDENCE_WINDOW_AFTER_MS} after it.
+   * {@link EVIDENCE_WINDOW_AFTER_MS} after it, with console arguments and error details redacted ({@link redactEvent}).
    */
   snapshot(anchor: number): EvidenceSnapshot {
     const start = anchor - EVIDENCE_WINDOW_BEFORE_MS;
     const end = anchor + EVIDENCE_WINDOW_AFTER_MS;
-    const { text, eventCount } = encodeEvidence(this.events(start, end), { start, end });
+    const { text, eventCount } = encodeEvidence(this.events(start, end).map(redactEvent), { start, end });
     return {
       window: { start: new Date(start).toISOString(), end: new Date(end).toISOString(), eventCount },
       file: new Blob([text], { type: "application/json" }),

@@ -92,9 +92,10 @@ for (const app of APPS) {
         const early = await page.evaluate(() => Date.now());
         await page.clock.setSystemTime(early + 40_000);
 
-        // Inside the window: an error and a failed request that carries credentials.
+        // Inside the window: an error, a log of an object holding credentials, and a failed request that carries them.
         await page.evaluate(async ({ path, credentials }) => {
           console.error("evidence: in the window");
+          console.log("evidence: signed in", { user: "ann", authorization: credentials.authorization, cookie: credentials.cookie });
           await fetch(`${path}failed`, { headers: { Authorization: credentials.authorization, Cookie: credentials.cookie } });
         }, { path: FAILING_PATH, credentials: CREDENTIALS });
 
@@ -123,6 +124,9 @@ for (const app of APPS) {
         const consoleErrors = file.events.filter((event) => event.kind === "console" && event.level === "error")
           .map((event) => (event.args as unknown[])[0]);
         expect(consoleErrors).toEqual(["evidence: in the window", "evidence: just after sending"]);
+        // A logged object keeps its other members; its credentials are redacted.
+        const signedIn = file.events.find((event) => event.kind === "console" && (event.args as unknown[])[0] === "evidence: signed in");
+        expect(signedIn?.args).toEqual(["evidence: signed in", { user: "ann", authorization: "[REDACTED]", cookie: "[REDACTED]" }]);
         const requests = file.events.filter((event) => event.kind === "network" && String(event.url).includes(FAILING_PATH));
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({ transport: "fetch", method: "GET", status: 500 });
