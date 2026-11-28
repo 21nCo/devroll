@@ -248,8 +248,11 @@ interface Draft {
   batchIndex: number | null;
   /** A send of it failed in a way that may have stored it anyway, so it may already count toward its batch. */
   mayBeStored: boolean;
-  /** Its evidence, from around the moment it was added to the tray; `null` once the user removed it. */
-  evidence: EvidenceCapture | null;
+  /**
+   * Whether it goes with evidence: the window opens when Send all is pressed (see #sendAll). `false` once the user
+   * removed it, or turned the bar's evidence off.
+   */
+  evidence: boolean;
 }
 
 /**
@@ -395,6 +398,10 @@ export class IterbarBarElement extends ElementBase {
   /** Releases this bar's use of the page's evidence collectors; set while the bar is in the document. */
   #releaseEvidence: (() => void) | null = null;
   #evidence = true;
+  /** The evidence of the comment Send is sending on its own, while it is being collected. */
+  #sendEvidence: EvidenceCapture | null = null;
+  /** The evidence of the batch Send all is sending, from when it was pressed, and the drafts it sends. */
+  #batchEvidence: { readonly capture: EvidenceCapture; readonly drafts: ReadonlySet<Draft> } | null = null;
 
   constructor() {
     super();
@@ -420,6 +427,7 @@ export class IterbarBarElement extends ElementBase {
       onSendAll: () => void this.#sendAll(),
       onRemove: (id) => this.#removeDraft(id),
       onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
+      recentEvidence: () => pageEvidence().recentCount(),
       onEdit: (id, text) => this.#editDraft(id, text),
       onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
       onAgentHelp: () => this.#openPanel("agent", true),
@@ -611,8 +619,9 @@ export class IterbarBarElement extends ElementBase {
 
   /**
    * Whether the bar records the page's console, network, error and WebSocket evidence and attaches it to comments; on
-   * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and comments,
-   * including drafts already in the tray, go without evidence.
+   * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and no comment is
+   * posted with evidence from then on: drafts already in the tray lose theirs, and a send or Send all still collecting
+   * stops and posts without.
    */
   get evidence(): boolean {
     return this.#evidence;
@@ -629,11 +638,9 @@ export class IterbarBarElement extends ElementBase {
     }
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
-    if (this.#sendingBatch) return;
-    for (const draft of this.#drafts) {
-      draft.evidence?.remove();
-      draft.evidence = null;
-    }
+    this.#sendEvidence?.remove();
+    this.#batchEvidence?.capture.remove();
+    for (const draft of this.#drafts) draft.evidence = false;
     this.#renderDrafts();
   }
 
@@ -719,6 +726,8 @@ export class IterbarBarElement extends ElementBase {
     // The page's console, network, error and WebSocket collectors run while a bar that uses them is in it; an `evidence`
     // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
     if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
+    // Drafts kept while the bar was out of the document count recent events again.
+    this.#tray.refreshEvidence();
     // The pins enter the top layer before the toolbar, so the toolbar and its sheet always paint over them.
     this.#pins.attach();
     this.#raise();
@@ -977,11 +986,15 @@ export class IterbarBarElement extends ElementBase {
     this.#composer.setBusy(true);
     // The evidence window is anchored now, when the comment is sent, and closes a few seconds later.
     const evidence = this.#composer.evidence.attached ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal }) : null;
+    this.#sendEvidence = evidence;
     if (evidence) this.#composer.evidence.setCollecting(true);
     try {
-      const [screenshot, snapshot] = await Promise.all([pick.screenshot, evidence ? evidence.ready() : null]);
+      const [screenshot, collected] = await Promise.all([pick.screenshot, evidence ? evidence.ready() : null]);
       // Cancelled, Escaped or replaced while the screenshot or evidence was being taken: the comment was withdrawn.
       if (this.#pick !== pick) return;
+      if (this.#sendEvidence === evidence) this.#sendEvidence = null;
+      // Evidence turned off meanwhile: the comment goes without.
+      const snapshot = this.#evidence ? collected : null;
       this.#composer.evidence.setCollecting(false);
       this.#postingPick = pick;
       this.#composer.setBusy(true, false);
@@ -994,6 +1007,7 @@ export class IterbarBarElement extends ElementBase {
     } catch (error) {
       if (this.#pick === pick) this.#composer.showError((error as Error).message);
     } finally {
+      if (evidence && this.#sendEvidence === evidence) this.#sendEvidence = null;
       if (this.#postingPick === pick) this.#postingPick = null;
       if (this.#sendingPick === pick) this.#sendingPick = null;
       if (this.#pick === pick) this.#composer.setBusy(false);
@@ -1038,11 +1052,8 @@ export class IterbarBarElement extends ElementBase {
       this.#composer.showError(`The tray holds ${MAX_DRAFTS} drafts. Send them, or remove some, before adding more.`);
       return;
     }
-    // A draft's evidence is anchored when it joins the tray, the moment the user made the comment, however much later
-    // Send all posts it. Removing the draft aborts the pick's withdraw signal, which stops its evidence too.
-    const evidence = this.#composer.evidence.attached
-      ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal, onSettle: () => this.#renderDrafts() })
-      : null;
+    // Whether the draft keeps its evidence; the window itself opens when Send all sends it.
+    const evidence = this.#composer.evidence.attached;
     this.#drafts.push({
       id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, evidence,
     });
@@ -1084,8 +1095,7 @@ export class IterbarBarElement extends ElementBase {
   #removeDraftEvidence(id: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft?.evidence || this.#sendingBatch) return;
-    draft.evidence.remove();
-    draft.evidence = null;
+    draft.evidence = false;
     this.#renderDrafts();
     this.#announce("Evidence removed from the draft.");
     // The button went with the evidence: focus goes to the same draft's Remove.
@@ -1102,9 +1112,10 @@ export class IterbarBarElement extends ElementBase {
 
   /**
    * Posts every draft, in tray order, as one batch: each with the same `batchId` and the batch's size, its screenshot or
-   * the reason there is none. A sent draft leaves the tray; a failed one stays with its reason and its batch, and Send
-   * all retries it in that batch, together with drafts added since. A draft added while a batch is being sent waits for
-   * the next Send all.
+   * the reason there is none, and the evidence from 30 s before Send all was pressed to 5 s after for the drafts that keep
+   * theirs (posting waits those 5 s). A sent draft leaves the tray; a failed one stays with its reason and its batch,
+   * and Send all retries it in that batch, together with drafts added since, with the evidence of that Send all. A
+   * draft added while a batch is being sent waits for the next Send all.
    */
   async #sendAll(): Promise<void> {
     if (this.#sendingBatch || this.#drafts.length === 0) return;
@@ -1137,15 +1148,23 @@ export class IterbarBarElement extends ElementBase {
     let ungrouped = false;
     this.#sendingBatch = true;
     this.#batchError = null;
+    // The batch's evidence window is anchored now, when Send all is pressed; every draft that keeps its evidence gets it.
+    const evidence = this.#evidence && submitted.some((draft) => draft.evidence)
+      ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
+      : null;
+    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
+    this.#batchEvidence = batchEvidence;
     let sent = 0;
     for (const draft of submitted) {
       draft.state = "sending";
       draft.error = null;
       this.#renderDrafts();
       try {
-        const [screenshot, evidence] = await Promise.all([draft.pick.screenshot, draft.evidence ? draft.evidence.ready() : null]);
-        const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, evidence,
-          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, evidence?.file ?? null);
+        const [screenshot, collected] = await Promise.all([draft.pick.screenshot, draft.evidence && evidence ? evidence.ready() : null]);
+        // Removed, or evidence turned off, while it was being collected or an earlier draft posted: it goes without.
+        const snapshot = draft.evidence && this.#evidence ? collected : null;
+        const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
+          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.
         if (feedback.batchId !== batchId) ungrouped = true;
         if (this.#connection === connection) this.#threads.merge(feedback);
@@ -1162,6 +1181,8 @@ export class IterbarBarElement extends ElementBase {
       }
     }
     this.#sendingBatch = false;
+    // A draft left in the tray opens a new window at the next Send all.
+    if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
     const failed = submitted.length - sent;
     if (failed === 0) this.#batches.delete(batchId);
     if (ungrouped) {
@@ -1225,11 +1246,30 @@ export class IterbarBarElement extends ElementBase {
     return { failed, message: `${failed.length} of ${ids.length} could not be deleted. ${reason}` };
   }
 
+  #draftViews(): DraftView[] {
+    return this.#drafts.map((draft) => ({
+      id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error, evidence: this.#draftEvidence(draft),
+    }));
+  }
+
+  /** What a draft shows about its evidence: its window opens at Send all, and is being sent when the draft is. */
+  #draftEvidence(draft: Draft): DraftView["evidence"] {
+    if (!draft.evidence) return null;
+    const batch = this.#batchEvidence;
+    // Drafts added while a batch is being sent wait for the next Send all, and its window.
+    if (!batch?.drafts.has(draft)) return { state: "pending" };
+    const { capture } = batch;
+    if (capture.state === "removed") return null;
+    return { state: capture.state, eventCount: capture.eventCount };
+  }
+
+  /** Updates the drafts' evidence lines only, so a draft being edited keeps its editor. */
+  #refreshDraftEvidence(): void {
+    this.#tray.refreshEvidence(this.#draftViews());
+  }
+
   #renderDrafts(): void {
-    this.#tray.render(this.#drafts.map((draft) => ({
-      id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error,
-      evidence: draft.evidence ? { state: draft.evidence.state, eventCount: draft.evidence.eventCount } : null,
-    })), this.#sendingBatch, this.#batchError);
+    this.#tray.render(this.#draftViews(), this.#sendingBatch, this.#batchError);
     this.#pins.updateDrafts(this.#drafts.map((draft) => ({ id: draft.id, element: draft.pick.element })));
     this.#renderCounts();
     // The settings' Clear drafts follows the drafts and whether a batch is being sent.

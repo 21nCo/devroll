@@ -266,10 +266,12 @@ While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catch
 console, network, error and WebSocket collectors (one set for the page, kept
 until the last bar leaves it, which restores what they patched). Each comment
 carries an evidence attachment: the events from 30 s before the comment is
-made to 5 s after, in catchfn's evidence event v1 format, oldest first. A
-comment sent on its own is made when Send is pressed, so Send waits those 5 s
-before it posts ("Collecting 5 s more…"); a draft is made when it joins the
-tray, so Send all posts its evidence however much later it runs.
+sent to 5 s after, in catchfn's evidence event v1 format, oldest first. A
+comment sent on its own is sent when Send is pressed, so Send waits those 5 s
+before it posts ("Collecting 5 s more…"). Drafts are sent when Send all is
+pressed, however long after they joined the tray: their window opens then, and
+Send all waits the same 5 s before it posts them, each with that window. A
+draft that fails keeps its evidence, and the next Send all opens a new window.
 
 - Network events are request metadata only: method, URL, status, timing and
   headers, never a body. catchfn redacts sensitive URL parameters and the
@@ -280,15 +282,18 @@ tray, so Send all posts its evidence however much later it runs.
   are recorded as page requests.
 - The composer's "Attach console and network evidence" box (ticked for each
   new comment) shows how many events the last 30 s hold; unticking it sends
-  the comment without evidence. Each draft in the tray shows its event count
-  and a Remove evidence button. A sent thread shows its count in the inbox.
+  the comment without evidence. Each draft in the tray that keeps its evidence
+  shows how many events the last 30 s hold, and a Remove evidence button. A
+  sent thread shows its count in the inbox.
 - The file is UTF-8 JSON, at most 4 MiB (the oldest events are left out past
   that and counted): `{ "schemaVersion": 1, "window": { "start", "end" }
   (epoch ms), "omittedEvents", "events": [...] }`. The item's
   `evidence.window` has the same window as ISO timestamps and the number of
   events attached.
 - Set the bar's `evidence` property (or `mountIterbarBar({ evidence: false })`)
-  to `false` to run no collectors and attach no evidence.
+  to `false` to run no collectors and attach no evidence. From then on no
+  comment is posted with evidence: drafts in the tray lose theirs, and a Send
+  or Send all still collecting stops and posts without.
 
 ## Connection
 

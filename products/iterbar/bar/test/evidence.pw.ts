@@ -3,14 +3,18 @@ import { evidenceWindowSchema } from "@iterbar/core";
 import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
 import { expect, inBar, mountBar, openPanel, test } from "./support/fixtures.js";
 
-// The bar's side of evidence: the composer's count and option, the draft tray's count and Remove evidence, what a
-// comment posts, and the collectors following the bar's `evidence` property and its place in the document. The
+// The bar's side of evidence: the composer's count and option, the draft tray's count and Remove evidence, the window
+// opening when a comment is sent (Send, or Send all for drafts), what a comment posts, and the collectors and pending
+// sends following the bar's `evidence` property and its place in the document. The
 // example apps' end-to-end tests check the window and redaction against a real daemon.
 
 const PAGE_HTML = `
 <section style="display: flex; gap: 48px; align-items: flex-start">
   <button type="button" data-testid="first">First</button>
   <button type="button" data-testid="second">Second</button>
+  <button type="button" data-testid="third">Third</button>
+  <button type="button" data-testid="fourth">Fourth</button>
+  <button type="button" data-testid="fifth">Fifth</button>
 </section>`;
 
 /** How long a test waits for a comment that carries evidence: the window's last 5 s, then the post. */
@@ -90,10 +94,12 @@ test("the composer counts the last 30 s of evidence; a comment sent with it wait
   await expect(inBar(page, "[data-role=composer-evidence]")).toBeChecked();
 });
 
-test("a draft shows its evidence count, and one whose evidence was removed is sent without it", async ({ page, openFixture, fixtureServer }) => {
+test("a draft's evidence window opens at Send all: older events are left out, a draft being edited keeps its editor, and a removed one goes without", async ({ page, openFixture, fixtureServer }) => {
+  // The page's clock runs as usual; the test moves it forward to put events outside the window.
+  await page.clock.install();
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
-  await page.evaluate(() => console.error("an error on the page"));
+  await page.evaluate(() => console.error("when the drafts were added"));
 
   await inBar(page, "[data-role=comment]").click();
   for (const [testId, text] of [["first", "Keep its evidence"], ["second", "Drop its evidence"]] as const) {
@@ -105,25 +111,132 @@ test("a draft shows its evidence count, and one whose evidence was removed is se
   await page.keyboard.press("Escape");
   await openPanel(page, "drafts");
   const rows = inBar(page, ".draft");
-  // Each draft's window is anchored when it joined the tray; it is attached 5 s later.
-  await expect(rows.nth(0).locator("[data-role=draft-evidence]")).toHaveText("Evidence: 1 event attached", { timeout: 10_000 });
-  await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("Evidence: 1 event attached", { timeout: 10_000 });
+  const evidenceLine = (index: number) => rows.nth(index).locator("[data-role=draft-evidence]");
+  await expect(evidenceLine(0)).toHaveText("Evidence attached when sent: 1 event in the last 30 s");
+  await expect(evidenceLine(1)).toHaveText("Evidence attached when sent: 1 event in the last 30 s");
+
+  // Send all comes 40 s later: what happened around the add has left the window, the count follows the page.
+  await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 40_000));
+  await expect(evidenceLine(0)).toHaveText("Evidence attached when sent: 0 events in the last 30 s");
+  await page.evaluate(() => console.error("just before Send all"));
+  await expect(evidenceLine(0)).toHaveText("Evidence attached when sent: 1 event in the last 30 s");
+
+  // The counts are refreshed in place: a draft being edited keeps its editor, its text and its selection.
+  await rows.nth(0).locator("[data-role=draft-edit]").click();
+  const editor = rows.nth(0).locator("[data-role=draft-text]");
+  await editor.fill("Unsaved edit");
+  await editor.evaluate((area) => {
+    (area as HTMLTextAreaElement & { original?: boolean }).original = true;
+    (area as HTMLTextAreaElement).setSelectionRange(2, 7);
+  });
+  await page.evaluate(() => console.error("while editing"));
+  await expect(evidenceLine(1)).toHaveText("Evidence attached when sent: 2 events in the last 30 s");
+  expect(await editor.evaluate((area) => {
+    const textArea = area as HTMLTextAreaElement & { original?: boolean };
+    return { original: textArea.original, value: textArea.value, start: textArea.selectionStart, end: textArea.selectionEnd, focused: textArea.matches(":focus") };
+  })).toEqual({ original: true, value: "Unsaved edit", start: 2, end: 7, focused: true });
+  await editor.press("Escape");
 
   await rows.nth(1).locator("[data-role=draft-evidence-remove]").click();
-  await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
+  await expect(evidenceLine(1)).toHaveText("No evidence attached");
   await expect(rows.nth(1).locator("[data-role=draft-evidence-remove]")).toHaveCount(0);
   await expect(rows.nth(1).locator("[data-role=draft-remove]")).toBeFocused();
   await expect(inBar(page, "[data-role=announce]")).toContainText("Evidence removed");
 
+  const pressedAt = await page.evaluate(() => Date.now());
   await inBar(page, "[data-role=drafts-send]").click();
+  await expect(evidenceLine(0)).toContainText("collecting 5 s more");
+  await page.evaluate(() => console.error("just after Send all"));
+  // After the window's last 5 s, before the batch is posted: left out.
+  await page.clock.setSystemTime(pressedAt + 6_000);
+  await page.evaluate(() => console.error("too late"));
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(2);
   const [kept, dropped] = daemon.posts;
   expect(kept!.draft.text).toBe("Keep its evidence");
-  expect(consoleTexts(readEvidence(kept!.evidence))).toEqual(["an error on the page"]);
-  expect(kept!.draft.evidenceWindow?.eventCount).toBe(1);
+  const file = readEvidence(kept!.evidence);
+  expect(consoleTexts(file)).toEqual(["just before Send all", "while editing", "just after Send all"]);
+  expect(file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
+  expect(file.window.end - file.window.start).toBe(35_000);
+  expect(kept!.draft.evidenceWindow?.eventCount).toBe(3);
   expect(dropped!.draft.text).toBe("Drop its evidence");
   expect(dropped!.draft.evidenceWindow).toBeNull();
   expect(dropped!.evidence).toBeNull();
+});
+
+test("turning evidence off stops a send and a Send all still collecting, the batch's later posts and a failed draft's retry carry none", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  const setEvidence = (on: boolean) => page.evaluate((value) => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = value;
+  }, on);
+  await page.evaluate(() => console.error("an error on the page"));
+
+  // Sent on its own: turned off while collecting, it is posted at once, without evidence.
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Sent alone");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("Collecting 5 s more…");
+  await setEvidence(false);
+  await expect.poll(() => daemon.posts.length, { timeout: 3_000 }).toBe(1);
+  expect(daemon.posts[0]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[0]!.evidence).toBeNull();
+
+  // Send all: off while its window is being collected, no draft carries evidence.
+  await setEvidence(true);
+  // Each on an element of its own: a draft's pin covers its element.
+  const addDrafts = async (drafts: readonly (readonly [testId: string, text: string])[]) => {
+    await inBar(page, "[data-role=comment]").click();
+    for (const [testId, text] of drafts) {
+      await page.getByTestId(testId).click();
+      await inBar(page, "[data-role=composer-text]").fill(text);
+      await inBar(page, "[data-role=composer-text]").press("Control+Enter");
+      await expect(inBar(page, "[data-section=composer]")).toBeHidden();
+    }
+    await page.keyboard.press("Escape");
+    await openPanel(page, "drafts");
+  };
+  await addDrafts([["second", "Collecting when turned off"]]);
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft [data-role=draft-evidence]")).toContainText("collecting 5 s more");
+  await setEvidence(false);
+  await expect.poll(() => daemon.posts.length, { timeout: 3_000 }).toBe(2);
+  expect(daemon.posts[1]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[1]!.evidence).toBeNull();
+
+  // Off while the batch's first draft is being posted: the drafts after it go without, and so does a refused one's retry.
+  await setEvidence(true);
+  await addDrafts([["third", "Posted with evidence"], ["fourth", "Posted after it was turned off"], ["fifth", "Refused at first"]]);
+  daemon.failFeedbackText = "Refused at first";
+  let release = () => {};
+  daemon.holdFeedback = new Promise((resolve) => {
+    release = resolve;
+  });
+  const posting = () => daemon.requests.filter((request) => request.method === "POST" && request.path === "/feedback").length;
+  const before = posting();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(posting, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(before + 1);
+  await setEvidence(false);
+  daemon.holdFeedback = null;
+  release();
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(4);
+  expect(daemon.posts[2]!.draft.text).toBe("Posted with evidence");
+  expect(daemon.posts[2]!.evidence).not.toBeNull();
+  expect(daemon.posts[3]!.draft.text).toBe("Posted after it was turned off");
+  expect(daemon.posts[3]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[3]!.evidence).toBeNull();
+  const refused = inBar(page, ".draft");
+  await expect(refused).toHaveCount(1);
+  await expect(refused.locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
+
+  // Back on, the refused draft stays without: its evidence was dropped when evidence was turned off.
+  await setEvidence(true);
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length, { timeout: 3_000 }).toBe(5);
+  expect(daemon.posts[4]!.draft.text).toBe("Refused at first");
+  expect(daemon.posts[4]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[4]!.evidence).toBeNull();
 });
 
 test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {

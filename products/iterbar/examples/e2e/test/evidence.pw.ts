@@ -13,8 +13,8 @@ import { validateEvidenceEvent } from "catchfn";
 import { APPS, projectRoot, startVite } from "./support/apps.js";
 
 // The bar in each example app's vite dev attaches the console, network and error evidence of the 30 s before and 5 s
-// after a comment to the item the real daemon stores, in catchfn's evidence event v1 format, with Authorization and
-// Cookie values redacted; a draft whose evidence the user removed is stored without it.
+// after a comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence event
+// v1 format, with Authorization and Cookie values redacted; a draft whose evidence the user removed is stored without it.
 
 /** Credentials the page sends with a failed request, built here so no literal looks like a real one. */
 const CREDENTIALS = { authorization: ["Bearer", "example-evidence-token"].join(" "), cookie: ["session", "example-evidence-cookie"].join("=") };
@@ -71,7 +71,7 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 
 for (const app of APPS) {
   test.describe(app.name, () => {
-    test("a comment carries the console and network evidence of its window, redacted, and a removed one is not sent", async ({ page }) => {
+    test("a comment carries the console and network evidence of the window around its send, redacted, and a removed one is not sent", async ({ page }) => {
       const dev = await startVite(app, "dev");
       const root = await projectRoot(app);
       const created: string[] = [];
@@ -138,18 +138,37 @@ for (const app of APPS) {
         expect(text).not.toContain("too-early");
         expect(text).not.toContain(`${info.host}:${info.port}`);
 
-        // A draft whose evidence the user removes in the tray is stored without any.
+        // Drafts: the window opens when Send all is pressed, however long after the drafts were added, and a draft
+        // whose evidence the user removes in the tray is stored without any.
         await page.keyboard.press("Escape");
-        await pickAndWrite(page, "#pricing", "evidence: removed before sending");
+        await pickAndWrite(page, "#pricing", "evidence: draft sent with it");
         await bar(page, "[data-role=composer-text]").press("Control+Enter");
+        await pickAndWrite(page, "#hero", "evidence: removed before sending");
+        await bar(page, "[data-role=composer-text]").press("Control+Enter");
+        await page.evaluate(() => console.error("evidence: when the drafts were added"));
         await page.keyboard.press("Escape");
+        await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 40_000));
+        await page.evaluate(() => console.error("evidence: just before Send all"));
         await bar(page, "[data-role=inbox-toggle]").click();
         await bar(page, "[data-role=drafts-tab]").click();
-        const row = bar(page, ".draft").first();
-        await expect(row.locator("[data-role=draft-evidence]")).toContainText("Evidence:");
-        await row.locator("[data-role=draft-evidence-remove]").click();
-        await expect(row.locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
+        const rows = bar(page, ".draft");
+        await expect(rows.nth(0).locator("[data-role=draft-evidence]")).toContainText("Evidence attached when sent:");
+        await rows.nth(1).locator("[data-role=draft-evidence-remove]").click();
+        await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
+        const pressedAt = await page.evaluate(() => Date.now());
         await bar(page, "[data-role=drafts-send]").click();
+        await page.evaluate(() => console.error("evidence: just after Send all"));
+        // After the window's last 5 s, before the drafts are posted: left out.
+        await page.clock.setSystemTime(pressedAt + 6_000);
+        await page.evaluate(() => console.error("evidence: too late"));
+
+        const draft = await storedItem(info, "evidence: draft sent with it");
+        created.push(draft.id);
+        const draftEvidence = await evidenceOf(info, draft);
+        expect(draftEvidence.file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
+        expect(draftEvidence.file.window.end - draftEvidence.file.window.start).toBe(35_000);
+        expect(draftEvidence.file.events.filter((event) => event.kind === "console").map((event) => (event.args as unknown[])[0]))
+          .toEqual(["evidence: just before Send all", "evidence: just after Send all"]);
         const removed = await storedItem(info, "evidence: removed before sending");
         created.push(removed.id);
         expect(removed.evidence).toBeNull();

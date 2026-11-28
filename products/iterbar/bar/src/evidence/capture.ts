@@ -5,15 +5,15 @@ import type { EvidenceRecorder, EvidenceSnapshot } from "./recorder.js";
 export type EvidenceState = "collecting" | "ready" | "removed";
 
 export interface EvidenceCaptureOptions {
-  /** Aborted when the comment is withdrawn (its pick cancelled or replaced, its draft removed). */
-  readonly signal: AbortSignal;
+  /** Aborted when the comment is withdrawn (its pick cancelled or replaced). */
+  readonly signal?: AbortSignal;
   /** Called once, when the capture is ready or removed. */
   readonly onSettle?: () => void;
   readonly now?: () => number;
 }
 
 /**
- * The evidence of one comment, made (sent, or added to the draft tray) at `anchor`. It is ready
+ * The evidence of a comment sent at `anchor` (Send pressed, or Send all for the drafts in the tray). It is ready
  * {@link EVIDENCE_WINDOW_AFTER_MS} later, holding what happened from {@link EVIDENCE_WINDOW_BEFORE_MS} before the
  * anchor until then. Until it is sent the user can remove it, and the comment goes without evidence.
  */
@@ -34,10 +34,11 @@ export class EvidenceCapture {
     this.#settled = new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const onAbort = (): void => this.#finish(true);
+      const { signal } = options;
       this.#finish = (removed) => {
         if (this.#state !== "collecting") return;
         clearTimeout(timer);
-        options.signal.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", onAbort);
         if (removed) {
           this.#state = "removed";
         } else {
@@ -52,11 +53,11 @@ export class EvidenceCapture {
         resolve();
         options.onSettle?.();
       };
-      if (options.signal.aborted) {
+      if (signal?.aborted) {
         this.#finish(true);
         return;
       }
-      options.signal.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
       // A timer can fire early by the page's clock; the window's end is checked against the clock, not the timer.
       const wait = (): void => {
         const left = this.anchor + EVIDENCE_WINDOW_AFTER_MS - this.#now();

@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("EvidenceCapture", () => {
-  it("is ready 5 s after the comment is made, with what happened until then and nothing later", async () => {
+  it("is ready 5 s after the comment is sent, with what happened until then and nothing later", async () => {
     const events: EvidenceEvent[] = [];
     const recorder = recorderWith(events);
     vi.setSystemTime(START - 31_000);

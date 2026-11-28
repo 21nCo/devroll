@@ -77,7 +77,7 @@ screenshot limit, so pass `includeAttachments: false` and read the `path` when y
 
 The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents, events }`: catchfn evidence events v1
 (`kind` `console`, `network`, `error` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
-from 30 s before the comment was made to 5 s after. Network events hold the method, URL, status, duration and headers,
+from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
 with sensitive values as `[REDACTED]`, and never a body. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 

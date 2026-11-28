@@ -1,8 +1,7 @@
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type Feedback } from "@iterbar/core";
 import { h } from "../dom.js";
-import type { EvidenceState } from "./capture.js";
 
-/** How often the composer's event count is brought up to date while it is open. */
+/** How often the composer's and the draft tray's counts of recent events are brought up to date. */
 export const EVIDENCE_COUNT_REFRESH_MS = 1000;
 
 const BEFORE_SECONDS = EVIDENCE_WINDOW_BEFORE_MS / 1000;
@@ -13,15 +12,20 @@ export function formatEventCount(count: number): string {
   return `${count} ${count === 1 ? "event" : "events"}`;
 }
 
-/** What a draft in the tray shows about its evidence. */
-export interface DraftEvidenceView {
-  readonly state: EvidenceState;
-  readonly eventCount: number;
-}
+/**
+ * What a draft in the tray shows about its evidence. `pending`: attached, its window not yet open (it opens when Send all
+ * is pressed, so the tray shows how many events the last 30 s hold); `collecting` and `ready`: Send all is sending it.
+ */
+export type DraftEvidenceView =
+  | { readonly state: "pending" }
+  | { readonly state: "collecting" | "ready"; readonly eventCount: number };
 
-/** The line a draft shows about its evidence. */
-export function draftEvidenceText(evidence: DraftEvidenceView | null): string {
-  if (!evidence || evidence.state === "removed") return "No evidence attached";
+/** The line a draft shows about its evidence; `recentCount` is how many events the last 30 s hold. */
+export function draftEvidenceText(evidence: DraftEvidenceView | null, recentCount: number): string {
+  if (!evidence) return "No evidence attached";
+  if (evidence.state === "pending") {
+    return `Evidence attached when sent: ${formatEventCount(recentCount)} in the last ${BEFORE_SECONDS} s`;
+  }
   if (evidence.state === "collecting") return `Evidence: ${formatEventCount(evidence.eventCount)} so far, collecting ${AFTER_SECONDS} s more`;
   return `Evidence: ${formatEventCount(evidence.eventCount)} attached`;
 }
@@ -33,7 +37,7 @@ export function threadEvidenceText(feedback: Pick<Feedback, "evidence">): string
 
 /**
  * The composer's evidence option: a checkbox, on for each new comment, that attaches the console, network, error and
- * WebSocket events from {@link EVIDENCE_WINDOW_BEFORE_MS} before the comment is made to
+ * WebSocket events from {@link EVIDENCE_WINDOW_BEFORE_MS} before the comment is sent to
  * {@link EVIDENCE_WINDOW_AFTER_MS} after it, with how many events the last 30 seconds hold so far. Unticking it removes
  * the attachment before the comment is sent.
  */
