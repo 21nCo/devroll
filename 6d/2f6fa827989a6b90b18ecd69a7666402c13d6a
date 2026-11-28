@@ -1,0 +1,19 @@
+products/iterbar/bare/package.json
+  s_404997fa14c6c9::t_6c4091595c9087 48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6d2f6fa827989a6b90b18ecd69a7666402c13d6a",
+  "prompts": {},
+  "sessions": {
+    "s_404997fa14c6c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb71a446-38ba-4274-9eec-e562ce17f87b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
