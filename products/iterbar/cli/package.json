@@ -38,7 +38,7 @@
     "build": "tsup && node scripts/bundle-skill.mjs",
     "clean": "rm -rf dist coverage skills",
     "lint": "eslint src",
-    "test": "pnpm --filter @iterbar/cli... build && vitest run",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
