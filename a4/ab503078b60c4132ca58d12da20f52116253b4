@@ -1,0 +1,21 @@
+products/iterbar/bare/src/launcher.ts
+  s_404997fa14c6c9::t_73fb184bac09cf 131-135,137-141
+products/iterbar/bare/src/launcher.test.ts
+  s_404997fa14c6c9::t_73fb184bac09cf 156-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a4ab503078b60c4132ca58d12da20f52116253b4",
+  "prompts": {},
+  "sessions": {
+    "s_404997fa14c6c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb71a446-38ba-4274-9eec-e562ce17f87b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

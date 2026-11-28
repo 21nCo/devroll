@@ -1,0 +1,19 @@
+products/iterbar/bare/src/launcher.test.ts
+  s_bdf5ed29f407c0::t_491951cad140dc 54-58,63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd55b96de410f9e9458f1094341eef5547fa6588",
+  "prompts": {},
+  "sessions": {
+    "s_bdf5ed29f407c0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b05aefb4-2067-4003-9006-ea22dae3bd9a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
