@@ -253,6 +253,9 @@ importers:
       '@iconify-json/ph':
         specifier: 1.2.2
         version: 1.2.2
+      '@iterbar/cli':
+        specifier: workspace:*
+        version: link:../cli
       '@playwright/test':
         specifier: 1.64.1
         version: 1.64.1
@@ -262,12 +265,31 @@ importers:
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
-      iterbar:
-        specifier: workspace:*
-        version: link:../cli
       modern-screenshot:
         specifier: 4.7.0
         version: 4.7.0(patch_hash=0dbcd8d2c1e960ad22c0bf056e8b497020f5efe0ddea2074f21c8f6cae667575)
+      tsup:
+        specifier: ^8.5.0
+        version: 8.5.1(postcss@8.5.26)(supports-color@7.2.0)(tsx@4.23.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(tsx@4.23.11))
+
+  products/iterbar/bare:
+    dependencies:
+      '@iterbar/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@iterbar/cli':
+        specifier: workspace:*
+        version: link:../cli
+      '@types/node':
+        specifier: ^22.15.30
+        version: 22.20.1
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(postcss@8.5.26)(supports-color@7.2.0)(tsx@4.23.11)(typescript@5.9.3)
@@ -330,6 +352,9 @@ importers:
 
   products/iterbar/examples/e2e:
     devDependencies:
+      '@iterbar/cli':
+        specifier: workspace:*
+        version: link:../../cli
       '@iterbar/core':
         specifier: workspace:*
         version: link:../../core
@@ -339,9 +364,6 @@ importers:
       '@types/node':
         specifier: ^22.15.30
         version: 22.20.1
-      iterbar:
-        specifier: workspace:*
-        version: link:../../cli
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -524,12 +546,12 @@ importers:
       '@iterbar/bar':
         specifier: workspace:*
         version: link:../bar
+      '@iterbar/cli':
+        specifier: workspace:*
+        version: link:../cli
       '@iterbar/core':
         specifier: workspace:*
         version: link:../core
-      iterbar:
-        specifier: workspace:*
-        version: link:../cli
       magic-string:
         specifier: ^0.30.21
         version: 0.30.21

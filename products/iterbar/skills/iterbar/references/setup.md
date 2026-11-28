@@ -1,14 +1,15 @@
 # Setting up the Iterbar MCP server
 
 The agent needs two things: a way to start the `iterbar` CLI (the project's own install, through npx or by running
-its entry point `iterbar/dist/cli.js` with node, or the command on `PATH`), and its MCP server registered with the
+its entry point `@iterbar/cli/dist/cli.js` with node, or the command on `PATH`), and its MCP server registered with the
 agent CLI.
 These steps are for the user (or for you, when the user asks you to set it up).
 
 ## The quick way: `iterbar init`
 
-The `iterbar` package carries the `iterbar` command, the MCP server and this skill. In the project's root, run this
-with `--agent claude`, `codex`, `cursor` or `all`:
+The `iterbar` package is Iterbar's front door: its `iterbar` command runs the CLI, `@iterbar/cli`, at the same
+version, and the CLI carries the MCP server and this skill. In the project's root, run this with `--agent claude`,
+`codex`, `cursor` or `all`:
 
 ```bash
 npx iterbar init --agent claude
@@ -22,12 +23,13 @@ change.
 
 The MCP entry it writes depends on where the CLI comes from, so the agent can always start the server:
 
-- The project has `iterbar` installed directly (`npm i -D iterbar`), so its `iterbar` command is the project's:
-  `npx -y iterbar mcp`, which runs that copy.
+- The project has `@iterbar/cli` (or `iterbar`) installed directly (`npm i -D @iterbar/cli`), so its `iterbar`
+  command is the project's: `npx -y iterbar mcp`, which runs that copy. (`iterbar` alone has the command but not the
+  CLI: it fetches the CLI at its own version the first time it runs.)
 - Otherwise, run through `npx iterbar init`: `npx -y iterbar@<version> mcp`, pinned to the version init ran, so
-  npx fetches that CLI. (The Vite plugin depends on `iterbar`, but with pnpm a dependency's dependency is not a
-  project command, so npx would not find the plugin's copy; npm usually places it in `node_modules/iterbar`.
-  Install `iterbar` directly either way, so the project has one copy at a known place.)
+  npx fetches that CLI. (The Vite plugin depends on `@iterbar/cli`, but with pnpm a dependency's dependency is not a
+  project command, so npx would not find the plugin's copy; npm usually places it in `node_modules/@iterbar/cli`.
+  Install `@iterbar/cli` directly either way, so the project has one copy at a known place.)
 - Run from a Devroll checkout (below), or from a tarball npx installed: `node <path to cli.js> mcp`.
 
 ## From a Devroll checkout (contributors)
@@ -36,7 +38,7 @@ To run the command from a checkout instead of the package:
 
 ```bash
 pnpm install
-pnpm --filter iterbar... build
+pnpm --filter @iterbar/cli... build
 mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/products/iterbar/cli/dist/cli.js" "$HOME/.local/bin/iterbar"
 iterbar --help
@@ -58,7 +60,7 @@ tools report `daemon_unavailable` until one does.
 needs nothing on `PATH`. Every form below settles three things:
 
 - **Which copy of the CLI runs**: the one the app itself resolves. The **npm project root** is the folder with the
-  app's `package.json` (a Vite app, say), where you run `npm install`. In a standalone app npm puts `iterbar` in that
+  app's `package.json` (a Vite app, say), where you run `npm install`. In a standalone app npm puts `@iterbar/cli` in that
   folder's `node_modules`. In an [npm workspaces](https://docs.npmjs.com/cli/using-npm/workspaces) repository it
   usually hoists it to the workspace root's `node_modules`, and keeps a copy in the app's own `node_modules` only when
   another workspace needs a different version; the app then uses its own copy, so pick that one first.
@@ -81,8 +83,8 @@ the app's `node_modules`, else to the hoisted one (`npm root` prints where), che
 there, and set `root` to the Vite plugin's project root (below):
 
 ```bash
-npm install --save-dev iterbar
-cli="$PWD/node_modules/iterbar/dist/cli.js"; [ -d "$PWD/node_modules/iterbar" ] || cli="$(npm root)/iterbar/dist/cli.js"
+npm install --save-dev @iterbar/cli
+cli="$PWD/node_modules/@iterbar/cli/dist/cli.js"; [ -d "$PWD/node_modules/@iterbar/cli" ] || cli="$(npm root)/@iterbar/cli/dist/cli.js"
 node "$cli" --help
 root="$PWD"
 ```
@@ -129,7 +131,8 @@ not exist on theirs. Claude Code starts the server in the folder you started `cl
 point resolves and `iterbar mcp` serves that folder unless `--root` names another one. So start `claude` in the
 folder that holds `.mcp.json`: in a folder below it the relative paths resolve from there, which can fail or start
 another installed copy that serves that folder, including another Iterbar project's daemon. The `echo` prints
-`node_modules/iterbar/dist/cli.js`, or `../../node_modules/iterbar/dist/cli.js` for a copy hoisted from `apps/web`:
+`node_modules/@iterbar/cli/dist/cli.js`, or `../../node_modules/@iterbar/cli/dist/cli.js` for a copy hoisted from
+`apps/web`:
 
 ```bash
 rel="$(node -p 'path.relative(fs.realpathSync("."), fs.realpathSync(process.argv[1]))' "$cli")"
@@ -137,16 +140,16 @@ echo "$rel"
 claude mcp add --scope project iterbar -- node "$rel" mcp
 ```
 
-In a standalone app that registers `node node_modules/iterbar/dist/cli.js mcp`. When the Vite plugin's project root
+In a standalone app that registers `node node_modules/@iterbar/cli/dist/cli.js mcp`. When the Vite plugin's project root
 is not the npm project root, add it as a relative `--root`, such as `... mcp --root src` for `root: "src"`.
 (`claude mcp add --scope project iterbar -- npx -y iterbar mcp` also works in the npm project root, but in a clone
 where `npm install` has not run yet it downloads the latest `iterbar` instead of failing.) Whether Claude Code starts
 a project server depends on approval and on how you run it (below).
 
-A path like `node_modules/@iterbar/vite/node_modules/@iterbar/cli/dist/cli.js` belongs to older installs, where the
-CLI was the `@iterbar/cli` package and npm kept the Vite plugin's copy inside the plugin, so neither npx nor
-`node_modules/.bin` found it. The CLI is now the `iterbar` package, which that path never holds; with `iterbar`
-installed directly, use `node_modules/iterbar/dist/cli.js`.
+A path like `node_modules/@iterbar/vite/node_modules/@iterbar/cli/dist/cli.js` is the Vite plugin's own copy, which
+npm can keep inside the plugin, where neither npx nor `node_modules/.bin` finds it; with `@iterbar/cli` installed
+directly, use `node_modules/@iterbar/cli/dist/cli.js`. A `node_modules/iterbar/dist/cli.js` belongs to `iterbar`
+before 0.2.0, when that package was the CLI itself; `iterbar` 0.2.0 and later has no `dist/cli.js`.
 
 ### Checking and approving the project server in Claude Code
 
@@ -211,14 +214,14 @@ instead when the command is on `PATH`.
 ```toml
 [mcp_servers.iterbar]
 command = "node"
-args = ["/absolute/path/to/node_modules/iterbar/dist/cli.js", "mcp", "--root", "/absolute/path/to/vite/project/root"]
+args = ["/absolute/path/to/node_modules/@iterbar/cli/dist/cli.js", "mcp", "--root", "/absolute/path/to/vite/project/root"]
 # Long enough for the longest wait_for_feedback you use (at most 1,800 seconds).
 tool_timeout_sec = 1900
 ```
 
 Cursor, in the project's `.cursor/mcp.json`. `${workspaceFolder}` is the folder open in Cursor. When that folder
 is both the npm project root and the Vite plugin's project root, use the entry `iterbar init` writes when the project
-has `iterbar` installed (`"command": "iterbar"` with `"args": ["mcp", "--root", "${workspaceFolder}"]` also works
+has `@iterbar/cli` installed (`"command": "iterbar"` with `"args": ["mcp", "--root", "${workspaceFolder}"]` also works
 when the command is on `PATH`):
 
 ```json
@@ -230,14 +233,15 @@ when the command is on `PATH`):
 ```
 
 Otherwise name both from `${workspaceFolder}` with the node entry point. For a repository opened at its root, with
-the app in `apps/web` (also the Vite plugin's project root) and `iterbar` hoisted to the root's `node_modules`:
+the app in `apps/web` (also the Vite plugin's project root) and `@iterbar/cli` hoisted to the root's
+`node_modules`:
 
 ```json
 {
   "mcpServers": {
     "iterbar": {
       "command": "node",
-      "args": ["${workspaceFolder}/node_modules/iterbar/dist/cli.js", "mcp", "--root", "${workspaceFolder}/apps/web"]
+      "args": ["${workspaceFolder}/node_modules/@iterbar/cli/dist/cli.js", "mcp", "--root", "${workspaceFolder}/apps/web"]
     }
   }
 }

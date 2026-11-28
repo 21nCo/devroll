@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { startDaemon } from "iterbar/daemon";
+import { startDaemon } from "@iterbar/cli/daemon";
 import { expect, test, type Page } from "@playwright/test";
 import { bearerAuthorization, daemonInfoSchema, parseMessage, type DaemonInfo } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";

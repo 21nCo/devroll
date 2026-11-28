@@ -5,8 +5,17 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { packageVersion } from "../version.js";
 
-/** The npm package that carries the `iterbar` command, the MCP server and the agent skill. */
+/**
+ * The npm package the MCP configs run through npx: Iterbar's front door, whose `iterbar` command runs this CLI
+ * (`@iterbar/cli`) at its own version, which is this package's version too.
+ */
 export const CLI_PACKAGE = "iterbar";
+
+/** This package: the CLI itself, with the daemon, the MCP server and the agent skill. */
+export const OWN_PACKAGE = "@iterbar/cli";
+
+/** The packages whose project install gives the project an `iterbar` command: the front door, or the CLI itself. */
+const COMMAND_PACKAGES = [CLI_PACKAGE, OWN_PACKAGE] as const;
 
 /** What the MCP configs run: the package's own command through npx, so nothing has to be on `PATH`. */
 export const MCP_COMMAND = { command: "npx", args: ["-y", CLI_PACKAGE, "mcp"] } as const;
@@ -80,13 +89,14 @@ interface McpLaunch {
  * absolute path, so the agent can start the server.
  */
 function mcpLaunch(root: string, cliPath: string | null): McpLaunch {
-  const manifest = join(root, "node_modules", ...CLI_PACKAGE.split("/"), "package.json");
-  if (hasIterbarCommand(manifest)) return MCP_COMMAND;
+  // npx runs a project's own `iterbar` command, whichever of the two packages installed it.
+  if (COMMAND_PACKAGES.some((name) => hasIterbarCommand(join(root, "node_modules", ...name.split("/"), "package.json")))) return MCP_COMMAND;
   // Run some other way (not as cli.js, such as from a test): the plain npx entry.
   if (cliPath === null) return MCP_COMMAND;
-  // Fetched by npx, with no CLI in the project: the entry names this CLI's version, so npx fetches it even when
-  // something without the command holds the name nearby (the contracts package once published as iterbar, here or
-  // hoisted to a workspace root, where an unversioned npx would run it).
+  // Fetched by npx (`npx iterbar` fetches this CLI through npm exec, `npx @iterbar/cli` directly), with no CLI in the
+  // project: the entry names this CLI's version, which is the front door's too, so npx fetches it even when something
+  // without the command holds the name nearby (the contracts package once published as iterbar, here or hoisted to a
+  // workspace root, where an unversioned npx would run it).
   if (cliPath.split(sep).includes("_npx") && fromRegistry(cliPath)) {
     return { command: "npx", args: ["-y", `${CLI_PACKAGE}@${packageVersion()}`, "mcp"] };
   }
@@ -94,8 +104,8 @@ function mcpLaunch(root: string, cliPath: string | null): McpLaunch {
 }
 
 /**
- * Whether the package installed at `manifest` provides the `iterbar` command: the CLI, not the contracts package that
- * was published under the same name before it.
+ * Whether the package installed at `manifest` provides the `iterbar` command: the front door or the CLI, not the
+ * contracts package that was published as `iterbar` before them.
  */
 function hasIterbarCommand(manifest: string): boolean {
   try {
@@ -110,8 +120,8 @@ function hasIterbarCommand(manifest: string): boolean {
  * Whether the npx copy at `cliPath` came from the npm registry. npx records what it was asked for in its folder's
  * package.json: a registry request is a version, range or tag, while a URL, file, folder, git or alias request has a
  * `:` or `/` in it. Its lockfile must also resolve the package to the registry's tarball of this version
- * (`…/iterbar/-/iterbar-<version>.tgz`). A copy npx installed any other way cannot be fetched again by version, so it is
- * run by its path instead.
+ * (`…/@iterbar/cli/-/cli-<version>.tgz`). A copy npx installed any other way cannot be fetched again by version, so it
+ * is run by its path instead.
  */
 function fromRegistry(cliPath: string): boolean {
   const parts = cliPath.split(sep);
@@ -121,16 +131,16 @@ function fromRegistry(cliPath: string): boolean {
   const lockfile = join(folder, "node_modules", ".package-lock.json");
   try {
     const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { dependencies?: Record<string, unknown> };
-    const requested = manifest.dependencies?.[CLI_PACKAGE];
+    const requested = manifest.dependencies?.[OWN_PACKAGE];
     if (typeof requested === "string" && (/[:/\\]/.test(requested) || requested.startsWith("."))) return false;
   } catch {
     // No request recorded: the lockfile decides.
   }
   try {
     const lock = JSON.parse(readFileSync(lockfile, "utf8")) as { packages?: Record<string, { resolved?: unknown }> };
-    const resolved = lock.packages?.[`node_modules/${CLI_PACKAGE}`]?.resolved;
+    const resolved = lock.packages?.[`node_modules/${OWN_PACKAGE}`]?.resolved;
     if (typeof resolved !== "string") return true;
-    const registryTarball = `/${CLI_PACKAGE}/-/${CLI_PACKAGE}-${packageVersion()}.tgz`;
+    const registryTarball = `/${OWN_PACKAGE}/-/${OWN_PACKAGE.split("/").at(-1)}-${packageVersion()}.tgz`;
     return /^https?:\/\//.test(resolved) && new URL(resolved).pathname.endsWith(registryTarball);
   } catch {
     // No lockfile to say otherwise: npx fetched it by name.
@@ -205,7 +215,7 @@ export async function bundledSkill(): Promise<string> {
       // Not this one.
     }
   }
-  throw new Error(`The iterbar skill is missing from this copy of ${CLI_PACKAGE}; reinstall the package.`);
+  throw new Error(`The iterbar skill is missing from this copy of ${OWN_PACKAGE}; reinstall the package.`);
 }
 
 /** Every file under `directory`, as sorted paths relative to it. */
@@ -299,11 +309,14 @@ async function writeAtomic(path: string, text: string): Promise<void> {
   }
 }
 
-/** A version of this package that an earlier init pinned, as `iterbar@0.1.0`. */
+/** A version of the front door that an earlier init pinned, as `iterbar@0.1.0`. */
 const PINNED_SPEC = new RegExp(`^${CLI_PACKAGE.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$`);
 
-/** The package name an earlier init registered, before the CLI was published as `iterbar`. */
-const EARLIER_PACKAGE = "@iterbar/cli";
+/**
+ * The package an init before the first `iterbar` release registered (`npx -y @iterbar/cli mcp`); init now registers
+ * the front door, `iterbar`, which runs the same CLI.
+ */
+const EARLIER_PACKAGE = OWN_PACKAGE;
 
 /**
  * Whether `current` is exactly what an earlier init wrote: `npx -y @iterbar/cli mcp`, plus `extra` arguments (Cursor's
@@ -403,7 +416,7 @@ export async function runInit(args: readonly string[], io: InitIo = process, env
     if (rootLink !== null) throw new Error(`${root} is a link to ${rootLink}; run init with --root set to the folder it points to.`);
     const source = env.skillSource ?? await bundledSkill();
     const launch = mcpLaunch(root, env.cliPath === undefined ? runningCli() : env.cliPath);
-    if (launch.command === "node") say(`The MCP server runs this CLI with node (${launch.args[0]}): ${CLI_PACKAGE} is not installed in the project.`);
+    if (launch.command === "node") say(`The MCP server runs this CLI with node (${launch.args[0]}): neither ${COMMAND_PACKAGES.join(" nor ")} is installed in the project.`);
     say(`Setting up Iterbar in ${root}${parsed.dryRun ? " (dry run: nothing is written)" : ""}`);
     for (const agent of parsed.agents) {
       say(`\n${{ claude: "Claude Code", codex: "Codex", cursor: "Cursor" }[agent]}`);
@@ -446,9 +459,10 @@ export async function runInit(args: readonly string[], io: InitIo = process, env
       } else {
         say(`  MCP server: add to ${join(env.codexHome ?? join(env.home, ".codex"), "config.toml")}:`);
         // Codex's config is the user's, so Codex starts the server from any folder, where npx would not find the
-        // project's own install: that install is named by its absolute path instead.
-        const projectCli = join(root, "node_modules", ...CLI_PACKAGE.split("/"), "dist", "cli.js");
-        const codexLaunch = launch === MCP_COMMAND && existsSync(projectCli) ? { command: "node", args: [projectCli, "mcp"] } : launch;
+        // project's own install: that install's CLI is named by its absolute path instead (`@iterbar/cli`, or an
+        // `iterbar` from before 0.2.0, which was the CLI itself).
+        const projectCli = COMMAND_PACKAGES.map((name) => join(root, "node_modules", ...name.split("/"), "dist", "cli.js")).find((file) => existsSync(file));
+        const codexLaunch = launch === MCP_COMMAND && projectCli !== undefined ? { command: "node", args: [projectCli, "mcp"] } : launch;
         const args = [...codexLaunch.args, "--root", root].map((arg) => JSON.stringify(arg)).join(", ");
         say(`    [mcp_servers.iterbar]\n    command = ${JSON.stringify(codexLaunch.command)}\n    args = [${args}]\n    tool_timeout_sec = 1900`);
       }

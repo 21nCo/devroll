@@ -1,6 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { startDaemon, type RunningDaemon } from "iterbar/daemon";
+import { startDaemon, type RunningDaemon } from "@iterbar/cli/daemon";
 import {
   bearerAuthorization,
   DAEMON_HOST,

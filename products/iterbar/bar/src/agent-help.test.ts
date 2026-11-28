@@ -6,7 +6,7 @@ describe("setup steps", () => {
     const steps = agentSteps("claude", "/work/shop").init;
     expect(steps.map((snippet) => snippet.text)).toEqual([
       "npx iterbar init --agent claude",
-      "pnpm add -D iterbar",
+      "pnpm add -D @iterbar/cli",
       "pnpm exec iterbar init --agent claude",
     ]);
     for (const snippet of steps.slice(0, 2)) expect(snippet.caption).toContain("(/work/shop)");

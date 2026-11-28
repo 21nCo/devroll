@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -31,14 +31,17 @@ const packagePaths = [
   "products/diffpanel/storage",
   "products/iterbar/core",
   "products/iterbar/cli",
+  "products/iterbar/bare",
 ];
+// Installed in consumers of their own below: the main consumer has no use for the Iterbar command.
+const separatelyInstalled = new Set(["products/iterbar/cli", "products/iterbar/bare"]);
 
 try {
   await Promise.all([packDirectory, consumerDirectory, repository].map((directory) => mkdir(directory, { recursive: true })));
   const tarballs = packagePaths.map((packagePath) => {
-    // The Iterbar CLI is packed with pnpm, as the publish workflow packs it: pnpm writes its workspace
-    // devDependency's version into the manifest. pnpm prints one object where npm prints a list.
-    const pnpmPacked = packagePath === "products/iterbar/cli";
+    // The Iterbar CLI and iterbar are packed with pnpm, as the publish workflow packs them: pnpm writes their
+    // workspace references' versions into the manifest. pnpm prints one object where npm prints a list.
+    const pnpmPacked = packagePath === "products/iterbar/cli" || packagePath === "products/iterbar/bare";
     const output = pnpmPacked
       ? execFileSync(pnpmCommand.executable, [...pnpmCommand.prefix, "pack", "--json", "--pack-destination", packDirectory], {
         cwd: join(root, packagePath), encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
@@ -67,7 +70,8 @@ try {
   }, null, 2));
   execFileSync(
     npmCommand.executable,
-    [...npmCommand.prefix, "install", "--package-lock=false", "--no-audit", "--no-fund", ...tarballs],
+    [...npmCommand.prefix, "install", "--package-lock=false", "--no-audit", "--no-fund",
+      ...tarballs.filter((_, index) => !separatelyInstalled.has(packagePaths[index]))],
     { cwd: consumerDirectory, stdio: "inherit" },
   );
 
@@ -161,10 +165,11 @@ try {
   execFileSync(npmCommand.executable, [...npmCommand.prefix, "install", "--package-lock=false", "--no-audit", "--no-fund", cliTarball], {
     cwd: cliConsumer, stdio: "inherit",
   });
-  const cliPackage = join(cliConsumer, "node_modules", "iterbar");
-  assert(!existsSync(join(cliConsumer, "node_modules", "@iterbar")), "iterbar must not pull in other Iterbar packages");
+  const cliPackage = join(cliConsumer, "node_modules", "@iterbar", "cli");
+  assert.deepEqual(await readdir(join(cliConsumer, "node_modules", "@iterbar")), ["cli"], "@iterbar/cli must not pull in other Iterbar packages");
+  assert(!existsSync(join(cliConsumer, "node_modules", "iterbar")), "@iterbar/cli must not pull in iterbar");
   const iterbarManifest = JSON.parse(await readFile(join(cliPackage, "package.json"), "utf8"));
-  assert(!JSON.stringify(iterbarManifest).includes("workspace:"), "iterbar's packed manifest must not name a workspace package");
+  assert(!JSON.stringify(iterbarManifest).includes("workspace:"), "@iterbar/cli's packed manifest must not name a workspace package");
   const iterbarCli = join(cliPackage, "dist", "cli.js");
   assert.match(execFileSync(process.execPath, [iterbarCli, "--help"], { encoding: "utf8" }), /init/);
   const cliHome = join(temporaryRoot, "cli-home");
@@ -180,18 +185,73 @@ try {
     });
     assert.match(viaBin, /runs this CLI with node/, "init started through the bin link must find the CLI it runs from");
   }
-  assert(existsSync(join(cliPackage, "skills", "iterbar", "SKILL.md")), "iterbar must carry its skill");
+  assert(existsSync(join(cliPackage, "skills", "iterbar", "SKILL.md")), "@iterbar/cli must carry its skill");
   // Its library entries type-check for a consumer, with no declaration pointing outside the package.
-  await writeFile(join(cliConsumer, "check.mts"), [
+  const typeCheck = async (directory, lines) => {
+    await writeFile(join(directory, "check.mts"), lines.join("\n"));
+    execFileSync(process.execPath, [
+      join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit", "--strict", "--skipLibCheck", "false",
+      "--module", "nodenext", "--moduleResolution", "nodenext", "--types", "node", "--typeRoots", join(root, "node_modules", "@types"),
+      join(directory, "check.mts"),
+    ], { cwd: directory, stdio: "inherit" });
+  };
+  await typeCheck(cliConsumer, [
+    'import type { FeedbackStore } from "@iterbar/cli/store";',
+    'import type { RunningDaemon } from "@iterbar/cli/daemon";',
+    "export type Checked = [FeedbackStore, RunningDaemon];",
+  ]);
+
+  // iterbar, the front door: its root entry is @iterbar/core, pinned to its own version, and installing it installs
+  // neither the CLI nor the CLI's dependencies. Its store and daemon entries need @iterbar/cli, its optional peer.
+  const iterbarConsumer = join(temporaryRoot, "iterbar-consumer");
+  await mkdir(iterbarConsumer, { recursive: true });
+  await writeFile(join(iterbarConsumer, "package.json"), JSON.stringify({ name: "iterbar-consumer", private: true, type: "module" }, null, 2));
+  const tarballOf = (packagePath) => tarballs[packagePaths.indexOf(packagePath)];
+  const install = (directory, ...files) => execFileSync(npmCommand.executable, [...npmCommand.prefix, "install", "--package-lock=false", "--no-audit", "--no-fund", ...files], {
+    cwd: directory, stdio: "inherit",
+  });
+  install(iterbarConsumer, tarballOf("products/iterbar/core"), tarballOf("products/iterbar/bare"));
+  const bareManifest = JSON.parse(await readFile(join(iterbarConsumer, "node_modules", "iterbar", "package.json"), "utf8"));
+  const coreManifest = JSON.parse(await readFile(join(iterbarConsumer, "node_modules", "@iterbar", "core", "package.json"), "utf8"));
+  assert(!JSON.stringify(bareManifest).includes("workspace:"), "iterbar's packed manifest must not name a workspace package");
+  assert.deepEqual(bareManifest.dependencies, { "@iterbar/core": coreManifest.version }, "iterbar must pin @iterbar/core to its exact version");
+  assert.equal(bareManifest.version, coreManifest.version, "iterbar and @iterbar/core must share one version");
+  assert.deepEqual(bareManifest.peerDependencies, { "@iterbar/cli": `^${bareManifest.version}` });
+  for (const name of ["@iterbar/cli", "ws", "@modelcontextprotocol/sdk"]) {
+    assert(!existsSync(join(iterbarConsumer, "node_modules", ...name.split("/"))), `installing iterbar must not install ${name}`);
+  }
+  const iterbarScript = (body) => execFileSync(process.execPath, ["--input-type=module", "--eval", body], { cwd: iterbarConsumer, encoding: "utf8" });
+  iterbarScript(String.raw`
+    import assert from "node:assert/strict";
+    import * as bare from "iterbar";
+    import * as core from "@iterbar/core";
+    assert.deepEqual(Object.keys(bare).sort(), Object.keys(core).sort());
+    assert.equal(bare.parseMessage, core.parseMessage);
+    for (const entry of ["iterbar/store", "iterbar/daemon"]) {
+      await assert.rejects(import(entry), (error) => error.code === "ERR_MODULE_NOT_FOUND" && error.message.includes("@iterbar/cli"));
+    }
+  `);
+  // With the CLI installed next to it, the store and daemon entries are the CLI's, and its command runs that copy.
+  install(iterbarConsumer, tarballOf("products/iterbar/cli"));
+  iterbarScript(String.raw`
+    import assert from "node:assert/strict";
+    import * as store from "iterbar/store";
+    import * as daemon from "iterbar/daemon";
+    import * as cliStore from "@iterbar/cli/store";
+    import * as cliDaemon from "@iterbar/cli/daemon";
+    assert.equal(store.openFeedbackStore, cliStore.openFeedbackStore);
+    assert.equal(daemon.startDaemon, cliDaemon.startDaemon);
+  `);
+  const viaFrontDoor = execFileSync(process.execPath, [join(iterbarConsumer, "node_modules", "iterbar", "bin", "iterbar.mjs"), "--help"], {
+    encoding: "utf8", env: { ...process.env, NODE_PATH: "", npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js") },
+  });
+  assert.match(viaFrontDoor, /Usage: iterbar <command>/);
+  await typeCheck(iterbarConsumer, [
+    'import { feedbackSchema } from "iterbar";',
     'import type { FeedbackStore } from "iterbar/store";',
     'import type { RunningDaemon } from "iterbar/daemon";',
-    "export type Checked = [FeedbackStore, RunningDaemon];",
-  ].join("\n"));
-  execFileSync(process.execPath, [
-    join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit", "--strict", "--skipLibCheck", "false",
-    "--module", "nodenext", "--moduleResolution", "nodenext", "--types", "node", "--typeRoots", join(root, "node_modules", "@types"),
-    join(cliConsumer, "check.mts"),
-  ], { cwd: cliConsumer, stdio: "inherit" });
+    "export type Checked = [FeedbackStore, RunningDaemon, typeof feedbackSchema];",
+  ]);
 
   const packedNames = tarballs.map((tarball) => tarball.slice(tarball.lastIndexOf("/") + 1));
   assert.equal(new Set(packedNames).size, packagePaths.length);
