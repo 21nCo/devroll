@@ -153,7 +153,11 @@ describe("findNpmCli", () => {
 
 describe("the iterbar command", () => {
   it("asks npm for exactly this version of @iterbar/cli", () => {
-    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
+    const fetch = ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@iterbar/cli@${version}`];
+    // A builtin of a named shell prints the PATH: nothing npm would look up on it (project bins first) runs.
+    expect(npmLocateArgs(version, "linux")).toEqual([...fetch, "--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"']);
+    expect(npmLocateArgs(version, "win32", { ComSpec: "C:\\Windows\\system32\\cmd.exe" })).toEqual([...fetch, "--script-shell=C:\\Windows\\system32\\cmd.exe", "--call", "echo %PATH%"]);
+    expect(npmLocateArgs(version, "win32", {})).toEqual([...fetch, "--script-shell=cmd.exe", "--call", "echo %PATH%"]);
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {

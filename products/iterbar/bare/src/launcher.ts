@@ -128,11 +128,17 @@ export function findNpmCli(options: {
  * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. `--prefer-online` with
  * `--no-prefer-offline` (which a prefer-offline setting in an .npmrc or the environment would otherwise win over) makes
  * npm check the registry's metadata every time, so a version published after npm last cached the package's metadata is
- * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message. npm runs `node` as
- * it runs every package bin (`#!/usr/bin/env node`), from its PATH.
+ * always found. npm's offline mode is left alone: then the fetch fails with the launcher's message.
+ *
+ * The PATH is printed by a builtin of a shell named here (/bin/sh's `printf`; cmd.exe's `echo` on Windows), not by a
+ * program npm looks up: npm puts the project's node_modules/.bin first on that PATH, where any dependency can link a
+ * `node`, even with install scripts off.
  */
-export function npmLocateArgs(version: string): string[] {
-  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
+export function npmLocateArgs(version: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  const probe = platform === "win32"
+    ? [`--script-shell=${env.ComSpec ?? env.COMSPEC ?? "cmd.exe"}`, "--call", "echo %PATH%"]
+    : ["--script-shell=/bin/sh", "--call", 'printf "%s\\n" "$PATH"'];
+  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${CLI_PACKAGE}@${version}`, ...probe];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
