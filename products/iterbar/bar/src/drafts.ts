@@ -1,5 +1,6 @@
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
+import { draftEvidenceText, type DraftEvidenceView } from "./evidence/view.js";
 import { formatLabel, labelTooltip, type TargetLabel } from "./pick/target.js";
 
 /** A comment waiting in the tray, as the tray shows it. */
@@ -10,12 +11,16 @@ export interface DraftView {
   /** `sent` drafts have left the tray; `failed` ones stay with the reason. */
   readonly state: "draft" | "sending" | "failed";
   readonly error: string | null;
+  /** Its evidence attachment, or `null` once removed (or when it was made without one). */
+  readonly evidence: DraftEvidenceView | null;
 }
 
 export interface DraftTrayOptions {
   /** Send all was pressed. */
   readonly onSendAll: () => void;
   readonly onRemove: (id: string) => void;
+  /** A draft's evidence attachment was removed: the draft is sent without it. */
+  readonly onRemoveEvidence: (id: string) => void;
   /** A draft's text was edited and saved (never blank). */
   readonly onEdit: (id: string, text: string) => void;
   /** The pointer or focus is on a draft (outline its element), or left the list (`null`). */
@@ -26,7 +31,7 @@ export interface DraftTrayOptions {
 
 /**
  * The draft tray: comments picked and written but kept in the page until Send all posts them together as one batch.
- * Each draft can be edited or removed first.
+ * Each draft can be edited or removed first, and shows its evidence, which can be removed too.
  */
 export class DraftTray {
   readonly element: HTMLElement;
@@ -146,6 +151,8 @@ export class DraftTray {
       }
     } else {
       body.append(h("p", { class: "draft-text" }, draft.text));
+      const attached = draft.evidence !== null && draft.evidence.state !== "removed";
+      body.append(h("p", { class: "draft-evidence muted", "data-role": "draft-evidence" }, draftEvidenceText(draft.evidence)));
       if (draft.error) body.append(h("p", { class: "composer-error" }, draft.error));
       // One draft is edited at a time, so unsaved text in another is never dropped.
       const edit = h("button", {
@@ -157,7 +164,13 @@ export class DraftTray {
         this.render(this.#drafts, this.#busy, this.#error.hidden ? null : this.#error.textContent);
       });
       remove.addEventListener("click", () => this.#options.onRemove(draft.id));
-      body.append(h("div", { class: "draft-actions" }, edit, remove));
+      const removeEvidence = attached
+        ? h("button", {
+          type: "button", "data-role": "draft-evidence-remove", "aria-label": `Remove evidence from draft ${index + 1}`, disabled: this.#busy,
+        }, "Remove evidence")
+        : null;
+      removeEvidence?.addEventListener("click", () => this.#options.onRemoveEvidence(draft.id));
+      body.append(h("div", { class: "draft-actions" }, edit, remove, removeEvidence));
     }
     row.append(body);
     row.addEventListener("pointerenter", () => this.#options.onHighlight(draft.id));

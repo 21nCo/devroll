@@ -1,4 +1,5 @@
 import { h } from "./dom.js";
+import { EvidenceToggle } from "./evidence/view.js";
 import { formatLabel, labelTooltip, type TargetLabel } from "./pick/target.js";
 
 /** Longest comment the feedback contract accepts. */
@@ -11,6 +12,8 @@ export interface ComposerOptions {
   readonly onDraft: (text: string) => void;
   /** Cancel was pressed: the pick is dropped (and a send not yet posted is withdrawn), comment mode stays on. */
   readonly onCancel: () => void;
+  /** How many evidence events the last 30 seconds hold, for the evidence option's count. */
+  readonly recentEvidence: () => number;
 }
 
 /** Whether `event` is Ctrl+Enter or Cmd+Enter (with or without Shift), outside an input method composition. */
@@ -20,10 +23,13 @@ function isSubmitKey(event: KeyboardEvent): boolean {
 
 /**
  * The comment composer: a small popover anchored to the picked element, with what was picked, a text area, Cancel,
- * Send and Add draft, and the last error. Picking another element keeps the text and only changes the target.
+ * Send and Add draft, the evidence option, and the last error. Picking another element keeps the text and only changes
+ * the target.
  */
 export class Composer {
   readonly element: HTMLElement;
+  /** Whether the comment goes with its console and network evidence. */
+  readonly evidence: EvidenceToggle;
   readonly #options: ComposerOptions;
   readonly #target = h("p", { class: "composer-target", "data-role": "composer-target" });
   readonly #text = h("textarea", {
@@ -44,12 +50,13 @@ export class Composer {
 
   constructor(options: ComposerOptions) {
     this.#options = options;
+    this.evidence = new EvidenceToggle(options.recentEvidence);
     this.element = h("section", {
       class: "composer", "data-section": "composer", role: "dialog", "aria-label": "Comment on the picked element",
       popover: "manual", hidden: true,
     },
     h("label", { class: "section-title", for: "iterbar-composer-text" }, "Comment"),
-    this.#target, this.#text, this.#error,
+    this.#target, this.#text, this.evidence.element, this.#error,
     h("p", { class: "composer-hint muted", id: "iterbar-composer-hint" }, "⌘/Ctrl+Enter adds a draft · ⌘/Ctrl+Shift+Enter sends now"),
     h("div", { class: "composer-actions" }, this.#cancel, h("span", { class: "spacer" }), this.#send, this.#draft));
     this.#text.addEventListener("input", () => this.#renderButtons());
@@ -80,6 +87,7 @@ export class Composer {
       }
     }
     this.#error.hidden = true;
+    this.evidence.start();
     this.#renderButtons();
     this.#text.focus();
   }
@@ -90,7 +98,7 @@ export class Composer {
     this.element.style.top = `${top}px`;
   }
 
-  /** Hides the composer and forgets its text and error. */
+  /** Hides the composer and forgets its text, error and evidence choice. */
   close(): void {
     if (typeof this.element.hidePopover === "function" && this.element.matches(":popover-open")) this.element.hidePopover();
     this.element.hidden = true;
@@ -98,6 +106,7 @@ export class Composer {
     this.#error.textContent = "";
     this.#error.hidden = true;
     this.setBusy(false);
+    this.evidence.reset();
   }
 
   /**
@@ -109,6 +118,7 @@ export class Composer {
     this.#text.readOnly = busy;
     this.#send.textContent = busy ? "Sending…" : "Send";
     this.#cancel.disabled = busy && !cancellable;
+    this.evidence.setBusy(busy);
     this.#renderButtons();
   }
 

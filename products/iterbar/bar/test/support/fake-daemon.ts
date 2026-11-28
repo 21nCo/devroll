@@ -19,8 +19,11 @@ export interface FakeDaemon {
   shutdowns: number;
   /** When true, `GET /slots` fails with a 500. */
   failSlots: boolean;
-  /** Every `POST /feedback`: the parsed draft, the screenshot part's bytes, if one was sent, and when it arrived (`Date.now()`, before any hold). */
-  readonly posts: { draft: FeedbackDraft; screenshot: Buffer | null; receivedAt: number }[];
+  /**
+   * Every `POST /feedback`: the parsed draft, the screenshot and evidence parts' bytes, if sent, and when it arrived
+   * (`Date.now()`, before any hold).
+   */
+  readonly posts: { draft: FeedbackDraft; screenshot: Buffer | null; evidence: Buffer | null; receivedAt: number }[];
   /** A status to answer `POST /feedback` with instead of storing it. */
   failFeedback: number | null;
   /** While set, `POST /feedback` (already in `requests`) waits for it before it is stored and answered. */
@@ -118,7 +121,7 @@ export async function fakeDaemon(
         return;
       }
       daemon.posts.push(post);
-      const stored = storedFeedback(post.draft, post.screenshot, daemon.posts.length, daemon.dropBatch);
+      const stored = storedFeedback(post.draft, post.screenshot, daemon.posts.length, daemon.dropBatch, post.evidence);
       // Stored, but neither answered nor announced: only a listing shows it.
       if (daemon.failFeedbackAfterStore !== null || daemon.dropFeedbackAnswer) daemon.items = [stored, ...daemon.items];
       if (daemon.failFeedbackAfterStore !== null) {
@@ -202,15 +205,20 @@ export async function fakeDaemon(
   return daemon;
 }
 
-/** Reads a multipart `POST /feedback` as the daemon does: a `feedback` JSON part and an optional `screenshot` file. */
-async function readFeedbackPost(request: Request): Promise<{ draft: FeedbackDraft; screenshot: Buffer | null }> {
+/** Reads a multipart `POST /feedback` as the daemon does: a `feedback` JSON part and optional `screenshot` and `evidence` files. */
+async function readFeedbackPost(request: Request): Promise<{ draft: FeedbackDraft; screenshot: Buffer | null; evidence: Buffer | null }> {
   const body = request.postDataBuffer() ?? Buffer.alloc(0);
   const form = await new Response(new Uint8Array(body), { headers: { "content-type": await request.headerValue("content-type") ?? "" } }).formData();
   const part = form.get("feedback");
   const text = typeof part === "string" ? part : await part?.text();
   const draft = feedbackDraftSchema.parse(JSON.parse(text ?? "null"));
   const screenshot = form.get("screenshot");
-  return { draft, screenshot: screenshot instanceof Blob ? Buffer.from(await screenshot.arrayBuffer()) : null };
+  const evidence = form.get("evidence");
+  return {
+    draft,
+    screenshot: screenshot instanceof Blob ? Buffer.from(await screenshot.arrayBuffer()) : null,
+    evidence: evidence instanceof Blob ? Buffer.from(await evidence.arrayBuffer()) : null,
+  };
 }
 
 /** The status a `POST /feedback` of `draft` is refused with, from {@link FakeDaemon.failFeedbackText}, or `null`. */
@@ -218,8 +226,8 @@ function refusalFor(daemon: FakeDaemon, draft: FeedbackDraft): number | null {
   return daemon.failFeedbackText !== null && draft.text === daemon.failFeedbackText ? 409 : null;
 }
 
-function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: number, dropBatch = false): Feedback {
-  // A stored item has no evidence window; this fake never stores evidence.
+function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: number, dropBatch = false, evidence: Buffer | null = null): Feedback {
+  // A stored item keeps the draft's evidence window in its evidence reference.
   const content: Partial<FeedbackDraft> = { ...draft };
   delete content.evidenceWindow;
   // A daemon from before batches drops their fields.
@@ -236,7 +244,13 @@ function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: 
       id: `shot-${index}`, kind: "screenshot", mediaType: "image/png", byteLength: screenshot.byteLength,
       sha256: createHash("sha256").update(screenshot).digest("hex"),
     },
-    evidence: null,
+    evidence: evidence && draft.evidenceWindow ? {
+      window: draft.evidenceWindow,
+      attachment: {
+        id: `evidence-${index}`, kind: "evidence", mediaType: "application/json", byteLength: evidence.byteLength,
+        sha256: createHash("sha256").update(evidence).digest("hex"),
+      },
+    } : null,
     replies: [],
     status: "open",
     createdAt: at,

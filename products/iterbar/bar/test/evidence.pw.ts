@@ -1,0 +1,164 @@
+import type { Page } from "@playwright/test";
+import { evidenceWindowSchema } from "@iterbar/core";
+import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
+import { expect, inBar, mountBar, openPanel, test } from "./support/fixtures.js";
+
+// The bar's side of evidence: the composer's count and option, the draft tray's count and Remove evidence, what a
+// comment posts, and the collectors following the bar's `evidence` property and its place in the document. The
+// example apps' end-to-end tests check the window and redaction against a real daemon.
+
+const PAGE_HTML = `
+<section style="display: flex; gap: 48px; align-items: flex-start">
+  <button type="button" data-testid="first">First</button>
+  <button type="button" data-testid="second">Second</button>
+</section>`;
+
+/** How long a test waits for a comment that carries evidence: the window's last 5 s, then the post. */
+const EVIDENCE_SEND_TIMEOUT_MS = 20_000;
+
+interface EvidenceFile {
+  schemaVersion: number;
+  window: { start: number; end: number };
+  omittedEvents: number;
+  events: { kind: string; level?: string; args?: unknown[]; timestamp: number }[];
+}
+
+async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemon: FakeDaemon): Promise<void> {
+  await openFixture();
+  await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+}
+
+function readEvidence(buffer: Buffer | null): EvidenceFile {
+  expect(buffer).not.toBeNull();
+  return JSON.parse(buffer!.toString("utf8")) as EvidenceFile;
+}
+
+const consoleTexts = (file: EvidenceFile): string[] =>
+  file.events.filter((event) => event.kind === "console").map((event) => String(event.args?.[0]));
+
+test("the composer counts the last 30 s of evidence; a comment sent with it waits 5 s and carries it, an unticked one none", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await page.evaluate(() => console.error("before the comment"));
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence]")).toBeChecked();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
+  // The count follows the page while the composer is open.
+  await page.evaluate(() => console.warn("while writing"));
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("2 events in the last 30 s");
+
+  await inBar(page, "[data-role=composer-text]").fill("With evidence");
+  const sentAt = Date.now();
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("Collecting 5 s more…");
+  await expect(inBar(page, "[data-role=composer-evidence]")).toBeDisabled();
+  await page.evaluate(() => console.error("just after sending"));
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+
+  const [post] = daemon.posts;
+  // Posted once the window's last 5 s are over, not before.
+  expect(post!.receivedAt - sentAt).toBeGreaterThanOrEqual(4900);
+  const file = readEvidence(post!.evidence);
+  expect(consoleTexts(file)).toEqual(["before the comment", "while writing", "just after sending"]);
+  expect(file.window.end - file.window.start).toBe(35_000);
+  expect(file.omittedEvents).toBe(0);
+  const window = post!.draft.evidenceWindow!;
+  expect(evidenceWindowSchema.parse(window)).toEqual({
+    start: new Date(file.window.start).toISOString(), end: new Date(file.window.end).toISOString(), eventCount: 3,
+  });
+  // The thread the comment became says how much evidence it carries.
+  await openPanel(page, "inbox");
+  await expect(inBar(page, ".thread-meta").first()).toContainText("Evidence: 3 events");
+
+  // Unticked, the comment goes at once and without evidence; the next comment starts ticked again.
+  await page.keyboard.press("Escape");
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("second").click();
+  await inBar(page, "[data-role=composer-evidence]").uncheck();
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("Not attached");
+  await inBar(page, "[data-role=composer-text]").fill("Without evidence");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(2);
+  expect(daemon.posts[1]!.draft.evidenceWindow).toBeNull();
+  expect(daemon.posts[1]!.evidence).toBeNull();
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await expect(inBar(page, "[data-role=composer-evidence]")).toBeChecked();
+});
+
+test("a draft shows its evidence count, and one whose evidence was removed is sent without it", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await page.evaluate(() => console.error("an error on the page"));
+
+  await inBar(page, "[data-role=comment]").click();
+  for (const [testId, text] of [["first", "Keep its evidence"], ["second", "Drop its evidence"]] as const) {
+    await page.getByTestId(testId).click();
+    await inBar(page, "[data-role=composer-text]").fill(text);
+    await inBar(page, "[data-role=composer-text]").press("Control+Enter");
+    await expect(inBar(page, "[data-section=composer]")).toBeHidden();
+  }
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  const rows = inBar(page, ".draft");
+  // Each draft's window is anchored when it joined the tray; it is attached 5 s later.
+  await expect(rows.nth(0).locator("[data-role=draft-evidence]")).toHaveText("Evidence: 1 event attached", { timeout: 10_000 });
+  await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("Evidence: 1 event attached", { timeout: 10_000 });
+
+  await rows.nth(1).locator("[data-role=draft-evidence-remove]").click();
+  await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
+  await expect(rows.nth(1).locator("[data-role=draft-evidence-remove]")).toHaveCount(0);
+  await expect(rows.nth(1).locator("[data-role=draft-remove]")).toBeFocused();
+  await expect(inBar(page, "[data-role=announce]")).toContainText("Evidence removed");
+
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(2);
+  const [kept, dropped] = daemon.posts;
+  expect(kept!.draft.text).toBe("Keep its evidence");
+  expect(consoleTexts(readEvidence(kept!.evidence))).toEqual(["an error on the page"]);
+  expect(kept!.draft.evidenceWindow?.eventCount).toBe(1);
+  expect(dropped!.draft.text).toBe("Drop its evidence");
+  expect(dropped!.draft.evidenceWindow).toBeNull();
+  expect(dropped!.evidence).toBeNull();
+});
+
+test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  const patched = () => page.evaluate(() => ({
+    fetch: !Function.prototype.toString.call(window.fetch).includes("[native code]"),
+    console: !Function.prototype.toString.call(console.error).includes("[native code]"),
+  }));
+  expect(await patched()).toEqual({ fetch: false, console: false });
+
+  // Off: no collectors, and the composer offers no evidence.
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: false });
+  expect(await patched()).toEqual({ fetch: false, console: false });
+  await inBar(page, "[data-role=comment]").click();
+  await page.locator("main").click({ position: { x: 5, y: 5 } });
+  await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
+  });
+  expect(await patched()).toEqual({ fetch: true, console: true });
+  await page.evaluate(() => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = false;
+  });
+  expect(await patched()).toEqual({ fetch: false, console: false });
+
+  // On, the bar's place in the document decides: removing it stops them, adding it back starts them again.
+  await page.evaluate(() => {
+    (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
+  });
+  expect(await patched()).toEqual({ fetch: true, console: true });
+  await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
+  expect(await patched()).toEqual({ fetch: false, console: false });
+  await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
+  expect(await patched()).toEqual({ fetch: true, console: true });
+});

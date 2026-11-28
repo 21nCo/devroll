@@ -75,6 +75,12 @@ With `includeAttachments`, the content also has the screenshot as an `image` blo
 its `path` instead. Screenshots are always inlined when attachments are requested; they can be up to the store's
 screenshot limit, so pass `includeAttachments: false` and read the `path` when you do not need the image.
 
+The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents, events }`: catchfn evidence events v1
+(`kind` `console`, `network`, `error` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
+from 30 s before the comment was made to 5 s after. Network events hold the method, URL, status, duration and headers,
+with sensitive values as `[REDACTED]`, and never a body. `omittedEvents` counts the window's oldest events left out to
+bound the file's size.
+
 ## `get_batch`
 
 Inputs: `batchId` (any item's `batchId`); `includeAttachments` (default `true`).

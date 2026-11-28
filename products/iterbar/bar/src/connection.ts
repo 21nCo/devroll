@@ -218,17 +218,22 @@ export class DaemonConnection {
   }
 
   /**
-   * Creates a feedback item with `POST /feedback`: the draft, plus the screenshot as a PNG part. Resolves with the
+   * Creates a feedback item with `POST /feedback`: the draft, plus the screenshot as a PNG part and the evidence as a
+   * JSON part (sent exactly when the draft has an `evidenceWindow`). Resolves with the
    * stored item. A 4xx refusal rejects with the daemon's reason; a 5xx, or no answer at all, rejects saying the comment
    * may already be stored. Never retried for that reason; a `401` stops the connection as everywhere else.
    */
-  async sendFeedback(draft: FeedbackDraft, screenshot: Blob | null): Promise<Feedback> {
+  async sendFeedback(draft: FeedbackDraft, screenshot: Blob | null, evidence: Blob | null = null): Promise<Feedback> {
     if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");
     const valid = feedbackDraftSchema.safeParse(draft);
     if (!valid.success) throw new DaemonRequestError("The comment does not match the feedback contract.");
+    if ((evidence === null) !== (valid.data.evidenceWindow === null)) {
+      throw new DaemonRequestError("The comment's evidence and its window must be sent together.");
+    }
     const form = new FormData();
     form.append(FEEDBACK_MULTIPART_PARTS.feedback, JSON.stringify(valid.data));
     if (screenshot) form.append(FEEDBACK_MULTIPART_PARTS.screenshot, screenshot, "screenshot.png");
+    if (evidence) form.append(FEEDBACK_MULTIPART_PARTS.evidence, evidence, "evidence.json");
     let response: unknown;
     try {
       response = await this.#request("createFeedback", form);

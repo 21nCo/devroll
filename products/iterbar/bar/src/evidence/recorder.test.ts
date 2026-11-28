@@ -1,0 +1,154 @@
+import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, evidenceWindowSchema } from "@iterbar/core";
+import { validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { encodeEvidence, EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
+
+/** A collector holding fixed events, which counts its starts and stops and filters like catchfn's (inclusive bounds). */
+function fixedSource(events: EvidenceEvent[]): EvidenceSource & { starts: number; stops: number } {
+  return {
+    starts: 0,
+    stops: 0,
+    start() {
+      this.starts += 1;
+    },
+    stop() {
+      this.stops += 1;
+    },
+    collect({ since = -Infinity, until = Infinity }: CollectWindow) {
+      return events.filter((event) => event.timestamp >= since && event.timestamp <= until);
+    },
+  };
+}
+
+let seq = 0;
+const consoleEvent = (timestamp: number, text: string): EvidenceEvent =>
+  ({ schemaVersion: 1, kind: "console", seq: seq++, timestamp, level: "error", args: [text] });
+const networkEvent = (timestamp: number, url: string): EvidenceEvent =>
+  ({ schemaVersion: 1, kind: "network", seq: seq++, timestamp, transport: "fetch", method: "GET", url, status: 500 });
+const socketEvent = (timestamp: number, url: string): EvidenceEvent =>
+  ({ schemaVersion: 1, kind: "websocket", seq: seq++, timestamp, type: "open", url });
+
+const ANCHOR = Date.parse("2026-11-28T10:00:00.000Z");
+
+async function readFile(blob: Blob): Promise<EvidenceFile> {
+  return JSON.parse(await blob.text()) as EvidenceFile;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("EvidenceRecorder.snapshot", () => {
+  it("attaches the events from 30 s before the anchor to 5 s after it, and nothing outside", async () => {
+    const inside = [
+      consoleEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS, "first moment"),
+      networkEvent(ANCHOR - 1000, "http://localhost:5173/api/fail"),
+      consoleEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS, "last moment"),
+    ];
+    const outside = [consoleEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS - 1, "too early"), consoleEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS + 1, "too late")];
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([...outside, ...inside])] });
+    recorder.acquire();
+
+    const snapshot = recorder.snapshot(ANCHOR);
+    const file = await readFile(snapshot.file);
+
+    expect(file.events).toEqual(inside);
+    expect(file.window).toEqual({ start: ANCHOR - 30_000, end: ANCHOR + 5000 });
+    expect(file.omittedEvents).toBe(0);
+    expect(snapshot.window).toEqual({ start: "2026-11-28T09:59:30.000Z", end: "2026-11-28T10:00:05.000Z", eventCount: 3 });
+    expect(evidenceWindowSchema.safeParse(snapshot.window).success).toBe(true);
+    expect(snapshot.file.type).toBe("application/json");
+    for (const event of file.events) expect(validateEvidenceEvent(event)).toEqual([]);
+  });
+
+  it("orders events of every collector by time, then by capture order", async () => {
+    const late = consoleEvent(ANCHOR, "late");
+    const early = networkEvent(ANCHOR - 10, "http://localhost:5173/a");
+    const tieFirst = consoleEvent(ANCHOR - 5, "tie first");
+    const tieSecond = socketEvent(ANCHOR - 5, "ws://localhost:5173/socket");
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([late, tieFirst]), fixedSource([tieSecond, early])] });
+    recorder.acquire();
+
+    expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual([early, tieFirst, tieSecond, late]);
+  });
+
+  it("leaves out the bar's traffic to its daemon and the dev server's Iterbar endpoints, and keeps the page's", async () => {
+    vi.stubGlobal("location", { href: "http://localhost:5173/app/page" });
+    const page = [
+      networkEvent(ANCHOR, "/api/items"),
+      networkEvent(ANCHOR, "http://127.0.0.1:9999/feedback"),
+      socketEvent(ANCHOR, "ws://localhost:5173/"),
+      networkEvent(ANCHOR, "[UNREAD_URL]"),
+      // Another origin's path that happens to contain the segment is the page's own request.
+      networkEvent(ANCHOR, "https://api.example.com/__iterbar/config"),
+    ];
+    const own = [
+      networkEvent(ANCHOR, "http://127.0.0.1:4555/feedback"),
+      socketEvent(ANCHOR, "ws://127.0.0.1:4555/events"),
+      networkEvent(ANCHOR, "/app/__iterbar/config"),
+      networkEvent(ANCHOR, "http://localhost:5173/__iterbar/updates"),
+    ];
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([...page, ...own])] });
+    recorder.acquire();
+    recorder.ignoreDaemon("http://127.0.0.1:4555");
+
+    expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual(page);
+  });
+
+  it("is an empty attachment, not none, when the window holds no events", async () => {
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([])] });
+    recorder.acquire();
+    const snapshot = recorder.snapshot(ANCHOR);
+    expect(snapshot.window.eventCount).toBe(0);
+    expect((await readFile(snapshot.file)).events).toEqual([]);
+  });
+});
+
+describe("encodeEvidence", () => {
+  it("drops the oldest events to stay within the size limit, and says how many", () => {
+    const events = Array.from({ length: 20 }, (_, index) => consoleEvent(ANCHOR + index, "x".repeat(100)));
+    const window = { start: ANCHOR - 30_000, end: ANCHOR + 5000 };
+    const whole = encodeEvidence(events, window, Infinity).text.length;
+    const limit = Math.floor(whole / 2);
+
+    const { text, eventCount } = encodeEvidence(events, window, limit);
+    const file = JSON.parse(text) as EvidenceFile;
+
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(limit);
+    expect(eventCount).toBeGreaterThan(0);
+    expect(eventCount).toBeLessThan(20);
+    expect(file.events).toEqual(events.slice(20 - eventCount));
+    expect(file.omittedEvents).toBe(20 - eventCount);
+  });
+});
+
+describe("EvidenceRecorder.acquire", () => {
+  it("starts the collectors for the first user and stops them after the last release, once per release", () => {
+    const source = fixedSource([]);
+    const recorder = new EvidenceRecorder({ sources: () => [source] });
+    const releaseA = recorder.acquire();
+    const releaseB = recorder.acquire();
+    expect(source.starts).toBe(1);
+    releaseA();
+    releaseA();
+    expect(recorder.running).toBe(true);
+    expect(source.stops).toBe(0);
+    releaseB();
+    expect(recorder.running).toBe(false);
+    expect(source.stops).toBe(1);
+    recorder.acquire();
+    expect(source.starts).toBe(2);
+  });
+
+  it("keeps the other collectors when one fails to start or collect", async () => {
+    const broken: EvidenceSource = {
+      start: () => { throw new Error("cannot patch"); },
+      stop: () => {},
+      collect: () => { throw new Error("cannot read"); },
+    };
+    const event = consoleEvent(ANCHOR, "kept");
+    const recorder = new EvidenceRecorder({ sources: () => [broken, fixedSource([event])] });
+    recorder.acquire();
+    expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual([event]);
+  });
+});

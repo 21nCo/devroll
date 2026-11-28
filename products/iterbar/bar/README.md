@@ -260,6 +260,36 @@ the text, but says the comment may already be stored, since the daemon
 stores it before its last steps and its answer: check the threads, where a
 stored comment appears, before sending it again. Sends are never retried automatically.
 
+## Evidence
+
+While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catchfn)'s
+console, network, error and WebSocket collectors (one set for the page, kept
+until the last bar leaves it, which restores what they patched). Each comment
+carries an evidence attachment: the events from 30 s before the comment is
+made to 5 s after, in catchfn's evidence event v1 format, oldest first. A
+comment sent on its own is made when Send is pressed, so Send waits those 5 s
+before it posts ("Collecting 5 s more…"); a draft is made when it joins the
+tray, so Send all posts its evidence however much later it runs.
+
+- Network events are request metadata only: method, URL, status, timing and
+  headers, never a body. catchfn redacts sensitive URL parameters and the
+  `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
+- The bar's own traffic is left out: its daemon's requests and WebSocket, and
+  the dev server's `/__iterbar/` endpoints. A screenshot's image and font
+  requests, made when an element is picked, go through the page's `fetch` and
+  are recorded as page requests.
+- The composer's "Attach console and network evidence" box (ticked for each
+  new comment) shows how many events the last 30 s hold; unticking it sends
+  the comment without evidence. Each draft in the tray shows its event count
+  and a Remove evidence button. A sent thread shows its count in the inbox.
+- The file is UTF-8 JSON, at most 4 MiB (the oldest events are left out past
+  that and counted): `{ "schemaVersion": 1, "window": { "start", "end" }
+  (epoch ms), "omittedEvents", "events": [...] }`. The item's
+  `evidence.window` has the same window as ISO timestamps and the number of
+  events attached.
+- Set the bar's `evidence` property (or `mountIterbarBar({ evidence: false })`)
+  to `false` to run no collectors and attach no evidence.
+
 ## Connection
 
 The daemon URL must be `http://127.0.0.1:<port>` with nothing after it, and
@@ -345,7 +375,7 @@ Removing the element closes the stream and cancels every timer.
 ## Tests
 
 - `pnpm test`: unit tests for stored state, composer placement, labels, merging, URL handling, text
-  excerpts and screenshot scaling.
+  excerpts, screenshot scaling and the evidence window.
 - `pnpm test:browser`: Playwright tests in Chromium, against a fake daemon
   built from Playwright routes and against the real daemon from the
   `@iterbar/cli` package. Install the browser once with

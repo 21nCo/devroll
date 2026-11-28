@@ -4,6 +4,8 @@ import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type Connectio
 import { h, isRendered } from "./dom.js";
 import { AgentHelp } from "./agent-help.js";
 import { DraftTray, type DraftView } from "./drafts.js";
+import { EvidenceCapture } from "./evidence/capture.js";
+import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
 import { registerBarFonts } from "./fonts.js";
 import { icon, logoMark } from "./icons.js";
 import {
@@ -227,7 +229,10 @@ interface Pick {
   readonly activeVariants: readonly ActiveVariant[];
   /** Started at the pick, so it shows what was picked; it never rejects. */
   readonly screenshot: Promise<ScreenshotResult>;
-  /** Aborted when the pick is replaced, cancelled or left: a screenshot still being taken for it stops. */
+  /**
+   * Aborted when the pick is replaced, cancelled or left (or its draft removed): a screenshot still being taken for it
+   * stops, and so does its evidence.
+   */
   readonly withdraw: AbortController;
 }
 
@@ -243,6 +248,8 @@ interface Draft {
   batchIndex: number | null;
   /** A send of it failed in a way that may have stored it anyway, so it may already count toward its batch. */
   mayBeStored: boolean;
+  /** Its evidence, from around the moment it was added to the tray; `null` once the user removed it. */
+  evidence: EvidenceCapture | null;
 }
 
 /**
@@ -343,6 +350,7 @@ export class IterbarBarElement extends ElementBase {
     onSend: (text) => void this.#send(text),
     onDraft: (text) => this.#addDraft(text),
     onCancel: () => this.#cancelPick(),
+    recentEvidence: () => pageEvidence().recentCount(),
   });
   readonly #picker: ElementPicker;
   /** Lets one of this bar's screenshot captures render at a time. */
@@ -384,6 +392,9 @@ export class IterbarBarElement extends ElementBase {
   #urlPoll: ReturnType<typeof setInterval> | null = null;
   #composerFrame: number | null = null;
   #composerObserver: ResizeObserver | null = null;
+  /** Releases this bar's use of the page's evidence collectors; set while the bar is in the document. */
+  #releaseEvidence: (() => void) | null = null;
+  #evidence = true;
 
   constructor() {
     super();
@@ -408,6 +419,7 @@ export class IterbarBarElement extends ElementBase {
     this.#tray = new DraftTray({
       onSendAll: () => void this.#sendAll(),
       onRemove: (id) => this.#removeDraft(id),
+      onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
       onEdit: (id, text) => this.#editDraft(id, text),
       onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
       onAgentHelp: () => this.#openPanel("agent", true),
@@ -598,6 +610,34 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /**
+   * Whether the bar records the page's console, network, error and WebSocket evidence and attaches it to comments; on
+   * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and comments,
+   * including drafts already in the tray, go without evidence.
+   */
+  get evidence(): boolean {
+    return this.#evidence;
+  }
+
+  set evidence(value: boolean) {
+    const on = Boolean(value);
+    if (on === this.#evidence) return;
+    this.#evidence = on;
+    this.#composer.evidence.setEnabled(on);
+    if (on) {
+      if (this.isConnected) this.#releaseEvidence ??= pageEvidence().acquire();
+      return;
+    }
+    this.#releaseEvidence?.();
+    this.#releaseEvidence = null;
+    if (this.#sendingBatch) return;
+    for (const draft of this.#drafts) {
+      draft.evidence?.remove();
+      draft.evidence = null;
+    }
+    this.#renderDrafts();
+  }
+
+  /**
    * Whether comment mode is on: the pointer is a crosshair, hovering outlines page elements and clicking one opens the
    * composer instead of reaching the page. Escape turns it off, as does sending a comment on its own. Changing it
    * dispatches {@link COMMENT_MODE_EVENT}.
@@ -670,12 +710,15 @@ export class IterbarBarElement extends ElementBase {
     if (pending !== undefined) this.#saveState({ ...this.#state, expanded: pending });
     // Properties set on the element before it was upgraded are own properties that hide the accessors. They are
     // applied after the stored state, so an assigned `expanded` or `collapsed` wins over the saved one.
-    for (const property of ["project", "daemonUrl", "token", "commentMode", "expanded", "collapsed"] as const) {
+    for (const property of ["project", "daemonUrl", "token", "evidence", "commentMode", "expanded", "collapsed"] as const) {
       if (!Object.hasOwn(this, property)) continue;
       const value = (this as Record<string, unknown>)[property];
       delete (this as Record<string, unknown>)[property];
       (this as Record<string, unknown>)[property] = value;
     }
+    // The page's console, network, error and WebSocket collectors run while a bar that uses them is in it; an `evidence`
+    // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
+    if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
     // The pins enter the top layer before the toolbar, so the toolbar and its sheet always paint over them.
     this.#pins.attach();
     this.#raise();
@@ -736,6 +779,8 @@ export class IterbarBarElement extends ElementBase {
     this.#slots.detach();
     this.#connection?.stop();
     this.#connection = null;
+    this.#releaseEvidence?.();
+    this.#releaseEvidence = null;
     if (this.#reportTimer) clearTimeout(this.#reportTimer);
     this.#reportTimer = null;
     this.#followComposer(false);
@@ -930,13 +975,18 @@ export class IterbarBarElement extends ElementBase {
     }
     this.#sendingPick = pick;
     this.#composer.setBusy(true);
+    // The evidence window is anchored now, when the comment is sent, and closes a few seconds later.
+    const evidence = this.#composer.evidence.attached ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal }) : null;
+    if (evidence) this.#composer.evidence.setCollecting(true);
     try {
-      const screenshot = await pick.screenshot;
-      // Cancelled, Escaped or replaced while the screenshot was being taken: the comment was withdrawn.
+      const [screenshot, snapshot] = await Promise.all([pick.screenshot, evidence ? evidence.ready() : null]);
+      // Cancelled, Escaped or replaced while the screenshot or evidence was being taken: the comment was withdrawn.
       if (this.#pick !== pick) return;
+      this.#composer.evidence.setCollecting(false);
       this.#postingPick = pick;
       this.#composer.setBusy(true, false);
-      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, null), screenshot.ok ? screenshot.png : null);
+      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, snapshot, null),
+        screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
       this.#postingPick = null;
       if (this.#connection === connection) this.#threads.merge(feedback);
       this.#announce("Comment sent.");
@@ -960,7 +1010,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #feedbackDraft(
-    pick: Pick, text: string, screenshot: ScreenshotResult,
+    pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number } | null,
   ): FeedbackDraft {
     return {
@@ -971,7 +1021,7 @@ export class IterbarBarElement extends ElementBase {
       target: pick.target,
       activeVariants: [...pick.activeVariants],
       screenshotUnavailableReason: screenshot.ok ? null : screenshot.reason,
-      evidenceWindow: null,
+      evidenceWindow: evidence ? evidence.window : null,
       ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
     };
   }
@@ -988,7 +1038,14 @@ export class IterbarBarElement extends ElementBase {
       this.#composer.showError(`The tray holds ${MAX_DRAFTS} drafts. Send them, or remove some, before adding more.`);
       return;
     }
-    this.#drafts.push({ id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false });
+    // A draft's evidence is anchored when it joins the tray, the moment the user made the comment, however much later
+    // Send all posts it. Removing the draft aborts the pick's withdraw signal, which stops its evidence too.
+    const evidence = this.#composer.evidence.attached
+      ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal, onSettle: () => this.#renderDrafts() })
+      : null;
+    this.#drafts.push({
+      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, evidence,
+    });
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
     this.#closeComposer();
@@ -1021,6 +1078,18 @@ export class IterbarBarElement extends ElementBase {
       ? this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(next.id)}"] [data-role=draft-remove]`)
       : null;
     (button ?? this.#panelClose).focus();
+  }
+
+  /** Removes a draft's evidence: Send all posts it without. */
+  #removeDraftEvidence(id: string): void {
+    const draft = this.#drafts.find((each) => each.id === id);
+    if (!draft?.evidence || this.#sendingBatch) return;
+    draft.evidence.remove();
+    draft.evidence = null;
+    this.#renderDrafts();
+    this.#announce("Evidence removed from the draft.");
+    // The button went with the evidence: focus goes to the same draft's Remove.
+    this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-remove]`)?.focus();
   }
 
   #editDraft(id: string, text: string): void {
@@ -1074,9 +1143,9 @@ export class IterbarBarElement extends ElementBase {
       draft.error = null;
       this.#renderDrafts();
       try {
-        const screenshot = await draft.pick.screenshot;
-        const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot,
-          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null);
+        const [screenshot, evidence] = await Promise.all([draft.pick.screenshot, draft.evidence ? draft.evidence.ready() : null]);
+        const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, evidence,
+          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, evidence?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.
         if (feedback.batchId !== batchId) ungrouped = true;
         if (this.#connection === connection) this.#threads.merge(feedback);
@@ -1159,6 +1228,7 @@ export class IterbarBarElement extends ElementBase {
   #renderDrafts(): void {
     this.#tray.render(this.#drafts.map((draft) => ({
       id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error,
+      evidence: draft.evidence ? { state: draft.evidence.state, eventCount: draft.evidence.eventCount } : null,
     })), this.#sendingBatch, this.#batchError);
     this.#pins.updateDrafts(this.#drafts.map((draft) => ({ id: draft.id, element: draft.pick.element })));
     this.#renderCounts();
@@ -1452,6 +1522,8 @@ export class IterbarBarElement extends ElementBase {
       this.#renderStatus(parsed.status);
       return;
     }
+    // The bar's own requests and WebSocket to its daemon are not evidence about the page.
+    pageEvidence().ignoreDaemon(parsed.config.url);
     const connection = new DaemonConnection(parsed.config, {
       onStatus: (status) => {
         if (this.#connection !== connection) return;
@@ -1824,6 +1896,8 @@ export interface MountIterbarBarOptions {
   readonly target?: Element;
   /** The dev server's side (the Iterbar Vite plugin passes it): versions, the CLI, and starting the daemon again. */
   readonly devServer?: DevServerLink | null;
+  /** Whether comments carry the page's runtime evidence; see {@link IterbarBarElement.evidence}. */
+  readonly evidence?: boolean;
 }
 
 /**
@@ -1837,6 +1911,7 @@ export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBa
   bar.daemonUrl = options.daemonUrl ?? null;
   bar.token = options.token ?? null;
   if (options.devServer !== undefined) bar.devServer = options.devServer;
+  if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (!bar.isConnected) (options.target ?? document.body ?? document.documentElement).append(bar);
   return bar;
 }

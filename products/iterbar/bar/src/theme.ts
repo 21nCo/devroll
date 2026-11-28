@@ -811,6 +811,9 @@ button.danger { color: var(--ib-danger-text); border-color: color-mix(in srgb, v
   border-radius: 6px;
 }
 .composer-hint { margin: 0; font-size: var(--ib-text-xs); }
+.composer-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: var(--ib-text-xs); }
+.composer-evidence input { margin: 0; accent-color: var(--ib-accent); }
+.draft-evidence { margin: 0; font-size: var(--ib-text-xs); }
 .composer-error { margin: 0; color: var(--ib-danger-text); overflow-wrap: anywhere; }
 .composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
