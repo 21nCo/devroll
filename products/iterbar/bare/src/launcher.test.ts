@@ -44,7 +44,7 @@ async function installCopy(folder: string): Promise<string> {
  * A stand-in npm whose `exec` logs its arguments and folder and prints a PATH whose node_modules/.bin sits next to a
  * fake CLI at `cliVersion`; it fails when `cliVersion` is null, and with "hang" writes its pid and never ends.
  */
-async function fakeNpm(cliVersion: string | null | "hang", options: { readonly staleCache?: boolean } = {}): Promise<{ npmCli: string; log: string }> {
+async function fakeNpm(cliVersion: string | null | "hang"): Promise<{ npmCli: string; log: string }> {
   const npmDir = join(temporary, "npm", "bin");
   await mkdir(npmDir, { recursive: true });
   const cache = join(temporary, "npx-cache");
@@ -53,8 +53,6 @@ async function fakeNpm(cliVersion: string | null | "hang", options: { readonly s
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, [
     `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }) + "\\n");`,
-    // Metadata cached before the version was published: the cache-first request fails as npm's ETARGET does.
-    options.staleCache ? 'if (process.argv.includes("--prefer-offline")) { process.stderr.write("npm error code ETARGET\\n"); process.exit(1); }' : "",
     cliVersion === null
       ? 'process.stderr.write("npm error 404\\n"); process.exit(1);'
       : cliVersion === "hang"
@@ -155,8 +153,7 @@ describe("findNpmCli", () => {
 
 describe("the iterbar command", () => {
   it("asks npm for exactly this version of @iterbar/cli", () => {
-    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", "--prefer-offline", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
-    expect(npmLocateArgs(version, false)).toEqual(["exec", "--yes", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
+    expect(npmLocateArgs(version)).toEqual(["exec", "--yes", "--prefer-online", `--package=@iterbar/cli@${version}`, "--", "node", "-p", "process.env.PATH"]);
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -184,27 +181,14 @@ describe("the iterbar command", () => {
     expect(asked!.cwd).toBe(temporary);
   });
 
-  it("asks the registry once more when npm's cache does not have the version yet, but not in offline mode", async () => {
-    const bin = await installCopy(temporary);
-    const { npmCli, log } = await fakeNpm(version, { staleCache: true });
-    const result = runBin(bin, ["mcp"], { npm_execpath: npmCli }, temporary);
-    expect(result.status).toBe(0);
-    expect((JSON.parse(result.stdout) as { args: string[] }).args).toEqual(["mcp"]);
-    expect((await npmCalls(log)).map((call) => call.args)).toEqual([npmLocateArgs(version), npmLocateArgs(version, false)]);
-    await rm(log);
-    const offline = runBin(bin, ["mcp"], { npm_execpath: npmCli, npm_config_offline: "true" }, temporary);
-    expect(offline.status).toBe(1);
-    expect(offline.stderr).toContain(`iterbar: npm could not fetch @iterbar/cli@${version}.`);
-    expect((await npmCalls(log)).map((call) => call.args)).toEqual([npmLocateArgs(version)]);
-  });
-
   it("exits 1 with a message when npm cannot fetch the CLI", async () => {
     const bin = await installCopy(temporary);
     const { npmCli } = await fakeNpm(null);
     const result = runBin(bin, ["--help"], { npm_execpath: npmCli });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`iterbar: npm could not fetch @iterbar/cli@${version}.`);
+    expect(result.stderr).toContain(`iterbar: npm could not fetch @iterbar/cli@${version} from the registry (offline?).`);
+    expect(result.stderr).toContain(`npm install --save-dev @iterbar/cli@${version}`);
   });
 
   it("exits 1 when npm's PATH has no copy of the CLI at this version", async () => {

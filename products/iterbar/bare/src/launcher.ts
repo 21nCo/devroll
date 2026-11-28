@@ -125,18 +125,12 @@ export function findNpmCli(options: {
 }
 
 /**
- * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. With `cached`, npm may use
- * its cached metadata (`--prefer-offline`; the version is exact): a cached CLI then starts without waiting on the
- * registry. Without it, npm revalidates its metadata, which finds a version published after it last cached it.
+ * The npm arguments that fetch the CLI at `version` and print the PATH npm would run it with. `--prefer-online` makes
+ * npm check the registry's metadata every time, whatever its cache or a prefer-offline setting holds, so a version
+ * published after npm last cached the package's metadata is always found.
  */
-export function npmLocateArgs(version: string, cached = true): string[] {
-  return ["exec", "--yes", ...(cached ? ["--prefer-offline"] : []), `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
-}
-
-/** Whether npm is set to offline mode (`--offline` or npm_config_offline), where asking the registry again is pointless. */
-function npmOffline(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env.npm_config_offline ?? env.NPM_CONFIG_OFFLINE;
-  return value !== undefined && value !== "" && value !== "false";
+export function npmLocateArgs(version: string): string[] {
+  return ["exec", "--yes", "--prefer-online", `--package=${CLI_PACKAGE}@${version}`, "--", "node", "-p", "process.env.PATH"];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -193,12 +187,12 @@ export async function fetchCli(version: string): Promise<string> {
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
   const npm = (args: string[]): [string, string[]] => (npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args]);
-  // Cache first; when that fails (metadata cached before this version was published gives ETARGET), once more with the
-  // registry, unless npm is set to offline mode.
-  let result = await runNpm(...npm(npmLocateArgs(version)));
-  if (!result.error && result.status !== 0 && !npmOffline()) result = await runNpm(...npm(npmLocateArgs(version, false)));
+  const result = await runNpm(...npm(npmLocateArgs(version)));
   if (result.error) throw new LauncherError(`could not start npm: ${result.error.message}`);
-  if (result.status !== 0) throw new LauncherError(`npm could not fetch ${spec}.`);
+  if (result.status !== 0) {
+    throw new LauncherError(`npm could not fetch ${spec} from the registry (offline?). The iterbar command fetches the CLI `
+      + `on first use; to run without the registry, install it in the project: npm install --save-dev ${spec}`);
+  }
   const reported = result.stdout.trim().split(/\r?\n/u).at(-1) ?? "";
   const file = cliInPath(reported, version);
   // npm takes a copy already in the project's tree for the request, even one nested under another package, whose
