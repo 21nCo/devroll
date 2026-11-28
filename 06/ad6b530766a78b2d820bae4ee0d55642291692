@@ -1,0 +1,77 @@
+pnpm-lock.yaml
+  s_922dc586c7ee23::t_ad28b672d6cb7b 265-267,370-372,2123-2126,5864-5865
+products/iterbar/bar/README.md
+  s_922dc586c7ee23::t_29fd5e2f19b1d2 263-292,378
+products/iterbar/bar/THIRD-PARTY-NOTICES.md
+  s_b62914e6e0f9ab::t_6c474c7af557e6 3-5
+products/iterbar/bar/src/composer.ts
+  s_922dc586c7ee23::t_5d9090e502f64a 2,15-16,26-27,31-32,53,59,90,101,109,121
+products/iterbar/bar/src/connection.ts
+  s_922dc586c7ee23::t_e1814e7bc67858 221-222,226,230-232,236
+products/iterbar/bar/src/drafts.ts
+  s_922dc586c7ee23::t_bc7461b2d04dc2 3,14-15,22-23,34,154-155,167-173
+products/iterbar/bar/src/element.ts
+  s_922dc586c7ee23::t_9617e8840b5dca 7-8,232-235,251-252,353,395-397,422,612-639,713,719-721,782-783,978-980,982-983,985,988-989,1013,1024,1041-1048,1083-1094,1146-1148,1231,1525-1526,1899-1900,1914
+products/iterbar/bar/src/evidence/capture.test.ts
+  s_922dc586c7ee23::t_8b89d1eb164824 1-110
+products/iterbar/bar/src/evidence/capture.ts
+  s_922dc586c7ee23::t_a87c78cc6fac9c 1-97
+products/iterbar/bar/src/evidence/recorder.test.ts
+  s_922dc586c7ee23::t_fa3e9b4a3b769f 1-154
+products/iterbar/bar/src/evidence/recorder.ts
+  s_922dc586c7ee23::t_1d757f6609545a 1-218
+products/iterbar/bar/src/evidence/view.ts
+  s_922dc586c7ee23::t_484176163882dc 1-112
+products/iterbar/bar/src/theme.ts
+  s_922dc586c7ee23::t_29853da8de58ce 814-816
+products/iterbar/bar/src/threads.ts
+  s_922dc586c7ee23::t_b7ac73cad276fa 3,149-150
+products/iterbar/bar/test/evidence.pw.ts
+  s_922dc586c7ee23::t_61df70c1fcb617 1-164
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_922dc586c7ee23::t_2745e8e07813a2 22-26,124,208-209,216-221,229-230,247-253
+products/iterbar/bar/test/support/fixtures.ts
+  s_922dc586c7ee23::t_cca8c1be13dfc0 96,98-100
+products/iterbar/examples/e2e/package.json
+  s_922dc586c7ee23::t_e92a7d02d51820 18
+products/iterbar/examples/e2e/test/evidence.pw.ts
+  s_b62914e6e0f9ab::t_602ea626e9e53f 1-163
+products/iterbar/skills/iterbar/references/tools.md
+  s_922dc586c7ee23::t_28f4d5ffed6ca7 78-83
+pnpm-workspace.yaml
+  s_16be15e550007d::t_b88742037747a0 16,19
+products/iterbar/bar/package.json
+  s_16be15e550007d::t_2455ee7e47b0d0 49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "06ad6b530766a78b2d820bae4ee0d55642291692",
+  "prompts": {},
+  "sessions": {
+    "s_16be15e550007d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44b38904-9085-4967-8629-ea949fdc5da6",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_922dc586c7ee23": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2202c-d9aa-7392-b969-9d1231421aaf",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b62914e6e0f9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22037-8a9d-7c03-8736-34292adec001",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
