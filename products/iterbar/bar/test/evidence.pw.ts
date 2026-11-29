@@ -526,12 +526,18 @@ test("console arguments and error details are attached with their credentials re
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
   });
   // An uncaught error thrown from a page script, as catchfn's ErrorCollector records it: a stack, the script URL,
-  // line and column.
-  await page.addScriptTag({ content: "setTimeout(function render() { throw new TypeError('render failed'); }, 0);" });
+  // line and column. Before it, stack text logged in JSON with a later member, and a one-frame stack.
+  await page.addScriptTag({
+    content: [
+      "console.log(JSON.stringify({ stack: new Error('logged').stack, id: 1 }));",
+      "console.log(new Error('single').stack.split('\\n').slice(0, 2).join('\\n'));",
+      "setTimeout(function render() { throw new TypeError('render failed'); }, 0);",
+    ].join("\n"),
+  });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("4 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("6 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted evidence");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -544,6 +550,8 @@ test("console arguments and error details are attached with their credentials re
   expect(logged).toEqual([
     ["signed in", { user: "ann", authorization: "[REDACTED]", profile: { password: "[REDACTED]" } }],
     ["[REDACTED]"],
+    [expect.stringMatching(/^\d+:\d+(?:\n\d+:\d+)*$/)],
+    [expect.stringMatching(/^\d+:\d+$/)],
   ]);
   type Located = { message: string; stack?: string; filename?: string; lineno?: number; colno?: number };
   const [error, thrown] = file.events.filter((event) => event.kind === "error") as unknown as Located[];

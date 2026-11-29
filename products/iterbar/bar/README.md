@@ -282,7 +282,8 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   credential cue has every argument replaced whole by `[REDACTED]` (the
   number of arguments is kept). The strings read are every argument and
   nested member, as written, with JSON escapes and percent-encoding decoded
-  at every level, JSON text read member by member, and the arguments
+  at every level, JSON text (or a JS object literal) read member by member,
+  and the arguments
   joined as Chromium prints them, with each `%` pair dropped, and with each
   filled by the next argument, so a cue split across arguments or by `%_`
   still counts. A cue is a sensitive name as a whole word (`password`,
@@ -300,8 +301,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   `access_token=`) is a cue. Source locations keep only line and column
   numbers: an error's stack, and stack text logged in a console argument,
   become their frames' `line:column` pairs (none from the lines that copy
-  the message, `[REDACTED]` when no pair can be read), an error's script
-  URL is replaced, and a line or column that is not a valid number goes. A card number
+  the message, `[REDACTED]` when no pair can be read), a URL or path
+  written with a line (`a.ts:12:5`) becomes its `line:column` pair, an
+  error's script URL and the URLs and paths in its message, name and value
+  are replaced, and a line or column that is not a valid number goes. A card number
   written with escapes or percent-encoding counts as a cue. Everything else is attached exactly as logged, except card numbers,
   which are masked as catchfn masks them. A secret logged with nothing
   naming it is attached as it is: evidence is on by default, so remove it

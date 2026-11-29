@@ -102,8 +102,10 @@ describe("console events with a credential cue", () => {
     ["a key holding a name and a value", [{ [`token=${leak}`]: 1 }]],
     ["URL user info holding JSON text", [`GET https://${userinfo(`["@"]${leak}`)}@example.test/x`]],
     ["a cue before logged stack text", ["token=%s\n    at f (http://localhost:5173/src/a.ts:1:2)", leak]],
-    // Not JSON, so where the URL's authority ends cannot be told: read as user info.
-    ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
+    ["a tab in URL user info", [`fetch https://test-user:pa\t${leak}@example.test/x`]],
+    ["a cue in a JSON member written twice", [`{"detail":"Bearer ${leak}","detail":"ready"}`]],
+    ["a key holding a name and a value after a space", [{ [`token ${leak}`]: 1 }]],
+    ["a key holding a name and a value after dashes", [{ [`token-${leak}`]: 1 }]],
   ];
 
   it.each(cases)("%s", (_, args) => {
@@ -163,6 +165,9 @@ describe("console events without a text cue", () => {
     ["an array of a url, a number and an email", ['["https://api.example.test",42,"ann@team.example.test"]']],
     ["an array of a url, null, true and an email", ['["https://api.example.test",null,true,"ann@team.example.test"]']],
     ["prose before an array of a url, a number and an email", ['saved ["https://api.example.test",42,"ann@team.example.test"]']],
+    ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
+    ["a quoted route", ["GET '/auth/session'", 'GET "/auth/session"']],
+    ["a time", ["at 12:34:56", "retry at 12:34"]],
   ];
 
   it("masks a card number beside an escape as written, without treating it as encoded", () => {
@@ -186,15 +191,26 @@ const located = (out: unknown): void => {
 describe("source locations", () => {
   it("keeps only the line:column pairs of stack text logged in a console argument", () => {
     const stack = "TypeError: boom\n    at f (http://localhost:5173/src/session.ts:12:3)\n    at g (C:\\src\\app.ts:4:5)\nh@http://localhost:5173/src/b.js:6:7";
-    const out = consoleArgs(["at load (http://localhost:5173/src/auth.ts:12:5)", { name: "TypeError", message: "boom", stack }]);
+    const out = consoleArgs(["    at load (http://localhost:5173/src/auth.ts:12:5)", { name: "TypeError", message: "boom", stack }]);
     expect(out).toEqual(["12:5", { name: "TypeError", message: "boom", stack: "12:3\n4:5\n6:7" }]);
     located(out);
   });
 
   it("reads stack text written in JSON, and masks a location with no line and column whole", () => {
     expect(consoleArgs([JSON.stringify({ stack: "Error: boom\n    at f (http://localhost:5173/src/a.ts:1:2)" })])).toEqual(["1:2"]);
+    expect(consoleArgs([JSON.stringify({ stack: "Error: boom\n    at f (http://localhost:5173/src/a.ts:1:2)", id: 1 })])).toEqual(["1:2"]);
+    expect(consoleArgs(["Error: boom\n    at load (/src/app.js:9)", { stack: "Error: boom\n    at <anonymous>" }])).toEqual([REDACTED, { stack: REDACTED }]);
+    const crlf = "Error: boom\r\n    at f (C:\\src\\app.ts:9:4)  \r\n    at g (C:\\src\\app.ts:7:2)";
+    expect(consoleArgs([crlf])).toEqual(["9:4\n7:2"]);
     const warning = ['Warning: Each child in a list should have a unique "key" prop.%s', "\n    in li (at App.tsx:9)"];
     expect(consoleArgs(warning)).toEqual([warning[0], REDACTED]);
+  });
+
+  it("keeps only the line:column pair of a source URL written in prose, and masks a key holding a frame", () => {
+    const out = consoleArgs(["load failed (http://localhost:5173/src/a.ts:12:5) retrying", "see /src/b.ts:3 now"]);
+    expect(out).toEqual(["load failed (12:5) retrying", `see ${REDACTED} now`]);
+    located(out);
+    expect(consoleArgs(["obj", { nested: { "    at load (/src/app.js:9:4)": 1 } }])).toEqual([REDACTED, REDACTED]);
   });
 });
 
@@ -236,6 +252,15 @@ describe("error events", () => {
     expect(out.message).toBe("7:7");
     expect(JSON.stringify(out)).not.toContain(leak);
     located(out);
+  });
+
+  it("replaces the URLs and paths in an error's text, and takes no pair from a heading written like a frame", () => {
+    const module = errorEvent({ name: "TypeError", message: "Failed to fetch dynamically imported module: http://localhost:5173/src/pages/Admin.tsx" });
+    expect(redactEvent(module)).toEqual({ ...module, message: `Failed to fetch dynamically imported module: ${REDACTED}` });
+    const heading = errorEvent({ name: "at stage", message: "/src/app.js:99:88", stack: "at stage: /src/app.js:99:88\n    at f (http://localhost:5173/src/a.ts:1:2)" });
+    expect(redactEvent(heading)).toEqual({ ...heading, message: "99:88", stack: "1:2" });
+    const native = errorEvent({ name: "Error", message: "connection failed", stack: "Error: connection failed\n    at tokenProvider (native)\n    at f (http://localhost:5173/src/a.ts:1:2)" });
+    expect(redactEvent(native)).toEqual({ ...native, stack: "1:2" });
   });
 
   it("masks a location whole when no line and column can be verified", () => {

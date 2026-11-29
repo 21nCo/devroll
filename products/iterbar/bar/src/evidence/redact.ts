@@ -35,15 +35,15 @@ const WORD = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
 
 /**
  * A URL, or a path standing on its own (`GET /auth/session`, `/app/(auth)/login`), whose words are not names. Each
- * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name; a quoted path
- * is not one (`{'/auth':…}`), since a JSON text's members are read as JSON.
+ * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name, and a quoted
+ * member name (`{'/auth':…}`) is not a path.
  */
-const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!@()-]*)*))\2|(?<!["'`])(?=((?:\/[\w.~%+!@()-]*)+))\3)(?=$|[\s?#;"'<>()[\]{}\\,]|:\d)/gi;
+const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!@()-]*)*))\2|(?=((?:\/[\w.~%+!@()-]*)+))\3(?!["'`]\s*:))(?=$|[\s?#;"'<>()[\]{}\\,]|:\d)/gi;
 /**
  * Slashes that start a URL's authority (not a path's `//`), and the authority: everything up to whitespace or `/?#`,
- * as a URL parser reads it, whatever punctuation a password holds.
+ * as a URL parser reads it (which drops tabs and newlines), whatever punctuation a password holds.
  */
-const AUTHORITY = /(?<![\w.~%+!/-])\/{2,}([^\s/?#]*)/g;
+const AUTHORITY = /(?<![\w.~%+!/-])\/{2,}((?:[^\s/?#]|[\t\n\r])*)/g;
 /** A scheme a URL parser ends the authority at `\` for, or none (a scheme-relative URL resolves against the page's). */
 const SPECIAL_SCHEME = /(?:^|[^\w+.-])(?:https?|wss?|ftp|file):$|(?:^|[^\w+.:-])$/i;
 /** A `key` query parameter, `+` or spaces around the name too (other sensitive parameter names are sensitive words). */
@@ -60,14 +60,16 @@ const BASIC = /\bbasic[ \t]+(?=([^\s"',;)}\]]+))/gi;
  */
 const WORD_SCHEME = /\b(digest|negotiate)\b(?=((?:[ \t]+\S+)?))/gi;
 /**
- * A stack frame line: V8 (`    at f (url:1:2)`), Firefox and Safari (`f@url:1:2`), or a React component stack
- * (`    in li (at App.tsx:9)`). Only its line and column are attached.
+ * A stack frame line, with or without a location: V8 (`    at f (url:1:2)`, `    at <anonymous>`), Firefox and Safari
+ * (`f@url:1:2`), or a React component stack (`    in li (at App.tsx:9)`). Only its line and column are attached.
  */
-const FRAME = String.raw`^[ \t]*at[ \t].*:\d+:\d+\)?["'\]},]*$|^[^\s@]*@\S*:\d+:\d+["'\]},]*$|^[ \t]*in[ \t]\S+[ \t]\(at[ \t][^)\n]*\)["'\]},]*$`;
+const FRAME = String.raw`^[ \t]+at[ \t]+\S|^[^\s@]*@\S*:\d+:\d+|^[ \t]+in[ \t]+\S+[ \t]+\((?:at|created by)[ \t]`;
 const FRAME_LINE = new RegExp(FRAME);
 const HOLDS_FRAME = new RegExp(FRAME, "m");
-/** The line and column a frame line ends with (before the quotes and brackets of JSON text it is written in). */
-const LINE_COLUMN = /:(\d{1,7}):(\d{1,7})\)?["'\]},]*$/;
+/** The line and column of a frame line: the first `:line:column` that ends its location. */
+const LINE_COLUMN = /:(\d{1,7}):(\d{1,7})(?=[)"'\]},\s]|$)/;
+/** A line, and a column, written right after a URL or path. */
+const POSITION = /^:(\d{1,7})(?::(\d{1,7}))?(?!\d)/;
 /** A `%` that does not start a percent escape: a format specifier, so a path holding one is printed text. */
 const SPECIFIER = /%(?![\da-f]{2})/i;
 /** A `%` and the character after it, as a console format string may hold one. */
@@ -179,11 +181,61 @@ function jsonIn(text: string): { value: unknown; around: string } | undefined {
   const start = text.search(/[[{]/);
   const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]")) + 1;
   if (start === -1 || end <= start || !/(?:^|\s)$/.test(text.slice(0, start)) || !/^(?:$|[\s.,;:!?)])/.test(text.slice(end))) return undefined;
+  const written = asJson(text.slice(start, end));
   try {
-    return { value: JSON.parse(text.slice(start, end)), around: `${text.slice(0, start)} ${text.slice(end)}` };
+    const value: unknown = written === undefined ? undefined : JSON.parse(written.json);
+    // A member name written twice keeps only its last value, so the text is read as text.
+    if (value === undefined || memberCount(value) !== written!.members) return undefined;
+    return { value, around: `${text.slice(0, start)} ${text.slice(end)}` };
   } catch {
     return undefined;
   }
+}
+
+/** A bare member name in a JS object literal (`{url:…}`). */
+const BARE_NAME = /[A-Za-z_$][\w$]*(?=\s*:)/y;
+
+/**
+ * `text` as JSON, reading a JS object literal's single-quoted strings and bare member names too, and how many members
+ * it writes (each `:` outside a string).
+ */
+function asJson(text: string): { json: string; members: number } | undefined {
+  let json = "";
+  let members = 0;
+  for (let at = 0; at < text.length;) {
+    const char = text[at]!;
+    if (char === '"' || char === "'") {
+      let value = "";
+      for (at += 1; text[at] !== char; at += 1) {
+        if (at >= text.length) return undefined;
+        if (text[at] === "\\") {
+          at += 1;
+          value += text[at] === "'" ? "'" : `\\${text[at] ?? ""}`;
+        } else value += text[at] === '"' ? '\\"' : text[at];
+      }
+      json += `"${value}"`;
+      at += 1;
+      continue;
+    }
+    BARE_NAME.lastIndex = at;
+    const name = /[{,]\s*$/.test(json.slice(-32)) ? BARE_NAME.exec(text) : null;
+    if (name !== null) {
+      json += `"${name[0]}"`;
+      at += name[0].length;
+      continue;
+    }
+    if (char === ":") members += 1;
+    json += char;
+    at += 1;
+  }
+  return { json, members };
+}
+
+/** How many object members `value` holds, at any depth. */
+function memberCount(value: unknown): number {
+  if (value === null || typeof value !== "object") return 0;
+  const entries = Array.isArray(value) ? value.map((entry) => ["", entry] as const) : Object.entries(value);
+  return entries.reduce((count, [, entry]) => count + memberCount(entry), Array.isArray(value) ? 0 : entries.length);
 }
 
 /** Whether a JSON value read from text holds a cue; in text, a sensitive member name is one, as it cannot go alone. */
@@ -216,18 +268,19 @@ function sensitiveKey(key: string): boolean {
   return readings(key)?.some((reading) => namesSensitive(reading, true)) ?? true;
 }
 
-/** A key that is only a name (`apiKey`, `Set-Cookie`, `/session`), so replacing its member leaves nothing to read. */
-const NAME_KEY = /^[/$]?[a-z\d]+(?:[ ._-][a-z\d]+){0,4}$/i;
+/** A key that is only a name (`apiKey`, `Set-Cookie`, `/session`, `api key`), so replacing its member leaves nothing to read. */
+const NAME_KEY = /^[/$]?[a-z\d]+(?:[._-][a-z\d]+){0,2}$/i;
 
 /**
  * Whether a string in `value` holds a cue. A member under a sensitive key is not read, since it is replaced, but a
- * sensitive key holding more than a name (a URL with `access_token=…`) is a cue itself.
+ * sensitive key holding more than a name (a URL with `access_token=…`), or a key holding a source location, is a cue.
  */
 function valueCue(value: SerializedValue): boolean {
   if (typeof value === "string") return textCue(value);
   if (value === null || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some(valueCue);
-  return Object.entries(value).some(([key, entry]) => (sensitiveKey(key) ? !NAME_KEY.test(key) : textCue(key) || valueCue(entry)));
+  return Object.entries(value).some(([key, entry]) => located(key) !== key
+    || (sensitiveKey(key) ? !NAME_KEY.test(key) && !SENSITIVE_PAIRS.has(key.toLowerCase()) : textCue(key) || valueCue(entry)));
 }
 
 /** Text printed from several pieces, and the positions where one piece ends and the next begins. */
@@ -347,31 +400,45 @@ function cardMasked(text: string): string {
 
 /** The line:column pairs of `text`'s frame lines after the first `skip` lines, one a line, or `[REDACTED]` if none. */
 function lineColumns(text: string, skip = 0): string {
-  const pairs = text.split("\n").slice(skip).flatMap((line) => {
+  const pairs = text.split(/\r?\n/).slice(skip).flatMap((line) => {
     const pair = FRAME_LINE.test(line) ? LINE_COLUMN.exec(line) : null;
     return pair === null ? [] : [`${Number(pair[1])}:${Number(pair[2])}`];
   });
   return pairs.length === 0 ? REDACTED : pairs.join("\n");
 }
 
-/** `text` as attached: a text holding stack frames, as written or decoded, keeps only their line:column pairs. */
-function located(text: string): string {
+/**
+ * `text` as attached: a text holding stack frames, as written or decoded, keeps only their line:column pairs, and a
+ * URL or path written with a line (`a.ts:12:5`) keeps only its line:column pair, or every URL and path is replaced
+ * (`all`, for an error's text).
+ */
+function located(text: string, all = false): string {
   const stack = readings(text)?.find((reading) => HOLDS_FRAME.test(reading));
-  return stack === undefined ? text : lineColumns(stack);
+  if (stack !== undefined) return lineColumns(stack);
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(URL_OR_PATH)) {
+    const end = match.index + match[0].length;
+    const position = POSITION.exec(text.slice(end, end + 16));
+    if (match[0].length < 2 || (!all && position === null)) continue;
+    out += text.slice(last, match.index) + (position?.[2] === undefined ? REDACTED : `${Number(position[1])}:${Number(position[2])}`);
+    last = end + (position?.[0].length ?? 0);
+  }
+  return out + text.slice(last);
 }
 
 /**
  * `value` with each member under a sensitive key replaced whole, stack text reduced to line:column pairs and card
  * numbers masked; otherwise as it was.
  */
-function structural(value: SerializedValue): SerializedValue {
-  if (typeof value === "string") return cardMasked(located(value));
+function structural(value: SerializedValue, all = false): SerializedValue {
+  if (typeof value === "string") return cardMasked(located(value, all));
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(structural);
+  if (Array.isArray(value)) return value.map((entry) => structural(entry, all));
   const result: Record<string, SerializedValue> = {};
   for (const [key, entry] of Object.entries(value)) {
     Object.defineProperty(result, key, {
-      value: sensitiveKey(key) ? REDACTED : structural(entry),
+      value: sensitiveKey(key) ? REDACTED : structural(entry, all),
       enumerable: true, writable: true, configurable: true,
     });
   }
@@ -391,7 +458,9 @@ function position(at: number | undefined): boolean {
 function locationOnly(event: ErrorEvidenceEvent, out: ErrorEvidenceEvent): ErrorEvidenceEvent {
   if (event.stack !== undefined) {
     try {
-      const copied = FRAME_LINE.test(event.stack.split("\n", 1)[0]!) ? 0 : `${event.name ?? ""}${event.message}`.split("\n").length;
+      // The heading V8 writes first copies the name and message; a stack that does not start with it has none.
+      const heading = (event.name || event.message).slice(0, 16);
+      const copied = heading !== "" && event.stack.startsWith(heading) ? `${event.name ?? ""}${event.message}`.split("\n").length : 0;
       out.stack = lineColumns(event.stack, copied);
     } catch {
       out.stack = REDACTED;
@@ -412,8 +481,9 @@ function locationOnly(event: ErrorEvidenceEvent, out: ErrorEvidenceEvent): Error
  * text member by member, or formed where its arguments meet) has every argument replaced whole; an error event with a
  * cue has its message, name and value replaced. Otherwise only members under a sensitive key are replaced and card
  * numbers masked. Source locations keep only line and column numbers: stack text (an error's, or one logged) is
- * reduced to its frames' line:column pairs, and an error's script URL replaced. Network and WebSocket events already
- * carry catchfn's redaction.
+ * reduced to its frames' line:column pairs, a URL or path written with a line to its line:column pair, and an error's
+ * script URL and the URLs and paths in its text are replaced. Network and WebSocket events already carry catchfn's
+ * redaction.
  */
 export function redactEvent(event: EvidenceEvent): EvidenceEvent {
   try {
@@ -426,16 +496,16 @@ export function redactEvent(event: EvidenceEvent): EvidenceEvent {
 
 function redactedEvent(event: EvidenceEvent): EvidenceEvent {
   if (event.kind === "console") {
-    return event.args.some(valueCue) || joinedCue(event.args) ? maskedEvent(event) : { ...event, args: event.args.map(structural) };
+    return event.args.some(valueCue) || joinedCue(event.args) ? maskedEvent(event) : { ...event, args: event.args.map((arg) => structural(arg)) };
   }
   if (event.kind !== "error") return event;
-  const frameless = event.stack?.split("\n").filter((line) => !FRAME_LINE.test(line)) ?? [];
+  const frameless = event.stack?.split(/\r?\n/).filter((line) => !FRAME_LINE.test(line)) ?? [];
   const cue = textCue(event.message) || (event.name !== undefined && textCue(event.name))
     || (event.value !== undefined && valueCue(event.value)) || frameless.some(textCue);
   if (cue) return maskedEvent(event);
-  const redacted = { ...event, message: cardMasked(located(event.message)) };
-  if (event.name !== undefined) redacted.name = cardMasked(located(event.name));
-  if (event.value !== undefined) redacted.value = structural(event.value);
+  const redacted = { ...event, message: cardMasked(located(event.message, true)) };
+  if (event.name !== undefined) redacted.name = cardMasked(located(event.name, true));
+  if (event.value !== undefined) redacted.value = structural(event.value, true);
   return locationOnly(event, redacted);
 }
 
