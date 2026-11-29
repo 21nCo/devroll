@@ -75,6 +75,17 @@ describe("console events with a credential cue", () => {
     ["a form-encoded key parameter", [`GET /api?+key+=${leak}`]],
     ...["passwordhash", "sessionid", "csrftoken", "accesstoken", "refreshtoken", "clientsecret", "newpassword", "PHPSESSID", "JSESSIONID"]
       .map((name): [string, unknown[]] => [`the compound name ${name}`, [`${name}=${leak}`]]),
+    ...["oauth", "authentication", "tokenexpiry", "socialsecuritynumber"]
+      .map((name): [string, unknown[]] => [`the name ${name}`, [`${name}=${leak}`]]),
+    ["a quote and a comma in URL user info", [`GET https://${userinfo(`pa",${leak}`)}@example.test/x`]],
+    ["an apostrophe and a comma in URL user info", [`GET https://${userinfo(`pa',${leak}`)}@example.test/x`]],
+    ["a name split after %%", ["100%% %s%s=%s", "pass", "word", leak]],
+    ["URL user info completed after %%", ["100%% %s%s@example.test", "x", `https://${userinfo(leak)}`]],
+    ["Basic after a %c style", ["%cBasic %s", "color:green", btoa(userinfo(leak))]],
+    ["a scheme completed after %j", ["%j Bear%s", `er ${leak}`]],
+    ["a name completed after %j", ["%j tok%s", `en=${leak}`]],
+    ["a unicode-escaped card number", ["4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`)]],
+    ["a unicode-escaped card number in a member", [{ note: "4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`) }]],
   ];
 
   it.each(cases)("%s", (_, args) => {
@@ -124,6 +135,8 @@ describe("console events without a text cue", () => {
     ["an auth path after an IPv6 host", ["GET https://[::1]/auth/session"]],
     ["words that start with a name", ["tokenizer ready", "secretary added", "authors listed", { id: 46 }]],
     ["numbers that form no card number", ["%s%d", "id", 42]],
+    ["path parameters and an @ segment", ["GET /auth/session;v=2", "GET https://example.test/api/@session"]],
+    ["words that start like auth", ["authority set", "authored by ann"]],
   ];
 
   it.each(kept)("%s", (_, args) => {
@@ -170,6 +183,13 @@ describe("error events", () => {
   it("masks a card number in a frame line, and keeps the rest of the frame", () => {
     const event = errorEvent({ message: "boom", stack: "Error: boom\n    at load (http://localhost:5173/src/4111111111111111.js:1:2)" });
     expect((redactEvent(event) as ErrorEvent).stack).toBe("Error: boom\n    at load (http://localhost:5173/src/XXXX-XXXX-XXXX-XXXX.js:1:2)");
+    const escaped = errorEvent({ message: "boom", stack: `Error: boom\n    at load (http://localhost:5173/src/${"4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`)}.js:1:2)` });
+    expect((redactEvent(escaped) as ErrorEvent).stack).toBe(`Error: boom\n${REDACTED}`);
+  });
+
+  it("replaces a frame line holding URL user info with a quote and a comma in the password", () => {
+    const event = errorEvent({ message: "boom", stack: `Error: boom\n    at load (https://${userinfo(`pa',${leak}`)}@example.test/a.js:1:2)` });
+    expect((redactEvent(event) as ErrorEvent).stack).toBe(`Error: boom\n${REDACTED}`);
   });
 
   it("posts an error without a cue byte-identical, but replaces a frame line holding URL user info", () => {

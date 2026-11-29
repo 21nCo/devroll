@@ -15,15 +15,15 @@ const SENSITIVE_WORDS = new Set([
   "credential", "cookie", "session", "sid", "cvv", "ssn", "creditcard", "cardnumber",
 ]);
 /**
- * Sensitive words also read inside a name written with no separator, after any letters and before one of
- * `COMPOUND_ENDS` (`csrftoken`, `passwordhash`, `PHPSESSID`, `JSESSIONID`); `auth` only before one of them (`authkey`).
- * Words that only start with one (`tokenizer`, `secretary`, `Author`) are not names.
+ * Sensitive words also read inside a name written with no separator, as catchfn's key patterns read them
+ * (`csrftoken`, `tokenexpiry`, `PHPSESSID`, `oauth`, `socialsecuritynumber`).
  */
 const COMPOUND_WORDS = [
   "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "accesskey", "credential", "cookie", "session",
-  "sessid", "cvv", "creditcard", "cardnumber",
+  "sessid", "cvv", "creditcard", "cardnumber", "socialsecurity", "auth",
 ];
-const COMPOUND_ENDS = ["id", "hash", "key", "value", "val", "data", "str", "string", "header", "cookie", "token"];
+/** What follows a sensitive word in an ordinary word that is not a name (`tokenizer`, `secretary`, `Author`). */
+const NOT_A_NAME = /tokeni[sz]|secret(?:ar|e[ds]?$|ion)|author(?!i[sz])/y;
 /** Sensitive names written as two words (`api key`, `card_number`, `socialSecurity`). */
 const SENSITIVE_PAIRS = new Set(["api key", "access key", "credit card", "card number", "social security"]);
 /** The same names with nothing between their words, for a name formed where two printed pieces meet. */
@@ -35,13 +35,13 @@ const WORD = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
  * A URL, or a path standing on its own (`GET /auth/session`, a stack frame's file), whose words are not names. Each
  * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name.
  */
-const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!-]*)*))\2|(?=((?:\/[\w.~%+!-]*)+))\3)(?=$|[\s?#"'<>()[\]{}\\,]|:\d)/gi;
+const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!@-]*)*))\2|(?=((?:\/[\w.~%+!@-]*)+))\3)(?=$|[\s?#;"'<>()[\]{}\\,]|:\d)/gi;
 /**
  * A URL's user info, within one authority: from slashes that start one (not a path's `//`) to an `@`, never crossing
- * whitespace, `/?#\` or where one quoted string ends and the next begins (`","`, `',`), so a JSON URL and a later
+ * whitespace, `/?#\` or where one quoted member ends and the next begins (`","`, `',owner:`), so a JSON URL and a later
  * email are not read as one. Quotes, commas and brackets inside a password are read, as a URL parser reads them.
  */
-const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*[,;)}\]]|[,{[]\s*["'`])[^\s/?#\\])*@/;
+const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*,\s*(?:["'`]|[a-z_$][\w$]*\s*:))[^\s/?#\\])*@/i;
 /** A `key` query parameter, `+` or spaces around the name too (other sensitive parameter names are sensitive words). */
 const KEY_PARAMETER = /[?&;][+\s]*key[+\s]*=/i;
 const BEARER = /\bbearer\b/i;
@@ -57,6 +57,8 @@ const BASIC = /\bbasic[ \t]+(?=([^\s"',;)}\]]+))/gi;
 const WORD_SCHEME = /\b(digest|negotiate)\b(?:[ \t]+(\S+))?/gi;
 /** A stack frame line, in V8 (`    at f (url:1:2)`) or Firefox and Safari (`f@url:1:2`) form. */
 const STACK_FRAME = /^\s+at\s|^[^\s@]*@\S+:\d+:\d+$/;
+/** A card number in a decoded reading: as written it is masked, but encoded it is a cue. */
+const ENCODED_CARD = new RegExp(CARD_NUMBER.source);
 /** A `%` and the character after it, as a console format string may hold one. */
 const PERCENT_PAIR = /%[\s\S]?/g;
 /** How many levels of JSON escaping and percent-encoding are read; text still changing after them is a cue. */
@@ -102,10 +104,12 @@ function namesSensitive(text: string): boolean {
 /** Whether one lowercase word is a sensitive name, alone or in a compound (`csrftoken`, `sessionid`). */
 function sensitiveWord(word: string): boolean {
   if (SENSITIVE_WORDS.has(word)) return true;
-  return ["", ...COMPOUND_ENDS].some((end) => {
-    if (!word.endsWith(end)) return false;
-    const stem = word.slice(0, word.length - end.length);
-    return COMPOUND_WORDS.some((name) => stem.endsWith(name)) || (end !== "" && stem.endsWith("auth"));
+  return COMPOUND_WORDS.some((name) => {
+    for (let at = word.indexOf(name); at !== -1; at = word.indexOf(name, at + 1)) {
+      NOT_A_NAME.lastIndex = at;
+      if (!NOT_A_NAME.test(word)) return true;
+    }
+    return false;
   });
 }
 
@@ -132,7 +136,7 @@ function readingCue(text: string): boolean {
 
 /** Whether `text` holds a credential cue in any of its readings. */
 export function textCue(text: string): boolean {
-  return readings(text)?.some(readingCue) ?? true;
+  return readings(text)?.some((reading, level) => readingCue(reading) || (level > 0 && ENCODED_CARD.test(reading))) ?? true;
 }
 
 /** Whether an object key names a sensitive value, so its member is replaced whole. */
@@ -211,12 +215,40 @@ function* occurrences(text: string, name: string): Generator<[number, number]> {
 }
 
 /**
+ * The pieces as Chromium prints them: `%s %d %i %f %o %O` take the next argument, `%c` takes one and prints nothing,
+ * `%%` prints `%`, any other `%` pair is printed as written, and the arguments left over follow, a space before each.
+ */
+function chromiumView(pieces: readonly string[]): Joined {
+  const view: Joined = { text: "", seams: [] };
+  const format = pieces[0] ?? "";
+  let next = 1;
+  let last = 0;
+  for (const match of format.matchAll(PERCENT_PAIR)) {
+    const letter = match[0].slice(1);
+    if (!/^[sdifoOc%]$/.test(letter)) continue;
+    view.text += format.slice(last, match.index);
+    view.seams.push(view.text.length);
+    if (letter === "%") view.text += "%";
+    else if (next >= pieces.length) view.text += match[0];
+    else {
+      if (letter !== "c") view.text += pieces[next];
+      next += 1;
+    }
+    view.seams.push(view.text.length);
+    last = match.index + match[0].length;
+  }
+  view.text += format.slice(last) + pieces.slice(next).map((piece) => ` ${piece}`).join("");
+  return view;
+}
+
+/**
  * Whether a credential cue or a card number is formed where printed pieces meet (`Bear%s` and `er`, `?%s` and
- * `key=`), in either order a console call may print them. Nothing depends on which `%` pairs Chromium substitutes.
+ * `key=`): as Chromium prints them, and in the other orders a console call may print them, so nothing depends on
+ * which `%` pairs take an argument.
  */
 function joinedCue(args: readonly SerializedValue[]): boolean {
   const pieces = args.map((arg) => (typeof arg === "string" ? arg : typeof arg === "number" ? String(arg) : NOT_TEXT));
-  return [droppedView(pieces), substitutedView(pieces)].some(({ text, seams }) => {
+  return [chromiumView(pieces), droppedView(pieces), substitutedView(pieces)].some(({ text, seams }) => {
     if (textCue(text)) return true;
     // A card number printed in pieces goes with the event, since no one piece holds it.
     const cards = Array.from(text.matchAll(CARD_NUMBER), (match): [number, number] => [match.index, match.index + match[0].length]);
