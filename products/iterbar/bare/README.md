@@ -11,7 +11,8 @@ npx iterbar init --agent claude
 ```
 
 That one command sets a project up for your agent (`claude`, `codex`, `cursor` or `all`): it installs the `iterbar`
-agent skill and registers the Iterbar MCP server. Requires Node.js 22.13 or newer.
+agent skill and registers the Iterbar MCP server (for Codex it prints the `config.toml` lines to add instead).
+Requires Node.js 22.13 or newer.
 
 > **What's on npm today.** The agent side is: this package, the command line (`@iterbar/cli`) and the contracts
 > (`@iterbar/core`). The browser side isn't yet: the Vite plugin that shows the bar (`@iterbar/vite`) and the React
@@ -57,25 +58,26 @@ Codex and Cursor.
    '
    ```
 
-   It prints `201` and the new item's id.
+   It prints `201` and the new item's id, such as `fb_0mx23oldh_0000`.
 
 4. Have your agent answer it. Start `claude` in the folder, accept the project's `iterbar` server when Claude Code
-   asks, and paste:
+   asks, and paste this, with the id from step 3:
 
    ```text
-   Use the iterbar MCP tools to read my open Iterbar feedback, reply on each item, and set it to done.
+   Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it, and set it to done.
    ```
 
-   Or run it without a session:
+   Or run it without a session. This starts every server `.mcp.json` lists, so use it in a folder where that is only
+   `iterbar`, as in a fresh folder after step 1:
 
    ```bash
-   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__list_feedback mcp__iterbar__get_feedback mcp__iterbar__get_batch mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read my open Iterbar feedback, reply on each item with one short sentence, and set it to done. Don't edit any files."
+   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__get_feedback mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it with one short sentence, and set it to done. Don't edit any files."
    ```
 
-5. Read the answer:
+5. Read the answer, with the same id:
 
    ```bash
-   cat .iterbar/feedback/*/feedback.json
+   cat .iterbar/feedback/<id>/feedback.json
    ```
 
    The item's `status` is now `done` and `replies` holds the agent's reply. With the bar, that reply shows up in the
@@ -113,8 +115,8 @@ options and source locations.
 
 ### Try the bar today, from a Devroll checkout
 
-The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and pnpm
-(`corepack enable` provides it):
+The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and pnpm (`npm install
+--global pnpm`, or `corepack enable` where your Node.js ships Corepack):
 
 ```bash
 git clone https://github.com/21nCo/devroll.git
@@ -140,7 +142,9 @@ A SvelteKit example is in
 
 - **The MCP tools fail with `daemon_unavailable`.** No daemon serves the project. Run `npx iterbar dev` in the
   project root, or, with the Vite plugin, open the dev page: the plugin starts the daemon when the bar loads. The
-  agent must run in that same root (Cursor's entry passes `--root ${workspaceFolder}`).
+  agent must run in that same root (Cursor's entry passes `--root ${workspaceFolder}`). If a daemon is already
+  running there and the tools still fail, read the error's message (a daemon that stops answering gives the same
+  code) and restart that daemon.
 - **The test comment fails with `ECONNREFUSED` or can't read `.iterbar/daemon.json`.** The daemon isn't running in
   this folder: start step 2 again, from the folder you run step 3 in.
 - **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
@@ -151,8 +155,9 @@ A SvelteKit example is in
   `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
   [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
   lists the files).
-- **`init` kept an existing skill or server entry.** It never replaces one that differs from its own; pass `--force`
-  to replace it, or `--dry-run` to see what it would change.
+- **`init` kept an existing skill or server entry.** It keeps one that differs from its own (other than an older
+  entry it wrote itself, which it updates); pass `--force` to replace it, or `--dry-run` to see what it would change.
+  It never writes through a linked file or folder, even with `--force` (see the CLI's known limits).
 - **Codex doesn't see the server.** `init` prints an `[mcp_servers.iterbar]` table instead of editing Codex's config:
   add it to `config.toml` in `$CODEX_HOME` (default `~/.codex`), then start Codex.
 - **`npx iterbar` says npm ran the command again instead of `@iterbar/cli`.** The project has a copy of the CLI nested

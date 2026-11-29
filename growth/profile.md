@@ -24,7 +24,7 @@ audience:
 activation:
   north_star: Weekly projects where an agent answers Iterbar feedback
   signup: none # no accounts; a project starts with `npx iterbar init`
-  activation_moment: An agent answers a piece of Iterbar feedback for the first time in a project (its first `reply` or `set_status` through the MCP server)
+  activation_moment: An agent answers Iterbar feedback for the first time in a project, through the MCP server (a stored agent `reply`, or a `set_status` that changes the item's status)
   activation_window_days: 7
   measurement: proxies only # owner decision: Iterbar's packages send no telemetry
   events:
@@ -78,15 +78,15 @@ landing:
 deploy:
   production:
     host: iterbar.com
-    cloudflare_account: 21n (1befb9044360e6ea040ea5038f8ddb5a; production only; the owner deploys by hand) # the zone is on this account
+    cloudflare_account: 21n (production only; the owner deploys by hand) # the zone is on this account
     worker: ask
     auto_deploy: never by a workflow
   development:
     host: https://iterbar.21n.site
-    cloudflare_account_id: c801efc2879825babdb9b2534199c4dd # 21n-dev
+    cloudflare_account: 21n-dev
     worker: ask
   previews:
-    cloudflare_account_id: c801efc2879825babdb9b2534199c4dd # 21n-dev only
+    cloudflare_account: 21n-dev only
     indexing: x-robots-tag noindex on every non-production host
 analytics:
   posthog:
@@ -101,11 +101,11 @@ analytics:
       project_id: ask
       project_key_env: ask
       api_host: ask
-    query_access: composio # Composio PostHog connection posthog_who-teems (Phinative org), as for Skillplane
+    query_access: ask # kept outside this public repo
   package_telemetry: none # owner decision: the npm packages never phone home
   search_console: ask
 accounts:
-  github: thyaravind (gh via ~/.config/gh-other on the owner's Macs)
+  # This repo is public: account and connection details for the workflows live outside it.
   npm: packages published by the devroll publish workflow through trusted publishing; no npm token exists
   cloudflare: 21n-dev for previews and the dev site; production is the owner's
 budget:
@@ -123,8 +123,8 @@ autopublish:
     - Any spend
 competitors: ask
 ledger:
-  runs: Notion Routine runs via Skillplane routine-run-logger
-  trials: ~/.local/share/21n-growth/ledger.jsonl (override with GROWTH_LEDGER)
+  runs: Skillplane routine-run-logger
+  trials: the growth workflows' local ledger (GROWTH_LEDGER)
 ---
 
 # Iterbar growth profile
@@ -136,8 +136,9 @@ themselves (Skillplane skills `21n/growth-instrumentation` and
 ## What activation means here
 
 A project is activated when a coding agent answers Iterbar feedback in it for
-the first time: its first `reply` or `set_status` call through the Iterbar MCP
-server. The north star counts those projects each week.
+the first time through the Iterbar MCP server: a stored agent reply, or a
+`set_status` call that changes an item's status (one that repeats the current
+status records nothing). The north star counts those projects each week.
 
 The owner decided Iterbar's packages carry no telemetry, so nothing reports
 that event. It stays `not measured (proxies only)`. Read the proxies instead:
@@ -167,7 +168,7 @@ comment, and the bar runs only from a Devroll checkout.
   name needs its `0.0.0` placeholder published by hand and a trusted
   publisher added on npm before its first tag (README.md, "Publishing
   packages").
-- Fill in the `ask` fields: PostHog project ids, key variables and API hosts
-  for "Iterbar" and "Iterbar dev", the landing's package, framework and
+- Fill in the `ask` fields: PostHog project ids, key variables, API hosts
+  and query access for "Iterbar" and "Iterbar dev", the landing's package, framework and
   Workers, the landing CTA event names, brand colors and assets, Search
   Console, and the competitor list.
