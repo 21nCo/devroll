@@ -22,7 +22,8 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: your agent's first reply
 
-About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository, so no repository
+About a minute, with Iterbar entirely from npm and [Claude Code](https://code.claude.com/docs/en/setup) installed
+and signed in, in bash or zsh, in a new empty folder outside any Git repository, so no repository
 config is in play (for an existing project, see [Commands](#commands) and the setup guide). If you registered an
 `iterbar` server in your own user scope, use step 4's command without a session, which loads only this folder's
 `.mcp.json`. The steps use Claude Code; the
