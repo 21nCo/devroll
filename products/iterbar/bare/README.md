@@ -22,10 +22,9 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: your agent's first reply
 
-About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository (or a project with
-no `iterbar` server registered yet: `init` keeps an entry that's already there, and Claude Code uses a local-scope
-`iterbar` server instead of the project's, and a user-scope one until you approve the project's; `claude mcp get
-iterbar` shows which one it uses). The steps use Claude Code; the
+About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository, so no other
+`iterbar` server entry is in play (for an existing project, see [Commands](#commands) and the setup guide). The steps
+use Claude Code; the
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
 Codex and Cursor.
 
@@ -155,7 +154,8 @@ A SvelteKit example is in
   another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
   Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
 - **Claude Code doesn't show the `iterbar` tools.** A server from `.mcp.json` needs your approval once. Run
-  `claude mcp get iterbar` in the project: `Pending approval` means start `claude` there and accept it, and
+  `claude mcp get iterbar` in the project (it starts the server it shows, so read the `iterbar` entry in `.mcp.json`
+  first): `Pending approval` means start `claude` there and accept it, and
   `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
   [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
   lists the files).
