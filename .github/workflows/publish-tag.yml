@@ -202,14 +202,9 @@ jobs:
             # npm installs the vite peer; the plugin factory returns the Vite plugin.
             node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); if (iterbar().name !== "iterbar") throw new Error("@iterbar/vite does not return its plugin")'
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/svelte" ]]; then
-            # Svelte components ship as .svelte source for the app's compiler: each one compiles with the svelte peer.
-            node --input-type=module --eval '
-              import { readdirSync, readFileSync } from "node:fs";
-              import { compile } from "svelte/compiler";
-              const dist = "node_modules/@iterbar/svelte/dist";
-              const components = readdirSync(dist).filter((file) => file.endsWith(".svelte"));
-              if (components.length === 0) throw new Error("@iterbar/svelte ships no components");
-              for (const file of components) compile(readFileSync(dist + "/" + file, "utf8"), { filename: file, generate: "client" });'
+            # Svelte components ship as .svelte source for the app's compiler: import the package by name through its
+            # export map, compiling each component it reaches with the svelte peer npm installed.
+            node "${GITHUB_WORKSPACE}/scripts/verify-svelte-entry.mjs" "${fixture_dir}"
           else
             node --input-type=module --eval 'await import(process.argv[1])' "${{ steps.resolve.outputs.pkg_name }}"
           fi

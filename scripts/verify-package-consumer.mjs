@@ -270,7 +270,7 @@ try {
 
   // The framework packages install together from their tarballs (npm adds the vite, react and svelte peers from the
   // registry): every workspace reference is packed as the shared Iterbar version, each entry loads, the Vite plugin
-  // returns its plugin, and the Svelte components compile with the svelte peer.
+  // returns its plugin, and @iterbar/svelte loads by its package name with its components compiled.
   const frameworkConsumer = join(temporaryRoot, "framework-consumer");
   await mkdir(frameworkConsumer, { recursive: true });
   await writeFile(join(frameworkConsumer, "package.json"), JSON.stringify({ name: "iterbar-framework-consumer", private: true, type: "module" }, null, 2));
@@ -289,8 +289,6 @@ try {
   }
   execFileSync(process.execPath, ["--input-type=module", "--eval", String.raw`
     import assert from "node:assert/strict";
-    import { readdirSync, readFileSync } from "node:fs";
-    import { compile } from "svelte/compiler";
     import { createVariantsRegistry } from "@iterbar/variants";
     import { BAR_TAG, mountIterbarBar } from "@iterbar/bar";
     import { iterbar } from "@iterbar/vite";
@@ -300,11 +298,8 @@ try {
     assert.equal(typeof mountIterbarBar, "function");
     assert.equal(iterbar().name, "iterbar");
     assert.equal(typeof Variants, "function");
-    const dist = "node_modules/@iterbar/svelte/dist";
-    const components = readdirSync(dist).filter((file) => file.endsWith(".svelte"));
-    assert(components.length > 0, "@iterbar/svelte must ship its components");
-    for (const file of components) compile(readFileSync(dist + "/" + file, "utf8"), { filename: file, generate: "client" });
   `], { cwd: frameworkConsumer, stdio: "inherit" });
+  execFileSync(process.execPath, [join(root, "scripts", "verify-svelte-entry.mjs"), frameworkConsumer], { stdio: "inherit" });
 
   const packedNames = tarballs.map((tarball) => tarball.slice(tarball.lastIndexOf("/") + 1));
   assert.equal(new Set(packedNames).size, packagePaths.length);

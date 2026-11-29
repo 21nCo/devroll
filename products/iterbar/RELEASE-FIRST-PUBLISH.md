@@ -64,21 +64,44 @@ exact version `V`:
 ## 1. Release core and cli through the workflow
 
 On the merged version-bump commit on `main`, as for every Iterbar release so far. Every tag in this release, including
-`iterbar`'s in step 5, goes on that one commit. Wait for each run to publish before the next tag:
+`iterbar`'s in step 5, goes on that one commit.
+
+Each block below is one command chained with `&&` (this holds for the rest of this list too): it stops at the first
+failure and prints its `OK` line only when every step passed. Run the blocks one at a time, and don't run the next until
+the previous one printed its `OK`. A run that fails can be retried from the workflow's manual dispatch on its tag.
+
+Pick the commit, with `V` set to the version you chose:
 
 ```bash
-git switch main && git pull --ff-only
-V=0.3.0   # the version you chose
-RELEASE_SHA="$(git rev-parse HEAD)" && git log -1 --oneline "$RELEASE_SHA"   # must be the version-bump merge
-git tag "iterbar-core-v$V" "$RELEASE_SHA" && git push origin "iterbar-core-v$V"
-sleep 15   # let GitHub start the run
-gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-core-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
-npm view "@iterbar/core@$V" version   # prints V
+git switch main && git pull --ff-only \
+  && V=0.3.0 \
+  && RELEASE_SHA="$(git rev-parse HEAD)" \
+  && git log -1 --oneline "$RELEASE_SHA" \
+  && echo "OK release commit $RELEASE_SHA: check that it is the version-bump merge before going on"
+```
 
-git tag "iterbar-cli-v$V" "$RELEASE_SHA" && git push origin "iterbar-cli-v$V"
-sleep 15   # let GitHub start the run
-gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-cli-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
-npm view "@iterbar/cli@$V" version    # prints V
+Release `@iterbar/core`:
+
+```bash
+git tag "iterbar-core-v$V" "$RELEASE_SHA" && git push origin "iterbar-core-v$V" \
+  && sleep 15 \
+  && run_id="$(gh run list --workflow publish-tag.yml --branch "iterbar-core-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')" \
+  && test -n "$run_id" \
+  && gh run watch --exit-status "$run_id" \
+  && test "$(npm view "@iterbar/core@$V" version)" = "$V" \
+  && echo "OK @iterbar/core $V"
+```
+
+Then `@iterbar/cli`:
+
+```bash
+git tag "iterbar-cli-v$V" "$RELEASE_SHA" && git push origin "iterbar-cli-v$V" \
+  && sleep 15 \
+  && run_id="$(gh run list --workflow publish-tag.yml --branch "iterbar-cli-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')" \
+  && test -n "$run_id" \
+  && gh run watch --exit-status "$run_id" \
+  && test "$(npm view "@iterbar/cli@$V" version)" = "$V" \
+  && echo "OK @iterbar/cli $V"
 ```
 
 ## 2. Build, test and pack the five, from a clean checkout of that commit
@@ -189,10 +212,12 @@ Then check that each has `latest` at `V`, and that they install together from th
 
 ```bash
 for name in @iterbar/variants @iterbar/bar @iterbar/vite @iterbar/react @iterbar/svelte; do npm view "$name" dist-tags; done
-CHECK="$(mktemp -d)" && cd "$CHECK" && npm init --yes >/dev/null
-npm install --no-audit --no-fund "@iterbar/vite@$V" "@iterbar/react@$V" "@iterbar/svelte@$V"
-node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); const { Variants } = await import("@iterbar/react"); if (iterbar().name !== "iterbar" || typeof Variants !== "function") throw new Error("broken install")'
-cd ~ && rm -rf "$CHECK"
+CHECK="$(mktemp -d)" \
+  && (cd "$CHECK" \
+    && npm init --yes >/dev/null \
+    && npm install --no-audit --no-fund "@iterbar/vite@$V" "@iterbar/react@$V" "@iterbar/svelte@$V" \
+    && node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); const { Variants } = await import("@iterbar/react"); if (iterbar().name !== "iterbar" || typeof Variants !== "function") throw new Error("broken install")' \
+    && node ~/iterbar-first-publish/devroll/scripts/verify-svelte-entry.mjs "$CHECK"); status=$?; rm -rf "$CHECK"; test "$status" -eq 0 && echo "OK installed from npm"
 ```
 
 Don't push `iterbar-variants-v$V`, `iterbar-bar-v$V`, `iterbar-vite-v$V`, `iterbar-react-v$V` or `iterbar-svelte-v$V`
@@ -225,10 +250,13 @@ Back in your usual checkout. Tag the release commit itself, not whatever is chec
 on since step 1):
 
 ```bash
-git tag "iterbar-v$V" "iterbar-cli-v$V^{commit}" && git push origin "iterbar-v$V"
-sleep 15   # let GitHub start the run
-gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
-npm view "iterbar@$V" version   # prints V
+git tag "iterbar-v$V" "iterbar-cli-v$V^{commit}" && git push origin "iterbar-v$V" \
+  && sleep 15 \
+  && run_id="$(gh run list --workflow publish-tag.yml --branch "iterbar-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')" \
+  && test -n "$run_id" \
+  && gh run watch --exit-status "$run_id" \
+  && test "$(npm view "iterbar@$V" version)" = "$V" \
+  && echo "OK iterbar $V"
 ```
 
 The `iterbar` package page on npm now shows the updated README. Delete the clone and the tarballs:
