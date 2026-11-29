@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const consumer = resolve(process.argv[2] ?? ".");
 // Inside the consumer, so bare imports resolve from its node_modules; removed afterwards.
@@ -48,7 +49,7 @@ try {
   await writeFile(join(directory, "hooks.mjs"), hooks);
   await writeFile(join(directory, "register.mjs"), register);
   await writeFile(join(directory, "entry.mjs"), entry);
-  execFileSync(process.execPath, ["--conditions=svelte", "--import", join(directory, "register.mjs"), join(directory, "entry.mjs")], {
+  execFileSync(process.execPath, ["--conditions=svelte", "--import", pathToFileURL(join(directory, "register.mjs")).href, join(directory, "entry.mjs")], {
     cwd: consumer,
     stdio: "inherit",
   });
