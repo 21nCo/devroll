@@ -221,9 +221,12 @@ describe("console redaction as the printed message", () => {
     ["%j, a placeholder, then a Cookie line", ["%j %s Cookie: %s", leak, "test-other"], ["%j %s Cookie: %s", REDACTED, REDACTED]],
     ["%j, a placeholder, then user info", ["%j %s https://test-user:%s@example.test", leak, "test-other"], ["%j %s https://example.test", REDACTED, REDACTED]],
     ["%j, a placeholder, then a key parameter", ["%j %s /api?key=%s", leak, "test-other"], [`%j %s /api?key=${REDACTED}`, REDACTED, REDACTED]],
-    ["%j then user info holding quotes", ['detail %j https://test-user:"%s"@example.test/api', leak], ['detail %j https://test-user:"%s"@example.test/api', REDACTED]],
-    ["%j then user info holding apostrophes", ["detail %j https://test-user:'%s'@example.test/api", leak], ["detail %j https://test-user:'%s'@example.test/api", REDACTED]],
-    ["%j then user info holding angle brackets", ["detail %j https://test-user:<%s>@example.test/api", leak], ["detail %j https://test-user:<%s>@example.test/api", REDACTED]],
+    ["%j then user info holding quotes", ['detail %j https://test-user:"%s"@example.test/api', leak], ['detail %j https://example.test/api', REDACTED]],
+    ["%j then user info holding apostrophes", ["detail %j https://test-user:'%s'@example.test/api", leak], ["detail %j https://example.test/api", REDACTED]],
+    ["%j then user info holding angle brackets", ["detail %j https://test-user:<%s>@example.test/api", leak], ["detail %j https://example.test/api", REDACTED]],
+    ["user info holding quotes written out", [`GET https://test-user:"${leak}"@example.test/api`], ["GET https://example.test/api"]],
+    ["user info holding a backslash after %j", [String.raw`detail %j custom://test-user:\%s@example.test`, leak], ["detail %j custom://example.test", REDACTED]],
+    ["an escaped quote inside a quoted name", [String.raw`saved {"plain":"session active","':session\":token":"${leak}","ok":"ready"}`], [String.raw`saved {"plain":"session active","':${REDACTED}":${REDACTED}":"${REDACTED}","ok":"ready"}`]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 

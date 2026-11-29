@@ -48,13 +48,13 @@ const WORD_SCHEME = /^(?:basic|token)$/i;
  * A URL's user info: from the `//` that starts the authority (after a scheme, or on its own, not inside a path) through the authority's
  * last `@`, so a password holding `@` goes too. catchfn's `redactUrl` strips it from network URLs.
  */
-const URL_USERINFO = /(?<![\w/.~%-])(\/{2,})[^\s/?#"'<>\\]*@/g;
+const URL_USERINFO = /(?<![\w/.~%-])(\/{2,})[^\s/?#]*@/g;
 /**
  * What names a credential in a console message: a sensitive name, an HTTP auth scheme's name, a `key` parameter or URL
  * user info (also holding quotes or angle brackets, which a URL parser percent-encodes). Every argument the call prints
  * after one is masked whole.
  */
-const CUE = new RegExp(String.raw`${SENSITIVE_NAME.source}|\b(?:bearer|basic|digest|negotiate)\b|[?&;]key=|(?<![\w/.~%-])\/{2,}[^\s/?#\\]*@`, "i");
+const CUE = new RegExp(String.raw`${SENSITIVE_NAME.source}|\b(?:bearer|basic|digest|negotiate)\b|[?&;]key=|${URL_USERINFO.source}`, "i");
 /**
  * A `%` letter that is not one of Chromium's placeholders (`%j`), and not a percent-encoding (`%E2`): one who wrote it
  * may have meant it to take an argument, so which argument a later name is for is uncertain.
@@ -189,14 +189,14 @@ function namedValues(text: string, masks: Mask[]): void {
  * Where the name whose closing quote is at `close` starts: past its opening quote (the same quote, escaped as often),
  * or, when that is not on its line after `bound`, at the line's start or `bound`. A double quote, escaped as often,
  * that comes before an apostrophe's opening one may open a text the apostrophe is inside (`"password':hint"`), or be
- * part of the name (`'session "main"'`): `inside` is where it is, and both names are read. Each scan stays between
- * `bound` and `close`, so the scans stay linear.
+ * part of the name (`'session "main"'`): when `enclosing` is set, `inside` is where it is, and both names are read.
+ * Each scan stays between `bound` and `close`, so the scans stay linear.
  */
-function quotedNameStart(text: string, close: number, quote: string, escapes: number, bound: number): { start: number; inside?: number } {
+function quotedNameStart(text: string, close: number, quote: string, escapes: number, bound: number, enclosing: boolean): { start: number; inside?: number } {
   let inside: number | undefined;
   let index = close - 1;
   for (; index >= bound && text[index] !== "\n" && text[index] !== "\r"; index -= 1) {
-    if (text[index] !== quote && (quote !== "'" || text[index] !== '"')) continue;
+    if (text[index] !== quote && (!enclosing || quote !== "'" || text[index] !== '"')) continue;
     let before = index;
     while (before > bound && text[before - 1] === "\\") before -= 1;
     if (index - before === escapes && text[index] === quote) return { start: index + 1, inside };
@@ -208,9 +208,16 @@ function quotedNameStart(text: string, close: number, quote: string, escapes: nu
 
 /**
  * The value after each sensitive quoted name in `text` (`"name": `, or `\"name\":` in JSON escaped at any level),
- * the name read whole, however long and whatever it holds (`"session.id"`, `"token!"`).
+ * the name read whole, however long and whatever it holds (`"session.id"`, `"token!"`). Names are read with each quote
+ * closing only its own kind, and again with an apostrophe also inside a double-quoted name (`"password':hint"`); the
+ * values both readings find are masked.
  */
 function quotedNames(text: string, masks: Mask[]): void {
+  quotedNamesRead(text, masks, false);
+  quotedNamesRead(text, masks, true);
+}
+
+function quotedNamesRead(text: string, masks: Mask[], enclosingQuotes: boolean): void {
   let bound = 0;
   // The double quote of a name that an apostrophe was found inside, and that apostrophe: the name goes on to the
   // double quote's own close, so the scans after it go back to that quote.
@@ -220,7 +227,7 @@ function quotedNames(text: string, masks: Mask[]): void {
   for (let match = QUOTED_NAME_END.exec(text); match; match = QUOTED_NAME_END.exec(text)) {
     let close = match.index;
     while (close > bound && text[close - 1] === "\\") close -= 1;
-    const { start, inside } = quotedNameStart(text, close, text[match.index]!, match.index - close, bound);
+    const { start, inside } = quotedNameStart(text, close, text[match.index]!, match.index - close, bound, enclosingQuotes);
     // An apostrophe whose opening one is the apostrophe found inside a name is inside it too ("password':token':session").
     const stillInside = inside === undefined && insideClose !== -1 && text[match.index] === "'" && start - 1 === insideClose;
     bound = match.index + match[0].length;

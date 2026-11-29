@@ -284,7 +284,7 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   and the other HTTP schemes in any case, the rest of an `Authorization:` or
   `Cookie:` line, `token=…`, `"password": "…"`, and the members of JSON
   text, escaped or not), URL user info (everything before the host's last
-  `@`, with or without a scheme), sensitive query parameters and `key`
+  `@`, with or without a scheme, quotes and backslashes included), sensitive query parameters and `key`
   (percent-encoded or not), and card numbers. A console call is redacted as
   the message it prints, its format placeholders filled in as Chromium fills
   them (`%s`, `%d`, `%i`, `%f`, `%o`, `%O`, `%c`, `%%`). Once that message
