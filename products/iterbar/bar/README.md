@@ -282,19 +282,26 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   credential cue has every argument replaced whole by `[REDACTED]` (the
   number of arguments is kept). The strings read are every argument and
   nested member, as written, with JSON escapes and percent-encoding decoded
-  at every level, and the arguments joined as Chromium prints them, with
-  each `%` pair dropped, and with each filled by the next argument, so a
-  cue split across arguments or by `%_` still counts. A cue is a sensitive name as a whole word (`password`,
+  at every level, JSON text read member by member, and the arguments
+  joined as Chromium prints them, with each `%` pair dropped, and with each
+  filled by the next argument, so a cue split across arguments or by `%_`
+  still counts. A cue is a sensitive name as a whole word (`password`,
   `secret`, `token`, `auth`, `api key`, `access key`, `credential`,
   `cookie`, `session`, `sid`, card data; in camelCase, snake or kebab case
   too, or inside a compound such as `csrftoken`, `tokenexpiry` or `oauth`,
-  but not in words such as `Author`, `tokenizer` or `secretary`, nor in a
-  URL path such as `/auth/session`), `Bearer`, `Basic` before
+  but not in words such as `Author`, `tokenizer`, `secretary`,
+  `possession` or `authentic`, nor in a URL path such as `/auth/session`;
+  a member name in JSON text always counts), `Bearer`, `Basic` before
   base64 `user:password`, `Negotiate` and a token, `Digest` (not as
-  lowercase prose), URL user info, or a `key` query parameter. An error
-  with a cue has its message, name and value replaced, and keeps only the
-  stack frames that hold none and are not copied from the message. A member
-  under a sensitive key is replaced alone, at any depth. A card number
+  lowercase prose), an `@` in a URL's authority (user info, whatever the
+  password holds), or a `key` query parameter. An error with a cue has its
+  message, name and value replaced. A member under a sensitive key is
+  replaced alone, at any depth; a key holding more than a name (a URL with
+  `access_token=`) is a cue. Source locations keep only line and column
+  numbers: an error's stack, and stack text logged in a console argument,
+  become their frames' `line:column` pairs (none from the lines that copy
+  the message, `[REDACTED]` when no pair can be read), an error's script
+  URL is replaced, and a line or column that is not a valid number goes. A card number
   written with escapes or percent-encoding counts as a cue. Everything else is attached exactly as logged, except card numbers,
   which are masked as catchfn masks them. A secret logged with nothing
   naming it is attached as it is: evidence is on by default, so remove it

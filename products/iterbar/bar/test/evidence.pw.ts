@@ -525,10 +525,13 @@ test("console arguments and error details are attached with their credentials re
     console.error(`request failed: Bearer ${fake("bearer")}`);
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
   });
+  // An uncaught error thrown from a page script, as catchfn's ErrorCollector records it: a stack, the script URL,
+  // line and column.
+  await page.addScriptTag({ content: "setTimeout(function render() { throw new TypeError('render failed'); }, 0);" });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("3 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("4 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted evidence");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -542,9 +545,21 @@ test("console arguments and error details are attached with their credentials re
     ["signed in", { user: "ann", authorization: "[REDACTED]", profile: { password: "[REDACTED]" } }],
     ["[REDACTED]"],
   ]);
-  const error = file.events.find((event) => event.kind === "error") as unknown as { message: string; stack?: string };
-  expect(error.message).toBe("[REDACTED]");
-  expect(error.stack ?? "").not.toContain("test-token-value");
+  type Located = { message: string; stack?: string; filename?: string; lineno?: number; colno?: number };
+  const [error, thrown] = file.events.filter((event) => event.kind === "error") as unknown as Located[];
+  expect(error!.message).toBe("[REDACTED]");
+  expect(error!.stack ?? "").not.toContain("test-token-value");
+  // Source locations keep only valid line and column numbers: no stack text, file names, paths or URLs.
+  expect(thrown!.message).toContain("render failed");
+  for (const located of [error!, thrown!]) expect(located.stack).toMatch(/^\d+:\d+(?:\n\d+:\d+)*$/);
+  expect(thrown).toMatchObject({ lineno: expect.any(Number), colno: expect.any(Number) });
+  // Chromium may report no script URL for an inline script; one it reports is replaced.
+  expect([undefined, "[REDACTED]"]).toContain(thrown!.filename);
+  expect(thrown!.lineno).toBeGreaterThan(0);
+  expect(thrown!.colno).toBeGreaterThan(0);
+  expect(thrown!.stack!.split("\n")[0]).toBe(`${thrown!.lineno}:${thrown!.colno}`);
+  expect(text).not.toContain(new URL(fixtureServer.origin).host);
+  expect(text).not.toMatch(/https?:|\.html|\.js\b|\bat render\b/);
 });
 
 test("a console call holding a credential cue anywhere is posted with every argument redacted, and one without is posted as logged", async ({ page, openFixture, fixtureServer }) => {
@@ -580,6 +595,12 @@ test("a console call holding a credential cue anywhere is posted with every argu
       [`tokenexpiry=${fake}`],
       [`basic ${fake}`],
       ["GET /reset/token/%s", fake],
+      // URL user info as a URL parser reads it, a path-like name in JSON text, and a credential URL used as a key.
+      [`fetch https://${["test-user", `pa"}${fake}`].join(":")}@example.test/x`],
+      [`fetch https://${["test-user", `pa"]${fake}`].join(":")}@example.test/x`],
+      [JSON.stringify([`https://${["test-user", `pa"]${fake}`].join(":")}@example.test/x`])],
+      [`text {"/auth":"${fake}"}`],
+      ["obj", { [`https://api.example.test/items?access_token=${fake}`]: 1 }],
     ];
     for (const args of calls) console.log(...args);
     return calls.map((args) => args.length);
@@ -591,6 +612,8 @@ test("a console call holding a credential cue anywhere is posted with every argu
     ["GET https://example.test/api//alice@example.test", "tokenizer ready"],
     ["GET /auth/session;v=2", "authority set"],
     ['[{"url":"https://api.example.test"},{"owner":"ann@team.example.test"}]', "/src/Bearer.js loaded"],
+    ["GET /app/(auth)/login", "possession of the draft", "authentic build"],
+    ['["https://api.example.test",42,"ann@team.example.test"]'],
   ];
   await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);
 

@@ -90,6 +90,20 @@ describe("console events with a credential cue", () => {
     ["a lowercase basic before a plain token", [`basic ${leak}`]],
     ["Negotiate after a lowercase digest", [`digest negotiate ${leak}`]],
     ["a value printed into a sensitive path segment", ["GET /reset/token/%s", leak]],
+    // URL user info as a URL parser reads it, whatever the password holds, and JSON text read member by member.
+    ["a quote and a brace in URL user info", [`fetch https://${userinfo(`pa"}${leak}`)}@example.test/x`]],
+    ["a quote and a bracket in URL user info", [`fetch https://${userinfo(`pa"]${leak}`)}@example.test/x`]],
+    ["a quoted member separator in URL user info", [`fetch https://${userinfo(`pa",app:${leak}`)}@example.test/x`]],
+    ["URL user info with a quote and a bracket in JSON text", [JSON.stringify([`https://${userinfo(`pa"]${leak}`)}@example.test/x`])]],
+    ["URL user info with a quote and a brace in a JSON member", [`saved ${JSON.stringify({ url: `https://${userinfo(`pa"}${leak}`)}@example.test` })}`]],
+    ["a path-like sensitive member name in JSON text", [`text {"/auth":"${leak}"}`]],
+    ["a path-like sensitive member name in JS text", [`text {'/auth':'${leak}'}`]],
+    ["a URL with an access token used as a key", ["obj", { [`https://api.example.test/items?access_token=${leak}`]: 1 }]],
+    ["a key holding a name and a value", [{ [`token=${leak}`]: 1 }]],
+    ["URL user info holding JSON text", [`GET https://${userinfo(`["@"]${leak}`)}@example.test/x`]],
+    ["a cue before logged stack text", ["token=%s\n    at f (http://localhost:5173/src/a.ts:1:2)", leak]],
+    // Not JSON, so where the URL's authority ends cannot be told: read as user info.
+    ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
   ];
 
   it.each(cases)("%s", (_, args) => {
@@ -124,16 +138,13 @@ describe("console events without a text cue", () => {
     ["Author", ["Author loaded", { id: 42 }]],
     ["basic as prose", ["basic setup done", { id: 43 }]],
     ["an auth path segment", ["GET /auth/session", { id: 44 }]],
-    ["React's key warning", ['Warning: Each child in a list should have a unique "key" prop.%s', "\n    in li (at App.tsx:9)"]],
     ["classname", ["classname changed", { id: 45 }]],
     ["plain diagnostics", ["fetch failed %d", 503, { route: "/api/items" }]],
-    ["a stack frame naming a file", ["at load (http://localhost:5173/src/auth.ts:12:5)"]],
     ["digest as prose", ["sha digest of the page", "tokenizer ready"]],
     ["a host named after a word", ["GET https://session.example.test/items?page=2"]],
     ["Vite's messages", ["[vite] connected."]],
     ["arguments printed apart that would spell a name together", ["status", "idle", "class", "name"]],
     ["a spaced JSON url then an email", ['saved {"url": "https://api.example.test", "owner": "ann@team.example.test"}']],
-    ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
     ["an array of a url and an email", ['["https://api.example.test","ann@team.example.test"]']],
     ["an email after a path's double slash", ["GET https://example.test/api//alice@example.test"]],
     ["an auth path after an IPv6 host", ["GET https://[::1]/auth/session"]],
@@ -147,6 +158,11 @@ describe("console events without a text cue", () => {
     ["ordinary words split by %_", ["Au%_thor loaded", "tokeni%_zer loaded"]],
     ["a scheme named file", ["/src/Bearer.js loaded"]],
     ["basic as prose before punctuation", ["this is basic.", "basic (default)"]],
+    ["routes with a parenthesised segment", ["GET /app/(auth)/login", "GET https://example.test/src/(auth)/index.ts"]],
+    ["ordinary words holding a name", ["possession of the draft", "authentic build", "obsession with retries", "carelessness and uselessness", { id: 1 }]],
+    ["an array of a url, a number and an email", ['["https://api.example.test",42,"ann@team.example.test"]']],
+    ["an array of a url, null, true and an email", ['["https://api.example.test",null,true,"ann@team.example.test"]']],
+    ["prose before an array of a url, a number and an email", ['saved ["https://api.example.test",42,"ann@team.example.test"]']],
   ];
 
   it("masks a card number beside an escape as written, without treating it as encoded", () => {
@@ -162,17 +178,69 @@ describe("console events without a text cue", () => {
   });
 });
 
+// What a source location keeps: line and column numbers, never stack text, file names, paths or URLs.
+const located = (out: unknown): void => {
+  expect(JSON.stringify(out)).not.toMatch(/localhost|example\.test|https?:|src\/|\.ts|\.js|App\.tsx|\bat\s/);
+};
+
+describe("source locations", () => {
+  it("keeps only the line:column pairs of stack text logged in a console argument", () => {
+    const stack = "TypeError: boom\n    at f (http://localhost:5173/src/session.ts:12:3)\n    at g (C:\\src\\app.ts:4:5)\nh@http://localhost:5173/src/b.js:6:7";
+    const out = consoleArgs(["at load (http://localhost:5173/src/auth.ts:12:5)", { name: "TypeError", message: "boom", stack }]);
+    expect(out).toEqual(["12:5", { name: "TypeError", message: "boom", stack: "12:3\n4:5\n6:7" }]);
+    located(out);
+  });
+
+  it("reads stack text written in JSON, and masks a location with no line and column whole", () => {
+    expect(consoleArgs([JSON.stringify({ stack: "Error: boom\n    at f (http://localhost:5173/src/a.ts:1:2)" })])).toEqual(["1:2"]);
+    const warning = ['Warning: Each child in a list should have a unique "key" prop.%s', "\n    in li (at App.tsx:9)"];
+    expect(consoleArgs(warning)).toEqual([warning[0], REDACTED]);
+  });
+});
+
 describe("error events", () => {
-  it("replaces the message, name and value of an error with a cue, and keeps the stack frames without one", () => {
+  const frames = "    at f (http://localhost:5173/src/a.ts:1:2)\nload@http://localhost:5173/src/session.ts:3:4";
+
+  it("replaces the message, name and value of an error with a cue, and keeps only line and column numbers", () => {
     const event = errorEvent({
-      name: "Error", message: `token=${leak}`, value: { reason: "timeout" },
-      stack: `Error: token=${leak}\n    at f (http://localhost:5173/src/a.ts:1:2)\nload@http://localhost:5173/src/session.ts:3:4`,
+      name: "Error", message: `token=${leak}`, value: { reason: "timeout" }, stack: `Error: token=${leak}\n${frames}`,
+      filename: "http://localhost:5173/src/a.ts", lineno: 1, colno: 2,
     });
     const out = redactEvent(event);
-    expect(out).toEqual({
-      ...event, name: REDACTED, message: REDACTED, value: REDACTED,
-      stack: `${REDACTED}\n    at f (http://localhost:5173/src/a.ts:1:2)\nload@http://localhost:5173/src/session.ts:3:4`,
+    expect(out).toEqual({ ...event, name: REDACTED, message: REDACTED, value: REDACTED, stack: "1:2\n3:4", filename: REDACTED });
+    expect(validateEvidenceEvent(out)).toEqual([]);
+    located(out);
+  });
+
+  it("posts an error without a cue as it was, apart from its source locations", () => {
+    const plain = errorEvent({
+      name: "TypeError", message: "boom", stack: "TypeError: boom\n    at load (http://localhost:5173/src/session.ts:12:3)",
+      filename: "http://localhost:5173/src/session.ts", lineno: 12, colno: 3,
     });
+    const out = redactEvent(plain);
+    expect(out).toEqual({ ...plain, stack: "12:3", filename: REDACTED });
+    expect(validateEvidenceEvent(out)).toEqual([]);
+    located(out);
+  });
+
+  it("keeps the frames catchfn collected with rewritten URLs as line:column pairs, and none from the copied message", () => {
+    // catchfn rewrites stack URLs apart from the message, so the copied lines can differ from the message.
+    const message = `boom\n    at fake (http://localhost:5173/src/a.ts?code=${leak}:7:7)`;
+    const stack = [
+      "Error: boom", "    at fake (http://localhost:5173/src/a.ts?code=%5BREDACTED%5D:7:7)",
+      "    at load (http://localhost:5173/src/a.ts?token=%5BREDACTED%5D:21:9)", "    at async http://localhost:5173/src/b.ts:30:1",
+      "    at <anonymous>",
+    ].join("\n");
+    const out = redactEvent(errorEvent({ name: "Error", message, stack })) as ErrorEvent;
+    expect(out.stack).toBe("21:9\n30:1");
+    expect(out.message).toBe("7:7");
+    expect(JSON.stringify(out)).not.toContain(leak);
+    located(out);
+  });
+
+  it("masks a location whole when no line and column can be verified", () => {
+    const out = redactEvent(errorEvent({ stack: "Error: failed\n    at <anonymous>", filename: "http://localhost:5173/src/a.ts", lineno: 1.5, colno: 2 }));
+    expect(out).toEqual(errorEvent({ stack: REDACTED, filename: REDACTED }));
     expect(validateEvidenceEvent(out)).toEqual([]);
   });
 
@@ -192,35 +260,11 @@ describe("error events", () => {
     expect(consoleArgs([{ sessionid: leak, PHPSESSID: leak, title: "Draft" }])).toEqual([{ sessionid: REDACTED, PHPSESSID: REDACTED, title: "Draft" }]);
   });
 
-  it("replaces the stack lines copied from a message with a cue, even ones written like a frame", () => {
-    const frame = "    at f (http://localhost:5173/src/a.ts:1:2)";
-    const event = errorEvent({ name: "Error", message: `token rejected:\n    at ${leak}`, stack: `Error: token rejected:\n    at ${leak}\n${frame}` });
-    expect((redactEvent(event) as ErrorEvent).stack).toBe(`${REDACTED}\n${REDACTED}\n${frame}`);
-  });
-
-  it("masks a card number in a frame line, and keeps the rest of the frame", () => {
-    const event = errorEvent({ message: "boom", stack: "Error: boom\n    at load (http://localhost:5173/src/4111111111111111.js:1:2)" });
-    expect((redactEvent(event) as ErrorEvent).stack).toBe("Error: boom\n    at load (http://localhost:5173/src/XXXX-XXXX-XXXX-XXXX.js:1:2)");
-    const escaped = errorEvent({ message: "boom", stack: `Error: boom\n    at load (http://localhost:5173/src/${"4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`)}.js:1:2)` });
-    expect((redactEvent(escaped) as ErrorEvent).stack).toBe(`Error: boom\n${REDACTED}`);
-  });
-
-  it("masks a card number written across stack lines, and keeps a frame naming a scheme file", () => {
-    const frame = "    at f (https://example.test/api/Bearer.js:1:2)";
-    const event = errorEvent({ message: "4111 1111\n1111 1111", stack: `Error: 4111 1111\n1111 1111\n${frame}` });
-    expect(redactEvent(event)).toEqual({ ...event, message: "XXXX-XXXX-XXXX-XXXX", stack: `Error: XXXX-XXXX-XXXX-XXXX\n${frame}` });
-  });
-
-  it("replaces a frame line holding URL user info with a quote and a comma in the password", () => {
-    const event = errorEvent({ message: "boom", stack: `Error: boom\n    at load (https://${userinfo(`pa',${leak}`)}@example.test/a.js:1:2)` });
-    expect((redactEvent(event) as ErrorEvent).stack).toBe(`Error: boom\n${REDACTED}`);
-  });
-
-  it("posts an error without a cue byte-identical, but replaces a frame line holding URL user info", () => {
-    const plain = errorEvent({ name: "TypeError", message: "boom", stack: "Error: boom\n    at load (http://localhost:5173/src/session.ts:12:3)" });
-    expect(JSON.stringify(redactEvent(plain))).toBe(JSON.stringify(plain));
-    const frame = errorEvent({ message: "boom", stack: `Error: boom\n    at load (https://${userinfo(leak)}@example.test/a.js:1:2)` });
-    expect(redactEvent(frame)).toEqual({ ...frame, stack: `Error: boom\n${REDACTED}` });
+  it("masks card numbers in the message, and keeps no frame holding one or URL user info", () => {
+    const card = errorEvent({ message: "4111 1111\n1111 1111", stack: "Error: 4111 1111\n1111 1111\n    at load (http://localhost:5173/src/4111111111111111.js:1:2)" });
+    expect(redactEvent(card)).toEqual({ ...card, message: "XXXX-XXXX-XXXX-XXXX", stack: "1:2" });
+    const frame = errorEvent({ message: "boom", stack: `Error: boom\n    at load (https://${userinfo(`pa"}${leak}`)}@example.test/a.js:1:2)` });
+    expect(redactEvent(frame)).toEqual({ ...frame, stack: "1:2" });
   });
 });
 

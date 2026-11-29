@@ -1,4 +1,4 @@
-import type { EvidenceEvent, SerializedValue } from "catchfn";
+import type { ErrorEvidenceEvent, EvidenceEvent, SerializedValue } from "catchfn";
 
 /** What a sensitive value is replaced with, as catchfn writes it. */
 export const REDACTED = "[REDACTED]";
@@ -24,6 +24,8 @@ const COMPOUND_WORDS = [
 ];
 /** What follows a sensitive word in an ordinary word that is not a name (`tokenizer`, `secretary`, `Author`, `classname`). */
 const NOT_A_NAME = /tokeni(?:[sz]|(?![a-z]))|secret(?:ar|e[ds]?(?![a-z])|ion)|author(?!i[sz])|ssna/y;
+/** Ordinary words holding a sensitive word (`possession`, `obsession`, `authentic`, `carelessness`), left out first. */
+const ORDINARY_WORD = /possess|obsess|authentic(?!at)|lessnes/g;
 /** Sensitive names written as two words (`api key`, `card_number`, `socialSecurity`). */
 const SENSITIVE_PAIRS = new Set(["api key", "access key", "credit card", "card number", "social security"]);
 /** The same names with nothing between their words, for a name formed where two printed pieces meet. */
@@ -32,16 +34,18 @@ const SPLIT_NAMES = [...SENSITIVE_WORDS, "socialsecurity"];
 const WORD = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
 
 /**
- * A URL, or a path standing on its own (`GET /auth/session`, a stack frame's file), whose words are not names. Each
- * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name.
+ * A URL, or a path standing on its own (`GET /auth/session`, `/app/(auth)/login`), whose words are not names. Each
+ * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name; a quoted path
+ * is not one (`{'/auth':…}`), since a JSON text's members are read as JSON.
  */
-const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!@-]*)*))\2|(?=((?:\/[\w.~%+!@-]*)+))\3)(?=$|[\s?#;"'<>()[\]{}\\,]|:\d)/gi;
+const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!@()-]*)*))\2|(?<!["'`])(?=((?:\/[\w.~%+!@()-]*)+))\3)(?=$|[\s?#;"'<>()[\]{}\\,]|:\d)/gi;
 /**
- * A URL's user info, within one authority: from slashes that start one (not a path's `//`) to an `@`, never crossing
- * whitespace, `/?#\` or where one quoted member ends and the next begins (`","`, `',owner:`), so a JSON URL and a later
- * email are not read as one. Quotes, commas and brackets inside a password are read, as a URL parser reads them.
+ * Slashes that start a URL's authority (not a path's `//`), and the authority: everything up to whitespace or `/?#`,
+ * as a URL parser reads it, whatever punctuation a password holds.
  */
-const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*(?:[}\]]|,\s*(?:["'`]|[a-z_$][\w$]*\s*:)))[^\s/?#\\])*@/i;
+const AUTHORITY = /(?<![\w.~%+!/-])\/{2,}([^\s/?#]*)/g;
+/** A scheme a URL parser ends the authority at `\` for, or none (a scheme-relative URL resolves against the page's). */
+const SPECIAL_SCHEME = /(?:^|[^\w+.-])(?:https?|wss?|ftp|file):$|(?:^|[^\w+.:-])$/i;
 /** A `key` query parameter, `+` or spaces around the name too (other sensitive parameter names are sensitive words). */
 const KEY_PARAMETER = /[?&;][+\s]*key[+\s]*=/i;
 const BEARER = /\bbearer\b/i;
@@ -55,8 +59,15 @@ const BASIC = /\bbasic[ \t]+(?=([^\s"',;)}\]]+))/gi;
  * before a plain lowercase word is prose (`sha digest of`), since Digest credentials are `name=value` pairs.
  */
 const WORD_SCHEME = /\b(digest|negotiate)\b(?=((?:[ \t]+\S+)?))/gi;
-/** A stack frame line, in V8 (`    at f (url:1:2)`) or Firefox and Safari (`f@url:1:2`) form. */
-const STACK_FRAME = /^\s+at\s|^[^\s@]*@\S+:\d+:\d+$/;
+/**
+ * A stack frame line: V8 (`    at f (url:1:2)`), Firefox and Safari (`f@url:1:2`), or a React component stack
+ * (`    in li (at App.tsx:9)`). Only its line and column are attached.
+ */
+const FRAME = String.raw`^[ \t]*at[ \t].*:\d+:\d+\)?["'\]},]*$|^[^\s@]*@\S*:\d+:\d+["'\]},]*$|^[ \t]*in[ \t]\S+[ \t]\(at[ \t][^)\n]*\)["'\]},]*$`;
+const FRAME_LINE = new RegExp(FRAME);
+const HOLDS_FRAME = new RegExp(FRAME, "m");
+/** The line and column a frame line ends with (before the quotes and brackets of JSON text it is written in). */
+const LINE_COLUMN = /:(\d{1,7}):(\d{1,7})\)?["'\]},]*$/;
 /** A `%` that does not start a percent escape: a format specifier, so a path holding one is printed text. */
 const SPECIFIER = /%(?![\da-f]{2})/i;
 /** A `%` and the character after it, as a console format string may hold one. */
@@ -107,8 +118,9 @@ function namesSensitive(text: string, withPaths = false): boolean {
 }
 
 /** Whether one lowercase word is a sensitive name, alone or in a compound (`csrftoken`, `sessionid`). */
-function sensitiveWord(word: string): boolean {
-  if (SENSITIVE_WORDS.has(word)) return true;
+function sensitiveWord(whole: string): boolean {
+  if (SENSITIVE_WORDS.has(whole)) return true;
+  const word = whole.replace(ORDINARY_WORD, " ");
   return COMPOUND_WORDS.some((name) => {
     for (let at = word.indexOf(name); at !== -1; at = word.indexOf(name, at + 1)) {
       NOT_A_NAME.lastIndex = at;
@@ -128,9 +140,18 @@ function basicCredentials(value: string): boolean {
   }
 }
 
+/** Whether `text` has a URL authority holding an `@`, which a URL parser reads as user info. */
+function userInfo(text: string): boolean {
+  for (const match of text.matchAll(AUTHORITY)) {
+    const special = SPECIAL_SCHEME.test(text.slice(Math.max(0, match.index - 8), match.index));
+    if ((special ? match[1]!.split("\\")[0]! : match[1]!).includes("@")) return true;
+  }
+  return false;
+}
+
 /** Whether one reading of a text holds a credential cue. */
 function readingCue(text: string): boolean {
-  if (URL_USERINFO.test(text) || KEY_PARAMETER.test(text)) return true;
+  if (userInfo(text) || KEY_PARAMETER.test(text)) return true;
   // Names and schemes count outside URLs and paths (`/src/Bearer.js`).
   const prose = outsidePaths(text);
   if (namesSensitive(prose, true) || BEARER.test(prose)) return true;
@@ -150,12 +171,44 @@ function cardCount(text: string): number {
   return text.match(CARD_NUMBER)?.length ?? 0;
 }
 
-/** Whether `text` holds a credential cue, or a card number only escapes or percent-encoding form, in any reading. */
+/**
+ * The JSON value a reading holds from its first `{` or `[` to its last `}` or `]`, when it stands apart from the text
+ * around it (`saved {…}`, not brackets inside a URL's user info), and that text.
+ */
+function jsonIn(text: string): { value: unknown; around: string } | undefined {
+  const start = text.search(/[[{]/);
+  const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]")) + 1;
+  if (start === -1 || end <= start || !/(?:^|\s)$/.test(text.slice(0, start)) || !/^(?:$|[\s.,;:!?)])/.test(text.slice(end))) return undefined;
+  try {
+    return { value: JSON.parse(text.slice(start, end)), around: `${text.slice(0, start)} ${text.slice(end)}` };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a JSON value read from text holds a cue; in text, a sensitive member name is one, as it cannot go alone. */
+function jsonCue(value: unknown): boolean {
+  if (typeof value === "string") return textCue(value);
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(jsonCue);
+  return Object.entries(value).some(([key, entry]) => sensitiveKey(key) || textCue(key) || jsonCue(entry));
+}
+
+/**
+ * Whether `text` holds a credential cue, or a card number only escapes or percent-encoding form, in any reading. A
+ * reading holding JSON is read as JSON from there: each member name and string on its own, and the text around it.
+ */
 export function textCue(text: string): boolean {
   const found = readings(text);
   if (found === undefined) return true;
   const cards = cardCount(text);
-  return found.some((reading, level) => readingCue(reading) || (level > 0 && cardCount(reading) > cards));
+  for (const [level, reading] of found.entries()) {
+    if (level > 0 && cardCount(reading) > cards) return true;
+    const json = jsonIn(reading);
+    if (json !== undefined) return cardCount(JSON.stringify(json.value)) > cards || jsonCue(json.value) || textCue(json.around);
+    if (readingCue(reading)) return true;
+  }
+  return false;
 }
 
 /** Whether an object key names a sensitive value, so its member is replaced whole; a path-like key is read too. */
@@ -163,12 +216,18 @@ function sensitiveKey(key: string): boolean {
   return readings(key)?.some((reading) => namesSensitive(reading, true)) ?? true;
 }
 
-/** Whether a string in `value` holds a cue; a member under a sensitive key is not read, since it is replaced. */
+/** A key that is only a name (`apiKey`, `Set-Cookie`, `/session`), so replacing its member leaves nothing to read. */
+const NAME_KEY = /^[/$]?[a-z\d]+(?:[ ._-][a-z\d]+){0,4}$/i;
+
+/**
+ * Whether a string in `value` holds a cue. A member under a sensitive key is not read, since it is replaced, but a
+ * sensitive key holding more than a name (a URL with `access_token=…`) is a cue itself.
+ */
 function valueCue(value: SerializedValue): boolean {
   if (typeof value === "string") return textCue(value);
   if (value === null || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some(valueCue);
-  return Object.entries(value).some(([key, entry]) => !sensitiveKey(key) && (textCue(key) || valueCue(entry)));
+  return Object.entries(value).some(([key, entry]) => (sensitiveKey(key) ? !NAME_KEY.test(key) : textCue(key) || valueCue(entry)));
 }
 
 /** Text printed from several pieces, and the positions where one piece ends and the next begins. */
@@ -286,9 +345,27 @@ function cardMasked(text: string): string {
   return text.replace(CARD_NUMBER, CARD_MASK);
 }
 
-/** `value` with each member under a sensitive key replaced whole and card numbers masked; otherwise as it was. */
+/** The line:column pairs of `text`'s frame lines after the first `skip` lines, one a line, or `[REDACTED]` if none. */
+function lineColumns(text: string, skip = 0): string {
+  const pairs = text.split("\n").slice(skip).flatMap((line) => {
+    const pair = FRAME_LINE.test(line) ? LINE_COLUMN.exec(line) : null;
+    return pair === null ? [] : [`${Number(pair[1])}:${Number(pair[2])}`];
+  });
+  return pairs.length === 0 ? REDACTED : pairs.join("\n");
+}
+
+/** `text` as attached: a text holding stack frames, as written or decoded, keeps only their line:column pairs. */
+function located(text: string): string {
+  const stack = readings(text)?.find((reading) => HOLDS_FRAME.test(reading));
+  return stack === undefined ? text : lineColumns(stack);
+}
+
+/**
+ * `value` with each member under a sensitive key replaced whole, stack text reduced to line:column pairs and card
+ * numbers masked; otherwise as it was.
+ */
 function structural(value: SerializedValue): SerializedValue {
-  if (typeof value === "string") return cardMasked(value);
+  if (typeof value === "string") return cardMasked(located(value));
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(structural);
   const result: Record<string, SerializedValue> = {};
@@ -301,30 +378,42 @@ function structural(value: SerializedValue): SerializedValue {
   return result;
 }
 
+/** Whether `at` is a line or column number a frame can have. */
+function position(at: number | undefined): boolean {
+  return at !== undefined && Number.isInteger(at) && at >= 0 && at < 1e7;
+}
+
 /**
- * A stack with each frame line that holds a cue replaced whole, and card numbers masked in the others. When the error
- * holds a cue (`masked`), every line that is not a frame is replaced too, and so is each line the stack copies from
- * the message (`message`), even one written like a frame.
+ * `out` with the error's source location reduced to line and column numbers: the stack keeps only its frames'
+ * line:column pairs (none from the lines that copy the name and message), the script URL is replaced, and a line or
+ * column that is not a number a frame can have goes with its pair.
  */
-function redactedStack(stack: string, masked: boolean, message = ""): string {
-  // Masked first, so a card number written across lines (`4111 1111\n1111 1111`) is found.
-  const lines = cardMasked(stack);
-  const copied = cardMasked(message);
-  const at = masked && copied !== "" ? lines.indexOf(copied) : -1;
-  const messageLines = at === -1 ? 0 : lines.slice(0, at + copied.length).split("\n").length;
-  return lines.split("\n").map((line, index) => {
-    if (index < messageLines || !STACK_FRAME.test(line)) return masked ? REDACTED : cardMasked(line);
-    return textCue(line) ? REDACTED : cardMasked(line);
-  }).join("\n");
+function locationOnly(event: ErrorEvidenceEvent, out: ErrorEvidenceEvent): ErrorEvidenceEvent {
+  if (event.stack !== undefined) {
+    try {
+      const copied = FRAME_LINE.test(event.stack.split("\n", 1)[0]!) ? 0 : `${event.name ?? ""}${event.message}`.split("\n").length;
+      out.stack = lineColumns(event.stack, copied);
+    } catch {
+      out.stack = REDACTED;
+    }
+  }
+  if (event.filename !== undefined) out.filename = REDACTED;
+  if (!position(event.lineno) || !position(event.colno)) {
+    delete out.lineno;
+    delete out.colno;
+  }
+  return out;
 }
 
 /**
  * `event` as the bar sends it. catchfn records console arguments and error details as the page gave them, so the
  * decision is made here, per event: a console event in which any string holds a credential cue (a sensitive name,
- * an auth scheme, URL user info or a `key` parameter, read at every level of JSON escaping and percent-encoding, or
- * formed where its arguments meet) has every argument replaced whole; an error event with a cue has its message,
- * name and value replaced, and keeps only the stack frames that hold none. Otherwise only members under a sensitive
- * key are replaced and card numbers masked. Network and WebSocket events already carry catchfn's redaction.
+ * an auth scheme, URL user info or a `key` parameter, read at every level of JSON escaping and percent-encoding, JSON
+ * text member by member, or formed where its arguments meet) has every argument replaced whole; an error event with a
+ * cue has its message, name and value replaced. Otherwise only members under a sensitive key are replaced and card
+ * numbers masked. Source locations keep only line and column numbers: stack text (an error's, or one logged) is
+ * reduced to its frames' line:column pairs, and an error's script URL replaced. Network and WebSocket events already
+ * carry catchfn's redaction.
  */
 export function redactEvent(event: EvidenceEvent): EvidenceEvent {
   try {
@@ -340,15 +429,14 @@ function redactedEvent(event: EvidenceEvent): EvidenceEvent {
     return event.args.some(valueCue) || joinedCue(event.args) ? maskedEvent(event) : { ...event, args: event.args.map(structural) };
   }
   if (event.kind !== "error") return event;
-  const frameless = event.stack?.split("\n").filter((line) => !STACK_FRAME.test(line)) ?? [];
+  const frameless = event.stack?.split("\n").filter((line) => !FRAME_LINE.test(line)) ?? [];
   const cue = textCue(event.message) || (event.name !== undefined && textCue(event.name))
     || (event.value !== undefined && valueCue(event.value)) || frameless.some(textCue);
   if (cue) return maskedEvent(event);
-  const redacted = { ...event, message: cardMasked(event.message) };
-  if (event.name !== undefined) redacted.name = cardMasked(event.name);
-  if (event.stack !== undefined) redacted.stack = redactedStack(event.stack, false);
+  const redacted = { ...event, message: cardMasked(located(event.message)) };
+  if (event.name !== undefined) redacted.name = cardMasked(located(event.name));
   if (event.value !== undefined) redacted.value = structural(event.value);
-  return redacted;
+  return locationOnly(event, redacted);
 }
 
 /** `event` with every console argument, or the error's message, name and value, replaced whole. */
@@ -358,12 +446,5 @@ function maskedEvent(event: EvidenceEvent): EvidenceEvent {
   const masked = { ...event, message: REDACTED };
   if (event.name !== undefined) masked.name = REDACTED;
   if (event.value !== undefined) masked.value = REDACTED;
-  if (event.stack !== undefined) {
-    try {
-      masked.stack = redactedStack(event.stack, true, event.message);
-    } catch {
-      masked.stack = REDACTED;
-    }
-  }
-  return masked;
+  return locationOnly(event, masked);
 }
