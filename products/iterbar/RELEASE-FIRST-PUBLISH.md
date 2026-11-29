@@ -96,7 +96,7 @@ test -n "$V" \
   && cd ~/iterbar-first-publish/devroll \
   && git checkout --detach "$RELEASE_SHA" \
   && test "$(git rev-parse HEAD)" = "$RELEASE_SHA" \
-  && test -z "$(git status --porcelain)" \
+  && checkout_status="$(git status --porcelain)" && test -z "$checkout_status" \
   && PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS" \
   && echo "OK clean checkout at $RELEASE_SHA"
 ```
@@ -113,13 +113,14 @@ test "$(pnpm --version)" = "11.16.0" \
 ```
 
 Then, for each package in order: build it with the workspace packages it depends on, run its tests, pack it with pnpm
-(which writes `V` in place of each `workspace:*`), and check that the packed manifest has version `V` and no
-`workspace:` reference left (one packed with npm instead of pnpm would keep them: don't publish it).
+(which writes `V` in place of each `workspace:*`), check that the whole tarball reads back, and check that its manifest has version `V`
+and no `workspace:` reference left (one packed with npm instead of pnpm would keep them: don't publish it).
 
 ```bash
 pnpm --filter "{./products/iterbar/variants}..." build \
   && pnpm --filter ./products/iterbar/variants test \
   && (cd products/iterbar/variants && pnpm pack --pack-destination "$PACKS") \
+  && tar -tzf "$PACKS/iterbar-variants-$V.tgz" > /dev/null \
   && tar -xzOf "$PACKS/iterbar-variants-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
   && echo "OK packed @iterbar/variants"
 ```
@@ -128,6 +129,7 @@ pnpm --filter "{./products/iterbar/variants}..." build \
 pnpm --filter "{./products/iterbar/bar}..." build \
   && pnpm --filter ./products/iterbar/bar test \
   && (cd products/iterbar/bar && pnpm pack --pack-destination "$PACKS") \
+  && tar -tzf "$PACKS/iterbar-bar-$V.tgz" > /dev/null \
   && tar -xzOf "$PACKS/iterbar-bar-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
   && echo "OK packed @iterbar/bar"
 ```
@@ -136,6 +138,7 @@ pnpm --filter "{./products/iterbar/bar}..." build \
 pnpm --filter "{./products/iterbar/vite}..." build \
   && pnpm --filter ./products/iterbar/vite test \
   && (cd products/iterbar/vite && pnpm pack --pack-destination "$PACKS") \
+  && tar -tzf "$PACKS/iterbar-vite-$V.tgz" > /dev/null \
   && tar -xzOf "$PACKS/iterbar-vite-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
   && echo "OK packed @iterbar/vite"
 ```
@@ -144,6 +147,7 @@ pnpm --filter "{./products/iterbar/vite}..." build \
 pnpm --filter "{./products/iterbar/react}..." build \
   && pnpm --filter ./products/iterbar/react test \
   && (cd products/iterbar/react && pnpm pack --pack-destination "$PACKS") \
+  && tar -tzf "$PACKS/iterbar-react-$V.tgz" > /dev/null \
   && tar -xzOf "$PACKS/iterbar-react-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
   && echo "OK packed @iterbar/react"
 ```
@@ -152,6 +156,7 @@ pnpm --filter "{./products/iterbar/react}..." build \
 pnpm --filter "{./products/iterbar/svelte}..." build \
   && pnpm --filter ./products/iterbar/svelte test \
   && (cd products/iterbar/svelte && pnpm pack --pack-destination "$PACKS") \
+  && tar -tzf "$PACKS/iterbar-svelte-$V.tgz" > /dev/null \
   && tar -xzOf "$PACKS/iterbar-svelte-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
   && echo "OK packed @iterbar/svelte"
 ```
