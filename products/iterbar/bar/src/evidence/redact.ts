@@ -54,6 +54,11 @@ const URL_USERINFO = /(?<![\w/.~%-])(\/{2,})[^\s/?#"'<>\\]*@/g;
  * user info. Every argument the call prints after one is masked whole.
  */
 const CUE = new RegExp(String.raw`${SENSITIVE_NAME.source}|\b(?:bearer|basic|digest|negotiate)\b|[?&;]key=|${URL_USERINFO.source}`, "i");
+/**
+ * A `%` letter that is not one of Chromium's placeholders (`%j`), and not a percent-encoding (`%E2`): one who wrote it
+ * may have meant it to take an argument, so which argument a later name is for is uncertain.
+ */
+const SPECIFIER = /%(?![\da-f]{2})[a-z_]/i;
 /** A query or cookie parameter's name (percent-encoded or not) and `=`; its value follows. */
 const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
 /** A sensitive parameter's value, to the next `&` (a `;` is part of it, as `URLSearchParams` reads it). */
@@ -181,20 +186,23 @@ function namedValues(text: string, masks: Mask[]): void {
 
 /**
  * Where the name whose closing quote is at `close` starts: past its opening quote (the same quote, escaped as often),
- * or, when that is not on its line after `bound`, at the line's start or `bound`. When a double quote, escaped as
- * often, comes before an apostrophe's opening one, the apostrophe is inside the text it opened (`"password':hint"`):
- * the name starts past it, and `inside` is where it is. Each scan stays between `bound` and `close`, so the scans stay linear.
+ * or, when that is not on its line after `bound`, at the line's start or `bound`. A double quote, escaped as often,
+ * that comes before an apostrophe's opening one may open a text the apostrophe is inside (`"password':hint"`), or be
+ * part of the name (`'session "main"'`): `inside` is where it is, and both names are read. Each scan stays between
+ * `bound` and `close`, so the scans stay linear.
  */
 function quotedNameStart(text: string, close: number, quote: string, escapes: number, bound: number): { start: number; inside?: number } {
+  let inside: number | undefined;
   let index = close - 1;
   for (; index >= bound && text[index] !== "\n" && text[index] !== "\r"; index -= 1) {
     if (text[index] !== quote && (quote !== "'" || text[index] !== '"')) continue;
     let before = index;
     while (before > bound && text[before - 1] === "\\") before -= 1;
-    if (index - before === escapes) return text[index] === quote ? { start: index + 1 } : { start: index + 1, inside: index };
+    if (index - before === escapes && text[index] === quote) return { start: index + 1, inside };
+    if (index - before === escapes) inside ??= index;
     index = before;
   }
-  return { start: index + 1 };
+  return { start: index + 1, inside };
 }
 
 /**
@@ -215,8 +223,10 @@ function quotedNames(text: string, masks: Mask[]): void {
     // An apostrophe whose opening one is the apostrophe found inside a name is inside it too ("password':token':session").
     const stillInside = inside === undefined && insideClose !== -1 && text[match.index] === "'" && start - 1 === insideClose;
     bound = match.index + match[0].length;
-    if (SENSITIVE_NAME.test(text.slice(start, close))) {
-      const cause = text[start - 1] === text[match.index] ? start - 1 - (match.index - close) : start;
+    const enclosed = inside !== undefined && SENSITIVE_NAME.test(text.slice(inside + 1, close));
+    if (enclosed || SENSITIVE_NAME.test(text.slice(start, close))) {
+      const opened = text[start - 1] === text[match.index] ? start - 1 - (match.index - close) : start;
+      const cause = enclosed ? Math.min(opened, inside) : opened;
       bound = maskValue(text, masks, bound, false, cause, bound);
       QUOTED_NAME_END.lastIndex = bound;
     }
@@ -470,6 +480,8 @@ interface Printed {
   /** Where each argument other than the format starts and ends in the message, and where it is in the skeleton. */
   places: Map<number, [number, number, number]>;
   parts: FormatPart[];
+  /** Where the first {@link SPECIFIER} in the format's text is in the message, or `Infinity`. */
+  specifier: number;
 }
 
 /**
@@ -477,8 +489,10 @@ interface Printed {
  * printed as written, and a `%c` argument is CSS, not printed), and the other arguments after it.
  */
 function printed(args: readonly SerializedValue[]): Printed {
-  const result: Printed = { message: "", skeleton: "", places: new Map(), parts: [] };
+  const result: Printed = { message: "", skeleton: "", places: new Map(), parts: [], specifier: Infinity };
   const add = (text: string, format: [number, number], literal: boolean): void => {
+    const specifier = literal && result.specifier === Infinity ? text.search(SPECIFIER) : -1;
+    if (specifier !== -1) result.specifier = result.message.length + specifier;
     result.parts.push({ message: [result.message.length, result.message.length + text.length], format, literal });
     result.message += text;
     result.skeleton += literal || text === "%" ? text : STAND_IN;
@@ -520,16 +534,19 @@ function printed(args: readonly SerializedValue[]): Printed {
  * parameter, read as written, JSON-decoded and percent-decoded, in the message or in the format's own text around the
  * arguments), every argument printed after it is masked whole, whatever the format's text says it is
  * (`console.log("Authorization: Bearer %s", value)`, `console.log("token:", value)`, `console.log("token: %j", value)`).
- * So is an argument that a masked part of the message runs into from outside it, or out of
- * (`console.log("%s@example.test", url)`, a card number split across arguments). The format's text keeps the masks of
- * the message that reach it.
+ * When there is such a cue, so is every argument after a `%` letter Chromium prints as written
+ * (`console.log("%j %s Authorization: %s", a, b)`). So is an argument that a masked part of the message runs into from
+ * outside it, or out of (`console.log("%s@example.test", url)`, a card number split across arguments). The format's
+ * text keeps the masks of the message that reach it.
  */
 function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
-  const { message, skeleton, places, parts } = printed(args);
+  const { message, skeleton, places, parts, specifier } = printed(args);
   const masks = masksIn(message);
   let cue = firstCue(message);
   for (const mask of masks) if (mask.replacement !== CARD_MASK) cue = Math.min(cue, mask.cause);
   const formatCue = firstCue(skeleton);
+  // With a cue anywhere, an argument after a `%` letter that may have taken one may be the one the cue names.
+  if (cue !== Infinity || formatCue !== Infinity) cue = Math.min(cue, specifier);
   const reached = reachedArgs(places, masks);
   return args.map((arg, index) => {
     const place = places.get(index);

@@ -216,6 +216,11 @@ describe("console redaction as the printed message", () => {
     ["user info the format closes", ["%s@example.test/x", `https://${userinfo(leak)}`], ["example.test/x", REDACTED]],
     ["a card number split across arguments", ["%s %s", "4111 1111", "1111 1111"], ["XXXX-XXXX-XXXX-XXXX", REDACTED, REDACTED]],
     ["a card number split across trailing arguments", ["card", "4111 1111", "1111 1111"], ["card", REDACTED, REDACTED]],
+    // A `%` letter that may have taken an argument leaves which one a later name is for uncertain: all after it go.
+    ["%j, a placeholder, then a header", ["%j %s Authorization: %s", leak, "test-other"], ["%j %s Authorization: %s", REDACTED, REDACTED]],
+    ["%j, a placeholder, then a Cookie line", ["%j %s Cookie: %s", leak, "test-other"], ["%j %s Cookie: %s", REDACTED, REDACTED]],
+    ["%j, a placeholder, then user info", ["%j %s https://test-user:%s@example.test", leak, "test-other"], ["%j %s https://example.test", REDACTED, REDACTED]],
+    ["%j, a placeholder, then a key parameter", ["%j %s /api?key=%s", leak, "test-other"], [`%j %s /api?key=${REDACTED}`, REDACTED, REDACTED]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 
@@ -239,12 +244,17 @@ describe("console redaction as the printed message", () => {
   });
 
   it("masks an embedded name whose double quotes hold apostrophes, escaped or not, in console and error events", () => {
-    for (const name of ["pass" + "word':hint", "pass" + "word':token':session", "note':pass" + "word"]) {
-      const text = `saved {"${name}":"${leak}","user":"ann"}`;
+    const names = [
+      ...["pass" + "word':hint", "pass" + "word':token':session", "note':pass" + "word"].map((name) => `"${name}"`),
+      // A single-quoted name holding a double quote is read whole.
+      ...["pass" + 'word"!', 'session "main"', 'token"x', 'api key" hint', 'session".id'].map((name) => `'${name}'`),
+    ];
+    for (const name of names) {
+      const text = `saved {${name}:"${leak}","user":"ann"}`;
       for (const written of [text, JSON.stringify(text).slice(1, -1)]) {
         const redacted = redactText(written);
         expect(redacted).not.toContain(leak);
-        expect(redacted).toMatch(/^saved \{\\?"/);
+        expect(redacted).toMatch(/^saved \{\\?["']/);
         expect(redacted).toMatch(/user\\?":\\?"ann\\?"\}$/);
         const error = { schemaVersion: 1, kind: "error", seq: 1, timestamp: 2, source: "error", message: written } as EvidenceEvent;
         expect(JSON.stringify(redactEvent(error))).not.toContain(leak);
