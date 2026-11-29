@@ -1,0 +1,23 @@
+products/iterbar/bar/src/evidence/redact.test.ts
+  s_1eb217f2cbe12c::t_3e7b41a53aa7fe 215-218,241-254
+products/iterbar/bar/src/evidence/redact.ts
+  s_1eb217f2cbe12c::t_6838ad6e922937 206-207,209,215-216,223-227,470-471,486-487,498-500,510,523-525,533,537,541-557
+products/iterbar/bar/test/evidence.pw.ts
+  s_1eb217f2cbe12c::t_33726053c93314 570-572,577,597-598
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "78341adfd9375a232b56590b46ad63cc879306e2",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
