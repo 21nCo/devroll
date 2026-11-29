@@ -106,6 +106,8 @@ describe("console events with a credential cue", () => {
     ["a cue in a JSON member written twice", [`{"detail":"Bearer ${leak}","detail":"ready"}`]],
     ["a name across JSON members", [`received {"type":"api","key":"${leak}"}`]],
     ["a name starting with authentic", [`GET /items?authenticCode=${leak}`]],
+    ["a percent-encoded name across JSON members", [`["a%70i","key","${leak}"]`]],
+    ["more JSON values than are read", [`${"[] ".repeat(3000)}done`]],
     ["a key holding a name and a value after a space", [{ [`token ${leak}`]: 1 }]],
     ["a key holding a name and a value after dashes", [{ [`token-${leak}`]: 1 }]],
   ];
@@ -277,6 +279,10 @@ describe("error events", () => {
     expect(redactEvent(heading)).toEqual({ ...heading, message: "99:88", stack: "1:2" });
     const query = errorEvent({ message: "Failed to load https://example.test/main.js?code=test-value, see ./Foo and C:\\src\\config.ts", value: { "https://example.test/src/private.js": "bad" } });
     expect(redactEvent(query)).toEqual({ ...query, message: `Failed to load ${REDACTED}, see ${REDACTED} and ${REDACTED}`, value: { [REDACTED]: "bad" } });
+    const two = errorEvent({ message: "failed", value: { "https://example.test/a.js": "first", "https://example.test/b.js": "second" } });
+    expect((redactEvent(two) as ErrorEvent).value).toEqual({ [REDACTED]: "first", [`${REDACTED} 2`]: "second" });
+    const unnamed = errorEvent({ message: "failed\n    at f (http://localhost:5173/src/fake.ts:66:77)", stack: "Error: failed\n    at f (http://localhost:5173/src/fake.ts:66:77)\n    at g (http://localhost:5173/src/a.ts:11:22)" });
+    expect((redactEvent(unnamed) as ErrorEvent).stack).toBe("11:22");
     const pair = errorEvent({ stack: "Error: failed\n    at render (https://example.test/app.js?v=:40:50,build:12:7)" });
     expect((redactEvent(pair) as ErrorEvent).stack).toBe("12:7");
     const native = errorEvent({ name: "Error", message: "connection failed", stack: "Error: connection failed\n    at tokenProvider (native)\n    at f (http://localhost:5173/src/a.ts:1:2)" });

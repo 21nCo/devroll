@@ -81,6 +81,8 @@ const TOKEN = /[^\s"'`()[\]{}<>,;]+/g;
 const SPECIFIER = /%(?![\da-f]{2})/i;
 /** A `%` and the character after it, as a console format string may hold one. */
 const PERCENT_PAIR = /%[\s\S]?/g;
+/** How many JSON values one text is read as, one after another. */
+const JSON_VALUES = 8;
 /** How many levels of JSON escaping and percent-encoding are read; text still changing after them is a cue. */
 const DECODE_LEVELS = 16;
 /** Stands for an argument that is not text where the arguments are joined. */
@@ -261,18 +263,22 @@ function jsonCue(value: unknown): boolean {
  * Whether `text` holds a credential cue, or a card number only escapes or percent-encoding form, in any reading. A
  * reading holding JSON is read as JSON from there: each member name and string on its own, and the text around it.
  */
-export function textCue(text: string): boolean {
+export function textCue(text: string, values = 0): boolean {
   const found = readings(text);
   if (found === undefined) return true;
   const cards = cardCount(text);
+  let members = false;
   for (const [level, reading] of found.entries()) {
     if (level > 0 && cardCount(reading) > cards) return true;
-    const json = jsonIn(reading);
+    const json = members ? undefined : jsonIn(reading);
     if (json !== undefined) {
-      // Names across members (`"api","key"`) still count; user info is read in each string, never across members.
-      return readingCue(reading, true) || cardCount(JSON.stringify(json.value)) > cards || jsonCue(json.value) || textCue(json.around);
+      // More JSON values in one text than are read is a cue, so reading stays linear.
+      if (values >= JSON_VALUES) return true;
+      if (cardCount(JSON.stringify(json.value)) > cards || jsonCue(json.value) || textCue(json.around, values + 1)) return true;
+      // Names across members (`"api","key"`) still count, here and in later readings; user info never across members.
+      members = true;
     }
-    if (readingCue(reading)) return true;
+    if (readingCue(reading, members)) return true;
   }
   return false;
 }
@@ -469,7 +475,10 @@ function structural(value: SerializedValue, all = false): SerializedValue {
   if (Array.isArray(value)) return value.map((entry) => structural(entry, all));
   const result: Record<string, SerializedValue> = {};
   for (const [key, entry] of Object.entries(value)) {
-    Object.defineProperty(result, all ? located(key, true) : key, {
+    // A replaced key that is already taken is numbered, so no member overwrites another.
+    let name = all ? located(key, true) : key;
+    for (let n = 2; name !== key && Object.hasOwn(result, name); n += 1) name = `${located(key, true)} ${n}`;
+    Object.defineProperty(result, name, {
       value: sensitiveKey(key) ? REDACTED : structural(entry, all),
       enumerable: true, writable: true, configurable: true,
     });
@@ -492,7 +501,8 @@ function locationOnly(event: ErrorEvidenceEvent, out: ErrorEvidenceEvent): Error
     try {
       // The heading V8 writes first copies the name and message; a stack that does not start with it has none.
       const heading = (event.name || event.message).slice(0, 16);
-      const copied = heading !== "" && event.stack.startsWith(heading) ? `${event.name ?? ""}${event.message}`.split("\n").length : 0;
+      const first = event.stack.split(/\r?\n/, 1)[0]!;
+      const copied = !FRAME_LINE.test(first) || (heading !== "" && first.startsWith(heading)) ? `${event.name ?? ""}${event.message}`.split("\n").length : 0;
       out.stack = lineColumns(event.stack, copied);
     } catch {
       out.stack = REDACTED;
