@@ -11,6 +11,11 @@ on:
       - 'diffpanel-storage-v*.*.*'
       - 'iterbar-core-v*.*.*'
       - 'iterbar-cli-v*.*.*'
+      - 'iterbar-variants-v*.*.*'
+      - 'iterbar-bar-v*.*.*'
+      - 'iterbar-vite-v*.*.*'
+      - 'iterbar-react-v*.*.*'
+      - 'iterbar-svelte-v*.*.*'
       - 'iterbar-v*.*.*'
   workflow_dispatch:
     inputs:
@@ -72,24 +77,45 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
 
-      - name: Require the Iterbar packages it runs and re-exports on npm at its version
-        if: steps.resolve.outputs.pkg_name == 'iterbar'
+      - name: Require the Iterbar packages it depends on on npm at its version
+        if: steps.resolve.outputs.pkg_name == 'iterbar' || startsWith(steps.resolve.outputs.pkg_name, '@iterbar/')
         shell: bash
         env:
+          PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
           PACKAGE_VERSION: ${{ steps.resolve.outputs.pkg_version }}
-        # iterbar pins @iterbar/core and runs @iterbar/cli at its own version, so both are released first, at that version.
+        # Every Iterbar package is released at one version, and pnpm packs a workspace reference as that exact version
+        # (iterbar also runs @iterbar/cli, its optional peer, at its own version). So each workspace package it depends
+        # on, or names as a peer, must be at this version and already on npm: release them first, in the order
+        # core, cli, variants, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
         run: |
           set -euo pipefail
-          for name in @iterbar/core @iterbar/cli; do
-            part="${name#@iterbar/}"
-            local_version="$(node -p 'require(process.argv[1]).version' "./products/iterbar/${part}/package.json")"
+          # A separate assignment, so set -e stops the step if node fails instead of iterating over nothing.
+          dependency_list="$(node -e '
+            const manifest = require(require("node:path").resolve(process.argv[1], "package.json"));
+            for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+              for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+                if (String(range).startsWith("workspace:")) console.log(name);
+              }
+            }' "${PACKAGE_PATH}")"
+          dependencies=()
+          if [[ -n "${dependency_list}" ]]; then
+            mapfile -t dependencies <<< "${dependency_list}"
+          fi
+          for name in ${dependencies[@]+"${dependencies[@]}"}; do
+            path="$(node -e '
+              const targets = require("./release-packages.json");
+              const target = targets.find((candidate) => candidate.name === process.argv[1]);
+              if (!target) { console.error(process.argv[1] + " is not a release target"); process.exit(1); }
+              console.log(target.path);' "${name}")"
+            local_version="$(node -p 'require(process.argv[1]).version' "./${path}/package.json")"
             if [[ "${local_version}" != "${PACKAGE_VERSION}" ]]; then
-              echo "${name} is ${local_version} at this tag; iterbar ${PACKAGE_VERSION} needs the same version." >&2
+              echo "${name} is ${local_version} at this tag; ${PACKAGE_VERSION} needs the same version." >&2
               exit 1
             fi
             published="$(npm view "${name}@${PACKAGE_VERSION}" version 2>/dev/null || true)"
             if [[ "${published}" != "${PACKAGE_VERSION}" ]]; then
-              echo "${name}@${PACKAGE_VERSION} is not on npm yet. Release it first (tag iterbar-${part}-v${PACKAGE_VERSION}), then this tag." >&2
+              slug="$(node -p 'require("./release-packages.json").find((target) => target.name === process.argv[1]).slug' "${name}")"
+              echo "${name}@${PACKAGE_VERSION} is not on npm yet. Release it first (tag ${slug}-v${PACKAGE_VERSION}), then this tag." >&2
               exit 1
             fi
           done
@@ -127,10 +153,10 @@ jobs:
           set -euo pipefail
           pack_dir="${RUNNER_TEMP}/diffpanel-pack"
           mkdir -p "${pack_dir}"
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" || "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
-            # Both have workspace references (iterbar pins @iterbar/core and names @iterbar/cli as its optional peer;
-            # the CLI bundles @iterbar/core at build time): pnpm writes their versions into the packed manifest, where
-            # npm pack would leave the workspace references.
+          if grep -q '"workspace:' package.json; then
+            # A package with workspace references (iterbar pins @iterbar/core, the CLI bundles it, and the framework
+            # packages depend on one another): pnpm writes their versions into the packed manifest, where npm pack
+            # would leave the workspace references.
             pnpm pack --pack-destination "${pack_dir}" --json
           else
             npm pack --pack-destination "${pack_dir}" --json
@@ -153,6 +179,11 @@ jobs:
           if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/storage" ]]; then
             npm rebuild better-sqlite3
           fi
+          installed="node_modules/${{ steps.resolve.outputs.pkg_name }}/package.json"
+          if grep -q '"workspace:' "${installed}"; then
+            echo "The packed manifest still names a workspace package" >&2
+            exit 1
+          fi
           if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
             # The Iterbar CLI has no root export: run its command instead.
             node node_modules/@iterbar/cli/dist/cli.js --help
@@ -167,6 +198,13 @@ jobs:
               fi
             done
             node node_modules/iterbar/bin/iterbar.mjs --help | grep -q 'Usage: iterbar <command>'
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/vite" ]]; then
+            # npm installs the vite peer; the plugin factory returns the Vite plugin.
+            node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); if (iterbar().name !== "iterbar") throw new Error("@iterbar/vite does not return its plugin")'
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/svelte" ]]; then
+            # Svelte components ship as .svelte source for the app's compiler: import the package by name through its
+            # export map, compiling each component it reaches with the svelte peer npm installed.
+            node "${GITHUB_WORKSPACE}/scripts/verify-svelte-entry.mjs" "${fixture_dir}"
           else
             node --input-type=module --eval 'await import(process.argv[1])' "${{ steps.resolve.outputs.pkg_name }}"
           fi

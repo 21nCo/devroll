@@ -1,7 +1,6 @@
 {
   "name": "@iterbar/variants",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.1",
   "description": "Framework-neutral Iterbar slot registry: selects versions from the URL, local storage or a default and exposes window.__ITERBAR__.",
   "type": "module",
   "license": "MIT",

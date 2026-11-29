@@ -1,7 +1,6 @@
 {
   "name": "@iterbar/svelte",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.1",
   "description": "Svelte 5 bindings for Iterbar: the Variants component that switches a slot between versions in development.",
   "type": "module",
   "license": "MIT",
