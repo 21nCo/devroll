@@ -1,0 +1,19 @@
+products/iterbar/bare/README.md
+  s_9786327ce9ab56::t_32b748ea93d528 35-37,71-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f22051f0a5060c58b381f517c618ad0583a2909",
+  "prompts": {},
+  "sessions": {
+    "s_9786327ce9ab56": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_9786327ce9ab56",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
