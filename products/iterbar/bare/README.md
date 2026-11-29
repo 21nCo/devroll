@@ -68,9 +68,10 @@ registering the server by hand.
 
 To run the command line without a download, or by its path (`node node_modules/@iterbar/cli/dist/cli.js`, as some MCP
 setups need), install it in the project with `npm install --save-dev @iterbar/cli`. That gives the project the
-`iterbar` command and the agent skill (`node_modules/@iterbar/cli/skills/iterbar`). `npx iterbar` then runs that copy
-directly, whatever its version, so keep it at the version of `iterbar` you use; this package's own command runs a
-project copy only when it is the same version.
+`iterbar` command and the agent skill (`node_modules/@iterbar/cli/skills/iterbar`). `npx iterbar` runs whatever the
+project's local `iterbar` link points to (this package's command, which runs a project copy only when it is the same
+version, or the installed CLI at whatever version it is), so keep the two at one version.
+`node node_modules/@iterbar/cli/dist/cli.js` always runs the installed CLI.
 
 ## Library
 
