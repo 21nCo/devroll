@@ -24,7 +24,7 @@ interface EvidenceFile {
   schemaVersion: number;
   window: { start: number; end: number };
   omittedEvents: number;
-  events: { kind: string; level?: string; args?: unknown[]; timestamp: number }[];
+  events: { kind: string; url?: string; timestamp: number }[];
 }
 
 async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemon: FakeDaemon): Promise<void> {
@@ -39,20 +39,44 @@ function readEvidence(buffer: Buffer | null): EvidenceFile {
   return JSON.parse(buffer!.toString("utf8")) as EvidenceFile;
 }
 
-const consoleTexts = (file: EvidenceFile): string[] =>
-  file.events.filter((event) => event.kind === "console").map((event) => String(event.args?.[0]));
+/** A path the page requests to record one event, named by the text after it. */
+const MARK_PATH = "/evidence-mark/";
+
+/** Records one page event: a request, finished before this returns, whose path names it `text`. */
+async function mark(page: Page, text: string): Promise<void> {
+  await page.evaluate((path) => fetch(path).then(() => undefined, () => undefined), `${MARK_PATH}${encodeURIComponent(text)}`);
+}
+
+/** A WebSocket the page can open, which the test answers: it echoes what it is sent. */
+const SOCKET_URL = "ws://127.0.0.1:9/evidence-socket";
+
+/** Opens a WebSocket in the page, sends one message, and waits for its echo before closing it. */
+async function socketTraffic(page: Page): Promise<void> {
+  await page.routeWebSocket(SOCKET_URL, (socket) => socket.onMessage((message) => socket.send(message)));
+  await page.evaluate((url) => new Promise<void>((resolve, reject) => {
+    const socket = new WebSocket(url);
+    socket.onopen = () => socket.send("hello");
+    socket.onmessage = () => { socket.close(); resolve(); };
+    socket.onerror = () => reject(new Error("the routed WebSocket failed"));
+  }), SOCKET_URL);
+}
+
+const markTexts = (file: EvidenceFile): string[] => file.events.flatMap((event) => {
+  const at = event.kind === "network" ? event.url?.indexOf(MARK_PATH) ?? -1 : -1;
+  return at < 0 ? [] : [decodeURIComponent(event.url!.slice(at + MARK_PATH.length))];
+});
 
 test("the composer counts the last 30 s of evidence; a comment sent with it waits 5 s and carries it, an unticked one none", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
-  await page.evaluate(() => console.error("before the comment"));
+  await mark(page, "before the comment");
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
   await expect(inBar(page, "[data-role=composer-evidence]")).toBeChecked();
   await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
   // The count follows the page while the composer is open.
-  await page.evaluate(() => console.warn("while writing"));
+  await mark(page, "while writing");
   await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("2 events in the last 30 s");
 
   await inBar(page, "[data-role=composer-text]").fill("With evidence");
@@ -60,14 +84,14 @@ test("the composer counts the last 30 s of evidence; a comment sent with it wait
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("Collecting 5 s more…");
   await expect(inBar(page, "[data-role=composer-evidence]")).toBeDisabled();
-  await page.evaluate(() => console.error("just after sending"));
+  await mark(page, "just after sending");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
 
   const [post] = daemon.posts;
   // Posted once the window's last 5 s are over, not before.
   expect(post!.receivedAt - sentAt).toBeGreaterThanOrEqual(4900);
   const file = readEvidence(post!.evidence);
-  expect(consoleTexts(file)).toEqual(["before the comment", "while writing", "just after sending"]);
+  expect(markTexts(file)).toEqual(["before the comment", "while writing", "just after sending"]);
   expect(file.window.end - file.window.start).toBe(35_000);
   expect(file.omittedEvents).toBe(0);
   const window = post!.draft.evidenceWindow!;
@@ -99,7 +123,7 @@ test("a draft's evidence window opens at Send all: older events are left out, a 
   await page.clock.install();
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
-  await page.evaluate(() => console.error("when the drafts were added"));
+  await mark(page, "when the drafts were added");
 
   await inBar(page, "[data-role=comment]").click();
   for (const [testId, text] of [["first", "Keep its evidence"], ["second", "Drop its evidence"]] as const) {
@@ -118,7 +142,7 @@ test("a draft's evidence window opens at Send all: older events are left out, a 
   // Send all comes 40 s later: what happened around the add has left the window, the count follows the page.
   await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 40_000));
   await expect(evidenceLine(0)).toHaveText("Evidence attached when sent: 0 events in the last 30 s");
-  await page.evaluate(() => console.error("just before Send all"));
+  await mark(page, "just before Send all");
   await expect(evidenceLine(0)).toHaveText("Evidence attached when sent: 1 event in the last 30 s");
 
   // The counts are refreshed in place: a draft being edited keeps its editor, its text and its selection.
@@ -129,7 +153,7 @@ test("a draft's evidence window opens at Send all: older events are left out, a 
     (area as HTMLTextAreaElement & { original?: boolean }).original = true;
     (area as HTMLTextAreaElement).setSelectionRange(2, 7);
   });
-  await page.evaluate(() => console.error("while editing"));
+  await mark(page, "while editing");
   await expect(evidenceLine(1)).toHaveText("Evidence attached when sent: 2 events in the last 30 s");
   expect(await editor.evaluate((area) => {
     const textArea = area as HTMLTextAreaElement & { original?: boolean };
@@ -146,15 +170,15 @@ test("a draft's evidence window opens at Send all: older events are left out, a 
   const pressedAt = await page.evaluate(() => Date.now());
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(evidenceLine(0)).toContainText("collecting 5 s more");
-  await page.evaluate(() => console.error("just after Send all"));
+  await mark(page, "just after Send all");
   // After the window's last 5 s, before the batch is posted: left out.
   await page.clock.setSystemTime(pressedAt + 6_000);
-  await page.evaluate(() => console.error("too late"));
+  await mark(page, "too late");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(2);
   const [kept, dropped] = daemon.posts;
   expect(kept!.draft.text).toBe("Keep its evidence");
   const file = readEvidence(kept!.evidence);
-  expect(consoleTexts(file)).toEqual(["just before Send all", "while editing", "just after Send all"]);
+  expect(markTexts(file)).toEqual(["just before Send all", "while editing", "just after Send all"]);
   expect(file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
   expect(file.window.end - file.window.start).toBe(35_000);
   expect(kept!.draft.evidenceWindow?.eventCount).toBe(3);
@@ -169,7 +193,7 @@ test("turning evidence off stops a send and a Send all still collecting, the bat
   const setEvidence = (on: boolean) => page.evaluate((value) => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = value;
   }, on);
-  await page.evaluate(() => console.error("an error on the page"));
+  await mark(page, "an error on the page");
 
   // Sent on its own: turned off while collecting, it is posted at once, without evidence.
   await inBar(page, "[data-role=comment]").click();
@@ -262,7 +286,7 @@ test("evidence removed after it was ready is not posted, even when evidence is t
   const setEvidence = (on: boolean) => page.evaluate((value) => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = value;
   }, on);
-  await page.evaluate(() => console.error("an error on the page"));
+  await mark(page, "an error on the page");
 
   // Sent on its own: the evidence is ready 5 s after Send while the screenshot is still held.
   await inBar(page, "[data-role=comment]").click();
@@ -300,7 +324,7 @@ test("evidence removed after it was ready is not posted, even when evidence is t
   expect(daemon.posts[1]!.evidence).toBeNull();
 });
 
-test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
+test("the collectors run only while a bar that uses evidence is in the page, never patch the console, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   const patched = () => page.evaluate(() => ({
@@ -320,7 +344,7 @@ test("the collectors run only while a bar that uses evidence is in the page, and
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: true });
+  expect(await patched()).toEqual({ fetch: true, console: false });
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = false;
   });
@@ -330,22 +354,21 @@ test("the collectors run only while a bar that uses evidence is in the page, and
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: true });
+  expect(await patched()).toEqual({ fetch: true, console: false });
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await patched()).toEqual({ fetch: false, console: false });
   await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
-  expect(await patched()).toEqual({ fetch: true, console: true });
+  expect(await patched()).toEqual({ fetch: true, console: false });
 });
 
-test("on a page whose console.info and XMLHttpRequest send cannot be replaced, what the collectors had replaced is put back and the others record", async ({ page, openFixture, fixtureServer }) => {
+test("on a page whose XMLHttpRequest send cannot be replaced, what the network collector had replaced is put back and the WebSocket collector records", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
-  // As on a locked-down page: catchfn replaces console.log before console.info, and fetch and open before send.
+  // As on a locked-down page: catchfn replaces fetch and open before send.
   await page.evaluate(() => {
     const state = window as unknown as { originals: unknown[] };
     state.originals = [console.log, console.error, window.fetch, XMLHttpRequest.prototype.open];
-    Object.defineProperty(console, "info", { value: console.info, writable: false, configurable: true });
     Object.defineProperty(XMLHttpRequest.prototype, "send", { value: XMLHttpRequest.prototype.send, writable: false, configurable: true });
   });
   const restored = () => page.evaluate(() => {
@@ -357,7 +380,8 @@ test("on a page whose console.info and XMLHttpRequest send cannot be replaced, w
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
   expect(await restored()).toEqual([true, true, true, true]);
 
-  // The error collector still records.
+  // The WebSocket collector still records; the page's errors are never recorded.
+  await socketTraffic(page);
   await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { message: "an uncaught error", error: new Error("an uncaught error") })));
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
@@ -365,8 +389,8 @@ test("on a page whose console.info and XMLHttpRequest send cannot be replaced, w
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(file.events.map((event) => event.kind)).toContain("error");
-  expect(file.events.some((event) => event.kind === "console")).toBe(false);
+  expect(file.events.length).toBeGreaterThan(0);
+  expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["websocket"]));
 
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true, true]);
@@ -427,7 +451,7 @@ test("turning evidence off and removing a draft's evidence update the tray in pl
 test("the composer's count stops when the bar leaves the page with a comment being posted, and resumes on its return and when evidence is back on", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
-  await page.evaluate(() => console.error("before the comment"));
+  await mark(page, "before the comment");
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
   // Unticked, so the post is not held for the window's last 5 s; the count is still refreshed.
@@ -483,7 +507,7 @@ test("the composer's count stops when the bar leaves the page with a comment bei
   await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeHidden();
   await setEvidence(true);
   await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeVisible();
-  await page.evaluate(() => console.error("after evidence was back on"));
+  await mark(page, "after evidence was back on");
   await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("2 events in the last 30 s");
 });
 
@@ -503,142 +527,48 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
 
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
-  // The network collector failed after replacing fetch, which is put back; the console collector records.
-  expect((await restored())[2]).toBe(true);
-  await page.evaluate(() => console.error("on a locked-down page"));
+  // The network collector failed after replacing fetch, which is put back; the WebSocket collector records.
+  expect(await restored()).toEqual([true, true, true]);
+  await mark(page, "not recorded");
+  await socketTraffic(page);
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText(/^[1-9]\d* events? in the last 30 s$/);
 
   await page.keyboard.press("Escape");
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true]);
 });
 
-test("console arguments and error details are attached with their credentials redacted", async ({ page, openFixture, fixtureServer }) => {
+test("console messages and page errors are never attached; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await page.route(`${fixtureServer.origin}/evidence-failed`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "test-response-body" }));
   await open(page, openFixture, daemon);
   // Obviously fake values, built in the page so no committed literal looks like a credential.
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const fake = (name: string) => ["test", name, "value"].join("-");
-    console.log("signed in", { user: "ann", authorization: fake("authorization"), profile: { password: fake("password") } });
+    console.log("signed in", { user: "ann", authorization: fake("authorization") });
     console.error(`request failed: Bearer ${fake("bearer")}`);
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
+    await fetch("/evidence-failed", { method: "POST", headers: { Authorization: `Bearer ${fake("header")}` }, body: fake("request-body") });
   });
-  // An uncaught error thrown from a page script, as catchfn's ErrorCollector records it: a stack, the script URL,
-  // line and column. Before it, stack text logged in JSON with a later member, and a one-frame stack.
-  await page.addScriptTag({
-    content: [
-      "console.log(JSON.stringify({ stack: new Error('logged').stack, id: 1 }));",
-      "console.log(new Error('single').stack.split('\\n').slice(0, 2).join('\\n'));",
-      "setTimeout(function render() { throw new TypeError('render failed'); }, 0);",
-    ].join("\n"),
-  });
+  // An uncaught error thrown from a page script, which catchfn's error collector would record with its stack and URL.
+  await page.addScriptTag({ content: "setTimeout(function render() { throw new TypeError('render failed'); }, 0);" });
+  await socketTraffic(page);
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("6 events in the last 30 s");
-  await inBar(page, "[data-role=composer-text]").fill("Redacted evidence");
+  await inBar(page, "[data-role=composer-text]").fill("Network evidence only");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
 
   const text = daemon.posts[0]!.evidence!.toString("utf8");
-  expect(text).not.toMatch(/test-(?:authorization|password|bearer|token)-value/);
   const file = readEvidence(daemon.posts[0]!.evidence);
-  const logged = file.events.filter((event) => event.kind === "console").map((event) => event.args);
-  // A member under a sensitive key goes alone; a credential in text takes the whole event.
-  expect(logged).toEqual([
-    ["signed in", { user: "ann", authorization: "[REDACTED]", profile: { password: "[REDACTED]" } }],
-    ["[REDACTED]"],
-    [expect.stringMatching(/^\d+:\d+(?:\n\d+:\d+)*$/)],
-    [expect.stringMatching(/^\d+:\d+$/)],
-  ]);
-  type Located = { message: string; stack?: string; filename?: string; lineno?: number; colno?: number };
-  const [error, thrown] = file.events.filter((event) => event.kind === "error") as unknown as Located[];
-  expect(error!.message).toBe("[REDACTED]");
-  expect(error!.stack ?? "").not.toContain("test-token-value");
-  // Source locations keep only valid line and column numbers: no stack text, file names, paths or URLs.
-  expect(thrown!.message).toContain("render failed");
-  for (const located of [error!, thrown!]) expect(located.stack).toMatch(/^\d+:\d+(?:\n\d+:\d+)*$/);
-  expect(thrown).toMatchObject({ lineno: expect.any(Number), colno: expect.any(Number) });
-  // Chromium may report no script URL for an inline script; one it reports is replaced.
-  expect([undefined, "[REDACTED]"]).toContain(thrown!.filename);
-  expect(thrown!.lineno).toBeGreaterThan(0);
-  expect(thrown!.colno).toBeGreaterThan(0);
-  expect(thrown!.stack!.split("\n")[0]).toBe(`${thrown!.lineno}:${thrown!.colno}`);
-  expect(text).not.toContain(new URL(fixtureServer.origin).host);
-  expect(text).not.toMatch(/https?:|\.html|\.js\b|\bat render\b/);
-});
-
-test("a console call holding a credential cue anywhere is posted with every argument redacted, and one without is posted as logged", async ({ page, openFixture, fixtureServer }) => {
-  const daemon = await fakeDaemon(page, fixtureServer.origin);
-  await open(page, openFixture, daemon);
-  // One obviously fake value, built in the page so no committed literal looks like a credential.
-  const cued = await page.evaluate(() => {
-    const fake = ["test", "leak", "value"].join("-");
-    const calls: unknown[][] = [
-      ["Authorization: Bearer %s", fake],
-      [`retrying with bearer ${fake}`],
-      [`GET https://${["test-user", `p@${fake}`].join(":")}@example.test/api`],
-      ["detail %j, Authorization: Bearer %s", fake, "details"],
-      [`received "Cookie: id=a; refresh=${fake}"`],
-      // Names split by a % pair Chromium prints as written or drops, or across arguments.
-      ["pass%_word: %s", "unused", fake],
-      ["pass%zword=%s", fake],
-      ["%s%s: %s", "pass", "word", fake],
-      [{ note: `Cookie: sid=${fake}` }],
-      ["detail %j ?%6Bey=%s", "", fake],
-      ["detail %j //user:%s@example.test", " ", fake],
-      ["Bearer x%j", fake],
-      ["%s %s", "4111 1111", "1111 1111"],
-      ["%c?%6Bey=%j", `--private: ${fake}`, fake],
-      [`saved {'session "main"':'${fake}'}`],
-      // A cue the arguments complete, a compound name, and Basic credentials before a full stop.
-      ["%s@example.test/x", `https://${["test-user", fake].join(":")}`],
-      [`csrftoken=${fake}`],
-      [`login failed with Basic ${btoa(["test-user", fake].join(":"))}.`],
-      ["%s%d", "41111111", 11_111_111],
-      ["%cBasic %s", "color:green", btoa(["test-user", fake].join(":"))],
-      ["%j Bear%s", `er ${fake}`],
-      [`tokenexpiry=${fake}`],
-      [`basic ${fake}`],
-      ["GET /reset/token/%s", fake],
-      // URL user info as a URL parser reads it, a path-like name in JSON text, and a credential URL used as a key.
-      [`fetch https://${["test-user", `pa"}${fake}`].join(":")}@example.test/x`],
-      [`fetch https://${["test-user", `pa"]${fake}`].join(":")}@example.test/x`],
-      [JSON.stringify([`https://${["test-user", `pa"]${fake}`].join(":")}@example.test/x`])],
-      [`text {"/auth":"${fake}"}`],
-      ["obj", { [`https://api.example.test/items?access_token=${fake}`]: 1 }],
-    ];
-    for (const args of calls) console.log(...args);
-    return calls.map((args) => args.length);
-  });
-  const kept: unknown[][] = [
-    ["Author loaded", { id: 42 }],
-    ['saved {"url":"https://api.example.test:8443","build":42,"owner":"ann@team.example.test","status":"ready"}'],
-    ["GET /auth/session", { id: 44 }],
-    ["GET https://example.test/api//alice@example.test", "tokenizer ready"],
-    ["GET /auth/session;v=2", "authority set"],
-    ['[{"url":"https://api.example.test"},{"owner":"ann@team.example.test"}]', "/src/Bearer.js loaded"],
-    ["GET /app/(auth)/login", "possession of the draft", "obsession with retries"],
-    ['["https://api.example.test",42,"ann@team.example.test"]'],
-  ];
-  await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);
-
-  await inBar(page, "[data-role=comment]").click();
-  await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText(`${cued.length + kept.length} events in the last 30 s`);
-  await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
-  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
-  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
-
-  const text = daemon.posts[0]!.evidence!.toString("utf8");
-  expect(text).not.toContain("test-leak-value");
-  const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(file.events.filter((event) => event.kind === "console").map((event) => event.args)).toEqual([
-    ...cued.map((arity) => Array.from({ length: arity }, () => "[REDACTED]")),
-    ...kept,
-  ]);
+  expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
+  expect(file.events.filter((event) => event.kind === "network" && event.url?.endsWith("/evidence-failed"))).toHaveLength(1);
+  expect(file.events.some((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket"))).toBe(true);
+  expect(daemon.posts[0]!.draft.evidenceWindow!.eventCount).toBe(file.events.length);
+  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|render failed|uncaught error|hello/);
 });
 
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {
@@ -651,7 +581,7 @@ test("on a page whose XMLHttpRequest throws when read before the bar loads, the 
   page.on("pageerror", (error) => errors.push(error.message));
   await open(page, openFixture, daemon);
 
-  await page.evaluate(() => console.error("not recorded"));
+  await mark(page, "not recorded");
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
   await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("0 events in the last 30 s");

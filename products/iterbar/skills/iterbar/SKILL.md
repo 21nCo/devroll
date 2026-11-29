@@ -78,7 +78,7 @@ Work in a loop, one feedback item at a time, oldest first:
 2. For each item, `get_feedback`. Use `target.sourceLocation` (project-relative `path:line:column`), the selector,
    the text excerpt, the screenshot and `activeVariants` to find exactly what the user meant. A comment applies to
    the variant that was active when it was sent (`activeVariants`); change that variant, not the others, unless the
-   user asks otherwise. The evidence attachment holds console, network and error events from around that moment;
+   user asks otherwise. The evidence attachment holds network and WebSocket events from around that moment;
    read it when the comment is about broken behavior.
 3. `set_status` to `working` before you change code.
 4. Make the change. Keep it scoped to what the comment asks.

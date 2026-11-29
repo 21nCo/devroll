@@ -21,12 +21,14 @@ function fixedSource(events: EvidenceEvent[]): EvidenceSource & { starts: number
 }
 
 let seq = 0;
-const consoleEvent = (timestamp: number, text: string): EvidenceEvent =>
-  ({ schemaVersion: 1, kind: "console", seq: seq++, timestamp, level: "error", args: [text] });
 const networkEvent = (timestamp: number, url: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "network", seq: seq++, timestamp, transport: "fetch", method: "GET", url, status: 500 });
 const socketEvent = (timestamp: number, url: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "websocket", seq: seq++, timestamp, type: "open", url });
+const errorEvent = (timestamp: number, message: string): EvidenceEvent =>
+  ({ schemaVersion: 1, kind: "error", seq: seq++, timestamp, source: "error", message, stack: `Error: ${message}\n    at http://localhost:5173/src/app.ts:3:7` });
+/** A made-up credential, built at runtime so no committed literal looks like one. */
+const fakeToken = ["test", "token", "value"].join("-");
 
 const ANCHOR = Date.parse("2026-11-28T10:00:00.000Z");
 
@@ -41,11 +43,14 @@ afterEach(() => {
 describe("EvidenceRecorder.snapshot", () => {
   it("attaches the events from 30 s before the anchor to 5 s after it, and nothing outside", async () => {
     const inside = [
-      consoleEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS, "first moment"),
+      networkEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS, "http://localhost:5173/api/first"),
       networkEvent(ANCHOR - 1000, "http://localhost:5173/api/fail"),
-      consoleEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS, "last moment"),
+      socketEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS, "ws://localhost:5173/last"),
     ];
-    const outside = [consoleEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS - 1, "too early"), consoleEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS + 1, "too late")];
+    const outside = [
+      networkEvent(ANCHOR - EVIDENCE_WINDOW_BEFORE_MS - 1, "http://localhost:5173/api/too-early"),
+      socketEvent(ANCHOR + EVIDENCE_WINDOW_AFTER_MS + 1, "ws://localhost:5173/too-late"),
+    ];
     const recorder = new EvidenceRecorder({ sources: () => [fixedSource([...outside, ...inside])] });
     recorder.acquire();
 
@@ -62,9 +67,9 @@ describe("EvidenceRecorder.snapshot", () => {
   });
 
   it("orders events of every collector by time, then by capture order", async () => {
-    const late = consoleEvent(ANCHOR, "late");
+    const late = networkEvent(ANCHOR, "http://localhost:5173/late");
     const early = networkEvent(ANCHOR - 10, "http://localhost:5173/a");
-    const tieFirst = consoleEvent(ANCHOR - 5, "tie first");
+    const tieFirst = networkEvent(ANCHOR - 5, "http://localhost:5173/tie-first");
     const tieSecond = socketEvent(ANCHOR - 5, "ws://localhost:5173/socket");
     const recorder = new EvidenceRecorder({ sources: () => [fixedSource([late, tieFirst]), fixedSource([tieSecond, early])] });
     recorder.acquire();
@@ -95,22 +100,21 @@ describe("EvidenceRecorder.snapshot", () => {
     expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual(page);
   });
 
-  it("redacts console arguments and error details in the attachment, and counts the recorded events as they were", async () => {
-    const fakeToken = ["test", "token", "value"].join("-");
+  it("attaches and counts no console or error event, even one a collector recorded", async () => {
     const logged: EvidenceEvent = {
-      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "log",
-      args: ["signed in", { authorization: fakeToken, user: "ann" }, `Bearer ${fakeToken}`],
+      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "error",
+      args: ["signed in", { authorization: fakeToken }, `Bearer ${fakeToken}`],
     };
-    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged])], now: () => ANCHOR });
+    const thrown = errorEvent(ANCHOR, `request failed for ${fakeToken}`);
+    const failed = networkEvent(ANCHOR, "http://localhost:5173/api/fail");
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged, thrown, failed])], now: () => ANCHOR });
     recorder.acquire();
 
     const snapshot = recorder.snapshot(ANCHOR);
     const text = await snapshot.file.text();
     expect(text).not.toContain(fakeToken);
-    expect((JSON.parse(text) as EvidenceFile).events).toEqual([
-      // A text cue (`Bearer …`) replaces every argument of the event whole.
-      { ...logged, args: ["[REDACTED]", "[REDACTED]", "[REDACTED]"] },
-    ]);
+    expect(text).not.toContain("app.ts");
+    expect((JSON.parse(text) as EvidenceFile).events).toEqual([failed]);
     expect(snapshot.window.eventCount).toBe(1);
     expect(recorder.recentCount()).toBe(1);
   });
@@ -125,25 +129,38 @@ describe("EvidenceRecorder.snapshot", () => {
 });
 
 describe("pageEvidence", () => {
-  it("records from the moment a bar acquires it, as soon as the bar's module has loaded", async () => {
+  it("records the page's network and WebSocket traffic from the moment a bar acquires it, and never its console or errors", async () => {
     vi.resetModules();
-    const { debug } = console;
+    const { debug, log, error } = console;
+    const { fetch, WebSocket } = globalThis;
     const { pageEvidence } = await import("./recorder.js");
     const release = pageEvidence().acquire();
     try {
-      expect(console.debug).not.toBe(debug);
-      console.debug("right after the bar connects");
-      expect(pageEvidence().events(0, Date.now()).filter((event) => event.kind === "console")).toHaveLength(1);
+      // Only the network and WebSocket collectors run: the console is left as the page has it.
+      expect(globalThis.fetch).not.toBe(fetch);
+      expect(globalThis.WebSocket).not.toBe(WebSocket);
+      expect([console.debug, console.log, console.error]).toEqual([debug, log, error]);
+      const at = Date.now();
+      const silent = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        console.error(`Bearer ${fakeToken}`);
+      } finally {
+        silent.mockRestore();
+      }
+      await globalThis.fetch("data:text/plain,ok");
+      const kinds = pageEvidence().events(at, Date.now()).map((event) => event.kind);
+      expect(kinds).toEqual(["network"]);
+      expect(await pageEvidence().snapshot(at).file.text()).not.toContain(fakeToken);
     } finally {
       release();
     }
-    expect(console.debug).toBe(debug);
+    expect(globalThis.fetch).toBe(fetch);
   });
 });
 
 describe("encodeEvidence", () => {
   it("drops the oldest events to stay within the size limit, and says how many", () => {
-    const events = Array.from({ length: 20 }, (_, index) => consoleEvent(ANCHOR + index, "x".repeat(100)));
+    const events = Array.from({ length: 20 }, (_, index) => networkEvent(ANCHOR + index, `http://localhost:5173/${"x".repeat(100)}`));
     const window = { start: ANCHOR - 30_000, end: ANCHOR + 5000 };
     const whole = encodeEvidence(events, window, Infinity).text.length;
     const limit = Math.floor(whole / 2);
@@ -183,7 +200,7 @@ describe("EvidenceRecorder.acquire", () => {
       stop: () => {},
       collect: () => { throw new Error("cannot read"); },
     };
-    const event = consoleEvent(ANCHOR, "kept");
+    const event = networkEvent(ANCHOR, "http://localhost:5173/kept");
     const recorder = new EvidenceRecorder({ sources: () => [broken, fixedSource([event])] });
     recorder.acquire();
     expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual([event]);
@@ -248,13 +265,16 @@ describe("EvidenceRecorder.acquire", () => {
     // A locked-down page whose XMLHttpRequest throws when read: catchfn's network collector fails after replacing fetch.
     Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, get: () => { throw new Error("locked"); } });
     try {
-      const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(10), new NetworkCollector(10)] });
+      const recorded = new ConsoleCollector(10);
+      const recorder = new EvidenceRecorder({ sources: () => [recorded, new NetworkCollector(10)] });
       let release: () => void = () => {};
       expect(() => { release = recorder.acquire(); }).not.toThrow();
       expect(globalThis.fetch).toBe(fetch);
       const at = Date.now();
       console.log("recorded on a locked-down page");
-      expect(recorder.events(at - 1000, at + 1000).map((event) => event.kind)).toEqual(["console"]);
+      expect(recorded.collect({ since: at - 1000, until: at + 1000 })).toHaveLength(1);
+      // Recorded by an injected console collector, but never evidence.
+      expect(recorder.events(at - 1000, at + 1000)).toEqual([]);
       expect(() => release()).not.toThrow();
       expect(console.log).toBe(log);
     } finally {
@@ -278,7 +298,8 @@ describe("EvidenceRecorder.acquire", () => {
       Object.defineProperty(globalThis, "fetch", { ...fetchSlot, value: globalThis.fetch, writable });
     };
     try {
-      const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(10), new NetworkCollector(10)] });
+      let latest = new ConsoleCollector(10);
+      const recorder = new EvidenceRecorder({ sources: () => [latest = new ConsoleCollector(10), new NetworkCollector(10)] });
       const release = recorder.acquire();
       expect(console.log).not.toBe(log);
       expect(FakeRequest.prototype.open).not.toBe(open);
@@ -296,7 +317,7 @@ describe("EvidenceRecorder.acquire", () => {
       const releaseAgain = recorder.acquire();
       const at = Date.now();
       console.log("recorded after the restart");
-      expect(recorder.events(at - 1000, at + 1000).filter((event) => event.kind === "console")).toHaveLength(1);
+      expect(latest.collect({ since: at - 1000, until: at + 1000 })).toHaveLength(1);
       releaseAgain();
       expect(console.log).toBe(log);
       expect(console.info).toBe(info.value);

@@ -1,7 +1,6 @@
 import type * as Catchfn from "catchfn";
 import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
-import { redactEvent } from "./redact.js";
 
 /** Newest events each collector keeps; older ones are dropped as new ones arrive. */
 export const EVIDENCE_BUFFER_SIZE = 500;
@@ -17,7 +16,7 @@ export const EVIDENCE_FILE_VERSION = 1;
 
 /**
  * The `evidence` part of a feedback item: its window in epoch milliseconds, the catchfn evidence events v1 recorded in
- * it (console, network, error and WebSocket), oldest first, and how many of the window's oldest events were left out
+ * it (network and WebSocket only), oldest first, and how many of the window's oldest events were left out
  * to keep the file within {@link MAX_EVIDENCE_BYTES}.
  */
 export interface EvidenceFile {
@@ -40,6 +39,12 @@ export interface EvidenceSource {
   collect(window: CollectWindow): readonly EvidenceEvent[];
 }
 
+/**
+ * The event kinds the bar records and attaches. Console and error events are left out, also when a collector records
+ * them: their arguments, messages and stacks can hold credentials and source paths that cannot be masked reliably.
+ */
+const EVIDENCE_KINDS: ReadonlySet<EvidenceEvent["kind"]> = new Set(["network", "websocket"]);
+
 /** A path segment only Iterbar's own dev server endpoints use (`/__iterbar/config`, `/__iterbar/updates`). */
 const OWN_PATH = "/__iterbar/";
 
@@ -52,16 +57,15 @@ const OWN_PATH = "/__iterbar/";
 const catchfn: typeof Catchfn | null = await import("catchfn").then((module) => module, () => null);
 
 /**
- * catchfn's console, network, error and WebSocket collectors, or none when catchfn cannot load. The network collector
+ * catchfn's network and WebSocket collectors, or none when catchfn cannot load; its console and error collectors are
+ * never started ({@link EVIDENCE_KINDS}). The network collector
  * keeps catchfn's defaults: URLs and headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and
  * never a request or response body.
  */
 function catchfnSources(): EvidenceSource[] {
   if (!catchfn) return [];
   return [
-    new catchfn.ConsoleCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.NetworkCollector(EVIDENCE_BUFFER_SIZE),
-    new catchfn.ErrorCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.WebSocketCollector(EVIDENCE_BUFFER_SIZE),
   ];
 }
@@ -290,7 +294,10 @@ export class EvidenceRecorder {
     if (parsed) this.#ownHosts.add(parsed.host);
   }
 
-  /** The page's events whose time lies in `[since, until]`, oldest first, as recorded (unredacted: count them only). */
+  /**
+   * The page's network and WebSocket events whose time lies in `[since, until]`, oldest first. Any other kind a
+   * collector records (console, error) is left out here, so it can neither be counted nor attached.
+   */
   events(since: number, until: number): EvidenceEvent[] {
     const base = typeof location === "undefined" ? undefined : location.href;
     const events: EvidenceEvent[] = [];
@@ -302,7 +309,7 @@ export class EvidenceRecorder {
         continue;
       }
       for (const event of collected) {
-        if (!this.#isOwn(event, base)) events.push(event);
+        if (EVIDENCE_KINDS.has(event.kind) && !this.#isOwn(event, base)) events.push(event);
       }
     }
     return events.sort(byTime);
@@ -316,12 +323,12 @@ export class EvidenceRecorder {
 
   /**
    * The evidence of a comment made at `anchor`: the events from {@link EVIDENCE_WINDOW_BEFORE_MS} before it to
-   * {@link EVIDENCE_WINDOW_AFTER_MS} after it, with console arguments and error details redacted ({@link redactEvent}).
+   * {@link EVIDENCE_WINDOW_AFTER_MS} after it.
    */
   snapshot(anchor: number): EvidenceSnapshot {
     const start = anchor - EVIDENCE_WINDOW_BEFORE_MS;
     const end = anchor + EVIDENCE_WINDOW_AFTER_MS;
-    const { text, eventCount } = encodeEvidence(this.events(start, end).map(redactEvent), { start, end });
+    const { text, eventCount } = encodeEvidence(this.events(start, end), { start, end });
     return {
       window: { start: new Date(start).toISOString(), end: new Date(end).toISOString(), eventCount },
       file: new Blob([text], { type: "application/json" }),

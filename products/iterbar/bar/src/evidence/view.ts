@@ -36,8 +36,8 @@ export function threadEvidenceText(feedback: Pick<Feedback, "evidence">): string
 }
 
 /**
- * The composer's evidence option: a checkbox, on for each new comment, that attaches the console, network, error and
- * WebSocket events from {@link EVIDENCE_WINDOW_BEFORE_MS} before the comment is sent to
+ * The composer's evidence option: a checkbox, on for each new comment, that attaches the network and WebSocket events
+ * from {@link EVIDENCE_WINDOW_BEFORE_MS} before the comment is sent to
  * {@link EVIDENCE_WINDOW_AFTER_MS} after it, with how many events the last 30 seconds hold so far. Unticking it removes
  * the attachment before the comment is sent.
  */
@@ -59,7 +59,7 @@ export class EvidenceToggle {
     this.#checkbox.checked = true;
     this.element = h("div", { class: "composer-evidence", "data-role": "composer-evidence-row" },
       this.#checkbox,
-      h("label", { for: "iterbar-composer-evidence" }, "Attach console and network evidence"),
+      h("label", { for: "iterbar-composer-evidence" }, "Attach network evidence"),
       this.#count);
     this.#checkbox.addEventListener("change", () => this.#render());
   }

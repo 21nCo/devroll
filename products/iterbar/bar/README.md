@@ -263,7 +263,7 @@ stored comment appears, before sending it again. Sends are never retried automat
 ## Evidence
 
 While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catchfn)'s
-console, network, error and WebSocket collectors (one set for the page, kept
+network and WebSocket collectors (one set for the page, kept
 until the last bar leaves it, which restores what they patched). Each comment
 carries an evidence attachment: the events from 30 s before the comment is
 sent to 5 s after, in catchfn's evidence event v1 format, oldest first. A
@@ -276,40 +276,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
 - Network events are request metadata only: method, URL, status, timing and
   headers, never a body. catchfn redacts sensitive URL parameters and the
   `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
-- Console arguments and error details (name, message, stack and a thrown
-  value) are redacted per event before they are attached, never by reading
-  the format's placeholders. A console event in which any string holds a
-  credential cue has every argument replaced whole by `[REDACTED]` (the
-  number of arguments is kept). The strings read are every argument and
-  nested member, as written, with JSON escapes and percent-encoding decoded
-  at every level, JSON text (or a JS object literal) read member by member,
-  and the arguments
-  joined as Chromium prints them, with each `%` pair dropped, and with each
-  filled by the next argument, so a cue split across arguments or by `%_`
-  still counts. A cue is a sensitive name as a whole word (`password`,
-  `secret`, `token`, `auth`, `api key`, `access key`, `credential`,
-  `cookie`, `session`, `sid`, card data; in camelCase, snake or kebab case
-  too, or inside a compound such as `csrftoken`, `tokenexpiry` or `oauth`,
-  but not in words such as `Author`, `tokenizer`, `secretary`,
-  `possession` or `obsession`, nor in a URL path such as `/auth/session`;
-  a member name in JSON text always counts), `Bearer`, `Basic` before
-  base64 `user:password`, `Negotiate` and a token, `Digest` (not as
-  lowercase prose), an `@` in a URL's authority (user info, whatever the
-  password holds), or a `key` query parameter. An error with a cue has its
-  message, name and value replaced. A member under a sensitive key is
-  replaced alone, at any depth; a key holding more than a name (a URL with
-  `access_token=`) is a cue. Source locations keep only line and column
-  numbers: an error's stack, and stack text logged in a console argument,
-  become their frames' `line:column` pairs (none from the lines that copy
-  the message, `[REDACTED]` when no pair can be read), a source file
-  written with a line, in any path or URL form (`src/a.ts:12:5`,
-  `App.tsx?t=1:12:5`), becomes its `line:column` pair, an
-  error's script URL and the URLs and paths in its message, name and value
-  are replaced, and a line or column that is not a valid number goes. A card number
-  written with escapes or percent-encoding counts as a cue. Everything else is attached exactly as logged, except card numbers,
-  which are masked as catchfn masks them. A secret logged with nothing
-  naming it is attached as it is: evidence is on by default, so remove it
-  from an item, or turn it off, before sending if the page logs such values.
+- Console messages and page errors are not recorded or attached: their
+  arguments, messages and stacks can hold credentials and source paths, so
+  the bar starts no console or error collector, and drops any such event a
+  collector reports before counting or attaching the window.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments
   are sent with an empty attachment.
@@ -317,7 +287,7 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   the dev server's `/__iterbar/` endpoints. A screenshot's image and font
   requests, made when an element is picked, go through the page's `fetch` and
   are recorded as page requests.
-- The composer's "Attach console and network evidence" box (ticked for each
+- The composer's "Attach network evidence" box (ticked for each
   new comment) shows how many events the last 30 s hold; unticking it sends
   the comment without evidence. Each draft in the tray that keeps its evidence
   shows how many events the last 30 s hold, and a Remove evidence button. A

@@ -618,7 +618,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /**
-   * Whether the bar records the page's console, network, error and WebSocket evidence and attaches it to comments; on
+   * Whether the bar records the page's network and WebSocket evidence and attaches it to comments; on
    * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and no comment is
    * posted with evidence from then on: drafts already in the tray lose theirs, and a send or Send all still collecting
    * stops and posts without.
@@ -724,7 +724,7 @@ export class IterbarBarElement extends ElementBase {
       delete (this as Record<string, unknown>)[property];
       (this as Record<string, unknown>)[property] = value;
     }
-    // The page's console, network, error and WebSocket collectors run while a bar that uses them is in it; an `evidence`
+    // The page's network and WebSocket collectors run while a bar that uses them is in it; an `evidence`
     // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
     if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
     // Drafts kept, and a composer kept open for a comment being posted, while the bar was out of the document count

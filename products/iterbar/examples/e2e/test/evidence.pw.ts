@@ -12,15 +12,20 @@ import { iterbarPaths } from "@iterbar/core/node";
 import { validateEvidenceEvent } from "catchfn";
 import { APPS, projectRoot, startVite } from "./support/apps.js";
 
-// The bar in each example app's vite dev attaches the console, network and error evidence of the 30 s before and 5 s
-// after a comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence event
-// v1 format, with Authorization and Cookie values redacted; a draft whose evidence the user removed is stored without it.
+// The bar in each example app's vite dev attaches the network and WebSocket evidence of the 30 s before and 5 s after a
+// comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence event v1
+// format, with Authorization and Cookie values redacted and no bodies; console messages and page errors are never
+// attached; a draft whose evidence the user removed is stored without it.
 
 /** Credentials the page sends with a failed request, built here so no literal looks like a real one. */
 const CREDENTIALS = { authorization: ["Bearer", "example-evidence-token"].join(" "), cookie: ["session", "example-evidence-cookie"].join("=") };
 
 /** Requests the page makes that this test answers itself: `/__evidence/<name>` fails with a 500. */
 const FAILING_PATH = "/__evidence/";
+/** The body of every failed response, which no attachment may hold. */
+const RESPONSE_BODY = "example-evidence-response-body";
+/** A WebSocket the page opens that this test answers itself: it echoes what it is sent. */
+const SOCKET_PATH = "/__evidence-socket";
 
 interface EvidenceFile {
   schemaVersion: number;
@@ -30,6 +35,17 @@ interface EvidenceFile {
 }
 
 const bar = (page: Page, selector: string) => page.locator("iterbar-bar").locator(selector);
+
+/** Records one page event: a failed request to `/__evidence/<name>`, finished before this returns. */
+async function mark(page: Page, name: string): Promise<void> {
+  await page.evaluate((url) => fetch(url).then(() => undefined), `${FAILING_PATH}${name}`);
+}
+
+/** The names of the `/__evidence/<name>` requests `file` holds, oldest first. */
+const marks = (file: EvidenceFile): string[] => file.events.flatMap((event) => {
+  const url = event.kind === "network" ? String(event.url) : "";
+  return url.includes(FAILING_PATH) ? [url.slice(url.indexOf(FAILING_PATH) + FAILING_PATH.length)] : [];
+});
 
 async function daemonInfo(projectDirectory: string): Promise<DaemonInfo> {
   const text = await readFile(iterbarPaths(projectDirectory).daemonFile, "utf8");
@@ -71,7 +87,7 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 
 for (const app of APPS) {
   test.describe(app.name, () => {
-    test("a comment carries the console and network evidence of the window around its send, redacted, and a removed one is not sent", async ({ page }) => {
+    test("a comment carries the network and WebSocket evidence of the window around its send, redacted, never console or errors, and a removed one is not sent", async ({ page }) => {
       const dev = await startVite(app, "dev");
       const root = await projectRoot(app);
       const created: string[] = [];
@@ -79,30 +95,38 @@ for (const app of APPS) {
       try {
         // The page's clock runs as usual; the test moves it forward once, to put events outside the window.
         await page.clock.install();
-        await page.route(`**${FAILING_PATH}**`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "failed" }));
+        await page.route(`**${FAILING_PATH}**`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: RESPONSE_BODY }));
+        await page.routeWebSocket(`**${SOCKET_PATH}`, (socket) => socket.onMessage((message) => socket.send(message)));
         await page.goto(`${dev.origin}/`);
         await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
         info = await daemonInfo(root);
 
         // Before the window: 40 s before the comment.
-        await page.evaluate(async (path) => {
-          console.error("evidence: too early");
-          await fetch(`${path}too-early`);
-        }, FAILING_PATH);
+        await mark(page, "too-early");
         const early = await page.evaluate(() => Date.now());
         await page.clock.setSystemTime(early + 40_000);
 
-        // Inside the window: an error, a log of an object holding credentials, and a failed request that carries them.
-        await page.evaluate(async ({ path, credentials }) => {
-          console.error("evidence: in the window");
+        // Inside the window: console messages and page errors holding credentials, a failed request that carries them,
+        // one that sends a body, and a WebSocket's traffic.
+        await page.evaluate(async ({ path, socketPath, credentials }) => {
+          console.error("evidence: in the window", credentials.authorization);
           console.log("evidence: signed in", { user: "ann", authorization: credentials.authorization, cookie: credentials.cookie });
+          window.dispatchEvent(new ErrorEvent("error", { message: credentials.cookie, error: new Error(credentials.cookie) }));
+          setTimeout(() => { throw new Error(`evidence: uncaught ${credentials.authorization}`); }, 0);
           await fetch(`${path}failed`, { headers: { Authorization: credentials.authorization, Cookie: credentials.cookie } });
-        }, { path: FAILING_PATH, credentials: CREDENTIALS });
+          await fetch(`${path}posted`, { method: "POST", body: "example-evidence-request-body" });
+          await new Promise<void>((resolve, reject) => {
+            const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${socketPath}`);
+            socket.onopen = () => socket.send("evidence: socket message");
+            socket.onmessage = () => { socket.close(); resolve(); };
+            socket.onerror = () => reject(new Error("the routed WebSocket failed"));
+          });
+        }, { path: FAILING_PATH, socketPath: SOCKET_PATH, credentials: CREDENTIALS });
 
         await pickAndWrite(page, "#hero", "evidence: sent with it");
         await bar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
         // Inside the window too: within 5 s after sending.
-        await page.evaluate(() => console.error("evidence: just after sending"));
+        await mark(page, "just-after-sending");
         const item = await storedItem(info, "evidence: sent with it");
         created.push(item.id);
 
@@ -121,13 +145,23 @@ for (const app of APPS) {
           expect(timestamp).toBeLessThanOrEqual(file.window.end);
         }
 
-        const consoleErrors = file.events.filter((event) => event.kind === "console" && event.level === "error")
-          .map((event) => (event.args as unknown[])[0]);
-        expect(consoleErrors).toEqual(["evidence: in the window", "evidence: just after sending"]);
-        // A logged object keeps its other members; its credentials are redacted.
-        const signedIn = file.events.find((event) => event.kind === "console" && (event.args as unknown[])[0] === "evidence: signed in");
-        expect(signedIn?.args).toEqual(["evidence: signed in", { user: "ann", authorization: "[REDACTED]", cookie: "[REDACTED]" }]);
-        const requests = file.events.filter((event) => event.kind === "network" && String(event.url).includes(FAILING_PATH));
+        // Only network and WebSocket events: the console messages and page errors in the window are not attached.
+        expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
+        expect(text).not.toContain("evidence: in the window");
+        expect(text).not.toContain("evidence: signed in");
+        expect(text).not.toContain("evidence: uncaught");
+        expect(marks(file)).toEqual(["failed", "posted", "just-after-sending"]);
+        const sockets = file.events.filter((event) => event.kind === "websocket" && String(event.url).includes(SOCKET_PATH));
+        // Playwright answers the socket from the page, with events catchfn does not trust, so the page's send is recorded:
+        // its size, never its payload.
+        expect(sockets).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "message", direction: "sent", size: "evidence: socket message".length }),
+        ]));
+        // Never a request or response body.
+        expect(text).not.toContain("example-evidence-request-body");
+        expect(text).not.toContain(RESPONSE_BODY);
+        expect(text).not.toContain("evidence: socket message");
+        const requests = file.events.filter((event) => event.kind === "network" && String(event.url).endsWith(`${FAILING_PATH}failed`));
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({ transport: "fetch", method: "GET", status: 500 });
         expect(String(requests[0]!.url)).toContain(`${FAILING_PATH}failed`);
@@ -149,10 +183,10 @@ for (const app of APPS) {
         await bar(page, "[data-role=composer-text]").press("Control+Enter");
         await pickAndWrite(page, "#hero", "evidence: removed before sending");
         await bar(page, "[data-role=composer-text]").press("Control+Enter");
-        await page.evaluate(() => console.error("evidence: when the drafts were added"));
+        await mark(page, "when-the-drafts-were-added");
         await page.keyboard.press("Escape");
         await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 40_000));
-        await page.evaluate(() => console.error("evidence: just before Send all"));
+        await mark(page, "just-before-send-all");
         await bar(page, "[data-role=inbox-toggle]").click();
         await bar(page, "[data-role=drafts-tab]").click();
         const rows = bar(page, ".draft");
@@ -161,18 +195,17 @@ for (const app of APPS) {
         await expect(rows.nth(1).locator("[data-role=draft-evidence]")).toHaveText("No evidence attached");
         const pressedAt = await page.evaluate(() => Date.now());
         await bar(page, "[data-role=drafts-send]").click();
-        await page.evaluate(() => console.error("evidence: just after Send all"));
+        await mark(page, "just-after-send-all");
         // After the window's last 5 s, before the drafts are posted: left out.
         await page.clock.setSystemTime(pressedAt + 6_000);
-        await page.evaluate(() => console.error("evidence: too late"));
+        await mark(page, "too-late");
 
         const draft = await storedItem(info, "evidence: draft sent with it");
         created.push(draft.id);
         const draftEvidence = await evidenceOf(info, draft);
         expect(draftEvidence.file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
         expect(draftEvidence.file.window.end - draftEvidence.file.window.start).toBe(35_000);
-        expect(draftEvidence.file.events.filter((event) => event.kind === "console").map((event) => (event.args as unknown[])[0]))
-          .toEqual(["evidence: just before Send all", "evidence: just after Send all"]);
+        expect(marks(draftEvidence.file)).toEqual(["just-before-send-all", "just-after-send-all"]);
         const removed = await storedItem(info, "evidence: removed before sending");
         created.push(removed.id);
         expect(removed.evidence).toBeNull();

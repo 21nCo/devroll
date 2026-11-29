@@ -20,15 +20,16 @@ function recorderWith(events: EvidenceEvent[]): EvidenceRecorder {
 }
 
 let seq = 0;
+/** A failed request whose path reads `text`, so a test can tell the events apart. */
 const log = (text: string): EvidenceEvent =>
-  ({ schemaVersion: 1, kind: "console", seq: seq++, timestamp: Date.now(), level: "error", args: [text] });
+  ({ schemaVersion: 1, kind: "network", seq: seq++, timestamp: Date.now(), transport: "fetch", method: "GET", url: `/${text}`, status: 500 });
 
 async function texts(capture: EvidenceCapture): Promise<string[] | null> {
   await capture.ready();
   const snapshot = capture.snapshot;
   if (!snapshot) return null;
   const file = JSON.parse(await snapshot.file.text()) as EvidenceFile;
-  return file.events.map((event) => (event.kind === "console" ? String(event.args[0]) : event.kind));
+  return file.events.map((event) => (event.kind === "network" ? event.url.slice(1) : event.kind));
 }
 
 beforeEach(() => {
