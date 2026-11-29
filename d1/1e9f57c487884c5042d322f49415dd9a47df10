@@ -1,0 +1,21 @@
+growth/profile.md
+  s_849c2045f56047::t_485146f03a23c4 104,141-143,173-174
+products/iterbar/bare/README.md
+  s_849c2045f56047::t_af004b8f8f48e2 25-26,119-120,133,150-151,160-162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d11e9f57c487884c5042d322f49415dd9a47df10",
+  "prompts": {},
+  "sessions": {
+    "s_849c2045f56047": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_849c2045f56047",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
