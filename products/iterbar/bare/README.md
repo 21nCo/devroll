@@ -75,7 +75,7 @@ Codex and Cursor.
    `iterbar`, as in a fresh folder after step 1:
 
    ```bash
-   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__get_feedback mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it with one short sentence, and set it to done. Don't edit any files."
+   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__list_feedback mcp__iterbar__get_feedback mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it with one short sentence, and set it to done. Don't edit any files."
    ```
 
 5. Read the answer, with the same id:
@@ -167,7 +167,8 @@ A SvelteKit example is in
 - **`init` kept an existing skill or server entry.** It keeps one that differs from its own (some older entries it
   wrote itself are updated; [Commands](#commands) has the exact rules); pass `--force` to replace it, or `--dry-run`
   to see what it would change.
-  It never writes through a linked file or folder, even with `--force` (see the CLI's known limits).
+  It refuses to write through a linked file or folder it finds, even with `--force` (the CLI's known limits cover
+  the exceptions).
 - **Codex doesn't see the server.** `init` prints an `[mcp_servers.iterbar]` table instead of editing Codex's config:
   add it to `config.toml` in `$CODEX_HOME` (default `~/.codex`), then start Codex.
 - **`npx iterbar` says npm ran the command again instead of `@iterbar/cli`.** The project has a copy of the CLI nested
