@@ -104,6 +104,7 @@ describe("console events with a credential cue", () => {
     ["a cue before logged stack text", ["token=%s\n    at f (http://localhost:5173/src/a.ts:1:2)", leak]],
     ["a tab in URL user info", [`fetch https://test-user:pa\t${leak}@example.test/x`]],
     ["a cue in a JSON member written twice", [`{"detail":"Bearer ${leak}","detail":"ready"}`]],
+    ["a name across JSON members", [`received {"type":"api","key":"${leak}"}`]],
     ["a key holding a name and a value after a space", [{ [`token ${leak}`]: 1 }]],
     ["a key holding a name and a value after dashes", [{ [`token-${leak}`]: 1 }]],
   ];
@@ -168,6 +169,9 @@ describe("console events without a text cue", () => {
     ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
     ["a quoted route", ["GET '/auth/session'", 'GET "/auth/session"']],
     ["a time", ["at 12:34:56", "retry at 12:34"]],
+    ["JSON arguments holding a url and an email", ['["https://example.test","ann@team.example.test"]', '["ok"]']],
+    ["prose with an indented at", ["Diagnosis: why it failed\n    at noon"]],
+    ["a host and port", ["GET https://api.example.test:8443/items", "connected to example.test:8443"]],
   ];
 
   it("masks a card number beside an escape as written, without treating it as encoded", () => {
@@ -211,6 +215,17 @@ describe("source locations", () => {
     expect(out).toEqual(["load failed (12:5) retrying", `see ${REDACTED} now`]);
     located(out);
     expect(consoleArgs(["obj", { nested: { "    at load (/src/app.js:9:4)": 1 } }])).toEqual([REDACTED, REDACTED]);
+    const forms = [
+      "build failed src/components/App.tsx:12:5", "see ./src/a.ts:3:4", "load failed C:\\src\\app.ts:12:5", "error in App.tsx:12:5.",
+      "failed http://localhost:5173/src/App.tsx?t=1700000000000:12:5", "load (https://example.test/a.js?mode=debug:12:3)",
+      "at fn (\\\\server\\share\\a.ts:7:1)", "in App.tsx:9",
+    ];
+    const kept = consoleArgs(forms);
+    expect(kept).toEqual([
+      "build failed 12:5", "see 3:4", "load failed 12:5", "error in 12:5.", "failed 12:5", "load (12:3)", "at fn (7:1)", `in ${REDACTED}`,
+    ]);
+    expect(JSON.stringify(kept)).not.toMatch(/localhost|example\.test|https?:|src|\.ts|\.js|App\.tsx|server|share/);
+    expect(consoleArgs([{ stack: "at fn (App.tsx:12:7)" }])).toEqual([{ stack: "at fn (12:7)" }]);
   });
 });
 
@@ -259,6 +274,10 @@ describe("error events", () => {
     expect(redactEvent(module)).toEqual({ ...module, message: `Failed to fetch dynamically imported module: ${REDACTED}` });
     const heading = errorEvent({ name: "at stage", message: "/src/app.js:99:88", stack: "at stage: /src/app.js:99:88\n    at f (http://localhost:5173/src/a.ts:1:2)" });
     expect(redactEvent(heading)).toEqual({ ...heading, message: "99:88", stack: "1:2" });
+    const query = errorEvent({ message: "Failed to load https://example.test/main.js?code=test-value, see ./Foo and C:\\src\\config.ts", value: { "https://example.test/src/private.js": "bad" } });
+    expect(redactEvent(query)).toEqual({ ...query, message: `Failed to load ${REDACTED}, see ${REDACTED} and ${REDACTED}`, value: { [REDACTED]: "bad" } });
+    const pair = errorEvent({ stack: "Error: failed\n    at render (https://example.test/app.js?v=:40:50,build:12:7)" });
+    expect((redactEvent(pair) as ErrorEvent).stack).toBe("12:7");
     const native = errorEvent({ name: "Error", message: "connection failed", stack: "Error: connection failed\n    at tokenProvider (native)\n    at f (http://localhost:5173/src/a.ts:1:2)" });
     expect(redactEvent(native)).toEqual({ ...native, stack: "1:2" });
   });

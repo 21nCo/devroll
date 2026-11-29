@@ -301,8 +301,9 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   `access_token=`) is a cue. Source locations keep only line and column
   numbers: an error's stack, and stack text logged in a console argument,
   become their frames' `line:column` pairs (none from the lines that copy
-  the message, `[REDACTED]` when no pair can be read), a URL or path
-  written with a line (`a.ts:12:5`) becomes its `line:column` pair, an
+  the message, `[REDACTED]` when no pair can be read), a source file
+  written with a line, in any path or URL form (`src/a.ts:12:5`,
+  `App.tsx?t=1:12:5`), becomes its `line:column` pair, an
   error's script URL and the URLs and paths in its message, name and value
   are replaced, and a line or column that is not a valid number goes. A card number
   written with escapes or percent-encoding counts as a cue. Everything else is attached exactly as logged, except card numbers,

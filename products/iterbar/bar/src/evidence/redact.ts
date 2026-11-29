@@ -63,13 +63,17 @@ const WORD_SCHEME = /\b(digest|negotiate)\b(?=((?:[ \t]+\S+)?))/gi;
  * A stack frame line, with or without a location: V8 (`    at f (url:1:2)`, `    at <anonymous>`), Firefox and Safari
  * (`f@url:1:2`), or a React component stack (`    in li (at App.tsx:9)`). Only its line and column are attached.
  */
-const FRAME = String.raw`^[ \t]+at[ \t]+\S|^[^\s@]*@\S*:\d+:\d+|^[ \t]+in[ \t]+\S+[ \t]+\((?:at|created by)[ \t]`;
+const FRAME = String.raw`^[ \t]+at[ \t]+(?:(?:async|new)[ \t]+)?(?:[^\s(]*[:/\\<][^\s(]*|[^(\n]*\([^)\n]*\))|^[^\s@]*@\S*:\d+:\d+|^[ \t]+in[ \t]+\S+[ \t]+\((?:at|created by)[ \t]`;
 const FRAME_LINE = new RegExp(FRAME);
 const HOLDS_FRAME = new RegExp(FRAME, "m");
-/** The line and column of a frame line: the first `:line:column` that ends its location. */
-const LINE_COLUMN = /:(\d{1,7}):(\d{1,7})(?=[)"'\]},\s]|$)/;
-/** A line, and a column, written right after a URL or path. */
-const POSITION = /^:(\d{1,7})(?::(\d{1,7}))?(?!\d)/;
+/** A line, and a column, ending a location. */
+const POSITION = /:(\d{1,7})(?::(\d{1,7}))?$/;
+/** The name of a source file, before any query or fragment. */
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|json|map|wasm)$/i;
+/** Where a URL or path starts: a scheme, `/`, `./`, `../`, `~/`, a drive or a UNC share. */
+const PATH_START = /^(?:[a-z][\w+.-]*:\/\/|\.{0,2}\/|~\/|[a-z]:\\|\\\\)/i;
+/** A token of text that may name a location: up to whitespace, quotes, brackets, `,` or `;`. */
+const TOKEN = /[^\s"'`()[\]{}<>,;]+/g;
 /** A `%` that does not start a percent escape: a format specifier, so a path holding one is printed text. */
 const SPECIFIER = /%(?![\da-f]{2})/i;
 /** A `%` and the character after it, as a console format string may hold one. */
@@ -151,9 +155,9 @@ function userInfo(text: string): boolean {
   return false;
 }
 
-/** Whether one reading of a text holds a credential cue. */
-function readingCue(text: string): boolean {
-  if (userInfo(text) || KEY_PARAMETER.test(text)) return true;
+/** Whether one reading of a text holds a credential cue (read apart from URL user info for JSON text, `members`). */
+function readingCue(text: string, members = false): boolean {
+  if ((!members && userInfo(text)) || KEY_PARAMETER.test(text)) return true;
   // Names and schemes count outside URLs and paths (`/src/Bearer.js`).
   const prose = outsidePaths(text);
   if (namesSensitive(prose, true) || BEARER.test(prose)) return true;
@@ -174,18 +178,19 @@ function cardCount(text: string): number {
 }
 
 /**
- * The JSON value a reading holds from its first `{` or `[` to its last `}` or `]`, when it stands apart from the text
+ * The JSON value a reading holds from its first `{` or `[` to the bracket that closes it, when it stands apart from the text
  * around it (`saved {…}`, not brackets inside a URL's user info), and that text.
  */
 function jsonIn(text: string): { value: unknown; around: string } | undefined {
   const start = text.search(/[[{]/);
-  const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]")) + 1;
-  if (start === -1 || end <= start || !/(?:^|\s)$/.test(text.slice(0, start)) || !/^(?:$|[\s.,;:!?)])/.test(text.slice(end))) return undefined;
-  const written = asJson(text.slice(start, end));
+  const written = start === -1 ? undefined : asJson(text.slice(start));
+  if (written === undefined) return undefined;
+  const end = start + written.length;
+  if (!/(?:^|\s)$/.test(text.slice(0, start)) || !/^(?:$|[\s.,;:!?)])/.test(text.slice(end))) return undefined;
   try {
-    const value: unknown = written === undefined ? undefined : JSON.parse(written.json);
+    const value: unknown = JSON.parse(written.json);
     // A member name written twice keeps only its last value, so the text is read as text.
-    if (value === undefined || memberCount(value) !== written!.members) return undefined;
+    if (memberCount(value) !== written.members) return undefined;
     return { value, around: `${text.slice(0, start)} ${text.slice(end)}` };
   } catch {
     return undefined;
@@ -196,12 +201,13 @@ function jsonIn(text: string): { value: unknown; around: string } | undefined {
 const BARE_NAME = /[A-Za-z_$][\w$]*(?=\s*:)/y;
 
 /**
- * `text` as JSON, reading a JS object literal's single-quoted strings and bare member names too, and how many members
- * it writes (each `:` outside a string).
+ * The JSON value `text` starts with, up to the bracket that closes it, reading a JS object literal's single-quoted
+ * strings and bare member names too: as JSON, how many members it writes (each `:` outside a string) and its length.
  */
-function asJson(text: string): { json: string; members: number } | undefined {
+function asJson(text: string): { json: string; members: number; length: number } | undefined {
   let json = "";
   let members = 0;
+  let depth = 0;
   for (let at = 0; at < text.length;) {
     const char = text[at]!;
     if (char === '"' || char === "'") {
@@ -225,10 +231,12 @@ function asJson(text: string): { json: string; members: number } | undefined {
       continue;
     }
     if (char === ":") members += 1;
+    depth += "[{".includes(char) ? 1 : "]}".includes(char) ? -1 : 0;
     json += char;
     at += 1;
+    if (depth === 0) return { json, members, length: at };
   }
-  return { json, members };
+  return undefined;
 }
 
 /** How many object members `value` holds, at any depth. */
@@ -257,7 +265,10 @@ export function textCue(text: string): boolean {
   for (const [level, reading] of found.entries()) {
     if (level > 0 && cardCount(reading) > cards) return true;
     const json = jsonIn(reading);
-    if (json !== undefined) return cardCount(JSON.stringify(json.value)) > cards || jsonCue(json.value) || textCue(json.around);
+    if (json !== undefined) {
+      // Names across members (`"api","key"`) still count; user info is read in each string, never across members.
+      return readingCue(reading, true) || cardCount(JSON.stringify(json.value)) > cards || jsonCue(json.value) || textCue(json.around);
+    }
     if (readingCue(reading)) return true;
   }
   return false;
@@ -398,33 +409,51 @@ function cardMasked(text: string): string {
   return text.replace(CARD_NUMBER, CARD_MASK);
 }
 
+/** The line and column a frame line ends its location with: in its last parentheses, or its last word. */
+function framePair(line: string): RegExpExecArray | null {
+  const open = line.lastIndexOf("(");
+  const close = line.indexOf(")", open);
+  const location = open !== -1 && close !== -1 ? line.slice(open + 1, close) : line.trim().split(/\s+/).at(-1)!;
+  const pair = POSITION.exec(location);
+  return pair?.[2] === undefined ? null : pair;
+}
+
 /** The line:column pairs of `text`'s frame lines after the first `skip` lines, one a line, or `[REDACTED]` if none. */
 function lineColumns(text: string, skip = 0): string {
   const pairs = text.split(/\r?\n/).slice(skip).flatMap((line) => {
-    const pair = FRAME_LINE.test(line) ? LINE_COLUMN.exec(line) : null;
+    const pair = FRAME_LINE.test(line) ? framePair(line) : null;
     return pair === null ? [] : [`${Number(pair[1])}:${Number(pair[2])}`];
   });
   return pairs.length === 0 ? REDACTED : pairs.join("\n");
 }
 
 /**
- * `text` as attached: a text holding stack frames, as written or decoded, keeps only their line:column pairs, and a
- * URL or path written with a line (`a.ts:12:5`) keeps only its line:column pair, or every URL and path is replaced
- * (`all`, for an error's text).
+ * `text` as attached: a text holding stack frames, as written or decoded, keeps only their line:column pairs, a source
+ * file written with a line (`src/a.ts:12:5`, `App.tsx?t=1:12:5`) keeps only its line:column pair, and (`all`, for an
+ * error's text) every URL and path is replaced.
  */
 function located(text: string, all = false): string {
   const stack = readings(text)?.find((reading) => HOLDS_FRAME.test(reading));
   if (stack !== undefined) return lineColumns(stack);
-  let out = "";
-  let last = 0;
-  for (const match of text.matchAll(URL_OR_PATH)) {
-    const end = match.index + match[0].length;
-    const position = POSITION.exec(text.slice(end, end + 16));
-    if (match[0].length < 2 || (!all && position === null)) continue;
-    out += text.slice(last, match.index) + (position?.[2] === undefined ? REDACTED : `${Number(position[1])}:${Number(position[2])}`);
-    last = end + (position?.[0].length ?? 0);
-  }
-  return out + text.slice(last);
+  return text.replace(TOKEN, (token) => {
+    let end = token.length;
+    while (end > 0 && ".!?".includes(token[end - 1]!)) end -= 1;
+    const replaced = sourceToken(token.slice(0, end), all);
+    return replaced === undefined ? token : replaced + token.slice(end);
+  });
+}
+
+/**
+ * What a token naming a source location is attached as: a source file (by its extension) with a line and column as
+ * its line:column pair, one with a line only as `[REDACTED]`, and (`all`) any URL, path or source file as `[REDACTED]`.
+ */
+function sourceToken(token: string, all: boolean): string | undefined {
+  const position = POSITION.exec(token);
+  const location = position === null ? token : token.slice(0, position.index);
+  const source = SOURCE_FILE.test(location.split(/[?#]/, 1)[0]!);
+  if (position !== null && source) return position[2] === undefined ? REDACTED : `${Number(position[1])}:${Number(position[2])}`;
+  if (all && location.length > 1 && (source || PATH_START.test(location) || location.includes("://"))) return REDACTED;
+  return undefined;
 }
 
 /**
@@ -437,7 +466,7 @@ function structural(value: SerializedValue, all = false): SerializedValue {
   if (Array.isArray(value)) return value.map((entry) => structural(entry, all));
   const result: Record<string, SerializedValue> = {};
   for (const [key, entry] of Object.entries(value)) {
-    Object.defineProperty(result, key, {
+    Object.defineProperty(result, all ? located(key, true) : key, {
       value: sensitiveKey(key) ? REDACTED : structural(entry, all),
       enumerable: true, writable: true, configurable: true,
     });

@@ -84,8 +84,8 @@ or the arguments joined as Chromium prints them, or with each `%` pair dropped o
 credential cue (a sensitive name as a whole word or inside a compound such as `csrftoken`, `Bearer`, `Basic` credentials, `Digest` or `Negotiate`, an `@` in a URL's authority or a `key`
 parameter), every argument reads `[REDACTED]`, the number of arguments kept; an error with a cue has its message, name
 and value replaced. Source locations keep only line and column numbers: an error's `stack`, and stack text logged in a
-console argument, read as `line:column` pairs, one a line (`[REDACTED]` when none can be read), a URL or path written
-with a line reads as its `line:column` pair, and `filename` and the URLs and paths in an error's text read `[REDACTED]`. A member under a
+console argument, read as `line:column` pairs, one a line (`[REDACTED]` when none can be read), a source file written
+with a line (any path or URL form) reads as its `line:column` pair, and `filename` and the URLs and paths in an error's text read `[REDACTED]`. A member under a
 sensitive key (password, secret, token, auth, API or access key, credential, cookie, session, card field) reads
 `[REDACTED]` on its own. Everything else is kept exactly as logged, except card numbers, which are masked. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
