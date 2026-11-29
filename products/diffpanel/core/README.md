@@ -21,9 +21,17 @@ Requires Node.js 22.13 or newer for the Node entry point. The root export is saf
 ## Validate a generated review
 
 A review run has a manifest (the scope and every file and item in the snapshot) and the generated review (its
-prologue and chapters). `validateGeneratedReview` checks both against the schemas and checks coverage: every item in
-the manifest is referenced by exactly one chapter's `itemRefs`, and nothing else is. Diagrams may cite the same items
-as evidence (`diagramItemRefs`).
+prologue and chapters). `validateGeneratedReview` checks both against the schemas and then the review's rules:
+
+- **Coverage:** each manifest item ID occurs exactly once across all chapters' `itemRefs` (a repeat, even within one
+  chapter, fails), and no other IDs appear.
+- **Diagram evidence:** `diagramItemRefs` don't count toward coverage. The prologue's diagram may cite any manifest
+  item; a chapter's diagram may cite only items of that chapter or the chapters under it.
+- **Diagram assessment:** when the manifest sets `requirements.diagramAssessment` (Diffpanel sets it for newly
+  prepared runs) or the review includes one, the review must carry a `diagramAssessment` and either include the
+  overview diagram or give `overviewOmissionReason` (and, for an `architectural` review, chapter diagrams or
+  `chapterDiagramOmissionReason`). The full rules are in Diffpanel's
+  [output schema reference](https://github.com/21nCo/devroll/blob/main/products/diffpanel/skills/diffpanel-chapters/references/output-schema.md).
 
 ```ts
 import { validateGeneratedReview } from "diffpanel";
