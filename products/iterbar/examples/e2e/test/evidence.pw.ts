@@ -119,7 +119,7 @@ for (const app of APPS) {
           console.log("evidence: signed in", { user: "ann", authorization: credentials.authorization, cookie: credentials.cookie });
           window.dispatchEvent(new ErrorEvent("error", { message: credentials.cookie, error: new Error(credentials.cookie) }));
           // A rejection whose reason has the error event's own field names.
-          void Promise.reject({ kind: "network", source: "error", message: "evidence: rejected", stack: "    at evidence (x:999:999)", lineno: 999 });
+          void Promise.reject({ kind: "network", source: "error", message: "evidence: rejected", stack: "    at evidence (x:7654321:8765432)", lineno: 7654321 });
           await fetch(`${path}failed`, { headers: { Authorization: credentials.authorization, Cookie: credentials.cookie } });
           await fetch(`${path}posted`, { method: "POST", body: "example-evidence-request-body" });
           await new Promise<void>((resolve, reject) => {
@@ -130,7 +130,9 @@ for (const app of APPS) {
           });
         }, { path: FAILING_PATH, socketPath: SOCKET_PATH, credentials: CREDENTIALS });
         // An uncaught error from a page script (the page's timers are the test's clock, which reports their errors itself).
-        await page.addScriptTag({ content: `throw new Error(${JSON.stringify(`evidence: uncaught ${CREDENTIALS.authorization}`)});` });
+        // Its message holds an address with a location-like suffix and a line shaped like a V8 frame.
+        const uncaughtMessage = `evidence: uncaught ${CREDENTIALS.authorization} evidence@example.test:7654322:8765433\n    at evidence (x:7654323:8765434)`;
+        await page.addScriptTag({ content: `throw new Error(${JSON.stringify(uncaughtMessage)});` });
 
         await pickAndWrite(page, "#hero", "evidence: sent with it");
         const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/feedback");
@@ -165,11 +167,20 @@ for (const app of APPS) {
           expect(event.message).toBe(MASKED);
           for (const field of ["name", "value", "filename"]) if (field in event) expect(event[field]).toBe(MASKED);
           if ("stack" in event) expect(event.stack).toMatch(MASKED_STACK);
-          expect(event.lineno).not.toBe(999);
         }
-        for (const raw of ["evidence: in the window", "evidence: signed in", "evidence: uncaught", "evidence: rejected", "ann", "999"]) {
+        // No number the page wrote is kept: the locations are the browser's own.
+        for (const event of errors) {
+          const stack = typeof event.stack === "string" ? event.stack : "";
+          const locations = [event.lineno, event.colno, ...stack.split(/[\n:]/).filter((part) => /^\d+$/.test(part)).map(Number)];
+          for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434]) expect(locations).not.toContain(planted);
+        }
+        for (const raw of ["evidence: in the window", "evidence: signed in", "evidence: uncaught", "evidence: rejected", "evidence@example.test"]) {
           expect(text).not.toContain(raw);
         }
+        // The console and error events without their times and capture order, which hold digits of their own.
+        const pageText = JSON.stringify([...logged, ...errors].map((event) =>
+          Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"))));
+        expect(pageText).not.toMatch(/ann|765432|876543|evidence|example|@/);
         // The request that posted the comment held none of them either.
         const request = (await posted).postDataBuffer()?.toString("latin1") ?? "";
         expect(request).toContain("evidence: sent with it");

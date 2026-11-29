@@ -25,6 +25,36 @@ export interface StackLocation {
   readonly column: number;
 }
 
+/**
+ * How an engine writes a stack. `"v8"`: a header holding the error's name and message, then one `at …` line per frame
+ * (Chromium). `"at-sign"`: no header, one `<function>@<source>:<line>:<column>` line per frame (Firefox, Safari).
+ */
+export type StackStyle = "v8" | "at-sign";
+
+/** The text of the probe error {@link engineStackStyle} creates. */
+const PROBE = "iterbar-stack-style-probe";
+
+let engineStyle: StackStyle | null | undefined;
+
+/**
+ * How this engine writes a stack, read once from a stack it writes itself: a V8 stack starts with the error's name and
+ * message, the others with their top frame. `null` when that cannot be told (no stack, or an unknown shape): stacks are
+ * then masked whole.
+ */
+export function engineStackStyle(): StackStyle | null {
+  if (engineStyle === undefined) {
+    try {
+      const stack: unknown = new Error(PROBE).stack;
+      engineStyle = typeof stack !== "string" ? null
+        : stack.startsWith(`Error: ${PROBE}`) ? "v8"
+          : stack.includes(PROBE) ? null : "at-sign";
+    } catch {
+      engineStyle = null;
+    }
+  }
+  return engineStyle;
+}
+
 const NEWLINE = 10;
 const CARRIAGE_RETURN = 13;
 const SPACE = 32;
@@ -41,18 +71,21 @@ const DIGIT_9 = 57;
 const isDigit = (code: number): boolean => code >= DIGIT_0 && code <= DIGIT_9;
 
 /**
- * The location that ends the frame line `stack[start, end)`: `…:<line>:<column>`, then an optional `)` and `\r`, read
- * backwards over at most a fixed number of characters. `null` when the line does not end that way or a number has
- * more than {@link MAX_DIGITS} digits. `step` is called once per character read.
+ * The location that ends the frame line `stack[start, end)`: `…:<line>:<column>`, then an optional `\r`, read backwards
+ * over at most a fixed number of characters. A `parenthesized` frame (one with a `(` after its `at `) must close with
+ * `)` right after the location, and any other must not end with one. `null` when the line does not end that way or a
+ * number has more than {@link MAX_DIGITS} digits. `step` is called once per character read.
  */
-function frameLocation(stack: string, start: number, end: number, step: () => void): StackLocation | null {
+function frameLocation(stack: string, start: number, end: number, parenthesized: boolean, step: () => void): StackLocation | null {
   let at = end - 1;
   const peek = (): number => {
     step();
     return at >= start ? stack.charCodeAt(at) : -1;
   };
   if (peek() === CARRIAGE_RETURN) at -= 1;
-  if (peek() === CLOSING_PARENTHESIS) at -= 1;
+  const closed = peek() === CLOSING_PARENTHESIS;
+  if (closed !== parenthesized) return null;
+  if (closed) at -= 1;
   const number = (): number | null => {
     let value = 0;
     let scale = 1;
@@ -79,33 +112,57 @@ function frameLocation(stack: string, start: number, end: number, step: () => vo
     : { line, column };
 }
 
+/** How {@link scanStackLocations} reads a stack. */
+export interface StackShape {
+  /** How the engine that wrote the stack writes one. */
+  readonly style: StackStyle;
+  /**
+   * How many lines the header takes in a `"v8"` stack (its error's name and message, each of which may span lines):
+   * none of them is read as a frame, whatever it holds. Ignored for an `"at-sign"` stack, which has none.
+   */
+  readonly headerLines: number;
+}
+
 /**
- * The numeric `line:column` locations of a stack's frames, top first, at most `maxFrames` of them. A frame is a line
- * that starts with `at ` after its indentation (V8) or holds an `@` (SpiderMonkey, JavaScriptCore), and ends with
- * `:<line>:<column>`, optionally in parentheses; any other line, and every other part of a frame (function names,
- * file names, URLs), is left out. Each character is read a bounded number of times, so the work is linear in the
- * stack's length whatever it holds; `steps` counts the characters read.
+ * The numeric `line:column` locations of a stack's frames, top first, at most `maxFrames` of them. The header of a
+ * `"v8"` stack is skipped, and a frame is then a line that starts with `at ` after its indentation; in an `"at-sign"`
+ * stack a frame is a line that holds an `@`. Either ends with `:<line>:<column>`, in parentheses when the `at ` frame
+ * opened one. Any other line, and every other part of a frame (function names, file names, URLs), is left out. Each
+ * character is read a bounded number of times, so the work is linear in the stack's length whatever it holds; `steps`
+ * counts the characters read.
  */
-export function scanStackLocations(stack: string, maxFrames = MAX_STACK_FRAMES): { locations: StackLocation[]; steps: number } {
+export function scanStackLocations(
+  stack: string, shape: StackShape, maxFrames = MAX_STACK_FRAMES,
+): { locations: StackLocation[]; steps: number } {
   const locations: StackLocation[] = [];
   let steps = 0;
   const step = (): void => {
     steps += 1;
   };
+  const v8 = shape.style === "v8";
+  let header = v8 ? shape.headerLines : 0;
   let lineStart = 0;
   let indented = true;
   let framed = false;
+  let parenthesized = false;
   for (let index = 0; index <= stack.length && locations.length < maxFrames; index += 1) {
     step();
     const code = index < stack.length ? stack.charCodeAt(index) : NEWLINE;
     if (code === NEWLINE) {
-      const location = framed ? frameLocation(stack, lineStart, index, step) : null;
+      const location = framed && header <= 0 ? frameLocation(stack, lineStart, index, parenthesized, step) : null;
       if (location) locations.push(location);
+      header -= 1;
       lineStart = index + 1;
       indented = true;
       framed = false;
+      parenthesized = false;
       continue;
     }
+    if (!v8) {
+      if (code === AT_SIGN) framed = true;
+      continue;
+    }
+    if (code === OPENING_PARENTHESIS) parenthesized = true;
     if (indented) {
       if (code === SPACE || code === TAB) continue;
       indented = false;
@@ -118,9 +175,16 @@ export function scanStackLocations(stack: string, maxFrames = MAX_STACK_FRAMES):
         }
       }
     }
-    if (code === AT_SIGN) framed = true;
   }
   return { locations, steps };
+}
+
+/** How many line breaks a recorded name or message holds: the lines it adds to a V8 stack's header. */
+function lineBreaks(value: unknown): number {
+  if (typeof value !== "string") return 0;
+  let count = 0;
+  for (let index = value.indexOf("\n"); index !== -1; index = value.indexOf("\n", index + 1)) count += 1;
+  return count;
 }
 
 const isSeq = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
@@ -136,16 +200,20 @@ function maskConsole(event: ConsoleEvidenceEvent, seq: number, timestamp: number
   return { schemaVersion: 1, kind: "console", seq, timestamp, level, args: Array.from({ length: count }, () => MASKED) };
 }
 
-function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number): ErrorEvidenceEvent | null {
+function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, style: StackStyle | null): ErrorEvidenceEvent | null {
   const source = event.source;
   if (!ERROR_SOURCES.has(source)) return null;
   // Each field is read once, and the event is built only from fixed values and verified numbers: no field the page
   // controls is copied, so none can stand in for another.
-  const { name, stack, filename, lineno, colno, value } = event as Partial<Record<keyof ErrorEvidenceEvent, unknown>>;
+  const { message, name, stack, filename, lineno, colno, value } = event as Partial<Record<keyof ErrorEvidenceEvent, unknown>>;
   const masked: ErrorEvidenceEvent = { schemaVersion: 1, kind: "error", seq, timestamp, source, message: MASKED };
   if (name !== undefined) masked.name = MASKED;
   if (typeof stack === "string") {
-    const { locations } = scanStackLocations(stack);
+    // A V8 stack's header is the error's name and message, so it spans one line more than the line breaks in them: the
+    // recorded name and message are read for that count only. For an `error` event the message is the error event's
+    // own, which also holds the name: counting the name again only skips more, never less.
+    const headerLines = 1 + lineBreaks(name) + lineBreaks(message);
+    const locations = style === null ? [] : scanStackLocations(stack, { style, headerLines }).locations;
     masked.stack = locations.length === 0
       ? MASKED
       : locations.map(({ line, column }) => `${MASKED}:${line}:${column}`).join("\n");
@@ -162,9 +230,10 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number): E
  * recorded them (it redacts their URLs and headers and never records a body). A console or error event is rebuilt
  * from its kind, time, capture order, console level or error source, argument count and verified numeric source
  * locations, with every value the page wrote replaced whole by {@link MASKED}. Any other kind, and an event whose
- * fixed fields are not what catchfn records, is left out. Never throws.
+ * fixed fields are not what catchfn records, is left out. A stack is read as `style` writes one (this engine's by
+ * default), and masked whole when that is `null`. Never throws.
  */
-export function maskEvidenceEvent(event: EvidenceEvent): EvidenceEvent | null {
+export function maskEvidenceEvent(event: EvidenceEvent, style: StackStyle | null = engineStackStyle()): EvidenceEvent | null {
   try {
     const kind: unknown = event.kind;
     if (kind === "network" || kind === "websocket") return event;
@@ -174,7 +243,7 @@ export function maskEvidenceEvent(event: EvidenceEvent): EvidenceEvent | null {
     if (event.schemaVersion !== 1 || !isSeq(seq) || !Number.isSafeInteger(timestamp)) return null;
     return kind === "console"
       ? maskConsole(event as ConsoleEvidenceEvent, seq, timestamp as number)
-      : maskError(event as ErrorEvidenceEvent, seq, timestamp as number);
+      : maskError(event as ErrorEvidenceEvent, seq, timestamp as number, style);
   } catch {
     return null;
   }

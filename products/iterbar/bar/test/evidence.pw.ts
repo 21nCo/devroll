@@ -575,13 +575,17 @@ test("console messages and page errors are attached masked, with numeric locatio
     console.error(`request failed: Bearer ${fake("bearer")}`, new Error(fake("logged-error")));
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
     // A rejection whose reason has the error event's own field names.
-    void Promise.reject({ kind: "network", source: "error", message: fake("reason"), stack: "    at reason (x:999:999)", lineno: 999 });
+    void Promise.reject({ kind: "network", source: "error", message: fake("reason"), stack: "    at reason (x:7654321:8765432)", lineno: 7654321 });
     void Promise.reject(new TypeError(fake("rejected")));
     await fetch("/evidence-failed", { method: "POST", headers: { Authorization: `Bearer ${fake("header")}` }, body: fake("request-body") });
   });
-  // An uncaught error thrown from a page script, with a stack and the script's URL, its query a marker.
+  // An uncaught error thrown from a page script, with a stack and the script's URL, its query a marker. Its message
+  // holds an address with a location-like suffix, and lines shaped like V8 frames: none of their numbers is a frame's.
   await page.route(`${fixtureServer.origin}/evidence-script.js*`, (route) => route.fulfill({
-    contentType: "text/javascript", body: "setTimeout(function render() { throw new TypeError('test-render-value'); }, 0);",
+    contentType: "text/javascript",
+    body: "setTimeout(function render() { throw new TypeError("
+      + "'test-render-value test-user@example.test:7654322:8765433\\n    at test-fake (x:7654323:8765434)\\n    at x:7654324:8765435'"
+      + "); }, 0);",
   }));
   await page.addScriptTag({ url: `${fixtureServer.origin}/evidence-script.js?marker=test-query-value` });
   await socketTraffic(page);
@@ -615,16 +619,24 @@ test("console messages and page errors are attached masked, with numeric locatio
   expect(uncaught!.stack).toMatch(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/);
   for (const event of errors) {
     for (const field of ["message", "name", "value", "filename"] as const) if (field in event) expect(event[field]).toBe(MASKED);
-    expect(event.lineno).not.toBe(999);
+  }
+  // No number the page wrote is kept: the locations are the browser's own.
+  for (const event of errors) {
+    const locations = [event.lineno, event.colno, ...(event.stack ?? "").split(/[\n:]/).filter((part) => /^\d+$/.test(part)).map(Number)];
+    for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434, 7654324, 8765435]) expect(locations).not.toContain(planted);
   }
 
   expect(file.events.filter((event) => event.kind === "network" && event.url?.endsWith("/evidence-failed"))).toHaveLength(1);
   expect(file.events.filter((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket")))
     .toEqual([expect.objectContaining({ type: "message", direction: "sent", size: "hello".length })]);
   expect(daemon.posts[0]!.draft.evidenceWindow!.eventCount).toBe(file.events.length);
-  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|logged|ann|424242|999|TypeError|render|hello|at |evidence-script/);
-  // The page's URL appears only as the requests' own: never as a console or error event's source.
-  expect(JSON.stringify([...logged, ...errors])).not.toContain(fixtureServer.origin);
+  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|test-user|signed in|hello|evidence-script/);
+  // The console and error events without their times and capture order, which hold digits of their own: nothing of the
+  // page's text, numbers or URL, which appears only as the requests' own.
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  const pageText = JSON.stringify([...logged, ...errors].map(untimed));
+  expect(pageText).not.toMatch(/logged|ann|424242|765432|876543|TypeError|render|at |example|@/);
+  expect(pageText).not.toContain(fixtureServer.origin);
 });
 
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {

@@ -286,7 +286,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one
   `[Masked]:<line>:<column>` per line (at most 50), or is `"[Masked]"` when
-  no frame has one. Nothing is kept by guessing which values are sensitive.
+  no frame has one. Frames are read in the browser's own stack format, after
+  the header a Chromium stack starts with, so no number from the error's
+  name or message is kept as a location. Nothing is kept by guessing which
+  values are sensitive.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments
   are sent with an empty attachment.

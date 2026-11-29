@@ -1,6 +1,6 @@
 import { ConsoleCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MASKED, maskEvidenceEvent, scanStackLocations } from "./mask.js";
+import { MASKED, engineStackStyle, maskEvidenceEvent, scanStackLocations, type StackShape } from "./mask.js";
 import { EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
 // Synthetic markers, built at runtime: none of them may appear anywhere in a masked event or a serialized attachment.
@@ -102,7 +102,7 @@ describe("console evidence", () => {
 });
 
 describe("error evidence", () => {
-  it("keeps verified numeric locations of every frame shape, and no stack text, source name or URL", async () => {
+  it("keeps verified numeric locations of every V8 frame shape, and no stack text, source name or URL", async () => {
     const url = `http://${userInfo}@${marker("host")}.test/${marker("path")}/app.js?${marker("query")}=1#${marker("fragment")}`;
     const stack = [
       `TypeError: ${marker("message")}`,
@@ -111,20 +111,70 @@ describe("error evidence", () => {
       `    at load (/srv/${marker("app")}/src/component:45:6)\r`,
       `    at async Promise.all (index 0)`,
       `    at eval (eval at run (${url}:1:2), <anonymous>:9:10)`,
+      `    at new ${marker("constructor")} (${url}:8:15)`,
+    ].join("\n");
+    const { text, file } = await attachment([errorEvent({ name: "TypeError", stack, filename: url, lineno: 12, colno: 34 })]);
+
+    expect(engineStackStyle()).toBe("v8");
+    expect(file.events).toEqual([{
+      schemaVersion: 1, kind: "error", seq: expect.any(Number) as number, timestamp: ANCHOR, source: "error",
+      message: MASKED, name: MASKED, filename: MASKED, lineno: 12, colno: 34,
+      stack: ["12:34", "3:7", "45:6", "9:10", "8:15"].map((location) => `${MASKED}:${location}`).join("\n"),
+    }]);
+    expect(validateEvidenceEvent(file.events[0])).toEqual([]);
+    expect(text).not.toMatch(/synthetic|TypeError|http|localhost|srv|app\.js|component|render|eval|index 0|@/);
+  });
+
+  it("keeps verified numeric locations of SpiderMonkey and JavaScriptCore frames, and no stack text, source name or URL", () => {
+    const url = `http://${userInfo}@${marker("host")}.test/${marker("path")}/app.js?${marker("query")}=1#${marker("fragment")}`;
+    const stack = [
       `${marker("function")}@${url}:8:15`,
       `@http://localhost:5173/${marker("anonymous")}:20:1`,
       `global code@http://localhost/${marker("safari")}:1:2`,
       `forEach@[native code]`,
+      // V8's shape is not a frame here, nor a location in parentheses.
+      `    at ${marker("v8")} (${url}:30:40)`,
+      `${marker("parenthesized")}@(${url}:50:60)`,
     ].join("\n");
-    const { text, file } = await attachment([errorEvent({ name: "TypeError", stack, filename: url, lineno: 12, colno: 34 })]);
+    const masked = maskEvidenceEvent(errorEvent({ name: "Error", stack }), "at-sign");
 
-    expect(file.events).toEqual([{
-      schemaVersion: 1, kind: "error", seq: expect.any(Number) as number, timestamp: ANCHOR, source: "error",
-      message: MASKED, name: MASKED, filename: MASKED, lineno: 12, colno: 34,
-      stack: ["12:34", "3:7", "45:6", "9:10", "8:15", "20:1", "1:2"].map((location) => `${MASKED}:${location}`).join("\n"),
-    }]);
-    expect(validateEvidenceEvent(file.events[0])).toEqual([]);
-    expect(text).not.toMatch(/synthetic|TypeError|http|localhost|srv|app\.js|component|render|eval|native|index 0|@/);
+    expect(masked).toMatchObject({ stack: ["8:15", "20:1", "1:2"].map((location) => `${MASKED}:${location}`).join("\n") });
+    expect(JSON.stringify(withoutTimes(masked!))).not.toMatch(/synthetic|http|localhost|native|30|40|50|60|@/);
+    // A stack is masked whole when the engine's style is unknown.
+    expect(maskEvidenceEvent(errorEvent({ stack }), null)).toMatchObject({ stack: MASKED });
+  });
+
+  it("keeps no number from a V8 stack's header: an error's name and message, on however many lines, are never frames", () => {
+    const headerOnly = (error: Error): EvidenceEvent =>
+      errorEvent({ source: "unhandledrejection", name: error.name, message: error.message, stack: error.stack });
+    const limit = Error.stackTraceLimit;
+    let bare: Error;
+    try {
+      // No frames at all: the stack is its header alone.
+      Error.stackTraceLimit = 0;
+      bare = new Error(`contact ${marker("user")}@example.test:7654321:8765432`);
+    } finally {
+      Error.stackTraceLimit = limit;
+    }
+    const multiline = new Error([
+      `${marker("first")}@example.test:7654322:8765433`,
+      `    at ${marker("written")} (x:7654323:8765434)`,
+      `    at x:7654324:8765435`,
+      `${marker("last")}@example.test:7654325:8765436`,
+    ].join("\n"));
+    const named = new Error(multiline.message);
+    named.name = `Multi\n    at ${marker("name")} (x:7654326:8765437)`;
+    // Recorded as an `error` event, whose message is the error event's own: "Uncaught <name>: <message>".
+    const uncaught = errorEvent({ source: "error", name: "Error", message: `Uncaught ${String(bare.stack)}`, stack: bare.stack });
+    const events = [headerOnly(bare), uncaught, headerOnly(multiline), headerOnly(named)];
+    const masked = events.map((event) => maskEvidenceEvent(event, "v8"));
+
+    expect(masked.slice(0, 2).map((event) => event && "stack" in event && event.stack)).toEqual([MASKED, MASKED]);
+    for (const event of masked.slice(2)) {
+      // The frames of this test survive, and nothing of the header.
+      expect(event).toMatchObject({ stack: expect.stringMatching(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/) as string });
+    }
+    expect(JSON.stringify(masked.map((event) => withoutTimes(event!)))).not.toMatch(/765432|876543|synthetic|example|@/);
   });
 
   it("keeps no text of a malformed location: a stack with no recognized frame is masked whole, other numbers left out", async () => {
@@ -140,6 +190,9 @@ describe("error evidence", () => {
       `${marker("text")} 16:26`,
       `    at ${marker("trailing")} (x:17:27) ${marker("after")}`,
       `    at${marker("no-space")}:18:28`,
+      `    at ${marker("unclosed")} (x:19:29`,
+      `    at ${marker("unopened")}:20:30)`,
+      `    at ${marker("closed-early")} (x:21:31) (`,
     ].join("\n");
     const { text, file } = await attachment([
       errorEvent({ stack, filename: marker("filename"), lineno: -1, colno: 1.5 }),
@@ -200,31 +253,43 @@ describe("error evidence", () => {
 describe("scanStackLocations", () => {
   /** Characters read per character of input, at most: one forward pass, plus a bounded look back from each line end. */
   const LINEAR_BOUND = 4;
+  const V8: StackShape = { style: "v8", headerLines: 1 };
+  const AT_SIGN: StackShape = { style: "at-sign", headerLines: 0 };
   const malformed: Record<string, (size: number) => string> = {
     "one long frame-like line with no end": (size) => `    at ${"1:".repeat(size / 2)}`,
     "colons and digits after an @": (size) => `@${":1".repeat(size / 2)}`,
     "frames whose numbers are too long": (size) => `    at x (${"9".repeat(20)}:${"9".repeat(20)})\n`.repeat(size / 50),
+    "unclosed and unopened parentheses": (size) => "    at x (y:1:2\n    at y:3:4)\n    at ((((:5:6))))\n".repeat(size / 50),
     "lines of only digits and colons": (size) => "@1:2:3:4:5:6:7:8:9:0\n".repeat(size / 20),
     "blank lines": (size) => "\n".repeat(size),
     "indentation with no frame": (size) => " ".repeat(size),
-    "short valid frames": (size) => "@x:1:2\n".repeat(size / 7),
+    "short valid frames": (size) => "    at x:1:2\n@x:1:2\n".repeat(size / 20),
   };
 
   for (const [name, build] of Object.entries(malformed)) {
-    it(`reads ${name} in linear work as it grows`, () => {
-      const steps = [1_000, 10_000, 100_000].map((size) => {
-        const stack = build(size);
-        const result = scanStackLocations(stack, Infinity);
-        expect(result.steps).toBeLessThanOrEqual(LINEAR_BOUND * (stack.length + 1));
-        return result.steps / (stack.length + 1);
+    for (const shape of [V8, AT_SIGN, { style: "v8", headerLines: Number.MAX_SAFE_INTEGER } satisfies StackShape]) {
+      it(`reads ${name} in linear work as it grows (${shape.style}, ${shape.headerLines} header lines)`, () => {
+        const steps = [1_000, 10_000, 100_000].map((size) => {
+          const stack = build(size);
+          const result = scanStackLocations(stack, shape, Infinity);
+          expect(result.steps).toBeLessThanOrEqual(LINEAR_BOUND * (stack.length + 1));
+          return result.steps / (stack.length + 1);
+        });
+        // The work per character stays the same as the input grows a hundredfold.
+        expect(Math.max(...steps) / Math.min(...steps)).toBeLessThan(1.1);
       });
-      // The work per character stays the same as the input grows a hundredfold.
-      expect(Math.max(...steps) / Math.min(...steps)).toBeLessThan(1.1);
-    });
+    }
   }
 
+  it("reads only its own style's frames, after a V8 stack's header", () => {
+    const stack = "Error: a@x:1:2\n    at b (x:3:4)\n@x:5:6\n    at x:7:8";
+    expect(scanStackLocations(stack, V8).locations).toEqual([{ line: 3, column: 4 }, { line: 7, column: 8 }]);
+    expect(scanStackLocations(stack, { style: "v8", headerLines: 2 }).locations).toEqual([{ line: 7, column: 8 }]);
+    expect(scanStackLocations(stack, AT_SIGN).locations).toEqual([{ line: 1, column: 2 }, { line: 5, column: 6 }]);
+  });
+
   it("stops at the frame limit", () => {
-    const { locations } = scanStackLocations("@x:1:2\n".repeat(200));
-    expect(locations).toHaveLength(50);
+    expect(scanStackLocations("@x:1:2\n".repeat(200), AT_SIGN).locations).toHaveLength(50);
+    expect(scanStackLocations(`Error\n${"    at x:1:2\n".repeat(200)}`, V8).locations).toHaveLength(50);
   });
 });
