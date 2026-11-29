@@ -1,6 +1,6 @@
 {
   "name": "diffpanel",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Browser-safe schemas and validation contracts for Diffpanel reviews.",
   "type": "module",
   "license": "MIT",

@@ -13,6 +13,11 @@ describe("devroll catalog", () => {
     expect(findTool("missing")).toBeUndefined();
   });
 
+  it("marks each released tool as preview", () => {
+    expect(findTool("diffpanel")?.status).toBe("preview");
+    expect(findTool("iterbar")?.status).toBe("preview");
+  });
+
   it("freezes the catalog", () => {
     expect(Object.isFrozen(tools)).toBe(true);
     for (const tool of tools) expect(Object.isFrozen(tool)).toBe(true);

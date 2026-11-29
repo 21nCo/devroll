@@ -7,7 +7,7 @@ Devroll is a monorepo of developer tools from 21n that share code. Each tool kee
 | Tool | What it does | Packages | Docs |
 | --- | --- | --- | --- |
 | Diffpanel | Local-first, agent-generated code review chapters across editor surfaces | `diffpanel`, `@diffpanel/*` | [products/diffpanel](products/diffpanel/README.md) |
-| Iterbar (planned) | Dev-mode bar for switching design variants, annotating UI and sending feedback with runtime evidence to local coding agents | `iterbar`, `@iterbar/*` | [products/iterbar/bare](products/iterbar/bare/README.md) |
+| Iterbar | Dev-mode bar for switching design variants, annotating UI and sending feedback with runtime evidence to local coding agents | `iterbar`, `@iterbar/*` | [products/iterbar/bare](products/iterbar/bare/README.md) |
 
 ## Layout
 
