@@ -1,7 +1,6 @@
 {
   "name": "@iterbar/react",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.1",
   "description": "React bindings for Iterbar: the Variants component that switches a slot between versions in development.",
   "type": "module",
   "license": "MIT",

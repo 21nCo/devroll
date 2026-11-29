@@ -1,0 +1,232 @@
+# First publish of the Iterbar framework packages
+
+`@iterbar/variants`, `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte` aren't on npm yet. The
+repository is ready to release them: each one is in `release-packages.json` and `publish-tag.yml`, at the version
+`iterbar`, `@iterbar/core` and `@iterbar/cli` share. But npm can only attach a trusted publisher to a package that
+already exists, so the first version of each one is published by hand, by the owner, with 2FA. Every later release
+goes through the tag workflow and npm trusted publishing (OIDC), like the rest of the repository.
+
+These are the commands for that first release. Nothing in this repository runs them.
+
+- No `0.0.0` placeholders: the first version published by hand is the real release.
+- Never create or use an npm token. The hand publish uses your own npm login and its 2FA prompt; after it, publishing
+  goes only through the workflow's OIDC identity.
+
+## Before you start
+
+The release waits until all three of these have landed on `main`:
+
+1. the docked toolbar (`roll-25-iterbar-docked-toolbar`), signed off and merged;
+2. ROLL-15 (the credential-leak fix: evidence off);
+3. ROLL-55 (catchfn 0.2.0).
+
+Then:
+
+1. **Pick the version.** All eight Iterbar packages release at one version, `V` below (for example `0.3.0`). Make it
+   a stable version, not a prerelease: a prerelease publishes under the `next` dist-tag, which leaves the new packages
+   without a `latest`.
+2. **Bump and merge.** In one reviewed PR, set `"version"` to `V` in all eight `package.json` files
+   (`products/iterbar/{core,cli,variants,bar,vite,react,svelte,bare}`), and update the `iterbar` README
+   ([below](#the-iterbar-readme-in-the-same-release)). `scripts/release-targets.test.mjs` fails if any of the eight
+   differ. Merge it and wait for **Verify** and the Playwright jobs to pass on `main`.
+3. **Check your npm login:**
+
+   ```bash
+   npm whoami
+   npm owner ls @iterbar/core   # your account must be listed: the new packages go into the same @iterbar scope
+   ```
+
+4. **Check that none of the five exists yet** (each prints an `E404`):
+
+   ```bash
+   for name in @iterbar/variants @iterbar/bar @iterbar/vite @iterbar/react @iterbar/svelte; do npm view "$name" version; done
+   ```
+
+## Release order
+
+Each package must be on npm before the ones that depend on it, because pnpm packs each workspace dependency as the
+exact version `V`:
+
+1. `@iterbar/core`: tag, through the workflow (OIDC)
+2. `@iterbar/cli`: tag, through the workflow (OIDC)
+3. `@iterbar/variants`: first version by hand
+4. `@iterbar/bar`: first version by hand (depends on variants and core)
+5. `@iterbar/vite`: first version by hand (depends on bar, cli and core)
+6. `@iterbar/react`: first version by hand (depends on variants)
+7. `@iterbar/svelte`: first version by hand (depends on variants)
+8. `iterbar`: tag, through the workflow (OIDC), carrying the updated README
+
+## 1. Release core and cli through the workflow
+
+On the merged release commit on `main`, as for every Iterbar release so far. Wait for each run to publish before the
+next tag:
+
+```bash
+git switch main && git pull --ff-only
+V=0.3.0   # the version you chose
+git tag "iterbar-core-v$V" && git push origin "iterbar-core-v$V"
+sleep 15   # let GitHub start the run
+gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-core-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
+npm view "@iterbar/core@$V" version   # prints V
+
+git tag "iterbar-cli-v$V" && git push origin "iterbar-cli-v$V"
+sleep 15   # let GitHub start the run
+gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-cli-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
+npm view "@iterbar/cli@$V" version    # prints V
+```
+
+## 2. Build, test and pack the five, from a clean checkout of that commit
+
+Pack from a fresh clone, so nothing local leaks into the tarballs. Use the pnpm version the repository pins:
+
+```bash
+RELEASE_SHA="$(git rev-parse "iterbar-cli-v$V^{commit}")"
+git clone https://github.com/21nCo/devroll.git ~/iterbar-first-publish/devroll
+cd ~/iterbar-first-publish/devroll
+git checkout --detach "$RELEASE_SHA"
+git status --porcelain                         # prints nothing
+PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS"
+npm install --global pnpm@11.16.0              # the packageManager pin
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm rebuild esbuild
+pnpm lint
+```
+
+Then, for each package in order, build it with the workspace packages it depends on, run its tests, pack it with pnpm
+(which writes `V` in place of each `workspace:*`) and check the tarball:
+
+```bash
+# @iterbar/variants
+pnpm --filter "{./products/iterbar/variants}..." build
+pnpm --filter ./products/iterbar/variants test
+(cd products/iterbar/variants && pnpm pack --pack-destination "$PACKS")
+tar -xzOf "$PACKS/iterbar-variants-$V.tgz" package/package.json | grep -E '"version"|workspace:'   # only "version": "V"
+
+# @iterbar/bar
+pnpm --filter "{./products/iterbar/bar}..." build
+pnpm --filter ./products/iterbar/bar test
+(cd products/iterbar/bar && pnpm pack --pack-destination "$PACKS")
+tar -xzOf "$PACKS/iterbar-bar-$V.tgz" package/package.json | grep -E '"version"|workspace:'
+
+# @iterbar/vite
+pnpm --filter "{./products/iterbar/vite}..." build
+pnpm --filter ./products/iterbar/vite test
+(cd products/iterbar/vite && pnpm pack --pack-destination "$PACKS")
+tar -xzOf "$PACKS/iterbar-vite-$V.tgz" package/package.json | grep -E '"version"|workspace:'
+
+# @iterbar/react
+pnpm --filter "{./products/iterbar/react}..." build
+pnpm --filter ./products/iterbar/react test
+(cd products/iterbar/react && pnpm pack --pack-destination "$PACKS")
+tar -xzOf "$PACKS/iterbar-react-$V.tgz" package/package.json | grep -E '"version"|workspace:'
+
+# @iterbar/svelte
+pnpm --filter "{./products/iterbar/svelte}..." build
+pnpm --filter ./products/iterbar/svelte test
+(cd products/iterbar/svelte && pnpm pack --pack-destination "$PACKS")
+tar -xzOf "$PACKS/iterbar-svelte-$V.tgz" package/package.json | grep -E '"version"|workspace:'
+```
+
+Each `grep` must print only the `"version": "V"` line. A `workspace:` line means the tarball was packed with npm
+instead of pnpm: don't publish it.
+
+## 3. Publish each one by hand, in order
+
+`npm publish` asks for your one-time password (or opens the browser for a security key) on each run. Publish the
+tarball you checked, not the folder, and check npm after each one before the next:
+
+```bash
+npm publish "$PACKS/iterbar-variants-$V.tgz" --access public
+npm view "@iterbar/variants@$V" version dependencies   # V, and @iterbar/core: 'V'
+
+npm publish "$PACKS/iterbar-bar-$V.tgz" --access public
+npm view "@iterbar/bar@$V" version dependencies        # V, and @iterbar/variants and @iterbar/core at V
+
+npm publish "$PACKS/iterbar-vite-$V.tgz" --access public
+npm view "@iterbar/vite@$V" version dependencies       # V, and @iterbar/bar, @iterbar/cli and @iterbar/core at V
+
+npm publish "$PACKS/iterbar-react-$V.tgz" --access public
+npm view "@iterbar/react@$V" version dependencies      # V, and @iterbar/variants at V
+
+npm publish "$PACKS/iterbar-svelte-$V.tgz" --access public
+npm view "@iterbar/svelte@$V" version dependencies     # V, and @iterbar/variants at V
+```
+
+Then check that each has `latest` at `V`, and that they install together from the registry:
+
+```bash
+for name in @iterbar/variants @iterbar/bar @iterbar/vite @iterbar/react @iterbar/svelte; do npm view "$name" dist-tags; done
+CHECK="$(mktemp -d)" && cd "$CHECK" && npm init --yes >/dev/null
+npm install --no-audit --no-fund "@iterbar/vite@$V" "@iterbar/react@$V" "@iterbar/svelte@$V"
+node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); const { Variants } = await import("@iterbar/react"); if (iterbar().name !== "iterbar" || typeof Variants !== "function") throw new Error("broken install")'
+cd ~ && rm -rf "$CHECK"
+```
+
+Don't push `iterbar-variants-v$V`, `iterbar-bar-v$V`, `iterbar-vite-v$V`, `iterbar-react-v$V` or `iterbar-svelte-v$V`
+for this first version: the workflow would try to publish a version that's already on npm, and fail.
+
+## 4. Add a trusted publisher to each of the five
+
+On [npmjs.com](https://www.npmjs.com), for each of `@iterbar/variants`, `@iterbar/bar`, `@iterbar/vite`,
+`@iterbar/react` and `@iterbar/svelte`: open the package, then **Settings**, then **Trusted Publisher**, choose
+**GitHub Actions** and fill in:
+
+| Field | Value |
+| --- | --- |
+| Organization or user | `21nCo` |
+| Repository | `devroll` |
+| Workflow filename | `publish-tag.yml` |
+| Environment name | leave empty: the workflow's publish job uses no GitHub environment |
+
+These are the same values as the trusted publishers of `iterbar`, `@iterbar/core` and `@iterbar/cli`. Compare each
+new one with `@iterbar/core`'s settings page, including its publishing access setting.
+
+The repository README notes that npm may expire a trusted publisher that hasn't completed a publish within 2 days of
+being added. Before the next release's tags, open each of the five packages' **Trusted Publisher** settings and add
+it again if it's gone.
+
+## 5. Release iterbar through the workflow
+
+Back in your usual checkout, on the release commit:
+
+```bash
+git tag "iterbar-v$V" && git push origin "iterbar-v$V"
+sleep 15   # let GitHub start the run
+gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
+npm view "iterbar@$V" version   # prints V
+```
+
+The `iterbar` package page on npm now shows the updated README. Delete the clone and the tarballs:
+`rm -rf ~/iterbar-first-publish`.
+
+## The iterbar README in the same release
+
+`iterbar`'s README (`products/iterbar/bare/README.md`) is its npm page, and it reaches npm only with an `iterbar`
+release. So the version-bump PR (step 2 of [Before you start](#before-you-start)) also updates it for the packages
+now being on npm:
+
+- Remove the "What's on npm today" note under the opening command.
+- In **Add the bar to your app**, remove the "Waits on the unpublished packages" note, and start with the installs:
+  `npm install --save-dev @iterbar/vite`, plus `npm install @iterbar/react` or `npm install @iterbar/svelte` for
+  the `Variants` components. Keep "Try the bar today, from a Devroll checkout" only as a contributor route, or move
+  it to the repository README.
+- Extend the quick start, or add a second one, that ends with feedback left in the bar on the app's own dev page,
+  replacing the HTTP test comment. Test it from npm in a new folder after the release.
+- In **Packages**, list all eight as released together at one version, and drop the sentence that says the framework
+  packages aren't on npm.
+- In `growth/profile.md`, move the five to `published` and clear `activation_blockers`.
+
+## Every later release: OIDC only
+
+From the second version on, nothing is published by hand:
+
+1. In one reviewed PR, set all eight Iterbar `package.json` versions to the new version (with any README updates)
+   and merge it.
+2. Push the tags in release order, waiting for each run to publish before the next: `iterbar-core-v<version>`,
+   `iterbar-cli-v<version>`, `iterbar-variants-v<version>`, `iterbar-bar-v<version>`, `iterbar-vite-v<version>`,
+   `iterbar-react-v<version>`, `iterbar-svelte-v<version>`, then `iterbar-v<version>`.
+3. The workflow refuses a tag whose Iterbar dependencies aren't on npm at that version yet, so a tag pushed out of
+   order fails before publishing anything. Re-run it from the workflow's manual dispatch, on that tag, once the
+   packages it needs are out.
+
+The publish job uses the repository's OIDC identity and no npm token, and npm adds provenance to each version.

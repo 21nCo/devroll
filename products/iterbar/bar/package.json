@@ -1,7 +1,6 @@
 {
   "name": "@iterbar/bar",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.1",
   "description": "The Iterbar dev bar: a framework-free <iterbar-bar> custom element that switches slot versions and shows feedback threads.",
   "type": "module",
   "license": "MIT",

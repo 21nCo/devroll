@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -32,16 +32,31 @@ const packagePaths = [
   "products/iterbar/core",
   "products/iterbar/cli",
   "products/iterbar/bare",
+  "products/iterbar/variants",
+  "products/iterbar/bar",
+  "products/iterbar/vite",
+  "products/iterbar/react",
+  "products/iterbar/svelte",
 ];
-// Installed in consumers of their own below: the main consumer has no use for the Iterbar command.
-const separatelyInstalled = new Set(["products/iterbar/cli", "products/iterbar/bare"]);
+// The Iterbar framework packages: the slot registry, the bar, the Vite plugin and the React and Svelte components.
+const frameworkPaths = [
+  "products/iterbar/variants",
+  "products/iterbar/bar",
+  "products/iterbar/vite",
+  "products/iterbar/react",
+  "products/iterbar/svelte",
+];
+// Installed in consumers of their own below: the main consumer has no use for the Iterbar command or the dev bar.
+const separatelyInstalled = new Set(["products/iterbar/cli", "products/iterbar/bare", ...frameworkPaths]);
+// A package with workspace references is packed with pnpm, as the publish workflow packs it: pnpm writes their
+// versions into the packed manifest, where npm pack would leave the workspace references.
+const hasWorkspaceReferences = (packagePath) => readFileSync(join(root, packagePath, "package.json"), "utf8").includes('"workspace:');
 
 try {
   await Promise.all([packDirectory, consumerDirectory, repository].map((directory) => mkdir(directory, { recursive: true })));
   const tarballs = packagePaths.map((packagePath) => {
-    // The Iterbar CLI and iterbar are packed with pnpm, as the publish workflow packs them: pnpm writes their
-    // workspace references' versions into the manifest. pnpm prints one object where npm prints a list.
-    const pnpmPacked = packagePath === "products/iterbar/cli" || packagePath === "products/iterbar/bare";
+    // pnpm prints one object where npm prints a list.
+    const pnpmPacked = hasWorkspaceReferences(packagePath);
     const output = pnpmPacked
       ? execFileSync(pnpmCommand.executable, [...pnpmCommand.prefix, "pack", "--json", "--pack-destination", packDirectory], {
         cwd: join(root, packagePath), encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
@@ -252,6 +267,44 @@ try {
     'import type { RunningDaemon } from "iterbar/daemon";',
     "export type Checked = [FeedbackStore, RunningDaemon, typeof feedbackSchema];",
   ]);
+
+  // The framework packages install together from their tarballs (npm adds the vite, react and svelte peers from the
+  // registry): every workspace reference is packed as the shared Iterbar version, each entry loads, the Vite plugin
+  // returns its plugin, and the Svelte components compile with the svelte peer.
+  const frameworkConsumer = join(temporaryRoot, "framework-consumer");
+  await mkdir(frameworkConsumer, { recursive: true });
+  await writeFile(join(frameworkConsumer, "package.json"), JSON.stringify({ name: "iterbar-framework-consumer", private: true, type: "module" }, null, 2));
+  install(frameworkConsumer, tarballOf("products/iterbar/core"), tarballOf("products/iterbar/cli"), ...frameworkPaths.map(tarballOf));
+  const iterbarVersion = coreManifest.version;
+  for (const packagePath of frameworkPaths) {
+    const source = JSON.parse(await readFile(join(root, packagePath, "package.json"), "utf8"));
+    const packed = JSON.parse(await readFile(join(frameworkConsumer, "node_modules", ...source.name.split("/"), "package.json"), "utf8"));
+    assert(!JSON.stringify(packed).includes("workspace:"), `${source.name}'s packed manifest must not name a workspace package`);
+    assert.equal(packed.version, iterbarVersion, `${source.name} must share the Iterbar version`);
+    for (const [name, range] of Object.entries(source.dependencies ?? {})) {
+      if (range.startsWith("workspace:")) {
+        assert.equal(packed.dependencies[name], iterbarVersion, `${source.name} must pin ${name} to the Iterbar version`);
+      }
+    }
+  }
+  execFileSync(process.execPath, ["--input-type=module", "--eval", String.raw`
+    import assert from "node:assert/strict";
+    import { readdirSync, readFileSync } from "node:fs";
+    import { compile } from "svelte/compiler";
+    import { createVariantsRegistry } from "@iterbar/variants";
+    import { BAR_TAG, mountIterbarBar } from "@iterbar/bar";
+    import { iterbar } from "@iterbar/vite";
+    import { Variants } from "@iterbar/react";
+    assert.equal(typeof createVariantsRegistry, "function");
+    assert.equal(BAR_TAG, "iterbar-bar");
+    assert.equal(typeof mountIterbarBar, "function");
+    assert.equal(iterbar().name, "iterbar");
+    assert.equal(typeof Variants, "function");
+    const dist = "node_modules/@iterbar/svelte/dist";
+    const components = readdirSync(dist).filter((file) => file.endsWith(".svelte"));
+    assert(components.length > 0, "@iterbar/svelte must ship its components");
+    for (const file of components) compile(readFileSync(dist + "/" + file, "utf8"), { filename: file, generate: "client" });
+  `], { cwd: frameworkConsumer, stdio: "inherit" });
 
   const packedNames = tarballs.map((tarball) => tarball.slice(tarball.lastIndexOf("/") + 1));
   assert.equal(new Set(packedNames).size, packagePaths.length);

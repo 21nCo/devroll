@@ -22,17 +22,30 @@ test("every release target has a publish tag trigger and a matching public packa
   }
 });
 
-test("iterbar, @iterbar/core and @iterbar/cli release together at one version", async () => {
+// Every Iterbar package, in the order they are released (README.md, Publishing packages).
+const ITERBAR_RELEASE_ORDER = [
+  "@iterbar/core",
+  "@iterbar/cli",
+  "@iterbar/variants",
+  "@iterbar/bar",
+  "@iterbar/vite",
+  "@iterbar/react",
+  "@iterbar/svelte",
+  "iterbar",
+];
+
+test("every Iterbar package releases together at one version", async () => {
   const targets = await readJson("release-packages.json");
-  const family = ["@iterbar/core", "@iterbar/cli", "iterbar"].map((name) => {
+  const family = ITERBAR_RELEASE_ORDER.map((name) => {
     const target = targets.find((candidate) => candidate.name === name);
     assert(target, `${name} must be a release target`);
     return target;
   });
   const manifests = await Promise.all(family.map((target) => readJson(`${target.path}/package.json`)));
   const versions = new Set(manifests.map((manifest) => manifest.version));
-  assert.equal(versions.size, 1, `iterbar, @iterbar/core and @iterbar/cli must share one version, found ${[...versions].join(", ")}`);
-  const [, cli, bare] = manifests;
+  assert.equal(versions.size, 1, `every Iterbar package must share one version, found ${[...versions].join(", ")}`);
+  const cli = manifests[ITERBAR_RELEASE_ORDER.indexOf("@iterbar/cli")];
+  const bare = manifests[ITERBAR_RELEASE_ORDER.indexOf("iterbar")];
   // The front door pins the contracts (pnpm packs workspace:* as the exact version) and runs the CLI at its own
   // version; the CLI is an optional peer only, so installing iterbar never installs it or its dependencies.
   assert.deepEqual(bare.dependencies, { "@iterbar/core": "workspace:*" });
@@ -40,4 +53,25 @@ test("iterbar, @iterbar/core and @iterbar/cli release together at one version", 
   assert.deepEqual(bare.peerDependenciesMeta, { "@iterbar/cli": { optional: true } });
   assert.deepEqual(bare.bin, { iterbar: "./bin/iterbar.mjs" });
   assert.deepEqual(cli.bin, { iterbar: "./dist/cli.js" });
+});
+
+test("a release target depends only on workspace packages released before it, pinned to their version", async () => {
+  const targets = await readJson("release-packages.json");
+  const names = targets.map((target) => target.name);
+  const iterbarTargets = names.filter((name) => ITERBAR_RELEASE_ORDER.includes(name));
+  assert.deepEqual(iterbarTargets, ITERBAR_RELEASE_ORDER, "release-packages.json must list the Iterbar packages in release order");
+  for (const [index, target] of targets.entries()) {
+    const manifest = await readJson(`${target.path}/package.json`);
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+      for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+        if (!String(range).startsWith("workspace:")) continue;
+        const dependency = names.indexOf(name);
+        assert(dependency !== -1, `${target.name} ${field} names ${name}, which is not a release target`);
+        assert(dependency < index, `${name} must be released before ${target.name}, which depends on it`);
+        // pnpm packs workspace:* as the exact version; only iterbar's optional CLI peer takes a caret range.
+        const expected = target.name === "iterbar" && field === "peerDependencies" ? "workspace:^" : "workspace:*";
+        assert.equal(range, expected, `${target.name} must name ${name} as ${expected}`);
+      }
+    }
+  }
 });

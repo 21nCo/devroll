@@ -7,5 +7,10 @@
   { "slug": "diffpanel-storage", "path": "products/diffpanel/storage", "name": "@diffpanel/storage" },
   { "slug": "iterbar-core", "path": "products/iterbar/core", "name": "@iterbar/core" },
   { "slug": "iterbar-cli", "path": "products/iterbar/cli", "name": "@iterbar/cli" },
+  { "slug": "iterbar-variants", "path": "products/iterbar/variants", "name": "@iterbar/variants" },
+  { "slug": "iterbar-bar", "path": "products/iterbar/bar", "name": "@iterbar/bar" },
+  { "slug": "iterbar-vite", "path": "products/iterbar/vite", "name": "@iterbar/vite" },
+  { "slug": "iterbar-react", "path": "products/iterbar/react", "name": "@iterbar/react" },
+  { "slug": "iterbar-svelte", "path": "products/iterbar/svelte", "name": "@iterbar/svelte" },
   { "slug": "iterbar", "path": "products/iterbar/bare", "name": "iterbar" }
 ]
