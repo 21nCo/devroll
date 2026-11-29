@@ -19,6 +19,35 @@ npm install --save-dev @iterbar/cli   # a project copy: the iterbar command, nod
 (`@iterbar/vite`) starts the daemon with the dev server and shows the bar. `iterbar`, `@iterbar/core` and this
 package are released together at one version.
 
+## Commands
+
+```text
+iterbar init [--agent <name>] [--scope user|project] [--root <directory>] [--force] [--dry-run]
+iterbar dev [--root <directory>]
+iterbar mcp [--root <directory>]
+```
+
+- `init` installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the
+  prompt to paste into the agent. `--agent` is `claude` (default), `codex`, `cursor` or `all`; `--scope user`
+  (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy
+  always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). Claude Code's server entry goes in
+  `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (with `--root ${workspaceFolder}`). The entry runs the
+  project's own `iterbar` command when `<root>/node_modules` has one (`npx -y iterbar mcp`), otherwise the version `init`
+  ran when it came from the npm registry through npx (`npx -y iterbar@<version> mcp`), otherwise this CLI's file with
+  `node`. For Codex it prints an `[mcp_servers.iterbar]` table for `config.toml` in `$CODEX_HOME` (default
+  `~/.codex`), which runs the project's `iterbar` file with `node` when the project has one. It
+  keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init`
+  wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to
+  its own version, which it updates; `--dry-run` prints what would change. Linked files and folders: see the known
+  limits below.
+- `dev` starts the daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and
+  writes its address and token to `<root>/.iterbar/daemon.json`.
+- `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
+  `wait_for_feedback`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the project's daemon
+  (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
+
+`--root` defaults to the current directory.
+
 The library entries `@iterbar/cli/store` (the feedback store) and `@iterbar/cli/daemon` (`startDaemon`) are what
 `iterbar/store` and `iterbar/daemon` re-export.
 
