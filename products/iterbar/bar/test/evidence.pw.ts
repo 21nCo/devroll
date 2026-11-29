@@ -572,11 +572,13 @@ test("credentials a console call spells out across its format and arguments are 
     console.log("%s %s", "4111 1111", "1111 1111");
     console.log("%j %s Authorization: %s", fake, "test-other");
     console.log(`saved {'session "main"':'${fake}'}`);
+    // A %c argument has no width in the message, so at a cue's place it counts as after it.
+    console.log("%c?%6Bey=%j", `--private: ${fake}`, fake);
   });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("16 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("17 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -600,6 +602,7 @@ test("credentials a console call spells out across its format and arguments are 
     ["XXXX-XXXX-XXXX-XXXX", "[REDACTED]", "[REDACTED]"],
     ["%j %s Authorization: %s", "[REDACTED]", "[REDACTED]"],
     [`saved {'session "main"':'[REDACTED]'}`],
+    ["%c?%6Bey=[REDACTED]", "[REDACTED]", "[REDACTED]"],
   ]);
 });
 

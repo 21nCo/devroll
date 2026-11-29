@@ -559,7 +559,9 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   return args.map((arg, index) => {
     const place = places.get(index);
     if (!place) return redactFormat(args[0] as string, parts, masks);
-    return reached.has(index) || place[0] > cue || place[2] > formatCue ? REDACTED : redactValue(arg);
+    // An argument printed with no width (`%c`, an empty string) at the cue's own place is after it too.
+    const after = place[0] > cue || (place[0] === cue && place[1] === cue);
+    return reached.has(index) || after || place[2] > formatCue ? REDACTED : redactValue(arg);
   });
 }
 

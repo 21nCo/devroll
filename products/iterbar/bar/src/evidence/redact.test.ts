@@ -179,7 +179,10 @@ describe("console redaction as the printed message", () => {
     ["an escaped embedded quoted name with a suffix", [`saved {\\"token!\\":\\"${leak}\\",\\"user\\":\\"ann\\"}`], [`saved {\\"token!\\":\\"${REDACTED}\\",\\"user\\":\\"ann\\"}`]],
     ["an embedded quoted name longer than 200 characters", [`saved {"token ${"x ".repeat(110)}end":"${leak}","user":"ann"}`], [`saved {"token ${"x ".repeat(110)}end":"${REDACTED}","user":"ann"}`]],
     ["a name taken by a placeholder", ["%s: %s", "password", leak], ["%s: %s", "password", REDACTED]],
-    ["a name in the format before %c", ["%ctoken: %s", "color: red", leak], ["%ctoken: %s", "color: red", REDACTED]],
+    // A %c argument has no width in the message, so at a cue's place it counts as after it.
+    ["a name in the format before %c", ["%ctoken: %s", "color: red", leak], ["%ctoken: %s", REDACTED, REDACTED]],
+    ["%c before a header holding %j", ["%cCookie: %j", `--private: ${leak}`, leak], ["%cCookie: [REDACTED]", REDACTED, REDACTED]],
+    ["%c before a percent-encoded key", ["%c?%6Bey=%j", `--private: ${leak}`, leak], [`%c?%6Bey=${REDACTED}`, REDACTED, REDACTED]],
     ["an object after a name", ["token:", { a: leak }], ["token:", REDACTED]],
     ["a named argument holding a separator", ["password:", `prefix,${leak}`], ["password:", REDACTED]],
     ["a placeholder value holding a separator", ["password: %s", `prefix,${leak}`], ["password: %s", REDACTED]],
