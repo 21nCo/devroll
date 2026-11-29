@@ -38,8 +38,8 @@ iterbar mcp [--root <directory>]
   `~/.codex`), which runs the project's `iterbar` file with `node` when the project has one. It
   keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init`
   wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to
-  its own version, which it updates. It never writes through a linked file or folder, even with `--force`.
-  `--dry-run` prints what would change.
+  its own version, which it updates; `--dry-run` prints what would change. Linked files and folders: see the known
+  limits below.
 - `dev` starts the daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and
   writes its address and token to `<root>/.iterbar/daemon.json`.
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
