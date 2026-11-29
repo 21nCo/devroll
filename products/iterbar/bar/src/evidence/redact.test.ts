@@ -221,6 +221,9 @@ describe("console redaction as the printed message", () => {
     ["%j, a placeholder, then a Cookie line", ["%j %s Cookie: %s", leak, "test-other"], ["%j %s Cookie: %s", REDACTED, REDACTED]],
     ["%j, a placeholder, then user info", ["%j %s https://test-user:%s@example.test", leak, "test-other"], ["%j %s https://example.test", REDACTED, REDACTED]],
     ["%j, a placeholder, then a key parameter", ["%j %s /api?key=%s", leak, "test-other"], [`%j %s /api?key=${REDACTED}`, REDACTED, REDACTED]],
+    ["%j then user info holding quotes", ['detail %j https://test-user:"%s"@example.test/api', leak], ['detail %j https://test-user:"%s"@example.test/api', REDACTED]],
+    ["%j then user info holding apostrophes", ["detail %j https://test-user:'%s'@example.test/api", leak], ["detail %j https://test-user:'%s'@example.test/api", REDACTED]],
+    ["%j then user info holding angle brackets", ["detail %j https://test-user:<%s>@example.test/api", leak], ["detail %j https://test-user:<%s>@example.test/api", REDACTED]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 

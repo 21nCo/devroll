@@ -51,9 +51,10 @@ const WORD_SCHEME = /^(?:basic|token)$/i;
 const URL_USERINFO = /(?<![\w/.~%-])(\/{2,})[^\s/?#"'<>\\]*@/g;
 /**
  * What names a credential in a console message: a sensitive name, an HTTP auth scheme's name, a `key` parameter or URL
- * user info. Every argument the call prints after one is masked whole.
+ * user info (also holding quotes or angle brackets, which a URL parser percent-encodes). Every argument the call prints
+ * after one is masked whole.
  */
-const CUE = new RegExp(String.raw`${SENSITIVE_NAME.source}|\b(?:bearer|basic|digest|negotiate)\b|[?&;]key=|${URL_USERINFO.source}`, "i");
+const CUE = new RegExp(String.raw`${SENSITIVE_NAME.source}|\b(?:bearer|basic|digest|negotiate)\b|[?&;]key=|(?<![\w/.~%-])\/{2,}[^\s/?#\\]*@`, "i");
 /**
  * A `%` letter that is not one of Chromium's placeholders (`%j`), and not a percent-encoding (`%E2`): one who wrote it
  * may have meant it to take an argument, so which argument a later name is for is uncertain.
