@@ -212,6 +212,10 @@ describe("console redaction as the printed message", () => {
     ["a specifier inside a Basic credential", ["Basic ab%j", leak], [`Basic ${REDACTED}`, REDACTED]],
     ["a specifier inside a lowercase token credential", ["token abc%j", leak], [`token ${REDACTED}`, REDACTED]],
     ["a specifier inside a credential, a placeholder after it", ["Bearer x%j %s", leak, "test-diagnostic"], [`Bearer ${REDACTED} %s`, REDACTED, REDACTED]],
+    // A masked part of the message that the format or another argument closes takes the argument it runs out of.
+    ["user info the format closes", ["%s@example.test/x", `https://${userinfo(leak)}`], ["example.test/x", REDACTED]],
+    ["a card number split across arguments", ["%s %s", "4111 1111", "1111 1111"], ["XXXX-XXXX-XXXX-XXXX", REDACTED, REDACTED]],
+    ["a card number split across trailing arguments", ["card", "4111 1111", "1111 1111"], ["card", REDACTED, REDACTED]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 
@@ -234,10 +238,20 @@ describe("console redaction as the printed message", () => {
     expect(JSON.stringify(redactEvent(errorEvent))).not.toContain(leak);
   });
 
-  it("masks an embedded name whose double quotes hold an apostrophe", () => {
-    const redacted = redactText(`saved {"pass${"word':hint"}":"${leak}","user":"ann"}`);
-    expect(redacted).not.toContain(leak);
-    expect(redacted).toMatch(/^saved \{"password':.*,"user":"ann"\}$/);
+  it("masks an embedded name whose double quotes hold apostrophes, escaped or not, in console and error events", () => {
+    for (const name of ["pass" + "word':hint", "pass" + "word':token':session", "note':pass" + "word"]) {
+      const text = `saved {"${name}":"${leak}","user":"ann"}`;
+      for (const written of [text, JSON.stringify(text).slice(1, -1)]) {
+        const redacted = redactText(written);
+        expect(redacted).not.toContain(leak);
+        expect(redacted).toMatch(/^saved \{\\?"/);
+        expect(redacted).toMatch(/user\\?":\\?"ann\\?"\}$/);
+        const error = { schemaVersion: 1, kind: "error", seq: 1, timestamp: 2, source: "error", message: written } as EvidenceEvent;
+        expect(JSON.stringify(redactEvent(error))).not.toContain(leak);
+      }
+    }
+    // An apostrophe that closes its own name after a quoted text is read as before.
+    expect(redactText(`saved "note" {'token':'${leak}','user':'ann'}`)).toBe(`saved "note" {'token':'${REDACTED}','user':'ann'}`);
   });
 
   it("masks every argument printed after a sensitive word, scheme or URL part, and keeps those before it", () => {

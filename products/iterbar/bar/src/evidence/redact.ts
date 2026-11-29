@@ -203,23 +203,28 @@ function quotedNameStart(text: string, close: number, quote: string, escapes: nu
  */
 function quotedNames(text: string, masks: Mask[]): void {
   let bound = 0;
-  // The last quote found to enclose a name's closing quote: the name may go on to that quote's own close.
+  // The double quote of a name that an apostrophe was found inside, and that apostrophe: the name goes on to the
+  // double quote's own close, so the scans after it go back to that quote.
   let enclosing = -1;
+  let insideClose = -1;
   QUOTED_NAME_END.lastIndex = 0;
   for (let match = QUOTED_NAME_END.exec(text); match; match = QUOTED_NAME_END.exec(text)) {
     let close = match.index;
     while (close > bound && text[close - 1] === "\\") close -= 1;
     const { start, inside } = quotedNameStart(text, close, text[match.index]!, match.index - close, bound);
+    // An apostrophe whose opening one is the apostrophe found inside a name is inside it too ("password':token':session").
+    const stillInside = inside === undefined && insideClose !== -1 && text[match.index] === "'" && start - 1 === insideClose;
     bound = match.index + match[0].length;
-    // The next name's scan may go back to that quote once, so each part of the text is scanned at most twice.
-    const rescan = inside !== undefined && inside !== enclosing;
-    if (rescan) enclosing = inside;
     if (SENSITIVE_NAME.test(text.slice(start, close))) {
       const cause = text[start - 1] === text[match.index] ? start - 1 - (match.index - close) : start;
       bound = maskValue(text, masks, bound, false, cause, bound);
       QUOTED_NAME_END.lastIndex = bound;
     }
-    if (rescan) bound = inside;
+    if (inside === undefined && !stillInside) continue;
+    // Each apostrophe's scan stops at the one before it, and the double quote's at that quote, so the scans stay linear.
+    if (inside !== undefined) enclosing = inside;
+    insideClose = match.index;
+    bound = enclosing;
   }
 }
 
@@ -462,8 +467,8 @@ interface Printed {
   message: string;
   /** The message with each argument in it written as one {@link STAND_IN}: the format's own text around them. */
   skeleton: string;
-  /** Where each argument other than the format starts in the message, and in the skeleton. */
-  places: Map<number, [number, number]>;
+  /** Where each argument other than the format starts and ends in the message, and where it is in the skeleton. */
+  places: Map<number, [number, number, number]>;
   parts: FormatPart[];
 }
 
@@ -478,7 +483,8 @@ function printed(args: readonly SerializedValue[]): Printed {
     result.message += text;
     result.skeleton += literal || text === "%" ? text : STAND_IN;
   };
-  const place = (index: number): void => void result.places.set(index, [result.message.length, result.skeleton.length]);
+  const place = (index: number, text: string): void =>
+    void result.places.set(index, [result.message.length, result.message.length + text.length, result.skeleton.length]);
   let taken = 0;
   const format = args[0];
   if (typeof format === "string") {
@@ -489,8 +495,9 @@ function printed(args: readonly SerializedValue[]): Printed {
       if (written !== "%%" && taken >= args.length) break;
       add(format.slice(copied, placeholder.index), [copied, placeholder.index], true);
       copied = placeholder.index + written.length;
-      if (written !== "%%") place(taken);
-      add(written === "%%" ? "%" : written === "%c" ? "" : rendered(args[taken]!), [placeholder.index, copied], false);
+      const text = written === "%%" ? "%" : written === "%c" ? "" : rendered(args[taken]!);
+      if (written !== "%%") place(taken, text);
+      add(text, [placeholder.index, copied], false);
       if (written !== "%%") taken += 1;
     }
     add(format.slice(copied), [copied, format.length], true);
@@ -500,7 +507,7 @@ function printed(args: readonly SerializedValue[]): Printed {
       result.message += " ";
       result.skeleton += " ";
     }
-    place(index);
+    place(index, rendered(args[index]!));
     result.message += rendered(args[index]!);
     result.skeleton += STAND_IN;
   }
@@ -513,7 +520,9 @@ function printed(args: readonly SerializedValue[]): Printed {
  * parameter, read as written, JSON-decoded and percent-decoded, in the message or in the format's own text around the
  * arguments), every argument printed after it is masked whole, whatever the format's text says it is
  * (`console.log("Authorization: Bearer %s", value)`, `console.log("token:", value)`, `console.log("token: %j", value)`).
- * The format's text keeps the masks of the message that reach it.
+ * So is an argument that a masked part of the message runs into from outside it, or out of
+ * (`console.log("%s@example.test", url)`, a card number split across arguments). The format's text keeps the masks of
+ * the message that reach it.
  */
 function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   const { message, skeleton, places, parts } = printed(args);
@@ -521,11 +530,29 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   let cue = firstCue(message);
   for (const mask of masks) if (mask.replacement !== CARD_MASK) cue = Math.min(cue, mask.cause);
   const formatCue = firstCue(skeleton);
+  const reached = reachedArgs(places, masks);
   return args.map((arg, index) => {
     const place = places.get(index);
     if (!place) return redactFormat(args[0] as string, parts, masks);
-    return place[0] > cue || place[1] > formatCue ? REDACTED : redactValue(arg);
+    return reached.has(index) || place[0] > cue || place[2] > formatCue ? REDACTED : redactValue(arg);
   });
+}
+
+/**
+ * The arguments that a mask of the message reaches from outside them, or runs out of. The arguments and the masks are
+ * both in order, so the masks are swept once.
+ */
+function reachedArgs(places: Printed["places"], masks: readonly Mask[]): Set<number> {
+  const reached = new Set<number>();
+  let next = 0;
+  for (const [index, [from, to]] of places) {
+    while (next < masks.length && masks[next]!.end < from) next += 1;
+    for (let at = next; at < masks.length && (masks[at]!.start < to || masks[at]!.start === from); at += 1) {
+      const mask = masks[at]!;
+      if ((mask.start === from || mask.end > from) && (mask.cause < from || mask.end > to)) reached.add(index);
+    }
+  }
+  return reached;
 }
 
 /** `value` with every member under a sensitive name replaced, and every string passed through {@link redactText}. */

@@ -567,11 +567,14 @@ test("credentials a console call spells out across its format and arguments are 
     console.log('{"pass' + "word':hint" + '":"%s"}', fake);
     console.log("Bearer x%j", fake);
     console.log("token abc%j", fake);
+    // A masked part the format or another argument closes takes the argument it runs out of.
+    console.log("%s@example.test/x", `https://${["test-user", fake].join(":")}`);
+    console.log("%s %s", "4111 1111", "1111 1111");
   });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("12 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("14 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -591,6 +594,8 @@ test("credentials a console call spells out across its format and arguments are 
     ["[REDACTED]", "[REDACTED]"],
     ["Bearer [REDACTED]", "[REDACTED]"],
     ["token [REDACTED]", "[REDACTED]"],
+    ["example.test/x", "[REDACTED]"],
+    ["XXXX-XXXX-XXXX-XXXX", "[REDACTED]", "[REDACTED]"],
   ]);
 });
 
