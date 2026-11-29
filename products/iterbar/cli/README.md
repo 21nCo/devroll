@@ -32,13 +32,14 @@ iterbar mcp [--root <directory>]
   (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy
   always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). Claude Code's server entry goes in
   `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (with `--root ${workspaceFolder}`). The entry runs the
-  project's own `iterbar` command when the project installs one (`npx -y iterbar mcp`), otherwise the version `init`
+  project's own `iterbar` command when `<root>/node_modules` has one (`npx -y iterbar mcp`), otherwise the version `init`
   ran when it came from the npm registry through npx (`npx -y iterbar@<version> mcp`), otherwise this CLI's file with
   `node`. For Codex it prints an `[mcp_servers.iterbar]` table for `config.toml` in `$CODEX_HOME` (default
   `~/.codex`), which runs the project's `iterbar` file with `node` when the project has one. It
   keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init`
   wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to
-  its own version, which it updates; `--dry-run` prints what would change.
+  its own version, which it updates. It never writes through a linked file or folder, even with `--force`.
+  `--dry-run` prints what would change.
 - `dev` starts the daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and
   writes its address and token to `<root>/.iterbar/daemon.json`.
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,

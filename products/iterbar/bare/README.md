@@ -1,7 +1,7 @@
 # iterbar
 
 Iterbar is a dev-mode bar for iterating on a web UI with a local coding agent. In your running dev page you switch
-between design variants of a section, point at an element and leave a comment, or pick the winning variant; the
+between design variants of a section and point at an element to leave a comment (on the variant you prefer, say); the
 feedback goes, with runtime evidence (the element, its source location, a screenshot, the variants shown), to a coding
 agent such as Claude Code, Codex or Cursor through an MCP server. The agent changes the code and answers in the same
 thread, and you see its replies and statuses live in the bar.
@@ -49,13 +49,13 @@ iterbar mcp [--root <directory>]
 
 | Command | What it does |
 | --- | --- |
-| `init` | Sets a project up once: installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the prompt to paste into the agent. `--agent` is `claude` (default), `codex`, `cursor` or `all`; `--scope user` (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). It keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init` wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to its own version, which it updates; `--dry-run` prints what would change. |
+| `init` | Sets a project up once: installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the prompt to paste into the agent. `--agent` is `claude` (default), `codex`, `cursor` or `all`; `--scope user` (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). It keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init` wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to its own version, which it updates. It never writes through a linked file or folder, even with `--force`. `--dry-run` prints what would change. |
 | `dev` | Starts the Iterbar daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and writes its address and token to `<root>/.iterbar/daemon.json`. |
 | `mcp` | Runs the MCP server on stdin and stdout for a coding agent. Its tools read and answer the feedback through the project's daemon (the Vite plugin's, or the one `iterbar dev` runs); until one runs they report `daemon_unavailable`. |
 
 Every command takes `--root <directory>` (default: the current directory) and `--help`. `init` writes Claude Code's
 server entry in `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (Cursor's adds `--root ${workspaceFolder}`).
-The entry runs the project's own `iterbar` command when the project installs one (`npx -y iterbar mcp`); otherwise,
+The entry runs the project's own `iterbar` command when `<root>/node_modules` has one (`npx -y iterbar mcp`); otherwise,
 when `init` itself came from the npm registry through npx, that version (`npx -y iterbar@<version> mcp`); otherwise
 the CLI file with `node`, by its absolute path. Codex keeps MCP servers in `config.toml` in `$CODEX_HOME` (default
 `~/.codex`), which `init` does not edit: it prints an `[mcp_servers.iterbar]` table to add, with `--root` and `cwd`
