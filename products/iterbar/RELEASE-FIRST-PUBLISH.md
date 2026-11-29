@@ -20,6 +20,11 @@ The release waits until all three of these have landed on `main`:
 2. ROLL-15 (the credential-leak fix: evidence off);
 3. ROLL-55 (catchfn 0.2.0).
 
+ROLL-15's first PR (#28) added the console and network evidence capture, on by default; the gate is the fix that
+turns it off. On `main`, check that a bar mounted by the Vite plugin with its default options captures no evidence
+before you go on. Also check that `products/iterbar/bar/THIRD-PARTY-NOTICES.md` carries the license notice of every
+package `dist/` bundles at that point, catchfn's (at the version ROLL-55 brings in) included.
+
 Then:
 
 1. **Pick the version.** All eight Iterbar packages release at one version, `V` below (for example `0.3.0`). Make it
@@ -58,18 +63,19 @@ exact version `V`:
 
 ## 1. Release core and cli through the workflow
 
-On the merged release commit on `main`, as for every Iterbar release so far. Wait for each run to publish before the
-next tag:
+On the merged version-bump commit on `main`, as for every Iterbar release so far. Every tag in this release, including
+`iterbar`'s in step 5, goes on that one commit. Wait for each run to publish before the next tag:
 
 ```bash
 git switch main && git pull --ff-only
 V=0.3.0   # the version you chose
-git tag "iterbar-core-v$V" && git push origin "iterbar-core-v$V"
+RELEASE_SHA="$(git rev-parse HEAD)" && git log -1 --oneline "$RELEASE_SHA"   # must be the version-bump merge
+git tag "iterbar-core-v$V" "$RELEASE_SHA" && git push origin "iterbar-core-v$V"
 sleep 15   # let GitHub start the run
 gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-core-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
 npm view "@iterbar/core@$V" version   # prints V
 
-git tag "iterbar-cli-v$V" && git push origin "iterbar-cli-v$V"
+git tag "iterbar-cli-v$V" "$RELEASE_SHA" && git push origin "iterbar-cli-v$V"
 sleep 15   # let GitHub start the run
 gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-cli-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
 npm view "@iterbar/cli@$V" version    # prints V
@@ -80,13 +86,14 @@ npm view "@iterbar/cli@$V" version    # prints V
 Pack from a fresh clone, so nothing local leaks into the tarballs. Use the pnpm version the repository pins:
 
 ```bash
-RELEASE_SHA="$(git rev-parse "iterbar-cli-v$V^{commit}")"
+RELEASE_SHA="$(git rev-parse "iterbar-cli-v$V^{commit}")"   # the same commit, in case this is a new shell
 git clone https://github.com/21nCo/devroll.git ~/iterbar-first-publish/devroll
 cd ~/iterbar-first-publish/devroll
 git checkout --detach "$RELEASE_SHA"
 git status --porcelain                         # prints nothing
 PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS"
-npm install --global pnpm@11.16.0              # the packageManager pin
+pnpm --version                                 # must print 11.16.0, the packageManager pin; if not:
+npm install --global pnpm@11.16.0              #   (skip when pnpm already prints 11.16.0, through Corepack or not)
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm rebuild esbuild
 pnpm lint
@@ -133,23 +140,25 @@ instead of pnpm: don't publish it.
 ## 3. Publish each one by hand, in order
 
 `npm publish` asks for your one-time password (or opens the browser for a security key) on each run. Publish the
-tarball you checked, not the folder, and check npm after each one before the next:
+tarball you checked, not the folder. Run one line at a time: each publishes one package, then checks that npm has it
+at exactly `V`, and prints `OK` only then. Don't run the next line until the previous one printed its `OK`; if a
+publish fails, fix the cause and run the same line again:
 
 ```bash
-npm publish "$PACKS/iterbar-variants-$V.tgz" --access public
-npm view "@iterbar/variants@$V" version dependencies   # V, and @iterbar/core: 'V'
+npm publish "$PACKS/iterbar-variants-$V.tgz" --access public && test "$(npm view "@iterbar/variants@$V" version)" = "$V" && echo "OK @iterbar/variants"
+npm publish "$PACKS/iterbar-bar-$V.tgz" --access public && test "$(npm view "@iterbar/bar@$V" version)" = "$V" && echo "OK @iterbar/bar"
+npm publish "$PACKS/iterbar-vite-$V.tgz" --access public && test "$(npm view "@iterbar/vite@$V" version)" = "$V" && echo "OK @iterbar/vite"
+npm publish "$PACKS/iterbar-react-$V.tgz" --access public && test "$(npm view "@iterbar/react@$V" version)" = "$V" && echo "OK @iterbar/react"
+npm publish "$PACKS/iterbar-svelte-$V.tgz" --access public && test "$(npm view "@iterbar/svelte@$V" version)" = "$V" && echo "OK @iterbar/svelte"
+```
 
-npm publish "$PACKS/iterbar-bar-$V.tgz" --access public
-npm view "@iterbar/bar@$V" version dependencies        # V, and @iterbar/variants and @iterbar/core at V
+The registry can take a moment to show a new version: if a `test` fails right after a successful publish, rerun only
+`npm view "<name>@$V" version` until it prints `V`, rather than publishing again. Then check each one's dependencies:
 
-npm publish "$PACKS/iterbar-vite-$V.tgz" --access public
-npm view "@iterbar/vite@$V" version dependencies       # V, and @iterbar/bar, @iterbar/cli and @iterbar/core at V
-
-npm publish "$PACKS/iterbar-react-$V.tgz" --access public
-npm view "@iterbar/react@$V" version dependencies      # V, and @iterbar/variants at V
-
-npm publish "$PACKS/iterbar-svelte-$V.tgz" --access public
-npm view "@iterbar/svelte@$V" version dependencies     # V, and @iterbar/variants at V
+```bash
+for name in @iterbar/variants @iterbar/bar @iterbar/vite @iterbar/react @iterbar/svelte; do npm view "$name@$V" dependencies; done
+# variants: @iterbar/core at V; bar: @iterbar/variants and @iterbar/core at V;
+# vite: @iterbar/bar, @iterbar/cli and @iterbar/core at V (and magic-string); react and svelte: @iterbar/variants at V
 ```
 
 Then check that each has `latest` at `V`, and that they install together from the registry:
@@ -177,20 +186,22 @@ On [npmjs.com](https://www.npmjs.com), for each of `@iterbar/variants`, `@iterba
 | Repository | `devroll` |
 | Workflow filename | `publish-tag.yml` |
 | Environment name | leave empty: the workflow's publish job uses no GitHub environment |
+| Allow npm publish | enabled: the workflow runs `npm publish`, so a publisher limited to staging is refused |
 
 These are the same values as the trusted publishers of `iterbar`, `@iterbar/core` and `@iterbar/cli`. Compare each
 new one with `@iterbar/core`'s settings page, including its publishing access setting.
 
-The repository README notes that npm may expire a trusted publisher that hasn't completed a publish within 2 days of
-being added. Before the next release's tags, open each of the five packages' **Trusted Publisher** settings and add
-it again if it's gone.
+The repository README notes that npm expires a trusted publisher that hasn't completed a publish within 2 days of
+being added. Before the next release's tags, open each of the five packages' **Trusted Publisher** settings: if one is
+gone or marked expired, delete it if it's still listed and add it again with the values above.
 
 ## 5. Release iterbar through the workflow
 
-Back in your usual checkout, on the release commit:
+Back in your usual checkout. Tag the release commit itself, not whatever is checked out now (`main` may have moved
+on since step 1):
 
 ```bash
-git tag "iterbar-v$V" && git push origin "iterbar-v$V"
+git tag "iterbar-v$V" "iterbar-cli-v$V^{commit}" && git push origin "iterbar-v$V"
 sleep 15   # let GitHub start the run
 gh run watch --exit-status "$(gh run list --workflow publish-tag.yml --branch "iterbar-v$V" --limit 1 --json databaseId --jq '.[0].databaseId')"
 npm view "iterbar@$V" version   # prints V

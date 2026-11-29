@@ -89,14 +89,19 @@ jobs:
         # core, cli, variants, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
         run: |
           set -euo pipefail
-          mapfile -t dependencies < <(node -e '
+          # A separate assignment, so set -e stops the step if node fails instead of iterating over nothing.
+          dependency_list="$(node -e '
             const manifest = require(require("node:path").resolve(process.argv[1], "package.json"));
             for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
               for (const [name, range] of Object.entries(manifest[field] ?? {})) {
                 if (String(range).startsWith("workspace:")) console.log(name);
               }
-            }' "${PACKAGE_PATH}")
-          for name in "${dependencies[@]}"; do
+            }' "${PACKAGE_PATH}")"
+          dependencies=()
+          if [[ -n "${dependency_list}" ]]; then
+            mapfile -t dependencies <<< "${dependency_list}"
+          fi
+          for name in ${dependencies[@]+"${dependencies[@]}"}; do
             path="$(node -e '
               const targets = require("./release-packages.json");
               const target = targets.find((candidate) => candidate.name === process.argv[1]);
