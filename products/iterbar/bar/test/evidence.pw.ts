@@ -578,7 +578,7 @@ test("credentials a console call spells out across its format and arguments are 
     ["GET https://example.test/api"],
     ["detail %j, Authorization: [REDACTED]", "[REDACTED]", "[REDACTED]"],
     ['received "Cookie: [REDACTED]"'],
-    ["token: %j\n", "[REDACTED]"],
+    ["token: [REDACTED]\n", "[REDACTED]"],
     ["Authorization: [REDACTED]\n", "[REDACTED]"],
   ]);
 });

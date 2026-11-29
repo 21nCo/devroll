@@ -290,9 +290,9 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   that a name or header elsewhere in the call makes sensitive is masked whole
   (`console.log("token:", value)`, `console.log("Authorization: Bearer %s",
   value)`). The placeholders are Chromium's (`%s`, `%d`, `%i`, `%f`, `%o`,
-  `%O`, `%c`, `%%`); where a name or scheme is followed by another `%` letter
-  or an object (`console.log("token: %j", value)`), every argument after it is
-  masked whole. Text is also read with its JSON escapes decoded, and a quoted
+  `%O`, `%c`, `%%`); where the value after a name or scheme holds another
+  `%` letter of the format (`console.log("token: %j", value)`), that value
+  and every argument after it are masked whole. Text is also read with its JSON escapes decoded, and a quoted
   name is read whole, whatever it holds.
   Redaction goes by name: a secret logged on its own, with nothing naming it,
   is attached as it is.

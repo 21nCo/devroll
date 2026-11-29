@@ -22,10 +22,12 @@ const NAMED = /(^|[^\w-])((?:api|access)[ \t]+key|[\w-]+)((?:\\*["'])?[ \t]*[:=]
 /** The closing quote of a quoted name and the separator after it (`": `); the quote's escaping is counted on its own. */
 const QUOTED_NAME_END = /["'][ \t]*[:=][ \t]*/g;
 /**
- * A format specifier left in the printed message (`token: %j`): the argument it stands for is printed later, so where
- * that value is, is unknown.
+ * A format specifier Chromium prints as written (`token: %j`), not a percent-encoding (`%E2`): when one in a console
+ * format is part of a sensitive value, the argument it stands for is printed later, so where that value is, is unknown.
  */
-const SPECIFIER = /%[a-z_]/i;
+const SPECIFIER = /%(?![\da-f]{2})[a-z_]/gi;
+/** A placeholder standing alone where a value would be; its argument is masked instead. */
+const PLACEHOLDER_VALUE = /^%[sdifoOc]$/;
 /** What may follow the quote that closes a quoted text: a JSON delimiter or the line's end. */
 const QUOTED_TEXT_END = /[ \t]*(?:[,}\]\r\n]|$)/y;
 /** JSON escapes that stand for one character, by the letter after the backslash. */
@@ -51,7 +53,7 @@ const WORD_SCHEME = /^(?:basic|token)$/i;
  * A URL's user info: from the `//` that starts the authority (after a scheme, or on its own, not inside a path) through the authority's
  * last `@`, so a password holding `@` goes too. catchfn's `redactUrl` strips it from network URLs.
  */
-const URL_USERINFO = /(?<![\w/.~%-])\/\/[^\s/?#"'<>\\]*@/g;
+const URL_USERINFO = /(?<![\w/.~%-])(\/{2,})[^\s/?#"'<>\\]*@/g;
 /** A query or cookie parameter's name (percent-encoded or not) and `=`; its value follows. */
 const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
 /** A sensitive parameter's value, to the next `&` (a `;` is part of it, as `URLSearchParams` reads it). */
@@ -70,10 +72,7 @@ interface Mask {
   replacement: string;
   /** Where the name, scheme or URL part that makes it sensitive starts. */
   cause: number;
-  /**
-   * The value's place is unknown (a specifier or an object stands there): every console argument after the cause is
-   * masked whole.
-   */
+  /** A value that a format specifier in it can leave unknown: see {@link SPECIFIER}. */
   rest?: boolean;
 }
 
@@ -151,15 +150,12 @@ function valueAt(text: string, start: number, header: boolean, quote = ""): [num
  */
 function maskValue(text: string, masks: Mask[], start: number, header: boolean, cause: number, next: number, quote = ""): number {
   const [from, to] = valueAt(text, start, header, quote);
-  const value = text.slice(from, to);
-  // A specifier in the value marks every argument after the name.
-  const unknown = SPECIFIER.test(value);
-  if (to > from && !(unknown && value.trim().length === 2)) {
-    masks.push({ start: from, end: to, replacement: REDACTED, cause, rest: unknown });
+  if (to > from && !PLACEHOLDER_VALUE.test(text.slice(from, to).trim())) {
+    masks.push({ start: from, end: to, replacement: REDACTED, cause, rest: true });
     return to;
   }
-  // No value here, or only a specifier: an empty mask still marks the argument that starts at this place as named.
-  masks.push({ start: from, end: from, replacement: "", cause, rest: unknown });
+  // No value here, or a placeholder: an empty mask still marks the argument that starts at this place as named.
+  masks.push({ start: from, end: from, replacement: "", cause });
   return next;
 }
 
@@ -239,17 +235,19 @@ function writtenCredentials(text: string, masks: Mask[]): void {
     SCHEME_CREDENTIAL.lastIndex = start;
     const prose = scheme === scheme.toLowerCase() && WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value);
     if (match.index < lineMasked || prose) continue;
-    if (value === STAND_IN || value.startsWith("%")) {
-      masks.push({ start, end: start, replacement: "", cause: match.index, rest: true });
+    const digest = /^digest$/i.test(scheme);
+    if (!digest && (value === STAND_IN || PLACEHOLDER_VALUE.test(value))) {
+      // An object or a placeholder in the credential's place: an empty mask marks the argument there.
+      masks.push({ start, end: start, replacement: "", cause: match.index });
       continue;
     }
     REST_OF_LINE.lastIndex = start;
     // A Digest line is masked to its end once, so a repeated scheme on it is not scanned again.
-    const end = /^digest$/i.test(scheme) ? (lineMasked = start + REST_OF_LINE.exec(text)![0].length) : start + value.length;
-    masks.push({ start, end, replacement: REDACTED, cause: match.index });
+    const end = digest ? (lineMasked = start + REST_OF_LINE.exec(text)![0].length) : start + value.length;
+    masks.push({ start, end, replacement: REDACTED, cause: match.index, rest: true });
   }
   for (const match of text.matchAll(URL_USERINFO)) {
-    masks.push({ start: match.index + 2, end: match.index + match[0].length, replacement: "", cause: match.index });
+    masks.push({ start: match.index + match[1]!.length, end: match.index + match[0].length, replacement: "", cause: match.index });
   }
   PARAMETER.lastIndex = 0;
   for (let match = PARAMETER.exec(text); match; match = PARAMETER.exec(text)) {
@@ -311,16 +309,16 @@ function decoded(text: string): { text: string; at: number[] } | undefined {
 
 /**
  * The parts of `text` to replace, in order and not overlapping: overlapping ones are joined into one `[REDACTED]`. The
- * text is read as written and with its JSON escapes decoded (`\u0042earer …`). Where a value's place is unknown, the
- * cause goes into `rests`.
+ * text is read as written and with its JSON escapes decoded (`\u0042earer …`). The masked values a format specifier
+ * can be in go into `rests` too.
  */
-function masksIn(text: string, rests: number[] = []): Mask[] {
+function masksIn(text: string, rests: Mask[] = []): Mask[] {
   const found = scan(text);
   const view = decoded(text);
   if (view) {
     for (const mask of scan(view.text)) found.push({ ...mask, start: view.at[mask.start]!, end: view.at[mask.end]!, cause: view.at[mask.cause]! });
   }
-  for (const mask of found) if (mask.rest) rests.push(mask.cause);
+  for (const mask of found) if (mask.rest) rests.push(mask);
   return mergeMasks(found);
 }
 
@@ -425,7 +423,10 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
   let message = "";
   const spans = new Map<number, [number, number]>();
   const parts: FormatPart[] = [];
+  // Where the format's literal text holds a specifier Chromium prints as written, in order.
+  const specifiers: number[] = [];
   const add = (text: string, format: [number, number], literal: boolean): void => {
+    if (literal) for (const specifier of text.matchAll(SPECIFIER)) specifiers.push(message.length + specifier.index);
     parts.push({ message: [message.length, message.length + text.length], format, literal });
     message += text;
   };
@@ -461,11 +462,23 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
     message += rendered(args[index]!);
   }
 
-  const rests: number[] = [];
+  const rests: Mask[] = [];
   const masks = masksIn(message, rests);
-  // The arguments a mask from outside reaches, and every one after the first unknown value's cause: the specifier
-  // left its argument to be printed later, on any line. Spans and masks are both in order, so the masks are swept once.
-  const unknown = rests.reduce((first, cause) => Math.min(first, cause), Infinity);
+  // A masked value holding a specifier of the format leaves the argument that specifier was for to be printed later,
+  // on any line: every argument after its cause is masked whole.
+  let unknown = Infinity;
+  for (const mask of rests) {
+    let low = 0;
+    let high = specifiers.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (specifiers[middle]! < mask.start) low = middle + 1;
+      else high = middle;
+    }
+    if (low < specifiers.length && specifiers[low]! < mask.end) unknown = Math.min(unknown, mask.cause);
+  }
+  // The arguments a mask from outside reaches, and those after an unknown value. Spans and masks are both in order,
+  // so the masks are swept once.
   const reached = new Set<number>();
   let next = 0;
   for (const [index, [from, to]] of spans) {

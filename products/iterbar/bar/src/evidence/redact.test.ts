@@ -146,19 +146,22 @@ describe("console redaction as the printed message", () => {
     ["a quoted value with an escaped line break", [`password: "a\\\n${leak}"`], [`password: "${REDACTED}"`]],
     ["an object taken by %o", ["session: %o", { id: leak }], ["session: %o", REDACTED]],
     // Chromium prints %j as written, so where the value after the name is, is unknown: every argument after it on its line goes.
-    ["%j after a name, and the arguments after it on its line", ["token: %j, page %d", leak, 2], ["token: %j, page %d", REDACTED, REDACTED]],
+    ["%j after a name, and every argument after it", ["token: %j, page %d", leak, 2], [`token: ${REDACTED}, page %d`, REDACTED, REDACTED]],
     ["%j before a header line", ["detail %j, Authorization: Bearer %s", leak, "details"], ["detail %j, Authorization: [REDACTED]", REDACTED, REDACTED]],
-    ["a scheme before %j", ["retrying with bearer %j", leak], ["retrying with bearer %j", REDACTED]],
+    ["a scheme before %j", ["retrying with bearer %j", leak], [`retrying with bearer ${REDACTED}`, REDACTED]],
     ["a scheme before an object", ["retrying with bearer %o", { id: leak }], ["retrying with bearer %o", REDACTED]],
     ["a header line a quote opens", [`received "Cookie: id=a; refresh=${leak}"`], [`received "Cookie: ${REDACTED}"`]],
     ["an escaped header line a quote opens", [`sent {\\"note\\":\\"Cookie: id=a; refresh=${leak}\\"}`], [`sent {\\"note\\":\\"Cookie: ${REDACTED}\\"}`]],
     ["a header line in a JSON string, its sibling kept", ['saved {"note":"Cookie: id=%s","status":"%s"}', leak, "ready"], [`saved {"note":"Cookie: ${REDACTED}","status":"%s"}`, REDACTED, "ready"]],
-    ["%j and spaces before a separator", ["password: %j  , status %s", leak], ["password: %j  , status %s", REDACTED]],
+    ["%j and spaces before a separator", ["password: %j  , status %s", leak], [`password: ${REDACTED}, status %s`, REDACTED]],
     ["%j in a bracketed value", ["session: [%j], status %s", leak], [`session: ${REDACTED}, status %s`, REDACTED]],
     ["%j in a quoted value", ['saved {"password":"%j notes","status":"%s"}', leak], [`saved {"password":"${REDACTED}","status":"%s"}`, REDACTED]],
-    ["%j before a line break", ["token: %j\n", leak], ["token: %j\n", REDACTED]],
-    ["%j before a line break and a placeholder", ["token: %j\n%s", leak], ["token: %j\n%s", REDACTED]],
+    ["%j before a line break", ["token: %j\n", leak], [`token: ${REDACTED}\n`, REDACTED]],
+    ["%j before a line break and a placeholder", ["token: %j\n%s", leak], [`token: ${REDACTED}\n%s`, REDACTED]],
     ["a header line holding %j before a line break", ["Authorization: Bearer %j\n", leak], [`Authorization: ${REDACTED}\n`, REDACTED]],
+    ["user info after extra slashes", ["GET https:///%s@example.test/api", userinfo(leak)], ["GET https:///example.test/api", REDACTED]],
+    ["a Digest line after %j", [`Digest %j, response="${leak}"`, "test-user"], [`Digest ${REDACTED}`, REDACTED]],
+    ["a Digest line after an object", [`Digest %o, response="${leak}"`, { user: "test-user" }], [`Digest ${REDACTED}`, REDACTED]],
     ["a JSON-escaped tab after Bearer", ['{"note":"Bearer\\t%s"}', leak], ['{"note":"Bearer\\t%s"}', REDACTED]],
     ["an embedded JSON-escaped tab after Bearer", ['saved {"note":"Bearer\\t%s"}', leak], ['saved {"note":"Bearer\\t%s"}', REDACTED]],
     ["a scheme spelled with a JSON escape before a placeholder", ['{"note":"\\u0042earer %s"}', leak], ['{"note":"Bearer %s"}', REDACTED]],
@@ -221,5 +224,15 @@ describe("console redaction as the printed message", () => {
     expect(consoleArgs(["GET https://example.test/api//alice@example.test", "GET https:\\/\\/example.test\\/api\\/\\/alice@example.test"]))
       .toEqual(["GET https://example.test/api//alice@example.test", "GET https:\\/\\/example.test\\/api\\/\\/alice@example.test"]);
     expect(redactText('saved {"note":"Cookie: id=%s","status":"ready"}')).toBe(`saved {"note":"Cookie: ${REDACTED}","status":"ready"}`);
+    // Percent text in a value is not a format specifier: the arguments after it are kept.
+    expect(consoleArgs(["password: %s, retry %d", `${leak}%test`, 3])).toEqual(["password: %s, retry %d", REDACTED, 3]);
+    expect(consoleArgs(["GET /x?session=%E2%9C%93, status %o", { status: 200 }])).toEqual([`GET /x?session=${REDACTED} status %o`, { status: 200 }]);
+  });
+
+  it("masks a value that only looks like a specifier where nothing else is printed in its place", () => {
+    expect(redactText("token: %x")).toBe(`token: ${REDACTED}`);
+    expect(redactText("Cookie: %x")).toBe(`Cookie: ${REDACTED}`);
+    expect(redactText('saved {"password":"%x","note":"ready"}')).toBe(`saved {"password":"${REDACTED}","note":"ready"}`);
+    expect(redactText(`GET https:///${userinfo(leak)}@example.test/api`)).toBe("GET https:///example.test/api");
   });
 });
