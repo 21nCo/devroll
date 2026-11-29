@@ -1,0 +1,21 @@
+growth/profile.md
+  s_fc7ae911ac71ec::t_79bbf4d406bd55 1-173
+products/iterbar/bare/README.md
+  s_fc7ae911ac71ec::t_3179a92f6f1c80 10,13-69,71-73,75,78,81-106,108-112,114-161,177-179,199-204,261-262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4e46fb6d3abd5a4b6fc77a83311beb01985cd024",
+  "prompts": {},
+  "sessions": {
+    "s_fc7ae911ac71ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_fc7ae911ac71ec",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
