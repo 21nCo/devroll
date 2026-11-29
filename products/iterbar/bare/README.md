@@ -160,6 +160,9 @@ A SvelteKit example is in
   `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
   [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
   lists the files).
+- **Claude Code refuses the server, or exits when given `--mcp-config`.** An organization can manage which MCP
+  servers Claude Code may use; then servers outside that list, and the step 4 command without a session, can be
+  blocked. Ask your administrator to allow `iterbar`.
 - **`init` kept an existing skill or server entry.** It keeps one that differs from its own (some older entries it
   wrote itself are updated; [Commands](#commands) has the exact rules); pass `--force` to replace it, or `--dry-run`
   to see what it would change.
