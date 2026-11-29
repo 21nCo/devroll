@@ -6,41 +6,159 @@ feedback goes, with runtime evidence (the element, its source location, a screen
 agent such as Claude Code, Codex or Cursor through an MCP server. The agent changes the code and answers in the same
 thread, and you see its replies and statuses live in the bar.
 
-## Install
-
 ```bash
-npx iterbar init --agent claude   # set a project up for your agent (or codex, cursor, all)
-npm install iterbar               # the Iterbar contracts: import ... from "iterbar"
+npx iterbar init --agent claude
 ```
 
-The `iterbar` command runs the Iterbar command line at exactly this package's version: the copy installed in the
-project when it is that version, or else one npm fetches the first time, as `npx` would (with your npm settings).
-Installing `iterbar` as a library installs only the contracts and zod; the command line and its dependencies (the MCP
-SDK, ws) are fetched only when the command runs. Requires Node.js 22.13 or newer.
+That one command sets a project up for your agent (`claude`, `codex`, `cursor` or `all`): it installs the `iterbar`
+agent skill and registers the Iterbar MCP server. Requires Node.js 22.13 or newer.
 
-## Quick start
+> **What's on npm today.** The agent side is: this package, the command line (`@iterbar/cli`) and the contracts
+> (`@iterbar/core`). The browser side isn't yet: the Vite plugin that shows the bar (`@iterbar/vite`) and the React
+> and Svelte `Variants` components (`@iterbar/react`, `@iterbar/svelte`). So the quick start below uses only what's
+> on npm and ends with your agent answering a test comment; the bar itself runs from a Devroll checkout until those
+> packages are released ([Add the bar to your app](#add-the-bar-to-your-app)).
 
-1. Add the bar to your dev server. The bar is mounted by the Iterbar Vite plugin, which also starts the daemon with
-   `vite dev`; a SvelteKit app also imports its client from `src/hooks.client.ts`. The slots whose variants the bar
-   switches come from the `Variants` components for React and Svelte. The plugin and the components are in the
-   [repository](https://github.com/21nCo/devroll/tree/main/products/iterbar) and not yet on npm: until they are, use
-   them from a Devroll checkout (see the [Vite plugin's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/vite/README.md)
-   and the [example apps](https://github.com/21nCo/devroll/tree/main/products/iterbar/examples)).
-2. Set the project up for your agent, in the project root:
+## Quick start: your agent's first reply
+
+About a minute, with npm alone, in any project folder, in bash or zsh. The steps use Claude Code; the
+[setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
+Codex and Cursor.
+
+1. Set the project up:
 
    ```bash
-   npx iterbar init --agent claude   # or codex, cursor, all
+   npx iterbar init --agent claude
    ```
 
-   For Codex, `init` prints an `[mcp_servers.iterbar]` table instead of writing one: add it to Codex's `config.toml`
-   (in `$CODEX_HOME`, default `~/.codex`) before you start Codex.
+   This writes the `iterbar` server to `.mcp.json` and installs the skill in your user skills folder
+   (`--scope project` puts it in `.claude/skills` instead).
 
-3. Open your app's dev page, leave feedback in the bar, and paste the prompt `init` printed into your agent. The
-   agent reads the feedback through the MCP tools `list_feedback`, `get_feedback`, `get_batch`, `wait_for_feedback`
-   and `list_slots`, and answers with `reply` and `set_status`.
+2. Start the Iterbar daemon and leave it running:
 
-`npx iterbar dev` starts the daemon on its own, without a dev server: agents can then read and answer the stored
-feedback, but no page shows the bar.
+   ```bash
+   npx iterbar dev
+   ```
+
+   It keeps the feedback in `.iterbar/` (which comes with its own `.gitignore`) and writes its address and token to
+   `.iterbar/daemon.json`. Once the bar is in your app, the Vite plugin starts the daemon for you.
+
+3. In a second terminal, in the same folder, leave a test comment. The bar normally sends feedback; here it goes
+   straight to the daemon's HTTP API:
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   const daemon = JSON.parse(readFileSync(".iterbar/daemon.json", "utf8"));
+   const body = new FormData();
+   body.set("feedback", JSON.stringify({ schemaVersion: 2, kind: "comment", text: "Test comment: please reply to it.", pageUrl: "http://localhost:5173/", target: null, activeVariants: [], screenshotUnavailableReason: null, evidenceWindow: null }));
+   const response = await fetch(`http://${daemon.host}:${daemon.port}/feedback`, { method: "POST", headers: { authorization: `Bearer ${daemon.token}` }, body });
+   console.log(response.status, (await response.json()).id);
+   '
+   ```
+
+   It prints `201` and the new item's id.
+
+4. Have your agent answer it. Start `claude` in the folder, accept the project's `iterbar` server when Claude Code
+   asks, and paste:
+
+   ```text
+   Use the iterbar MCP tools to read my open Iterbar feedback, reply on each item, and set it to done.
+   ```
+
+   Or run it without a session:
+
+   ```bash
+   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__list_feedback mcp__iterbar__get_feedback mcp__iterbar__get_batch mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read my open Iterbar feedback, reply on each item with one short sentence, and set it to done. Don't edit any files."
+   ```
+
+5. Read the answer:
+
+   ```bash
+   cat .iterbar/feedback/*/feedback.json
+   ```
+
+   The item's `status` is now `done` and `replies` holds the agent's reply. With the bar, that reply shows up in the
+   comment's thread on the page.
+
+Stop the daemon with Ctrl+C. When you leave feedback in the bar, the prompt to paste is the one `init` printed.
+
+## Add the bar to your app
+
+> **Waits on the unpublished packages.** `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte` are not on npm
+> yet, so `npm install` can't add them. Until they are, try the bar in a Devroll checkout (below).
+
+The bar is mounted by the Iterbar Vite plugin, which also starts the daemon in `vite dev`; `vite build` contains no
+Iterbar runtime. A Vite app adds `iterbar()` to its plugins, and a SvelteKit app also imports the bar's client from
+`src/hooks.client.ts`:
+
+```ts
+// vite.config.ts
+import { iterbar } from "@iterbar/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [iterbar()], // SvelteKit: [sveltekit(), iterbar()]
+});
+
+// src/hooks.client.ts (SvelteKit only)
+import "@iterbar/vite/client";
+```
+
+The slots whose variants the bar switches come from the `Variants` components for
+[React](https://github.com/21nCo/devroll/blob/main/products/iterbar/react/README.md) and
+[Svelte](https://github.com/21nCo/devroll/blob/main/products/iterbar/svelte/README.md). The
+[Vite plugin's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/vite/README.md) covers its
+options and source locations.
+
+### Try the bar today, from a Devroll checkout
+
+The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and pnpm
+(`corepack enable` provides it):
+
+```bash
+git clone https://github.com/21nCo/devroll.git
+cd devroll
+pnpm install
+pnpm --filter "@iterbar/example-vite-react^..." build
+pnpm --filter @iterbar/example-vite-react dev
+```
+
+Open the page Vite prints: the bar loads, and the plugin starts the daemon for the example's folder,
+`products/iterbar/examples/vite-react`. To have an agent answer what you leave there, set that folder up with the
+checkout's own command line (inside the checkout, `npx iterbar init` stops, because the plugin's nested copy of the CLI
+is one npx can't run), then run step 4 of the quick start in that folder:
+
+```bash
+node products/iterbar/cli/dist/cli.js init --agent claude --root products/iterbar/examples/vite-react
+```
+
+A SvelteKit example is in
+[`products/iterbar/examples/sveltekit`](https://github.com/21nCo/devroll/tree/main/products/iterbar/examples/sveltekit).
+
+## Troubleshooting
+
+- **The MCP tools fail with `daemon_unavailable`.** No daemon serves the project. Run `npx iterbar dev` in the
+  project root, or, with the Vite plugin, open the dev page: the plugin starts the daemon when the bar loads. The
+  agent must run in that same root (Cursor's entry passes `--root ${workspaceFolder}`).
+- **The test comment fails with `ECONNREFUSED` or can't read `.iterbar/daemon.json`.** The daemon isn't running in
+  this folder: start step 2 again, from the folder you run step 3 in.
+- **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
+  another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
+  Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
+- **Claude Code doesn't show the `iterbar` tools.** A server from `.mcp.json` needs your approval once. Run
+  `claude mcp get iterbar` in the project: `Pending approval` means start `claude` there and accept it, and
+  `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
+  [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
+  lists the files).
+- **`init` kept an existing skill or server entry.** It never replaces one that differs from its own; pass `--force`
+  to replace it, or `--dry-run` to see what it would change.
+- **Codex doesn't see the server.** `init` prints an `[mcp_servers.iterbar]` table instead of editing Codex's config:
+  add it to `config.toml` in `$CODEX_HOME` (default `~/.codex`), then start Codex.
+- **`npx iterbar` says npm ran the command again instead of `@iterbar/cli`.** The project has a copy of the CLI nested
+  in its `node_modules` (inside another package), which npx can't run. Install it in the project, as the message says:
+  `npm install --save-dev @iterbar/cli@<version>`, at the same version as `iterbar`.
+- **Anything else fails on start.** Check `node -v`: Iterbar needs Node.js 22.13 or newer.
 
 ## Commands
 
@@ -55,6 +173,9 @@ iterbar mcp [--root <directory>]
 | `init` | Sets a project up once: installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the prompt to paste into the agent. `--agent` is `claude` (default), `codex`, `cursor` or `all`; `--scope user` (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). It keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init` wrote in the older `npx -y @iterbar/cli mcp` form, or a pinned `npx -y iterbar@<version> mcp` that this run pins to its own version, which it updates; `--dry-run` prints what would change. Linked files and folders are covered in the CLI's known limits. |
 | `dev` | Starts the Iterbar daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and writes its address and token to `<root>/.iterbar/daemon.json`. |
 | `mcp` | Runs the MCP server on stdin and stdout for a coding agent. Its tools read and answer the feedback through the project's daemon (the Vite plugin's, or the one `iterbar dev` runs); until one runs they report `daemon_unavailable`. |
+
+The `iterbar` command runs the Iterbar command line at exactly this package's version: the copy installed in the
+project when it is that version, or else one npm fetches the first time, as `npx` would (with your npm settings).
 
 Every command takes `--root <directory>` (default: the current directory) and `--help`. `init` writes Claude Code's
 server entry in `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (Cursor's adds `--root ${workspaceFolder}`).
@@ -75,7 +196,12 @@ version, or the installed CLI at whatever version it is), so keep the two at one
 
 ## Library
 
-The root export is the Iterbar contracts package, `@iterbar/core` (protocol version 2), at the same version: zod
+```bash
+npm install iterbar
+```
+
+Installing `iterbar` as a library installs only the contracts and zod; the command line and its dependencies (the MCP
+SDK, ws) are fetched only when the command runs. The root export is the Iterbar contracts package, `@iterbar/core` (protocol version 2), at the same version: zod
 schemas and TypeScript types for feedback, the page variants registry, the daemon's HTTP and WebSocket messages, and
 the `.iterbar/` directory layout. It is browser-safe.
 
@@ -132,6 +258,7 @@ Before 0.2.0 this package was the command line itself.
 | `@iterbar/cli` | The command line that `npx iterbar` runs: the daemon, the MCP server, `init` and the agent skill |
 
 The Vite plugin (`@iterbar/vite`), the bar (`@iterbar/bar`), the slot registry (`@iterbar/variants`) and the React and
-Svelte `Variants` components (`@iterbar/react`, `@iterbar/svelte`) are in the repository and not yet on npm.
+Svelte `Variants` components (`@iterbar/react`, `@iterbar/svelte`) are in the repository and not yet on npm (see
+[Add the bar to your app](#add-the-bar-to-your-app)).
 
 Source: [21nCo/devroll](https://github.com/21nCo/devroll/tree/main/products/iterbar).
