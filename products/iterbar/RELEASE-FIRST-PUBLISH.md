@@ -217,7 +217,7 @@ CHECK="$(mktemp -d)" \
     && npm init --yes >/dev/null \
     && npm install --no-audit --no-fund "@iterbar/vite@$V" "@iterbar/react@$V" "@iterbar/svelte@$V" \
     && node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); const { Variants } = await import("@iterbar/react"); if (iterbar().name !== "iterbar" || typeof Variants !== "function") throw new Error("broken install")' \
-    && node ~/iterbar-first-publish/devroll/scripts/verify-svelte-entry.mjs "$CHECK"); status=$?; rm -rf "$CHECK"; test "$status" -eq 0 && echo "OK installed from npm"
+    && node ~/iterbar-first-publish/devroll/scripts/verify-svelte-entry.mjs "$CHECK"); smoke_status=$?; rm -rf "$CHECK"; test "$smoke_status" -eq 0 && echo "OK installed from npm"
 ```
 
 Don't push `iterbar-variants-v$V`, `iterbar-bar-v$V`, `iterbar-vite-v$V`, `iterbar-react-v$V` or `iterbar-svelte-v$V`
