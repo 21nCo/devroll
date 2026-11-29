@@ -30,7 +30,8 @@ prologue and chapters). `validateGeneratedReview` checks both against the schema
 - **Diagram assessment:** when the manifest sets `requirements.diagramAssessment` (Diffpanel sets it for newly
   prepared runs) or the review includes one, the review must carry a `diagramAssessment` and either include the
   overview diagram or give `overviewOmissionReason` (and, for an `architectural` review, chapter diagrams or
-  `chapterDiagramOmissionReason`). The full rules are in Diffpanel's
+  `chapterDiagramOmissionReason`). In that case an overview diagram must also cite its evidence in the prologue's
+  `diagramItemRefs`, and a chapter diagram always must, in the chapter's. The full rules are in Diffpanel's
   [output schema reference](https://github.com/21nCo/devroll/blob/main/products/diffpanel/skills/diffpanel-chapters/references/output-schema.md).
 
 ```ts
