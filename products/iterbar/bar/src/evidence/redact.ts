@@ -21,8 +21,15 @@ const HEADER_NAME = /^(?:proxy-)?authorization$|^(?:set-)?cookie$/i;
 const NAMED = /(^|[^\w-])((?:api|access)[ \t]+key|[\w-]+)((?:\\*["'])?[ \t]*[:=][ \t]*)/g;
 /** The closing quote of a quoted name and the separator after it (`": `); the quote's escaping is counted on its own. */
 const QUOTED_NAME_END = /["'][ \t]*[:=][ \t]*/g;
-/** A format specifier in the printed message, standing where a value would (`token: %j`): where that value is, is unknown. */
-const SPECIFIER = /^%[a-z_]$/i;
+/**
+ * A format specifier left in the printed message (`token: %j`): the argument it stands for is printed later, so where
+ * that value is, is unknown.
+ */
+const SPECIFIER = /%[a-z_]/i;
+/** What may follow the quote that closes a quoted text: a JSON delimiter or the line's end. */
+const QUOTED_TEXT_END = /[ \t]*(?:[,}\]\r\n]|$)/y;
+/** JSON escapes that stand for one character, by the letter after the backslash. */
+const JSON_ESCAPES = new Map([["/", "/"], ['"', '"'], ["'", "'"], ["b", "\b"], ["f", "\f"], ["n", "\n"], ["r", "\r"], ["t", "\t"]]);
 /** The opening quote of a quoted value, escaped at any level (`"`, `\"`, `\\\"`). */
 const QUOTE_START = /\\*["']/y;
 /** A bare value: to the end of the line or the next pair separator, however many words it has. */
@@ -41,10 +48,10 @@ const SCHEME_CREDENTIAL = /\b(bearer|basic|digest|negotiate|token)[ \t]+([\w.~+/
  */
 const WORD_SCHEME = /^(?:basic|token)$/i;
 /**
- * A URL's user info: from the `//` that starts the authority (after a scheme, or on its own) through the authority's
+ * A URL's user info: from the `//` that starts the authority (after a scheme, or on its own, not inside a path) through the authority's
  * last `@`, so a password holding `@` goes too. catchfn's `redactUrl` strips it from network URLs.
  */
-const URL_USERINFO = /\/\/[^\s/?#"'<>\\]*@/g;
+const URL_USERINFO = /(?<![\w/.~%-])\/\/[^\s/?#"'<>\\]*@/g;
 /** A query or cookie parameter's name (percent-encoded or not) and `=`; its value follows. */
 const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
 /** A sensitive parameter's value, to the next `&` (a `;` is part of it, as `URLSearchParams` reads it). */
@@ -64,8 +71,8 @@ interface Mask {
   /** Where the name, scheme or URL part that makes it sensitive starts. */
   cause: number;
   /**
-   * The value's place is unknown (a specifier or an object stands there): every console argument after the cause on its
-   * line is masked whole.
+   * The value's place is unknown (a specifier or an object stands there): every console argument after the cause is
+   * masked whole.
    */
   rest?: boolean;
 }
@@ -106,8 +113,26 @@ function quotedEnd(text: string, from: number, quote: string): number {
   return text.length;
 }
 
-/** The value at `start` after a sensitive name: a header's whole line, or one bracketed, quoted (inside its quotes) or bare value. */
-function valueAt(text: string, start: number, header: boolean): [number, number] {
+/**
+ * Where a header line that a quoted text opens (`"Cookie: a=1; b=2", …`) ends: before the quote that closes that text
+ * (`quote`, escaped as it opened, and followed by a JSON delimiter or the line's end), or at the line's end.
+ */
+function quotedHeaderEnd(text: string, start: number, quote: string): number {
+  REST_OF_LINE.lastIndex = start;
+  const lineEnd = start + REST_OF_LINE.exec(text)![0].length;
+  for (let index = text.indexOf(quote, start); index !== -1 && index < lineEnd; index = text.indexOf(quote, index + 1)) {
+    QUOTED_TEXT_END.lastIndex = index + quote.length;
+    if (text[index - 1] !== "\\" && QUOTED_TEXT_END.test(text)) return index;
+  }
+  return lineEnd;
+}
+
+/**
+ * The value at `start` after a sensitive name: a header's whole line (or its quoted text, when `quote` opened it), or one
+ * bracketed, quoted (inside its quotes) or bare value.
+ */
+function valueAt(text: string, start: number, header: boolean, quote = ""): [number, number] {
+  if (header && quote) return [start, quotedHeaderEnd(text, start, quote)];
   const first = text[start];
   const pattern = header ? REST_OF_LINE : BARE;
   if (!header && (first === "[" || first === "{")) return [start, bracketedEnd(text, start)];
@@ -124,16 +149,17 @@ function valueAt(text: string, start: number, header: boolean): [number, number]
  * Masks the value at `start` after a sensitive name that starts at `cause`, and returns where the scan goes on: past the
  * value, or at `next` when there is none here (the value may itself be a sensitive pair, `note: token=…`).
  */
-function maskValue(text: string, masks: Mask[], start: number, header: boolean, cause: number, next: number): number {
-  const [from, to] = valueAt(text, start, header);
-  const specifier = SPECIFIER.test(text.slice(from, to));
-  if (to > from && !specifier) {
-    masks.push({ start: from, end: to, replacement: REDACTED, cause });
+function maskValue(text: string, masks: Mask[], start: number, header: boolean, cause: number, next: number, quote = ""): number {
+  const [from, to] = valueAt(text, start, header, quote);
+  const value = text.slice(from, to);
+  // A specifier in the value marks every argument after the name.
+  const unknown = SPECIFIER.test(value);
+  if (to > from && !(unknown && value.trim().length === 2)) {
+    masks.push({ start: from, end: to, replacement: REDACTED, cause, rest: unknown });
     return to;
   }
-  // No value here, or a specifier: an empty mask still marks the argument that starts at this place as named, and a
-  // specifier marks every argument after the name on its line.
-  masks.push({ start: from, end: from, replacement: "", cause, rest: specifier });
+  // No value here, or only a specifier: an empty mask still marks the argument that starts at this place as named.
+  masks.push({ start: from, end: from, replacement: "", cause, rest: unknown });
   return next;
 }
 
@@ -149,7 +175,11 @@ function namedValues(text: string, masks: Mask[]): void {
       NAMED.lastIndex = nameEnd;
       continue;
     }
-    NAMED.lastIndex = maskValue(text, masks, match.index + match[0].length, HEADER_NAME.test(name), nameEnd - name.length, nameEnd);
+    // A header line a quoted text opens ends with that text: its quote, and the backslashes escaping it.
+    let open = match.index;
+    while (/["']/.test(match[1]!) && text[open - 1] === "\\") open -= 1;
+    const quote = /["']/.test(match[1]!) ? text.slice(open, match.index + 1) : "";
+    NAMED.lastIndex = maskValue(text, masks, match.index + match[0].length, HEADER_NAME.test(name), nameEnd - name.length, nameEnd, quote);
   }
 }
 
@@ -209,7 +239,7 @@ function writtenCredentials(text: string, masks: Mask[]): void {
     SCHEME_CREDENTIAL.lastIndex = start;
     const prose = scheme === scheme.toLowerCase() && WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value);
     if (match.index < lineMasked || prose) continue;
-    if (value === STAND_IN || SPECIFIER.test(value)) {
+    if (value === STAND_IN || value.startsWith("%")) {
       masks.push({ start, end: start, replacement: "", cause: match.index, rest: true });
       continue;
     }
@@ -250,7 +280,7 @@ function scan(text: string): Mask[] {
 }
 
 /**
- * `text` with its JSON escapes decoded at every level (`\u0042`, `\\u0042`, `\/`), and where each of its characters
+ * `text` with its JSON escapes decoded at every level (`\u0042`, `\\u0042`, `\t`, `\"`), and where each of its characters
  * (and its end) is in `text`; undefined when it has none.
  */
 function decoded(text: string): { text: string; at: number[] } | undefined {
@@ -262,9 +292,10 @@ function decoded(text: string): { text: string; at: number[] } | undefined {
     let run = index;
     while (text[run] === "\\") run += 1;
     const hex = run > index && text[run] === "u" && /^[\da-f]{4}$/i.test(text.slice(run + 1, run + 5));
-    if (hex || (run > index && text[run] === "/")) {
+    const char = hex ? String.fromCodePoint(Number.parseInt(text.slice(run + 1, run + 5), 16)) : JSON_ESCAPES.get(text[run]!);
+    if (run > index && char !== undefined) {
       at.push(index);
-      result += hex ? String.fromCodePoint(Number.parseInt(text.slice(run + 1, run + 5), 16)) : "/";
+      result += char;
       index = run + (hex ? 5 : 1);
     } else {
       const end = Math.max(run, index + 1);
@@ -281,7 +312,7 @@ function decoded(text: string): { text: string; at: number[] } | undefined {
 /**
  * The parts of `text` to replace, in order and not overlapping: overlapping ones are joined into one `[REDACTED]`. The
  * text is read as written and with its JSON escapes decoded (`\u0042earer …`). Where a value's place is unknown, the
- * cause goes into `rests`, in order.
+ * cause goes into `rests`.
  */
 function masksIn(text: string, rests: number[] = []): Mask[] {
   const found = scan(text);
@@ -290,7 +321,6 @@ function masksIn(text: string, rests: number[] = []): Mask[] {
     for (const mask of scan(view.text)) found.push({ ...mask, start: view.at[mask.start]!, end: view.at[mask.end]!, cause: view.at[mask.cause]! });
   }
   for (const mask of found) if (mask.rest) rests.push(mask.cause);
-  rests.sort((a, b) => a - b);
   return mergeMasks(found);
 }
 
@@ -433,18 +463,13 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
 
   const rests: number[] = [];
   const masks = masksIn(message, rests);
-  // The arguments a mask from outside reaches, and those after an unknown value's cause on its line. Spans, masks,
-  // causes and line breaks are all in order, so each is swept once.
+  // The arguments a mask from outside reaches, and every one after the first unknown value's cause: the specifier
+  // left its argument to be printed later, on any line. Spans and masks are both in order, so the masks are swept once.
+  const unknown = rests.reduce((first, cause) => Math.min(first, cause), Infinity);
   const reached = new Set<number>();
   let next = 0;
-  let rest = 0;
-  let cause = -1;
-  let scanned = 0;
-  let lineStart = 0;
   for (const [index, [from, to]] of spans) {
-    for (; scanned < from; scanned += 1) if (message[scanned] === "\n" || message[scanned] === "\r") lineStart = scanned + 1;
-    while (rest < rests.length && rests[rest]! <= from) cause = rests[rest++]!;
-    if (cause >= lineStart) reached.add(index);
+    if (unknown <= from) reached.add(index);
     while (next < masks.length && masks[next]!.end < from) next += 1;
     for (let at = next; at < masks.length && (masks[at]!.start < to || masks[at]!.start === from); at += 1) {
       const mask = masks[at]!;

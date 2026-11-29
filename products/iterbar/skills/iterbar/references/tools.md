@@ -83,7 +83,7 @@ members named like a password, secret, token, auth, API or access key, cookie, s
 credentials written out in text (header lines, HTTP auth schemes in any case, URL user info, sensitive query parameters,
 escaped JSON members), read `[REDACTED]`. A console call is redacted as the message it prints, so an argument named
 elsewhere in the call (`console.log("Authorization: Bearer %s", value)`) is masked whole, and so is every argument after a
-name or scheme on its line whose value is another `%` letter (`console.log("token: %j", value)`); a value logged with nothing naming it is kept. `omittedEvents` counts the window's oldest events left out to
+name or scheme whose value holds another `%` letter (`console.log("token: %j", value)`); a value logged with nothing naming it is kept. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 
 ## `get_batch`
