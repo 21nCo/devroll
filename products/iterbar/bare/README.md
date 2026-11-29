@@ -22,8 +22,10 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: your agent's first reply
 
-About a minute, with npm alone, in bash or zsh, in a new empty folder (or a project with no `iterbar` server entry
-yet: `init` keeps one that's already there). The steps use Claude Code; the
+About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository (or a project with
+no `iterbar` server registered yet: `init` keeps an entry that's already there, and Claude Code uses a local-scope
+`iterbar` server instead of the project's, and a user-scope one until you approve the project's; `claude mcp get
+iterbar` shows which one it uses). The steps use Claude Code; the
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
 Codex and Cursor.
 
@@ -148,7 +150,7 @@ A SvelteKit example is in
   code) and restart that daemon.
 - **The test comment fails with `ECONNREFUSED` or can't read `.iterbar/daemon.json`.** The daemon isn't running in
   this folder: start step 2 again, from the folder you run step 3 in. If `iterbar dev` then reports a held store
-  lock, a daemon is still running there: stop it and start step 2 again.
+  lock, follow the next entry.
 - **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
   another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
   Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
