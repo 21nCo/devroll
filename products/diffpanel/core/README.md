@@ -3,7 +3,7 @@
 Diffpanel turns repository changes and snapshots into persistent, agent-generated review chapters. A coding agent
 (Codex, Claude or Cursor Agent) reads an immutable snapshot of a change and writes a review that walks through it in
 chapters, covering every changed item exactly once; editor surfaces such as the VS Code and Cursor extension then
-browse the chapters and open each item in a native diff editor. Diffpanel is part of
+browse the chapters and open each change in a native diff editor (or, for a repository snapshot, the saved file). Diffpanel is part of
 [Devroll](https://github.com/21nCo/devroll), 21n's developer tools, and is in preview.
 
 `diffpanel` is the core: the browser-safe review schemas, the exact-coverage validation that every generated review
@@ -22,7 +22,8 @@ Requires Node.js 22.13 or newer for the Node entry point. The root export is saf
 
 A review run has a manifest (the scope and every file and item in the snapshot) and the generated review (its
 prologue and chapters). `validateGeneratedReview` checks both against the schemas and checks coverage: every item in
-the manifest is referenced exactly once, and nothing else is.
+the manifest is referenced by exactly one chapter's `itemRefs`, and nothing else is. Diagrams may cite the same items
+as evidence (`diagramItemRefs`).
 
 ```ts
 import { validateGeneratedReview } from "diffpanel";
@@ -52,7 +53,8 @@ The Zod schemas describe the review data that Diffpanel's generators, storage an
 | `chapterSchema`, `prologueSchema`, `focusAreaSchema`, `keyChangeSchema` | The parts of a review |
 | `reviewTitleSchema` | A review title, 1 to 80 characters |
 
-Their TypeScript types (`ReviewScope`, `ReviewManifest`, `GeneratedReview`, `Chapter` and the rest) are exported too.
+The types `ReviewScope`, `ReviewItem`, `ReviewFile`, `ReviewManifest`, `GeneratedReview`, `Chapter` and `Prologue`
+are exported too; infer any other with Zod, for example `z.infer<typeof focusAreaSchema>`.
 
 ```ts
 import { reviewManifestSchema, generatedReviewSchema, type GeneratedReview } from "diffpanel";
@@ -66,8 +68,10 @@ const review: GeneratedReview = generatedReviewSchema.parse(JSON.parse(reviewJso
 ```ts
 import { displayReviewTitle, parseReviewTitle, titleForScope } from "diffpanel";
 
+const scope = { type: "staged", baseRef: "HEAD", baseSha: "0000000" } as const;
+
 parseReviewTitle("  PR 568 DataFn foundations "); // "PR 568 DataFn foundations", or throws when empty or too long
-titleForScope({ type: "staged", baseRef: "HEAD", baseSha: "0000000" }); // "Staged changes"
+titleForScope(scope); // "Staged changes"
 displayReviewTitle(undefined, scope); // the custom title when set, else the scope's label
 ```
 
