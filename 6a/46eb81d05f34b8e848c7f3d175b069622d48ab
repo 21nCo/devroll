@@ -1,0 +1,39 @@
+products/iterbar/bar/README.md
+  s_28409afde587e9::t_076994ea5d2aef 266,279-282,290
+products/iterbar/bar/src/composer.ts
+  s_28409afde587e9::t_3de12605d2c903 31
+products/iterbar/bar/src/element.ts
+  s_28409afde587e9::t_2bdd5c762f8281 621,727
+products/iterbar/bar/src/evidence/capture.test.ts
+  s_28409afde587e9::t_a2fc1de44d9346 23,25,32
+products/iterbar/bar/src/evidence/recorder.test.ts
+  s_28409afde587e9::t_8115b4350639d0 28-31,46,48-52,70,72,103,105-106,108-110,116-117,132,134-135,139-153,157,163,203,268-269,275-277,301-302,320
+products/iterbar/bar/src/evidence/recorder.ts
+  s_28409afde587e9::t_62e4081b0658fa 19,42-47,60-61,297-300,312,326,331
+products/iterbar/bar/src/evidence/view.ts
+  s_28409afde587e9::t_01a1cc95805fdd 39-40,62
+products/iterbar/bar/test/evidence.pw.ts
+  s_28409afde587e9::t_9c461995242b7e 27,42-67,72,79,87,94,126,145,156,173,176,181,196,289,327,347,357,361,364,368,383-384,392-393,454,510,530-533,536,543,545,548,550,553,555-557,561,567-571,584
+products/iterbar/examples/e2e/test/evidence.pw.ts
+  s_28409afde587e9::t_958cdda8265845 15-18,25-28,39-49,90,98-99,105,109-112,114-115,117-124,129,148-164,186,189,198,201,208
+products/iterbar/skills/iterbar/SKILL.md
+  s_28409afde587e9::t_e0ad88ad0fa5ed 81
+products/iterbar/skills/iterbar/references/tools.md
+  s_28409afde587e9::t_5830810e3f7135 79,81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a46eb81d05f34b8e848c7f3d175b069622d48ab",
+  "prompts": {},
+  "sessions": {
+    "s_28409afde587e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d2b4043e-2481-4cbd-a87f-f8a1f238a4e1",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
