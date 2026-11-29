@@ -1,6 +1,6 @@
 {
   "name": "iterbar",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Iterbar: `npx iterbar` runs the Iterbar command line (@iterbar/cli, fetched on demand), and `import ... from \"iterbar\"` gives the Iterbar contracts (@iterbar/core).",
   "type": "module",
   "license": "MIT",
