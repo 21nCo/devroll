@@ -86,6 +86,10 @@ describe("console events with a credential cue", () => {
     ["a name completed after %j", ["%j tok%s", `en=${leak}`]],
     ["a unicode-escaped card number", ["4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`)]],
     ["a unicode-escaped card number in a member", [{ note: "4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`) }]],
+    ["Basic before a plain token", [`Basic ${leak}`]],
+    ["a lowercase basic before a plain token", [`basic ${leak}`]],
+    ["Negotiate after a lowercase digest", [`digest negotiate ${leak}`]],
+    ["a value printed into a sensitive path segment", ["GET /reset/token/%s", leak]],
   ];
 
   it.each(cases)("%s", (_, args) => {
@@ -137,7 +141,21 @@ describe("console events without a text cue", () => {
     ["numbers that form no card number", ["%s%d", "id", 42]],
     ["path parameters and an @ segment", ["GET /auth/session;v=2", "GET https://example.test/api/@session"]],
     ["words that start like auth", ["authority set", "authored by ann"]],
+    ["a nested JSON url then an email", ['saved {"meta":{"url":"https://api.example.test"},"owner":"ann@team.example.test"}']],
+    ["records holding a url and an email", ['[{"url":"https://api.example.test"},{"owner":"ann@team.example.test"}]']],
+    ["nested arrays holding a url and an email", ['[["https://api.example.test"],["ann@team.example.test"]]']],
+    ["ordinary words split by %_", ["Au%_thor loaded", "tokeni%_zer loaded"]],
+    ["a scheme named file", ["/src/Bearer.js loaded"]],
+    ["basic as prose before punctuation", ["this is basic.", "basic (default)"]],
   ];
+
+  it("masks a card number beside an escape as written, without treating it as encoded", () => {
+    expect(consoleArgs(["GET /api/items?q=a%20b&order=4111111111111111"])).toEqual(["GET /api/items?q=a%20b&order=XXXX-XXXX-XXXX-XXXX"]);
+  });
+
+  it("replaces a member under a path-like or compound sensitive key", () => {
+    expect(consoleArgs([{ "/session": leak, ssnlastfour: leak, classname: "row" }])).toEqual([{ "/session": REDACTED, ssnlastfour: REDACTED, classname: "row" }]);
+  });
 
   it.each(kept)("%s", (_, args) => {
     expect(JSON.stringify(redactEvent(consoleEvent(args)))).toBe(JSON.stringify(consoleEvent(args)));
@@ -185,6 +203,12 @@ describe("error events", () => {
     expect((redactEvent(event) as ErrorEvent).stack).toBe("Error: boom\n    at load (http://localhost:5173/src/XXXX-XXXX-XXXX-XXXX.js:1:2)");
     const escaped = errorEvent({ message: "boom", stack: `Error: boom\n    at load (http://localhost:5173/src/${"4111111111111111".replace(/\d/g, (digit) => `\\u003${digit}`)}.js:1:2)` });
     expect((redactEvent(escaped) as ErrorEvent).stack).toBe(`Error: boom\n${REDACTED}`);
+  });
+
+  it("masks a card number written across stack lines, and keeps a frame naming a scheme file", () => {
+    const frame = "    at f (https://example.test/api/Bearer.js:1:2)";
+    const event = errorEvent({ message: "4111 1111\n1111 1111", stack: `Error: 4111 1111\n1111 1111\n${frame}` });
+    expect(redactEvent(event)).toEqual({ ...event, message: "XXXX-XXXX-XXXX-XXXX", stack: `Error: XXXX-XXXX-XXXX-XXXX\n${frame}` });
   });
 
   it("replaces a frame line holding URL user info with a quote and a comma in the password", () => {

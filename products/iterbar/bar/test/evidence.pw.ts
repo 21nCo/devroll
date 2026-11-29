@@ -578,6 +578,8 @@ test("a console call holding a credential cue anywhere is posted with every argu
       ["%cBasic %s", "color:green", btoa(["test-user", fake].join(":"))],
       ["%j Bear%s", `er ${fake}`],
       [`tokenexpiry=${fake}`],
+      [`basic ${fake}`],
+      ["GET /reset/token/%s", fake],
     ];
     for (const args of calls) console.log(...args);
     return calls.map((args) => args.length);
@@ -588,6 +590,7 @@ test("a console call holding a credential cue anywhere is posted with every argu
     ["GET /auth/session", { id: 44 }],
     ["GET https://example.test/api//alice@example.test", "tokenizer ready"],
     ["GET /auth/session;v=2", "authority set"],
+    ['[{"url":"https://api.example.test"},{"owner":"ann@team.example.test"}]', "/src/Bearer.js loaded"],
   ];
   await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);
 

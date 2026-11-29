@@ -20,10 +20,10 @@ const SENSITIVE_WORDS = new Set([
  */
 const COMPOUND_WORDS = [
   "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "accesskey", "credential", "cookie", "session",
-  "sessid", "cvv", "creditcard", "cardnumber", "socialsecurity", "auth",
+  "sessid", "cvv", "ssn", "creditcard", "cardnumber", "socialsecurity", "auth",
 ];
-/** What follows a sensitive word in an ordinary word that is not a name (`tokenizer`, `secretary`, `Author`). */
-const NOT_A_NAME = /tokeni[sz]|secret(?:ar|e[ds]?$|ion)|author(?!i[sz])/y;
+/** What follows a sensitive word in an ordinary word that is not a name (`tokenizer`, `secretary`, `Author`, `classname`). */
+const NOT_A_NAME = /tokeni(?:[sz]|(?![a-z]))|secret(?:ar|e[ds]?(?![a-z])|ion)|author(?!i[sz])|ssna/y;
 /** Sensitive names written as two words (`api key`, `card_number`, `socialSecurity`). */
 const SENSITIVE_PAIRS = new Set(["api key", "access key", "credit card", "card number", "social security"]);
 /** The same names with nothing between their words, for a name formed where two printed pieces meet. */
@@ -41,24 +41,24 @@ const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s
  * whitespace, `/?#\` or where one quoted member ends and the next begins (`","`, `',owner:`), so a JSON URL and a later
  * email are not read as one. Quotes, commas and brackets inside a password are read, as a URL parser reads them.
  */
-const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*,\s*(?:["'`]|[a-z_$][\w$]*\s*:))[^\s/?#\\])*@/i;
+const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*(?:[}\]]|,\s*(?:["'`]|[a-z_$][\w$]*\s*:)))[^\s/?#\\])*@/i;
 /** A `key` query parameter, `+` or spaces around the name too (other sensitive parameter names are sensitive words). */
 const KEY_PARAMETER = /[?&;][+\s]*key[+\s]*=/i;
 const BEARER = /\bbearer\b/i;
 /**
- * `Basic` and the value after it (read ahead, so `basic Basic <value>` reads both): a cue only when the value is base64
- * or base64url of `user:password`, or holds a `%`.
+ * `Basic` and the value after it (read ahead, so `basic Basic <value>` reads both): a cue when the value is base64 or
+ * base64url of `user:password`, or holds a `%`, or is a token rather than a word (`basic setup`).
  */
 const BASIC = /\bbasic[ \t]+(?=([^\s"',;)}\]]+))/gi;
 /**
  * `Digest` and `Negotiate`. A Negotiate token is always a cue, and a capitalised scheme alone; a lowercase `digest`
  * before a plain lowercase word is prose (`sha digest of`), since Digest credentials are `name=value` pairs.
  */
-const WORD_SCHEME = /\b(digest|negotiate)\b(?:[ \t]+(\S+))?/gi;
+const WORD_SCHEME = /\b(digest|negotiate)\b(?=((?:[ \t]+\S+)?))/gi;
 /** A stack frame line, in V8 (`    at f (url:1:2)`) or Firefox and Safari (`f@url:1:2`) form. */
 const STACK_FRAME = /^\s+at\s|^[^\s@]*@\S+:\d+:\d+$/;
-/** A card number in a decoded reading: as written it is masked, but encoded it is a cue. */
-const ENCODED_CARD = new RegExp(CARD_NUMBER.source);
+/** A `%` that does not start a percent escape: a format specifier, so a path holding one is printed text. */
+const SPECIFIER = /%(?![\da-f]{2})/i;
 /** A `%` and the character after it, as a console format string may hold one. */
 const PERCENT_PAIR = /%[\s\S]?/g;
 /** How many levels of JSON escaping and percent-encoding are read; text still changing after them is a cue. */
@@ -93,9 +93,14 @@ function readings(text: string): string[] | undefined {
   return undefined; // Encoded deeper than it is read: treated as a cue.
 }
 
-/** Whether `text` names a sensitive value with whole words, outside URLs and paths. */
-function namesSensitive(text: string): boolean {
-  const words = text.replace(URL_OR_PATH, " ").match(WORD)?.map((word) => word.toLowerCase()) ?? [];
+/** `text` with its URLs and paths left out, except a path a format specifier prints into (`/token/%s`). */
+function outsidePaths(text: string): string {
+  return text.replace(URL_OR_PATH, (path) => (SPECIFIER.test(path) ? path : " "));
+}
+
+/** Whether `text` names a sensitive value with whole words, outside URLs and paths unless `withPaths` (a key). */
+function namesSensitive(text: string, withPaths = false): boolean {
+  const words = (withPaths ? text : outsidePaths(text)).match(WORD)?.map((word) => word.toLowerCase()) ?? [];
   return words.some((word, index) =>
     sensitiveWord(word) || (word.endsWith("s") && sensitiveWord(word.slice(0, -1)))
     || (index > 0 && SENSITIVE_PAIRS.has(`${words[index - 1]} ${word}`)));
@@ -125,23 +130,37 @@ function basicCredentials(value: string): boolean {
 
 /** Whether one reading of a text holds a credential cue. */
 function readingCue(text: string): boolean {
-  if (namesSensitive(text) || BEARER.test(text) || URL_USERINFO.test(text) || KEY_PARAMETER.test(text)) return true;
-  for (const [, value] of text.matchAll(BASIC)) if (value!.includes("%") || basicCredentials(value!)) return true;
-  for (const [, scheme, value] of text.matchAll(WORD_SCHEME)) {
+  if (URL_USERINFO.test(text) || KEY_PARAMETER.test(text)) return true;
+  // Names and schemes count outside URLs and paths (`/src/Bearer.js`).
+  const prose = outsidePaths(text);
+  if (namesSensitive(prose, true) || BEARER.test(prose)) return true;
+  for (const [, value] of prose.matchAll(BASIC)) {
+    if (value!.includes("%") || basicCredentials(value!) || (/[\d+/=_-]/.test(value!) && /[a-z\d]/i.test(value!))) return true;
+  }
+  for (const [, scheme, after] of prose.matchAll(WORD_SCHEME)) {
+    const value = after!.trim();
     const lowercase = scheme === scheme!.toLowerCase();
-    if (!lowercase || (value !== undefined && (scheme!.toLowerCase() === "negotiate" || !/^[a-z]+$/.test(value)))) return true;
+    if (!lowercase || (value !== "" && (scheme!.toLowerCase() === "negotiate" || !/^[a-z]+$/.test(value)))) return true;
   }
   return false;
 }
 
-/** Whether `text` holds a credential cue in any of its readings. */
-export function textCue(text: string): boolean {
-  return readings(text)?.some((reading, level) => readingCue(reading) || (level > 0 && ENCODED_CARD.test(reading))) ?? true;
+/** How many card numbers `text` holds. */
+function cardCount(text: string): number {
+  return text.match(CARD_NUMBER)?.length ?? 0;
 }
 
-/** Whether an object key names a sensitive value, so its member is replaced whole. */
+/** Whether `text` holds a credential cue, or a card number only escapes or percent-encoding form, in any reading. */
+export function textCue(text: string): boolean {
+  const found = readings(text);
+  if (found === undefined) return true;
+  const cards = cardCount(text);
+  return found.some((reading, level) => readingCue(reading) || (level > 0 && cardCount(reading) > cards));
+}
+
+/** Whether an object key names a sensitive value, so its member is replaced whole; a path-like key is read too. */
 function sensitiveKey(key: string): boolean {
-  return readings(key)?.some(namesSensitive) ?? true;
+  return readings(key)?.some((reading) => namesSensitive(reading, true)) ?? true;
 }
 
 /** Whether a string in `value` holds a cue; a member under a sensitive key is not read, since it is replaced. */
@@ -209,9 +228,12 @@ function crossesSeam(seams: readonly number[], found: Iterable<[start: number, e
   return false;
 }
 
-/** Each place `name` occurs in `text`, overlapping ones too. */
+/** Each place `name` occurs in `text`, overlapping ones too, except inside an ordinary word (`Au%_thor`). */
 function* occurrences(text: string, name: string): Generator<[number, number]> {
-  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) yield [at, at + name.length];
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    NOT_A_NAME.lastIndex = at;
+    if (!NOT_A_NAME.test(text)) yield [at, at + name.length];
+  }
 }
 
 /**
@@ -285,9 +307,12 @@ function structural(value: SerializedValue): SerializedValue {
  * the message (`message`), even one written like a frame.
  */
 function redactedStack(stack: string, masked: boolean, message = ""): string {
-  const at = masked && message !== "" ? stack.indexOf(message) : -1;
-  const messageLines = at === -1 ? 0 : stack.slice(0, at + message.length).split("\n").length;
-  return stack.split("\n").map((line, index) => {
+  // Masked first, so a card number written across lines (`4111 1111\n1111 1111`) is found.
+  const lines = cardMasked(stack);
+  const copied = cardMasked(message);
+  const at = masked && copied !== "" ? lines.indexOf(copied) : -1;
+  const messageLines = at === -1 ? 0 : lines.slice(0, at + copied.length).split("\n").length;
+  return lines.split("\n").map((line, index) => {
     if (index < messageLines || !STACK_FRAME.test(line)) return masked ? REDACTED : cardMasked(line);
     return textCue(line) ? REDACTED : cardMasked(line);
   }).join("\n");
