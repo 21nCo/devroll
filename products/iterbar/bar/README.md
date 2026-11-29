@@ -291,7 +291,7 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   `cookie`, `session`, `sid`, card data; in camelCase, snake or kebab case
   too, or inside a compound such as `csrftoken`, `tokenexpiry` or `oauth`,
   but not in words such as `Author`, `tokenizer`, `secretary`,
-  `possession` or `authentic`, nor in a URL path such as `/auth/session`;
+  `possession` or `obsession`, nor in a URL path such as `/auth/session`;
   a member name in JSON text always counts), `Bearer`, `Basic` before
   base64 `user:password`, `Negotiate` and a token, `Digest` (not as
   lowercase prose), an `@` in a URL's authority (user info, whatever the

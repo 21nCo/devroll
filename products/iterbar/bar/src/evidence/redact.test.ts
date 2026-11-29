@@ -105,6 +105,7 @@ describe("console events with a credential cue", () => {
     ["a tab in URL user info", [`fetch https://test-user:pa\t${leak}@example.test/x`]],
     ["a cue in a JSON member written twice", [`{"detail":"Bearer ${leak}","detail":"ready"}`]],
     ["a name across JSON members", [`received {"type":"api","key":"${leak}"}`]],
+    ["a name starting with authentic", [`GET /items?authenticCode=${leak}`]],
     ["a key holding a name and a value after a space", [{ [`token ${leak}`]: 1 }]],
     ["a key holding a name and a value after dashes", [{ [`token-${leak}`]: 1 }]],
   ];
@@ -162,7 +163,7 @@ describe("console events without a text cue", () => {
     ["a scheme named file", ["/src/Bearer.js loaded"]],
     ["basic as prose before punctuation", ["this is basic.", "basic (default)"]],
     ["routes with a parenthesised segment", ["GET /app/(auth)/login", "GET https://example.test/src/(auth)/index.ts"]],
-    ["ordinary words holding a name", ["possession of the draft", "authentic build", "obsession with retries", "carelessness and uselessness", { id: 1 }]],
+    ["ordinary words holding a name", ["possession of the draft", "obsession with retries", "carelessness and uselessness", { id: 1 }]],
     ["an array of a url, a number and an email", ['["https://api.example.test",42,"ann@team.example.test"]']],
     ["an array of a url, null, true and an email", ['["https://api.example.test",null,true,"ann@team.example.test"]']],
     ["prose before an array of a url, a number and an email", ['saved ["https://api.example.test",42,"ann@team.example.test"]']],

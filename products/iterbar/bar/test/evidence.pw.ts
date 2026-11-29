@@ -620,7 +620,7 @@ test("a console call holding a credential cue anywhere is posted with every argu
     ["GET https://example.test/api//alice@example.test", "tokenizer ready"],
     ["GET /auth/session;v=2", "authority set"],
     ['[{"url":"https://api.example.test"},{"owner":"ann@team.example.test"}]', "/src/Bearer.js loaded"],
-    ["GET /app/(auth)/login", "possession of the draft", "authentic build"],
+    ["GET /app/(auth)/login", "possession of the draft", "obsession with retries"],
     ['["https://api.example.test",42,"ann@team.example.test"]'],
   ];
   await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);

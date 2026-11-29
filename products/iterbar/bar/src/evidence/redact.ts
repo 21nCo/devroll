@@ -24,8 +24,11 @@ const COMPOUND_WORDS = [
 ];
 /** What follows a sensitive word in an ordinary word that is not a name (`tokenizer`, `secretary`, `Author`, `classname`). */
 const NOT_A_NAME = /tokeni(?:[sz]|(?![a-z]))|secret(?:ar|e[ds]?(?![a-z])|ion)|author(?!i[sz])|ssna/y;
-/** Ordinary words holding a sensitive word (`possession`, `obsession`, `authentic`, `carelessness`), left out first. */
-const ORDINARY_WORD = /possess|obsess|authentic(?!at)|lessnes/g;
+/**
+ * Ordinary words holding a sensitive word (`possession`, `obsession`, `carelessness`), left out first. `authentic` is
+ * not one: it also starts names such as `authenticCode`.
+ */
+const ORDINARY_WORD = /possess|obsess|lessnes/g;
 /** Sensitive names written as two words (`api key`, `card_number`, `socialSecurity`). */
 const SENSITIVE_PAIRS = new Set(["api key", "access key", "credit card", "card number", "social security"]);
 /** The same names with nothing between their words, for a name formed where two printed pieces meet. */
