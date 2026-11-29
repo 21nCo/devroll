@@ -611,15 +611,14 @@ test("console messages and page errors are attached masked, with numeric locatio
   expect(errors).toEqual(expect.arrayContaining([
     expect.objectContaining({ source: "error", message: MASKED, name: MASKED }),
     { schemaVersion: 1, kind: "error", seq: expect.any(Number), timestamp: expect.any(Number), source: "unhandledrejection", message: MASKED, value: MASKED },
-    expect.objectContaining({ source: "unhandledrejection", message: MASKED, name: MASKED, stack: expect.stringMatching(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/) }),
+    expect.objectContaining({ source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED }),
   ]));
   expect(errors).toHaveLength(4);
   const uncaught = errors.find((event) => event.filename !== undefined);
   expect(uncaught).toMatchObject({ source: "error", message: MASKED, name: MASKED, filename: MASKED, lineno: expect.any(Number), colno: expect.any(Number) });
-  // catchfn replaces each URL in a stack, with the location after it, so the script's frames keep none: masked whole.
-  expect(uncaught!.stack).toBe(MASKED);
+  // Chromium writes V8 stacks, which are masked whole: only the error event's lineno and colno locate the throw.
   for (const event of errors) {
-    for (const field of ["message", "name", "value", "filename"] as const) if (field in event) expect(event[field]).toBe(MASKED);
+    for (const field of ["message", "name", "value", "filename", "stack"] as const) if (field in event) expect(event[field]).toBe(MASKED);
   }
   // No number the page wrote is kept: the locations are the browser's own.
   for (const event of errors) {
@@ -640,7 +639,7 @@ test("console messages and page errors are attached masked, with numeric locatio
   expect(pageText).not.toContain(fixtureServer.origin);
 });
 
-test("an error whose stack does not start with the header its recorded name and message make keeps no stack location", async ({ page, openFixture, fixtureServer }) => {
+test("every Chromium stack is masked whole, however its name and message changed after it was written", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
   await page.evaluate(() => {
@@ -650,40 +649,41 @@ test("an error whose stack does not start with the header its recorded name and 
       promise.catch(() => {});
       window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
     };
-    // Each stack is written when first read, then the error's message or name is changed: the header no longer matches.
+    // Each stack is written when first read, then the error's message or name is shortened to a line prefix of the
+    // header it was written from: the stack is then byte-identical to a genuine one with the shortened fields.
     const shortened = new Error(`test-value\n${planted}`);
     void shortened.stack;
-    shortened.message = "test-val";
+    shortened.message = "test-value";
     reject(shortened);
-    const renamed = new Error(`test-value\n${planted}`);
+    const renamed = new Error("test-value");
+    renamed.name = `Error\n${planted}`;
     void renamed.stack;
-    renamed.name = "Renamed";
+    renamed.name = "Error";
     reject(renamed);
     // An error event whose message is not the error's own: the browser's error event carries the page's message.
     window.dispatchEvent(new ErrorEvent("error", { message: "Uncaught Error: test-value", error: new Error(`test-value\n${planted}`) }));
     window.dispatchEvent(new ErrorEvent("error", { message: "test-other", error: new Error(`test-value\n${planted}`) }));
-    // A frame whose closing parenthesis ends no group its opening one starts, and a line that is no V8 frame.
+    // A frame whose closing parenthesis ends no group its opening one starts, and a line that is no frame.
     const unbalanced = new Error("test-value");
     unbalanced.stack = "Error: test-value\n    at test-sample (filename):7654322:8765433)\n    test-word@ x:7654323:8765434";
     reject(unbalanced);
-    // And one whose header matches: its frames keep their locations, and the frame-shaped line of its message does not.
+    // And an untouched error, whose frames are the browser's own <anonymous> ones.
     reject(new Error(`test-value\n${planted}`));
   });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await inBar(page, "[data-role=composer-text]").fill("Mismatched headers");
+  await inBar(page, "[data-role=composer-text]").fill("Chromium stacks");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
   const errors = readEvidence(daemon.posts[0]!.evidence).events.filter((event) => event.kind === "error");
   expect(errors.map(({ source }) => source)).toEqual(["unhandledrejection", "unhandledrejection", "error", "error", "unhandledrejection", "unhandledrejection"]);
-  expect(errors.slice(0, 5).map(({ stack }) => stack)).toEqual(Array.from({ length: 5 }, () => MASKED));
-  expect(errors[5]!.stack).toMatch(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/);
+  expect(errors.map(({ stack }) => stack)).toEqual(Array.from({ length: 6 }, () => MASKED));
   for (const event of errors) {
-    const locations = (event.stack ?? "").split(/[\n:]/).filter((part) => /^\d+$/.test(part)).map(Number);
+    const locations = [event.lineno, event.colno];
     for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434]) expect(locations).not.toContain(planted);
   }
-  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-|Renamed|filename/);
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-|765432|876543|filename|anonymous/);
 });
 
 test("recording console calls runs none of the page's getters or proxies, and long malformed stacks are recorded in bounded time", async ({ page, openFixture, fixtureServer }) => {

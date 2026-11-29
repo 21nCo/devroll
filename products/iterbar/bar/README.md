@@ -288,21 +288,20 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one
   `[Masked]:<line>:<column>` per line (at most 50), or is `"[Masked]"` when
-  no frame has one. Frames are read in the browser's own stack format. A
-  Chromium stack starts with a header holding the error's name and message,
-  which can span lines shaped like frames, so a rejection's stack is read only
-  when it starts with exactly the header its recorded name and message make,
-  and is masked whole otherwise. An uncaught error's stack is always masked
-  whole, because its recorded message is the browser's error event message,
-  not the error's own; its `lineno` and `colno` tell where it was thrown. A
-  frame keeps its location only when the location ends the line, either with
-  no parentheses on the line or inside the last of its balanced parenthesis
-  groups. A page can still write frame-shaped lines itself, by setting an
-  error's `stack` or by changing its message after the stack was first read,
-  and their numbers are kept like any frame's, as are the `lineno` and
-  `colno` of an error event the page dispatches. catchfn replaces each URL
-  in a stack, with the location after it, before the bar reads it, so a
-  frame whose source is a URL keeps no location. Nothing is kept by guessing
+  no frame has one. A Chromium (V8) stack is always masked whole, for both
+  sources: V8 writes its header from the error's name and message, which can
+  span lines shaped like frames, when the stack is first read, and the page
+  can change both afterwards, so where the header ends cannot be verified.
+  In Chromium, the error event's `lineno` and `colno` tell where an uncaught
+  error was thrown. A Firefox or Safari stack (`<function>@<source>:<line>:<column>`
+  lines, with no header) keeps each frame's numeric location for both
+  sources; a line is a frame only when its first `@` has no whitespace on
+  either side and it ends with the location. A page can still supply
+  numbers, by writing frame-shaped lines into an error's `stack` itself or
+  dispatching an error event with its own `lineno` and `colno`. catchfn
+  replaces each URL in a stack, with the location after it, before the bar
+  reads it, so a frame whose source is a URL keeps no location. Nothing is
+  kept by guessing
   which values are sensitive.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments

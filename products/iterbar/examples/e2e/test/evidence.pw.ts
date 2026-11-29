@@ -20,8 +20,6 @@ import { APPS, projectRoot, startVite } from "./support/apps.js";
 
 /** What every value a page writes into a console or error event becomes in the attachment. */
 const MASKED = "[Masked]";
-/** A stack as the attachment may hold it: numeric locations only. */
-const MASKED_STACK = /^\[Masked\](?::\d+:\d+(?:\n\[Masked\]:\d+:\d+)*)?$/;
 
 /** Credentials the page sends with a failed request, built here so no literal looks like a real one. */
 const CREDENTIALS = { authorization: ["Bearer", "example-evidence-token"].join(" "), cookie: ["session", "example-evidence-cookie"].join("=") };
@@ -165,8 +163,8 @@ for (const app of APPS) {
         expect(errors.map((event) => event.source).sort()).toEqual(["error", "error", "unhandledrejection"]);
         for (const event of errors) {
           expect(event.message).toBe(MASKED);
-          for (const field of ["name", "value", "filename"]) if (field in event) expect(event[field]).toBe(MASKED);
-          if ("stack" in event) expect(event.stack).toMatch(MASKED_STACK);
+          // Chromium writes V8 stacks, which are masked whole.
+          for (const field of ["name", "value", "filename", "stack"]) if (field in event) expect(event[field]).toBe(MASKED);
         }
         // No number the page wrote is kept: the locations are the browser's own.
         for (const event of errors) {

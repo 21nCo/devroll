@@ -81,9 +81,11 @@ from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s aft
 with sensitive values as `[REDACTED]`, and never a body. Console and error events are masked whole: a console event
 keeps its `level` and one `"[Masked]"` per argument; an error event keeps its `source` (`error` or
 `unhandledrejection`), `lineno` and `colno`, with its `message`, `name`, `value` and `filename` as `"[Masked]"` and its
-`stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). Only a rejection's stack that starts with
-exactly its recorded name and message is read; an uncaught error's stack, a URL frame and every other line are left out.
-The numbers are the browser's own unless the page wrote frame-shaped text into a stack or dispatched the error event itself. They tell you when and where something
+`stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). A Chromium (V8) stack is always
+`"[Masked]"`, for uncaught errors and rejections alike; there, `lineno` and `colno` locate an uncaught error. A Firefox or
+Safari (`<function>@<source>:<line>:<column>`) stack keeps its frames' locations for both sources; a URL frame and every
+other line are left out. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
+dispatched the error event itself. They tell you when and where something
 was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 
