@@ -1,8 +1,8 @@
 # Third-party notices
 
-`dist/` bundles the following: modern-screenshot, which renders screenshots of picked elements; the path data of a
-few Phosphor icons (through @iconify-json/ph); and two Twenty One Native font files from @21n/fonts, 21n's own
-typeface.
+`dist/` bundles the following: modern-screenshot, which renders screenshots of picked elements; catchfn, 21n's own
+console and network evidence collectors; the path data of a few Phosphor icons (through @iconify-json/ph); and two
+Twenty One Native font files from @21n/fonts, 21n's own typeface.
 
 ## modern-screenshot 4.7.0
 

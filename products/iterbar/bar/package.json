@@ -29,7 +29,7 @@
     "directory": "products/iterbar/bar"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap --clean --loader .woff2=dataurl",
+    "build": "tsup src/index.ts --format esm --no-splitting --dts --sourcemap --clean --loader .woff2=dataurl",
     "clean": "rm -rf dist coverage test-results playwright-report",
     "lint": "eslint src test playwright.config.ts vitest.config.ts",
     "test": "vitest run",
@@ -46,6 +46,7 @@
     "@iterbar/cli": "workspace:*",
     "@playwright/test": "1.64.1",
     "@types/node": "^22.15.30",
+    "catchfn": "0.1.1",
     "esbuild": "^0.27.0",
     "modern-screenshot": "4.7.0",
     "tsup": "^8.5.0",

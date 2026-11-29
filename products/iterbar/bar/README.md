@@ -260,6 +260,48 @@ the text, but says the comment may already be stored, since the daemon
 stores it before its last steps and its answer: check the threads, where a
 stored comment appears, before sending it again. Sends are never retried automatically.
 
+## Evidence
+
+While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catchfn)'s
+network and WebSocket collectors (one set for the page, kept
+until the last bar leaves it, which restores what they patched). Each comment
+carries an evidence attachment: the events from 30 s before the comment is
+sent to 5 s after, in catchfn's evidence event v1 format, oldest first. A
+comment sent on its own is sent when Send is pressed, so Send waits those 5 s
+before it posts ("Collecting 5 s more…"). Drafts are sent when Send all is
+pressed, however long after they joined the tray: their window opens then, and
+Send all waits the same 5 s before it posts them, each with that window. A
+draft that fails keeps its evidence, and the next Send all opens a new window.
+
+- Network events are request metadata only: method, URL, status, timing and
+  headers, never a body. catchfn redacts sensitive URL parameters and the
+  `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
+- Console messages and page errors are not recorded or attached: their
+  arguments, messages and stacks can hold credentials and source paths, so
+  the bar starts no console or error collector, and drops any such event a
+  collector reports before counting or attaching the window.
+- If catchfn cannot load on the page (it reads globals such as
+  `XMLHttpRequest` when it loads), the bar works without evidence: comments
+  are sent with an empty attachment.
+- The bar's own traffic is left out: its daemon's requests and WebSocket, and
+  the dev server's `/__iterbar/` endpoints. A screenshot's image and font
+  requests, made when an element is picked, go through the page's `fetch` and
+  are recorded as page requests.
+- The composer's "Attach network evidence" box (ticked for each
+  new comment) shows how many events the last 30 s hold; unticking it sends
+  the comment without evidence. Each draft in the tray that keeps its evidence
+  shows how many events the last 30 s hold, and a Remove evidence button. A
+  sent thread shows its count in the inbox.
+- The file is UTF-8 JSON, at most 4 MiB (the oldest events are left out past
+  that and counted): `{ "schemaVersion": 1, "window": { "start", "end" }
+  (epoch ms), "omittedEvents", "events": [...] }`. The item's
+  `evidence.window` has the same window as ISO timestamps and the number of
+  events attached.
+- Set the bar's `evidence` property (or `mountIterbarBar({ evidence: false })`)
+  to `false` to run no collectors and attach no evidence. From then on no
+  comment is posted with evidence: drafts in the tray lose theirs, and a Send
+  or Send all still collecting stops and posts without.
+
 ## Connection
 
 The daemon URL must be `http://127.0.0.1:<port>` with nothing after it, and
@@ -345,7 +387,7 @@ Removing the element closes the stream and cancels every timer.
 ## Tests
 
 - `pnpm test`: unit tests for stored state, composer placement, labels, merging, URL handling, text
-  excerpts and screenshot scaling.
+  excerpts, screenshot scaling and the evidence window.
 - `pnpm test:browser`: Playwright tests in Chromium, against a fake daemon
   built from Playwright routes and against the real daemon from the
   `@iterbar/cli` package. Install the browser once with

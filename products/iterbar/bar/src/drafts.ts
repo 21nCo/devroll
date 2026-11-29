@@ -1,5 +1,6 @@
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
+import { draftEvidenceText, EVIDENCE_COUNT_REFRESH_MS, type DraftEvidenceView } from "./evidence/view.js";
 import { formatLabel, labelTooltip, type TargetLabel } from "./pick/target.js";
 
 /** A comment waiting in the tray, as the tray shows it. */
@@ -10,12 +11,18 @@ export interface DraftView {
   /** `sent` drafts have left the tray; `failed` ones stay with the reason. */
   readonly state: "draft" | "sending" | "failed";
   readonly error: string | null;
+  /** Its evidence attachment, or `null` once removed (or when it was made without one). */
+  readonly evidence: DraftEvidenceView | null;
 }
 
 export interface DraftTrayOptions {
   /** Send all was pressed. */
   readonly onSendAll: () => void;
   readonly onRemove: (id: string) => void;
+  /** A draft's evidence attachment was removed: the draft is sent without it. */
+  readonly onRemoveEvidence: (id: string) => void;
+  /** How many evidence events the last 30 seconds hold, shown on drafts whose window opens at Send all. */
+  readonly recentEvidence: () => number;
   /** A draft's text was edited and saved (never blank). */
   readonly onEdit: (id: string, text: string) => void;
   /** The pointer or focus is on a draft (outline its element), or left the list (`null`). */
@@ -26,7 +33,7 @@ export interface DraftTrayOptions {
 
 /**
  * The draft tray: comments picked and written but kept in the page until Send all posts them together as one batch.
- * Each draft can be edited or removed first.
+ * Each draft can be edited or removed first, and shows its evidence, which can be removed too.
  */
 export class DraftTray {
   readonly element: HTMLElement;
@@ -44,6 +51,7 @@ export class DraftTray {
   #drafts: readonly DraftView[] = [];
   #busy = false;
   #editing: { id: string; value: string; focus: boolean } | null = null;
+  #evidenceTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: DraftTrayOptions) {
     this.#options = options;
@@ -72,9 +80,42 @@ export class DraftTray {
     this.#sendAll.textContent = busy ? "Sending…" : label;
     this.#error.textContent = error ?? "";
     this.#error.hidden = !error;
+    this.refreshEvidence();
     // Re-rendering replaces the rows; focus goes back to the same control of the same draft.
     if (focusedId && focusedRole) {
       this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(focusedId)}"] [data-role="${CSS.escape(focusedRole)}"]`)?.focus();
+    }
+  }
+
+  /**
+   * Brings each shown draft's evidence up to date in place, with `drafts` when given (their evidence changed, the rest
+   * as rendered), so an open draft editor is never replaced: its line, and its Remove evidence button, which goes once
+   * the evidence has (focus on it moves to the same draft's Remove). While a draft's evidence window is not open yet,
+   * its count of recent events keeps being refreshed, as long as the tray is in the document.
+   */
+  refreshEvidence(drafts?: readonly DraftView[]): void {
+    if (drafts) {
+      const byId = new Map(drafts.map((draft) => [draft.id, draft]));
+      this.#drafts = this.#drafts.map((draft) => byId.get(draft.id) ?? draft);
+    }
+    const recent = this.#drafts.some((draft) => draft.evidence?.state === "pending") ? this.#options.recentEvidence() : 0;
+    for (const draft of this.#drafts) {
+      const row = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(draft.id)}"]`);
+      const line = row?.querySelector<HTMLElement>("[data-role=draft-evidence]");
+      if (line) line.textContent = draftEvidenceText(draft.evidence, recent);
+      const removeEvidence = draft.evidence ? null : row?.querySelector<HTMLElement>("[data-role=draft-evidence-remove]");
+      if (removeEvidence) {
+        const focused = (this.element.getRootNode() as Document | ShadowRoot).activeElement === removeEvidence;
+        removeEvidence.remove();
+        if (focused) row!.querySelector<HTMLElement>("[data-role=draft-remove]")?.focus();
+      }
+    }
+    const live = this.element.isConnected && this.#drafts.some((draft) => draft.evidence?.state === "pending");
+    if (live) {
+      this.#evidenceTimer ??= setInterval(() => this.refreshEvidence(), EVIDENCE_COUNT_REFRESH_MS);
+    } else if (this.#evidenceTimer !== null) {
+      clearInterval(this.#evidenceTimer);
+      this.#evidenceTimer = null;
     }
   }
 
@@ -146,6 +187,9 @@ export class DraftTray {
       }
     } else {
       body.append(h("p", { class: "draft-text" }, draft.text));
+      const attached = draft.evidence !== null;
+      // Its text is set by refreshEvidence, which keeps it up to date.
+      body.append(h("p", { class: "draft-evidence muted", "data-role": "draft-evidence" }));
       if (draft.error) body.append(h("p", { class: "composer-error" }, draft.error));
       // One draft is edited at a time, so unsaved text in another is never dropped.
       const edit = h("button", {
@@ -157,7 +201,13 @@ export class DraftTray {
         this.render(this.#drafts, this.#busy, this.#error.hidden ? null : this.#error.textContent);
       });
       remove.addEventListener("click", () => this.#options.onRemove(draft.id));
-      body.append(h("div", { class: "draft-actions" }, edit, remove));
+      const removeEvidence = attached
+        ? h("button", {
+          type: "button", "data-role": "draft-evidence-remove", "aria-label": `Remove evidence from draft ${index + 1}`, disabled: this.#busy,
+        }, "Remove evidence")
+        : null;
+      removeEvidence?.addEventListener("click", () => this.#options.onRemoveEvidence(draft.id));
+      body.append(h("div", { class: "draft-actions" }, edit, remove, removeEvidence));
     }
     row.append(body);
     row.addEventListener("pointerenter", () => this.#options.onHighlight(draft.id));

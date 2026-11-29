@@ -1,5 +1,6 @@
 import type { Feedback, FeedbackStatus } from "@iterbar/core";
 import { h } from "./dom.js";
+import { threadEvidenceText } from "./evidence/view.js";
 import { icon, type IconName } from "./icons.js";
 import { formatLabel, labelTarget, labelTooltip } from "./pick/target.js";
 import type { InboxFilter } from "./position.js";
@@ -145,7 +146,8 @@ class ThreadItem {
     this.#count.textContent = replyCount(feedback);
     const label = labelTarget(feedback.target);
     const page = pagePath(feedback.pageUrl);
-    const meta = [label ? formatLabel(label) : "", page !== "/" ? `Page ${page}` : ""].filter(Boolean).join(" · ");
+    const meta = [label ? formatLabel(label) : "", page !== "/" ? `Page ${page}` : "", threadEvidenceText(feedback) ?? ""]
+      .filter(Boolean).join(" · ");
     this.#content.replaceChildren(
       ...(meta ? [h("p", { class: "thread-meta muted", title: label ? labelTooltip(label) : "" }, meta)] : []),
       feedback.replies.length

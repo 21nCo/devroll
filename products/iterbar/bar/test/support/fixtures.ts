@@ -93,9 +93,11 @@ export async function registerSlots(page: Page, slots: readonly SlotDefinitionIn
  * `expanded` is `false`: then the toolbar is left as it is (collapsed for a new bar, which shows only its logo).
  */
 export async function mountBar(
-  page: Page, options: { daemonUrl?: string; token?: string; project?: string; expanded?: boolean } = {},
+  page: Page, options: { daemonUrl?: string; token?: string; project?: string; expanded?: boolean; evidence?: boolean } = {},
 ): Promise<void> {
-  const { expanded = true, ...config } = options;
+  // Evidence is off unless a test asks for it: attaching it holds each send for the window's last 5 s.
+  const { expanded = true, evidence = false, ...rest } = options;
+  const config = { ...rest, evidence };
   await page.evaluate(({ config, expanded }) => {
     const bar = window.fixture.mountIterbarBar(config);
     if (expanded) bar.expanded = true;
