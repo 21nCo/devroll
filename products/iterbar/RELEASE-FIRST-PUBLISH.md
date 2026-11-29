@@ -83,61 +83,78 @@ npm view "@iterbar/cli@$V" version    # prints V
 
 ## 2. Build, test and pack the five, from a clean checkout of that commit
 
-Pack from a fresh clone, so nothing local leaks into the tarballs. Use the pnpm version the repository pins:
+Pack from a fresh clone, so nothing local leaks into the tarballs. Each block below is one command chained with `&&`:
+it stops at the first failure and prints its `OK` line only when every step passed. Run the blocks one at a time, and
+don't run the next until the previous one printed its `OK`.
+
+Set up the clone, from your usual checkout (in a new shell, set `V` again first):
 
 ```bash
-# In your usual checkout. In a new shell, set V again first.
-test -n "$V" && RELEASE_SHA="$(git rev-parse --verify "iterbar-cli-v$V^{commit}")" && echo "release commit $RELEASE_SHA"
-# Go on only after that printed the commit.
-git clone https://github.com/21nCo/devroll.git ~/iterbar-first-publish/devroll
-cd ~/iterbar-first-publish/devroll
-git checkout --detach "$RELEASE_SHA" && test "$(git rev-parse HEAD)" = "$RELEASE_SHA" && echo "OK at $RELEASE_SHA"
-git status --porcelain                         # prints nothing
-PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS"
-pnpm --version                                 # must print 11.16.0, the packageManager pin; if not:
-npm install --global pnpm@11.16.0              #   (skip when pnpm already prints 11.16.0, through Corepack or not)
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm rebuild esbuild
-pnpm lint
+test -n "$V" \
+  && RELEASE_SHA="$(git rev-parse --verify "iterbar-cli-v$V^{commit}")" \
+  && git clone https://github.com/21nCo/devroll.git ~/iterbar-first-publish/devroll \
+  && cd ~/iterbar-first-publish/devroll \
+  && git checkout --detach "$RELEASE_SHA" \
+  && test "$(git rev-parse HEAD)" = "$RELEASE_SHA" \
+  && test -z "$(git status --porcelain)" \
+  && PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS" \
+  && echo "OK clean checkout at $RELEASE_SHA"
 ```
 
-Then, for each package in order, build it with the workspace packages it depends on, run its tests, pack it with pnpm
-(which writes `V` in place of each `workspace:*`) and check the tarball:
+Install with the pnpm version the repository pins. If `pnpm --version` doesn't print `11.16.0` (through Corepack or
+not), run `npm install --global pnpm@11.16.0` first:
 
 ```bash
-# @iterbar/variants
-pnpm --filter "{./products/iterbar/variants}..." build
-pnpm --filter ./products/iterbar/variants test
-(cd products/iterbar/variants && pnpm pack --pack-destination "$PACKS")
-tar -xzOf "$PACKS/iterbar-variants-$V.tgz" package/package.json | grep -E '"version"|workspace:'   # only "version": "V"
-
-# @iterbar/bar
-pnpm --filter "{./products/iterbar/bar}..." build
-pnpm --filter ./products/iterbar/bar test
-(cd products/iterbar/bar && pnpm pack --pack-destination "$PACKS")
-tar -xzOf "$PACKS/iterbar-bar-$V.tgz" package/package.json | grep -E '"version"|workspace:'
-
-# @iterbar/vite
-pnpm --filter "{./products/iterbar/vite}..." build
-pnpm --filter ./products/iterbar/vite test
-(cd products/iterbar/vite && pnpm pack --pack-destination "$PACKS")
-tar -xzOf "$PACKS/iterbar-vite-$V.tgz" package/package.json | grep -E '"version"|workspace:'
-
-# @iterbar/react
-pnpm --filter "{./products/iterbar/react}..." build
-pnpm --filter ./products/iterbar/react test
-(cd products/iterbar/react && pnpm pack --pack-destination "$PACKS")
-tar -xzOf "$PACKS/iterbar-react-$V.tgz" package/package.json | grep -E '"version"|workspace:'
-
-# @iterbar/svelte
-pnpm --filter "{./products/iterbar/svelte}..." build
-pnpm --filter ./products/iterbar/svelte test
-(cd products/iterbar/svelte && pnpm pack --pack-destination "$PACKS")
-tar -xzOf "$PACKS/iterbar-svelte-$V.tgz" package/package.json | grep -E '"version"|workspace:'
+test "$(pnpm --version)" = "11.16.0" \
+  && pnpm install --frozen-lockfile --ignore-scripts \
+  && pnpm rebuild esbuild \
+  && pnpm lint \
+  && echo "OK installed"
 ```
 
-Each `grep` must print only the `"version": "V"` line. A `workspace:` line means the tarball was packed with npm
-instead of pnpm: don't publish it.
+Then, for each package in order: build it with the workspace packages it depends on, run its tests, pack it with pnpm
+(which writes `V` in place of each `workspace:*`), and check that the packed manifest has version `V` and no
+`workspace:` reference left (one packed with npm instead of pnpm would keep them: don't publish it).
+
+```bash
+pnpm --filter "{./products/iterbar/variants}..." build \
+  && pnpm --filter ./products/iterbar/variants test \
+  && (cd products/iterbar/variants && pnpm pack --pack-destination "$PACKS") \
+  && tar -xzOf "$PACKS/iterbar-variants-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
+  && echo "OK packed @iterbar/variants"
+```
+
+```bash
+pnpm --filter "{./products/iterbar/bar}..." build \
+  && pnpm --filter ./products/iterbar/bar test \
+  && (cd products/iterbar/bar && pnpm pack --pack-destination "$PACKS") \
+  && tar -xzOf "$PACKS/iterbar-bar-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
+  && echo "OK packed @iterbar/bar"
+```
+
+```bash
+pnpm --filter "{./products/iterbar/vite}..." build \
+  && pnpm --filter ./products/iterbar/vite test \
+  && (cd products/iterbar/vite && pnpm pack --pack-destination "$PACKS") \
+  && tar -xzOf "$PACKS/iterbar-vite-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
+  && echo "OK packed @iterbar/vite"
+```
+
+```bash
+pnpm --filter "{./products/iterbar/react}..." build \
+  && pnpm --filter ./products/iterbar/react test \
+  && (cd products/iterbar/react && pnpm pack --pack-destination "$PACKS") \
+  && tar -xzOf "$PACKS/iterbar-react-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
+  && echo "OK packed @iterbar/react"
+```
+
+```bash
+pnpm --filter "{./products/iterbar/svelte}..." build \
+  && pnpm --filter ./products/iterbar/svelte test \
+  && (cd products/iterbar/svelte && pnpm pack --pack-destination "$PACKS") \
+  && tar -xzOf "$PACKS/iterbar-svelte-$V.tgz" package/package.json | node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8")); if (m.version !== process.argv[1] || JSON.stringify(m).includes("workspace:")) process.exit(1)' "$V" \
+  && echo "OK packed @iterbar/svelte"
+```
 
 ## 3. Publish each one by hand, in order
 
