@@ -53,6 +53,7 @@ describe("redactText", () => {
       "a".repeat(10_000), "token".repeat(2000), `${"x-".repeat(5000)}=`, "password ".repeat(1100), "a.".repeat(5000),
       `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000), "//".repeat(5000),
       `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), "digest x ".repeat(1100), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
+      `${"a".repeat(10_000)}":`, "\\".repeat(10_000), 'x":'.repeat(3000), "\\u0041".repeat(2000), '{"token":'.repeat(1000), `"${"\\".repeat(10_000)}":`,
     ];
     const started = performance.now();
     for (const text of words) redactText(text);
@@ -65,7 +66,9 @@ describe("redactText", () => {
   it("takes time linear in a console format's placeholders", () => {
     const placeholders = { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "log", args: ["%%token:x,".repeat(3000)] } as EvidenceEvent;
     const started = performance.now();
+    const unknown = { ...placeholders, args: ["token: %j ".repeat(1000), ...Array.from({ length: 1000 }, () => "x")] } as EvidenceEvent;
     for (let event = 0; event < 10; event += 1) redactEvent(placeholders);
+    for (let event = 0; event < 10; event += 1) redactEvent(unknown);
     // Matching each mask against every part took over three seconds.
     expect(performance.now() - started).toBeLessThan(1500);
   });
@@ -142,7 +145,19 @@ describe("console redaction as the printed message", () => {
     ["doubly escaped JSON", [`sent {\\\\\\"token\\\\\\":\\\\\\"${leak}\\\\\\"}`], [`sent {\\\\\\"token\\\\\\":\\\\\\"${REDACTED}\\\\\\"}`]],
     ["a quoted value with an escaped line break", [`password: "a\\\n${leak}"`], [`password: "${REDACTED}"`]],
     ["an object taken by %o", ["session: %o", { id: leak }], ["session: %o", REDACTED]],
-    ["%j and a non-sensitive second placeholder", ["token: %j, page %d", leak, 2], ["token: %j, page %d", REDACTED, 2]],
+    // Chromium prints %j as written, so where the value after the name is, is unknown: every argument after it on its line goes.
+    ["%j after a name, and the arguments after it on its line", ["token: %j, page %d", leak, 2], ["token: %j, page %d", REDACTED, REDACTED]],
+    ["%j before a header line", ["detail %j, Authorization: Bearer %s", leak, "details"], ["detail %j, Authorization: [REDACTED]", REDACTED, REDACTED]],
+    ["a scheme before %j", ["retrying with bearer %j", leak], ["retrying with bearer %j", REDACTED]],
+    ["a scheme before an object", ["retrying with bearer %o", { id: leak }], ["retrying with bearer %o", REDACTED]],
+    ["a header line a quote opens", [`received "Cookie: id=a; refresh=${leak}"`], [`received "Cookie: ${REDACTED}`]],
+    ["an escaped header line a quote opens", [`sent {\\"note\\":\\"Cookie: id=a; refresh=${leak}\\"}`], [`sent {\\"note\\":\\"Cookie: ${REDACTED}`]],
+    ["a scheme spelled with a JSON escape before a placeholder", ['{"note":"\\u0042earer %s"}', leak], ['{"note":"Bearer %s"}', REDACTED]],
+    ["a scheme spelled with a doubly escaped JSON escape", [`sent \\\\u0042earer ${leak}`], [`sent \\\\u0042earer ${REDACTED}`]],
+    ["user info after JSON-escaped slashes", [`GET https:\\/\\/${userinfo(leak)}@example.test/x`], ["GET https:\\/\\/example.test/x"]],
+    ["an embedded quoted name with a suffix", [`saved {"token!":"${leak}","user":"ann"}`], [`saved {"token!":"${REDACTED}","user":"ann"}`]],
+    ["an escaped embedded quoted name with a suffix", [`saved {\\"token!\\":\\"${leak}\\",\\"user\\":\\"ann\\"}`], [`saved {\\"token!\\":\\"${REDACTED}\\",\\"user\\":\\"ann\\"}`]],
+    ["an embedded quoted name longer than 200 characters", [`saved {"token ${"x ".repeat(110)}end":"${leak}","user":"ann"}`], [`saved {"token ${"x ".repeat(110)}end":"${REDACTED}","user":"ann"}`]],
     ["a name taken by a placeholder", ["%s: %s", "password", leak], ["%s: %s", "password", REDACTED]],
     ["a name in the format before %c", ["%ctoken: %s", "color: red", leak], ["%ctoken: %s", "color: red", REDACTED]],
     ["an object after a name", ["token:", { a: leak }], ["token:", REDACTED]],
@@ -192,5 +207,8 @@ describe("console redaction as the printed message", () => {
     expect(consoleArgs(["basic setup done", "token expired"])).toEqual(["basic setup done", "token expired"]);
     expect(consoleArgs(["user %s logged in %d times", "ann", 3])).toEqual(["user %s logged in %d times", "ann", 3]);
     expect(consoleArgs(["100%% done, %s", "ok", "extra"])).toEqual(["100%% done, %s", "ok", "extra"]);
+    // An unknown value's place reaches to the end of its line only.
+    expect(consoleArgs(["token: %j\nnext %s", "ok"])).toEqual(["token: %j\nnext %s", "ok"]);
+    expect(consoleArgs([`{"note":"ok"} %s`, "page"])).toEqual([`{"note":"ok"} %s`, "page"]);
   });
 });

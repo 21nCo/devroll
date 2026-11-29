@@ -15,10 +15,14 @@ const SENSITIVE_NAME =
 const HEADER_NAME = /^(?:proxy-)?authorization$|^(?:set-)?cookie$/i;
 
 /**
- * A name and the separator after it (`name=`, `name: `, `"name": `, or `\"name\":` in JSON escaped at any level),
- * starting at the beginning of a word. Each word is tried once, so the scan stays linear however long a logged word is.
+ * A name and the separator after it (`name=`, `name: `), starting at the beginning of a word. Each word is tried once,
+ * so the scan stays linear however long a logged word is. A quoted name (`"name":`) is left to {@link QUOTED_NAME_END}.
  */
 const NAMED = /(^|[^\w-])((?:api|access)[ \t]+key|[\w-]+)((?:\\*["'])?[ \t]*[:=][ \t]*)/g;
+/** The closing quote of a quoted name and the separator after it (`": `); the quote's escaping is counted on its own. */
+const QUOTED_NAME_END = /["'][ \t]*[:=][ \t]*/g;
+/** A format specifier in the printed message, standing where a value would (`token: %j`): where that value is, is unknown. */
+const SPECIFIER = /^%[a-z_]$/i;
 /** The opening quote of a quoted value, escaped at any level (`"`, `\"`, `\\\"`). */
 const QUOTE_START = /\\*["']/y;
 /** A bare value: to the end of the line or the next pair separator, however many words it has. */
@@ -27,9 +31,10 @@ const BARE = /[^\r\n,;&"'}\]]+/y;
 const REST_OF_LINE = /[^\r\n]*/y;
 /**
  * An HTTP credential written out without its header name, the scheme in any case: `Bearer <token>`, `Basic <credentials>`,
- * `Digest <parameters>` (to the end of the line), `Negotiate <token>` or `Token <token>`.
+ * `Digest <parameters>` (to the end of the line), `Negotiate <token>` or `Token <token>`. A specifier or an object in
+ * the credential's place (`bearer %j`) leaves where it is unknown.
  */
-const SCHEME_CREDENTIAL = /\b(bearer|basic|digest|negotiate|token)[ \t]+([\w.~+/-]+=*)/gi;
+const SCHEME_CREDENTIAL = /\b(bearer|basic|digest|negotiate|token)[ \t]+([\w.~+/-]+=*|%[a-z_]|\uE000)/gi;
 /**
  * Schemes that are also ordinary words: written in lowercase and followed by a plain lowercase word they are prose
  * (`basic setup`), unless that word is Basic credentials (base64 of `user:password`).
@@ -44,12 +49,12 @@ const URL_USERINFO = /\/\/[^\s/?#"'<>\\]*@/g;
 const PARAMETER = /[?&;]([^=&#;?\s"'<>]+)=/g;
 /** A sensitive parameter's value, to the next `&` (a `;` is part of it, as `URLSearchParams` reads it). */
 const PARAMETER_VALUE = /[^&#\s"']*/y;
-/** A console format placeholder. */
-const PLACEHOLDER = /%[sdifoOjc%]/g;
+/** A console format placeholder, as Chromium reads them: any other `%` and letter is printed as written. */
+const PLACEHOLDER = /%[sdifoOc%]/g;
 /** Card numbers, which catchfn's `redactString` masks too. */
 const CARD_NUMBER = /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g;
 /** What stands in a console message for an argument that is not a string (an object, an array): one opaque character. */
-const STAND_IN = "";
+const STAND_IN = "\uE000";
 
 /** A part of a text to replace: `[start, end)` and what goes in its place. */
 interface Mask {
@@ -58,6 +63,11 @@ interface Mask {
   replacement: string;
   /** Where the name, scheme or URL part that makes it sensitive starts. */
   cause: number;
+  /**
+   * The value's place is unknown (a specifier or an object stands there): every console argument after the cause on its
+   * line is masked whole.
+   */
+  rest?: boolean;
 }
 
 /** Where the bracketed value at `start` ends: past its matching close (nested ones and quoted strings skipped), or the text's end. */
@@ -110,32 +120,72 @@ function valueAt(text: string, start: number, header: boolean): [number, number]
   return [start, start + (pattern.exec(text)?.[0].length ?? 0)];
 }
 
-/** The value after each sensitive name in `text`. */
+/**
+ * Masks the value at `start` after a sensitive name that starts at `cause`, and returns where the scan goes on: past the
+ * value, or at `next` when there is none here (the value may itself be a sensitive pair, `note: token=…`).
+ */
+function maskValue(text: string, masks: Mask[], start: number, header: boolean, cause: number, next: number): number {
+  const [from, to] = valueAt(text, start, header);
+  const specifier = SPECIFIER.test(text.slice(from, to));
+  if (to > from && !specifier) {
+    masks.push({ start: from, end: to, replacement: REDACTED, cause });
+    return to;
+  }
+  // No value here, or a specifier: an empty mask still marks the argument that starts at this place as named, and a
+  // specifier marks every argument after the name on its line.
+  masks.push({ start: from, end: from, replacement: "", cause, rest: specifier });
+  return next;
+}
+
+/** The value after each sensitive unquoted name in `text`; a header name's value is the rest of its line. */
 function namedValues(text: string, masks: Mask[]): void {
   NAMED.lastIndex = 0;
   for (let match = NAMED.exec(text); match; match = NAMED.exec(text)) {
     const name = match[2]!;
     const nameEnd = match.index + match[1]!.length + name.length;
-    // An unquoted header name starts a header line (`Cookie: "a"; b=c`); a quoted one is a JSON member.
-    const header = HEADER_NAME.test(name) && !/["']/.test(match[3]!) && !/["']/.test(match[1]!);
-    // A quoted member name is judged whole (`"session.id":`), escaped or not; the last word is all an unquoted one has.
-    const quote = /["']/.exec(match[3]!)?.[0];
-    const before = quote ? text.slice(Math.max(0, nameEnd - 200), nameEnd - name.length) : "";
-    const open = quote && !/[\r\n]/.test(before.slice(before.lastIndexOf(quote))) ? before.lastIndexOf(quote) : -1;
-    const cause = open === -1 ? nameEnd - name.length : nameEnd - name.length - before.length + open + 1;
-    // A JSON escape in the name (`"pass\u0077ord"`) is read as the character it stands for.
-    const key = text.slice(cause, nameEnd).replace(/\\+u([\da-f]{4})/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
-    const sensitive = SENSITIVE_NAME.test(key);
-    const [start, end] = sensitive ? valueAt(text, match.index + match[0].length, header) : [0, 0];
-    if (end <= start || /^%[sdifoOjc]$/.test(text.slice(start, end))) {
-      // No value here (or a format placeholder, whose argument is masked instead): an empty mask still marks the
-      // argument that starts at this place as named. The value may itself be a sensitive pair (`note: token=…`).
-      if (sensitive) masks.push({ start, end: start, replacement: "", cause });
+    // A quoted name is a JSON member, read whole by quotedNames. An unquoted header name starts a header line, also
+    // inside a quoted text (`"Cookie: a=1; b=2"`).
+    if (/["']/.test(match[3]!) || !SENSITIVE_NAME.test(name)) {
       NAMED.lastIndex = nameEnd;
       continue;
     }
-    masks.push({ start, end, replacement: REDACTED, cause });
-    NAMED.lastIndex = end;
+    NAMED.lastIndex = maskValue(text, masks, match.index + match[0].length, HEADER_NAME.test(name), nameEnd - name.length, nameEnd);
+  }
+}
+
+/**
+ * Where the name whose closing quote is at `close` starts: past its opening quote (the same quote, escaped as often),
+ * or, when that is not on its line after `bound`, at the line's start or `bound`. Each scan stays between `bound` and
+ * `close`, which the next name's scan starts after, so the scans stay linear.
+ */
+function quotedNameStart(text: string, close: number, quote: string, escapes: number, bound: number): number {
+  let index = close - 1;
+  for (; index >= bound && text[index] !== "\n" && text[index] !== "\r"; index -= 1) {
+    if (text[index] !== quote) continue;
+    let before = index;
+    while (before > bound && text[before - 1] === "\\") before -= 1;
+    if (index - before === escapes) return index + 1;
+    index = before;
+  }
+  return index + 1;
+}
+
+/**
+ * The value after each sensitive quoted name in `text` (`"name": `, or `\"name\":` in JSON escaped at any level),
+ * the name read whole, however long and whatever it holds (`"session.id"`, `"token!"`).
+ */
+function quotedNames(text: string, masks: Mask[]): void {
+  let bound = 0;
+  QUOTED_NAME_END.lastIndex = 0;
+  for (let match = QUOTED_NAME_END.exec(text); match; match = QUOTED_NAME_END.exec(text)) {
+    let close = match.index;
+    while (close > bound && text[close - 1] === "\\") close -= 1;
+    const start = quotedNameStart(text, close, text[match.index]!, match.index - close, bound);
+    bound = match.index + match[0].length;
+    if (!SENSITIVE_NAME.test(text.slice(start, close))) continue;
+    const cause = text[start - 1] === text[match.index] ? start - 1 - (match.index - close) : start;
+    bound = maskValue(text, masks, bound, false, cause, bound);
+    QUOTED_NAME_END.lastIndex = bound;
   }
 }
 
@@ -159,6 +209,10 @@ function writtenCredentials(text: string, masks: Mask[]): void {
     SCHEME_CREDENTIAL.lastIndex = start;
     const prose = scheme === scheme.toLowerCase() && WORD_SCHEME.test(scheme) && /^[a-z]+$/.test(value) && !basicCredentials(value);
     if (match.index < lineMasked || prose) continue;
+    if (value === STAND_IN || SPECIFIER.test(value)) {
+      masks.push({ start, end: start, replacement: "", cause: match.index, rest: true });
+      continue;
+    }
     REST_OF_LINE.lastIndex = start;
     // A Digest line is masked to its end once, so a repeated scheme on it is not scanned again.
     const end = /^digest$/i.test(scheme) ? (lineMasked = start + REST_OF_LINE.exec(text)![0].length) : start + value.length;
@@ -186,11 +240,57 @@ function writtenCredentials(text: string, masks: Mask[]): void {
   }
 }
 
-/** The parts of `text` to replace, in order and not overlapping: overlapping ones are joined into one `[REDACTED]`. */
-function masksIn(text: string): Mask[] {
+/** The masks of one reading of a text. */
+function scan(text: string): Mask[] {
   const found: Mask[] = [];
   namedValues(text, found);
+  quotedNames(text, found);
   writtenCredentials(text, found);
+  return found;
+}
+
+/**
+ * `text` with its JSON escapes decoded at every level (`\u0042`, `\\u0042`, `\/`), and where each of its characters
+ * (and its end) is in `text`; undefined when it has none.
+ */
+function decoded(text: string): { text: string; at: number[] } | undefined {
+  if (!text.includes("\\")) return undefined;
+  let result = "";
+  const at: number[] = [];
+  let index = 0;
+  while (index < text.length) {
+    let run = index;
+    while (text[run] === "\\") run += 1;
+    const hex = run > index && text[run] === "u" && /^[\da-f]{4}$/i.test(text.slice(run + 1, run + 5));
+    if (hex || (run > index && text[run] === "/")) {
+      at.push(index);
+      result += hex ? String.fromCodePoint(Number.parseInt(text.slice(run + 1, run + 5), 16)) : "/";
+      index = run + (hex ? 5 : 1);
+    } else {
+      const end = Math.max(run, index + 1);
+      for (let copied = index; copied < end; copied += 1) at.push(copied);
+      result += text.slice(index, end);
+      index = end;
+    }
+  }
+  if (result.length === text.length) return undefined;
+  at.push(text.length);
+  return { text: result, at };
+}
+
+/**
+ * The parts of `text` to replace, in order and not overlapping: overlapping ones are joined into one `[REDACTED]`. The
+ * text is read as written and with its JSON escapes decoded (`\u0042earer …`). Where a value's place is unknown, the
+ * cause goes into `rests`, in order.
+ */
+function masksIn(text: string, rests: number[] = []): Mask[] {
+  const found = scan(text);
+  const view = decoded(text);
+  if (view) {
+    for (const mask of scan(view.text)) found.push({ ...mask, start: view.at[mask.start]!, end: view.at[mask.end]!, cause: view.at[mask.cause]! });
+  }
+  for (const mask of found) if (mask.rest) rests.push(mask.cause);
+  rests.sort((a, b) => a - b);
   return mergeMasks(found);
 }
 
@@ -331,11 +431,20 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
     message += rendered(args[index]!);
   }
 
-  const masks = masksIn(message);
-  // The arguments a mask from outside reaches. Spans and masks are both in order, so the masks are swept once.
+  const rests: number[] = [];
+  const masks = masksIn(message, rests);
+  // The arguments a mask from outside reaches, and those after an unknown value's cause on its line. Spans, masks,
+  // causes and line breaks are all in order, so each is swept once.
   const reached = new Set<number>();
   let next = 0;
+  let rest = 0;
+  let cause = -1;
+  let scanned = 0;
+  let lineStart = 0;
   for (const [index, [from, to]] of spans) {
+    for (; scanned < from; scanned += 1) if (message[scanned] === "\n" || message[scanned] === "\r") lineStart = scanned + 1;
+    while (rest < rests.length && rests[rest]! <= from) cause = rests[rest++]!;
+    if (cause >= lineStart) reached.add(index);
     while (next < masks.length && masks[next]!.end < from) next += 1;
     for (let at = next; at < masks.length && (masks[at]!.start < to || masks[at]!.start === from); at += 1) {
       const mask = masks[at]!;

@@ -555,11 +555,14 @@ test("credentials a console call spells out across its format and arguments are 
     console.log("Authorization: Bearer %s", fake);
     console.log(`retrying with bearer ${fake}`);
     console.log(`GET https://${["test-user", `p@${fake}`].join(":")}@example.test/api`);
+    // Chromium prints %j as written, so %s takes the credential.
+    console.log("detail %j, Authorization: Bearer %s", fake, "details");
+    console.log(`received "Cookie: id=a; refresh=${fake}"`);
   });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("3 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("5 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -570,6 +573,8 @@ test("credentials a console call spells out across its format and arguments are 
     ["Authorization: [REDACTED]", "[REDACTED]"],
     ["retrying with bearer [REDACTED]"],
     ["GET https://example.test/api"],
+    ["detail %j, Authorization: [REDACTED]", "[REDACTED]", "[REDACTED]"],
+    ['received "Cookie: [REDACTED]'],
   ]);
 });
 

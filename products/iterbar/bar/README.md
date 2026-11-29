@@ -289,7 +289,11 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   the message it prints, its format placeholders filled in, so an argument
   that a name or header elsewhere in the call makes sensitive is masked whole
   (`console.log("token:", value)`, `console.log("Authorization: Bearer %s",
-  value)`).
+  value)`). The placeholders are Chromium's (`%s`, `%d`, `%i`, `%f`, `%o`,
+  `%O`, `%c`, `%%`); where a name or scheme is followed by another `%` letter
+  or an object (`console.log("token: %j", value)`), every argument after it on
+  its line is masked whole. Text is also read with its JSON escapes decoded,
+  and a quoted name is read whole, whatever it holds.
   Redaction goes by name: a secret logged on its own, with nothing naming it,
   is attached as it is.
 - If catchfn cannot load on the page (it reads globals such as
