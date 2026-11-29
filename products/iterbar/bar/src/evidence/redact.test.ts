@@ -53,7 +53,7 @@ describe("redactText", () => {
       "a".repeat(10_000), "token".repeat(2000), `${"x-".repeat(5000)}=`, "password ".repeat(1100), "a.".repeat(5000),
       `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000), "//".repeat(5000),
       `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), "digest x ".repeat(1100), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
-      `${"a".repeat(10_000)}":`, "\\".repeat(10_000), 'x":'.repeat(3000), "\\u0041".repeat(2000), '{"token":'.repeat(1000), `"${"\\".repeat(10_000)}":`,
+      `saved ${JSON.stringify(Array.from({ length: 2000 }, () => "Cookie: id=test-cookie"))}`, `${"a".repeat(10_000)}":`, "\\".repeat(10_000), 'x":'.repeat(3000), "\\u0041".repeat(2000), '{"token":'.repeat(1000), `"${"\\".repeat(10_000)}":`,
     ];
     const started = performance.now();
     for (const text of words) redactText(text);
@@ -160,6 +160,10 @@ describe("console redaction as the printed message", () => {
     ["%j before a line break and a placeholder", ["token: %j\n%s", leak], [`token: ${REDACTED}\n%s`, REDACTED]],
     ["a header line holding %j before a line break", ["Authorization: Bearer %j\n", leak], [`Authorization: ${REDACTED}\n`, REDACTED]],
     ["user info after extra slashes", ["GET https:///%s@example.test/api", userinfo(leak)], ["GET https:///example.test/api", REDACTED]],
+    ["%j on a line before a header", ["detail %j\nAuthorization: Bearer %s\n", "test-diagnostic", leak], ["detail %j\nAuthorization: [REDACTED]\n", REDACTED, REDACTED]],
+    ["%j on a line before a Cookie line", ["detail %j\nCookie: %s\n", "test-diagnostic", leak], ["detail %j\nCookie: %s\n", REDACTED, REDACTED]],
+    ["%j in URL user info", [`GET https://${userinfo("%j")}@example.test/file\n`, leak], ["GET https://example.test/file\n", REDACTED]],
+    ["%j in a key parameter", ["GET /x?key=%j&view=summary\n", leak], [`GET /x?key=${REDACTED}&view=summary\n`, REDACTED]],
     ["a Digest line after %j", [`Digest %j, response="${leak}"`, "test-user"], [`Digest ${REDACTED}`, REDACTED]],
     ["a Digest line after an object", [`Digest %o, response="${leak}"`, { user: "test-user" }], [`Digest ${REDACTED}`, REDACTED]],
     ["a JSON-escaped tab after Bearer", ['{"note":"Bearer\\t%s"}', leak], ['{"note":"Bearer\\t%s"}', REDACTED]],
@@ -229,8 +233,18 @@ describe("console redaction as the printed message", () => {
     expect(consoleArgs(["GET /x?session=%E2%9C%93, status %o", { status: 200 }])).toEqual([`GET /x?session=${REDACTED} status %o`, { status: 200 }]);
   });
 
+  it("masks every argument after a specifier of the format when a name or scheme follows it, whatever the placeholder took", () => {
+    for (const args of [["detail %j\nCookie: %s\n", " ", leak], ["detail %j\nBearer %s\n", "", leak], ["detail %j\ntoken: %s", "\t", leak], ["detail %j\n/api?key=%s&ok=1", "", leak]]) {
+      const redacted = consoleArgs(args) as unknown[];
+      expect(JSON.stringify(redacted)).not.toContain(leak);
+      expect(redacted.slice(1)).toEqual([REDACTED, REDACTED]);
+      expect(redacted[0]).toMatch(/^detail %j\n/);
+    }
+  });
+
   it("masks a value that only looks like a specifier where nothing else is printed in its place", () => {
     expect(redactText("token: %x")).toBe(`token: ${REDACTED}`);
+    expect(redactText('password: "%s "')).toBe(`password: "${REDACTED}"`);
     expect(redactText("Cookie: %x")).toBe(`Cookie: ${REDACTED}`);
     expect(redactText('saved {"password":"%x","note":"ready"}')).toBe(`saved {"password":"${REDACTED}","note":"ready"}`);
     expect(redactText(`GET https:///${userinfo(leak)}@example.test/api`)).toBe("GET https:///example.test/api");

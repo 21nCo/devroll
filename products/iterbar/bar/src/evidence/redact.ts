@@ -49,6 +49,8 @@ const SCHEME_CREDENTIAL = /\b(bearer|basic|digest|negotiate|token)[ \t]+([\w.~+/
  * (`basic setup`), unless that word is Basic credentials (base64 of `user:password`).
  */
 const WORD_SCHEME = /^(?:basic|token)$/i;
+/** What names a credential besides a sensitive name: an HTTP auth scheme's name, a `key` parameter or URL user info. */
+const CREDENTIAL_CUE = /\b(?:bearer|basic|digest|negotiate|token)\b|[?&;]key=|\/\/[^\s/?#]*@/i;
 /**
  * A URL's user info: from the `//` that starts the authority (after a scheme, or on its own, not inside a path) through the authority's
  * last `@`, so a password holding `@` goes too. catchfn's `redactUrl` strips it from network URLs.
@@ -117,13 +119,15 @@ function quotedEnd(text: string, from: number, quote: string): number {
  * (`quote`, escaped as it opened, and followed by a JSON delimiter or the line's end), or at the line's end.
  */
 function quotedHeaderEnd(text: string, start: number, quote: string): number {
-  REST_OF_LINE.lastIndex = start;
-  const lineEnd = start + REST_OF_LINE.exec(text)![0].length;
-  for (let index = text.indexOf(quote, start); index !== -1 && index < lineEnd; index = text.indexOf(quote, index + 1)) {
-    QUOTED_TEXT_END.lastIndex = index + quote.length;
-    if (text[index - 1] !== "\\" && QUOTED_TEXT_END.test(text)) return index;
+  // The scan stops at that quote, so the work is bounded by the header's own value.
+  for (let index = start; index < text.length; index += 1) {
+    if (text[index] === "\n" || text[index] === "\r") return index;
+    const at = index - quote.length + 1;
+    if (text[index] !== quote.at(-1) || at < start || text[at - 1] === "\\" || !text.startsWith(quote, at)) continue;
+    QUOTED_TEXT_END.lastIndex = index + 1;
+    if (QUOTED_TEXT_END.test(text)) return at;
   }
-  return lineEnd;
+  return text.length;
 }
 
 /**
@@ -150,7 +154,7 @@ function valueAt(text: string, start: number, header: boolean, quote = ""): [num
  */
 function maskValue(text: string, masks: Mask[], start: number, header: boolean, cause: number, next: number, quote = ""): number {
   const [from, to] = valueAt(text, start, header, quote);
-  if (to > from && !PLACEHOLDER_VALUE.test(text.slice(from, to).trim())) {
+  if (to > from && !PLACEHOLDER_VALUE.test(text.slice(from, to))) {
     masks.push({ start: from, end: to, replacement: REDACTED, cause, rest: true });
     return to;
   }
@@ -247,7 +251,7 @@ function writtenCredentials(text: string, masks: Mask[]): void {
     masks.push({ start, end, replacement: REDACTED, cause: match.index, rest: true });
   }
   for (const match of text.matchAll(URL_USERINFO)) {
-    masks.push({ start: match.index + match[1]!.length, end: match.index + match[0].length, replacement: "", cause: match.index });
+    masks.push({ start: match.index + match[1]!.length, end: match.index + match[0].length, replacement: "", cause: match.index, rest: true });
   }
   PARAMETER.lastIndex = 0;
   for (let match = PARAMETER.exec(text); match; match = PARAMETER.exec(text)) {
@@ -259,7 +263,7 @@ function writtenCredentials(text: string, masks: Mask[]): void {
       const start = PARAMETER.lastIndex;
       PARAMETER_VALUE.lastIndex = start;
       const end = start + PARAMETER_VALUE.exec(text)![0].length;
-      if (end > start) masks.push({ start, end, replacement: REDACTED, cause: match.index });
+      if (end > start) masks.push({ start, end, replacement: REDACTED, cause: match.index, rest: true });
       PARAMETER.lastIndex = end;
     }
   }
@@ -488,6 +492,17 @@ function redactArgs(args: readonly SerializedValue[]): SerializedValue[] {
       const mask = masks[at]!;
       if ((mask.start === from || mask.end > from) && (mask.cause < from || mask.end > to)) reached.add(index);
     }
+  }
+  // A specifier of the format shifts each placeholder after it onto the argument before the one meant for it, which
+  // Chromium prints later. When a sensitive name or scheme follows it, or an argument after it is named, every argument
+  // after it goes, whatever the placeholder near the name took (an empty or blank one included).
+  const first = specifiers[0] ?? Infinity;
+  const tail = message.slice(Math.min(first, message.length));
+  let shifted = SENSITIVE_NAME.test(tail) || CREDENTIAL_CUE.test(tail);
+  for (const [index, [from]] of spans) {
+    if (from <= first) continue;
+    if (shifted) reached.add(index);
+    else shifted = reached.has(index);
   }
   return args.map((arg, index) => {
     if (index === 0 && typeof format === "string") return redactFormat(format, parts, masks);
