@@ -1,0 +1,21 @@
+products/iterbar/bare/README.md
+  s_b7546bb15c0313::t_98fbb42e0d9a44 52,57-64
+products/iterbar/cli/README.md
+  s_b7546bb15c0313::t_c0f261b9b944bc 34-38,40-41,45-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6845880bf9af4bff822ca1fb06086e53dcab3851",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
