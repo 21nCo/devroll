@@ -1,0 +1,21 @@
+products/iterbar/bare/README.md
+  s_48fffd53587dda::t_2da44daa19b31c 52
+products/iterbar/cli/README.md
+  s_48fffd53587dda::t_1ca89a07949119 41-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af9d771033f0bba4fa9bc2cf4ac42775eb303e8a",
+  "prompts": {},
+  "sessions": {
+    "s_48fffd53587dda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_48fffd53587dda",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
