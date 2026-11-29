@@ -22,9 +22,10 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: your agent's first reply
 
-About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository, so no other
-`iterbar` server entry is in play (for an existing project, see [Commands](#commands) and the setup guide). The steps
-use Claude Code; the
+About a minute, with npm alone, in bash or zsh, in a new empty folder outside any Git repository, so no repository
+config is in play (for an existing project, see [Commands](#commands) and the setup guide). If you registered an
+`iterbar` server in your own user scope, use step 4's command without a session, which loads only this folder's
+`.mcp.json`. The steps use Claude Code; the
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
 Codex and Cursor.
 
