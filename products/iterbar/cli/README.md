@@ -29,10 +29,14 @@ iterbar mcp [--root <directory>]
 
 - `init` installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the
   prompt to paste into the agent. `--agent` is `claude` (default), `codex`, `cursor` or `all`; `--scope user`
-  (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex only reads
-  skills from your user folder). Claude Code's server entry goes in `<root>/.mcp.json` and Cursor's in
-  `<root>/.cursor/mcp.json`; for Codex it prints the `~/.codex/config.toml` lines to add. It never replaces a
-  differing skill or server entry without `--force`; `--dry-run` prints what would change.
+  (default) installs the skill for you, `--scope project` into `.claude/skills` or `.cursor/skills` (Codex's copy
+  always goes in your user folder, `$CODEX_HOME/skills` or `~/.codex/skills`). Claude Code's server entry goes in
+  `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (with `--root ${workspaceFolder}`); for Codex it
+  prints an `[mcp_servers.iterbar]` table for `config.toml` in `$CODEX_HOME` (default `~/.codex`). The entry runs
+  the project's own `iterbar` command when the project installs one (`npx -y iterbar mcp`), otherwise the version
+  `init` ran when it came through npx (`npx -y iterbar@<version> mcp`), otherwise this CLI's file with `node`. It
+  keeps an existing skill or server entry that differs unless you pass `--force`, except an entry an earlier `init`
+  wrote, which it updates; `--dry-run` prints what would change.
 - `dev` starts the daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and
   writes its address and token to `<root>/.iterbar/daemon.json`.
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
