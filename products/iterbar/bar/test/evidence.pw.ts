@@ -24,7 +24,7 @@ interface EvidenceFile {
   schemaVersion: number;
   window: { start: number; end: number };
   omittedEvents: number;
-  events: { kind: string; url?: string; timestamp: number }[];
+  events: { kind: string; url?: string; type?: string; direction?: string; size?: number; timestamp: number }[];
 }
 
 async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemon: FakeDaemon): Promise<void> {
@@ -50,9 +50,19 @@ async function mark(page: Page, text: string): Promise<void> {
 /** A WebSocket the page can open, which the test answers: it echoes what it is sent. */
 const SOCKET_URL = "ws://127.0.0.1:9/evidence-socket";
 
-/** Opens a WebSocket in the page, sends one message, and waits for its echo before closing it. */
-async function socketTraffic(page: Page): Promise<void> {
+/**
+ * Answers {@link SOCKET_URL} with an echo. Called before the page loads: Playwright replaces the page's `WebSocket` when
+ * a route is added, so catchfn, which starts later, wraps Playwright's and records the page's sends.
+ */
+async function routeSocket(page: Page): Promise<void> {
   await page.routeWebSocket(SOCKET_URL, (socket) => socket.onMessage((message) => socket.send(message)));
+}
+
+/**
+ * Opens a WebSocket in the page ({@link routeSocket} first), sends one message, and waits for its echo before closing
+ * it. catchfn trusts none of the routed socket's own events, so the send is what it records.
+ */
+async function socketTraffic(page: Page): Promise<void> {
   await page.evaluate((url) => new Promise<void>((resolve, reject) => {
     const socket = new WebSocket(url);
     socket.onopen = () => socket.send("hello");
@@ -363,6 +373,7 @@ test("the collectors run only while a bar that uses evidence is in the page, nev
 
 test("on a page whose XMLHttpRequest send cannot be replaced, what the network collector had replaced is put back and the WebSocket collector records", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await routeSocket(page);
   await openFixture();
   await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
   // As on a locked-down page: catchfn replaces fetch and open before send.
@@ -389,8 +400,7 @@ test("on a page whose XMLHttpRequest send cannot be replaced, what the network c
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(file.events.length).toBeGreaterThan(0);
-  expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["websocket"]));
+  expect(file.events).toEqual([expect.objectContaining({ kind: "websocket", type: "message", direction: "sent", url: SOCKET_URL })]);
 
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true, true]);
@@ -513,6 +523,7 @@ test("the composer's count stops when the bar leaves the page with a comment bei
 
 test("on a page whose XMLHttpRequest throws when read, the bar still connects, the other collectors record and nothing stays patched", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await routeSocket(page);
   await openFixture();
   await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
   await page.evaluate(() => {
@@ -533,7 +544,7 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
   await socketTraffic(page);
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText(/^[1-9]\d* events? in the last 30 s$/);
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("1 event in the last 30 s");
 
   await page.keyboard.press("Escape");
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
@@ -542,6 +553,7 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
 
 test("console messages and page errors are never attached; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await routeSocket(page);
   await page.route(`${fixtureServer.origin}/evidence-failed`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "test-response-body" }));
   await open(page, openFixture, daemon);
   // Obviously fake values, built in the page so no committed literal looks like a credential.
@@ -566,7 +578,8 @@ test("console messages and page errors are never attached; a failed request and 
   const file = readEvidence(daemon.posts[0]!.evidence);
   expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
   expect(file.events.filter((event) => event.kind === "network" && event.url?.endsWith("/evidence-failed"))).toHaveLength(1);
-  expect(file.events.some((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket"))).toBe(true);
+  expect(file.events.filter((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket")))
+    .toEqual([expect.objectContaining({ type: "message", direction: "sent", size: "hello".length })]);
   expect(daemon.posts[0]!.draft.evidenceWindow!.eventCount).toBe(file.events.length);
   expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|render failed|uncaught error|hello/);
 });
