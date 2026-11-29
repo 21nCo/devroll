@@ -1,0 +1,19 @@
+products/diffpanel/core/README.md
+  s_2b576e4a8496d2::t_3b4b968cea5841 33-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "154217f00d74cac120c7332de4f04f07ee4849d9",
+  "prompts": {},
+  "sessions": {
+    "s_2b576e4a8496d2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a227a0-72ab-75f0-8804-d3ccea6bc507",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
