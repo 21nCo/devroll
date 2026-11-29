@@ -101,7 +101,7 @@ analytics:
       project_id: ask
       project_key_env: ask
       api_host: ask
-    query_access: ask # kept outside this public repo
+    query_access: private # never written here, since this repo is public; workflows take it from the owner's private notes
   package_telemetry: none # owner decision: the npm packages never phone home
   search_console: ask
 accounts:
@@ -138,7 +138,9 @@ themselves (Skillplane skills `21n/growth-instrumentation` and
 A project is activated when a coding agent answers Iterbar feedback in it for
 the first time through the Iterbar MCP server: a stored agent reply, or a
 `set_status` call that changes an item's status (one that repeats the current
-status records nothing). The north star counts those projects each week.
+status records nothing). The north star counts, each week, the projects where
+an agent answered feedback that week (active projects, so a project counts in
+every week it gets an answer, not only in the week it activated).
 
 The owner decided Iterbar's packages carry no telemetry, so nothing reports
 that event. It stays `not measured (proxies only)`. Read the proxies instead:
@@ -168,7 +170,7 @@ comment, and the bar runs only from a Devroll checkout.
   name needs its `0.0.0` placeholder published by hand and a trusted
   publisher added on npm before its first tag (README.md, "Publishing
   packages").
-- Fill in the `ask` fields: PostHog project ids, key variables, API hosts
-  and query access for "Iterbar" and "Iterbar dev", the landing's package, framework and
+- Fill in the `ask` fields: PostHog project ids, key variables and API hosts
+  for "Iterbar" and "Iterbar dev", the landing's package, framework and
   Workers, the landing CTA event names, brand colors and assets, Search
   Console, and the competitor list.

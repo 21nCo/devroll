@@ -22,7 +22,8 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: your agent's first reply
 
-About a minute, with npm alone, in any project folder, in bash or zsh. The steps use Claude Code; the
+About a minute, with npm alone, in bash or zsh, in a new empty folder (or a project with no `iterbar` server entry
+yet: `init` keeps one that's already there). The steps use Claude Code; the
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
 Codex and Cursor.
 
@@ -115,8 +116,8 @@ options and source locations.
 
 ### Try the bar today, from a Devroll checkout
 
-The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and pnpm (`npm install
---global pnpm`, or `corepack enable` where your Node.js ships Corepack):
+The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and the pnpm version
+the repository pins (`npm install --global pnpm@11.16.0`):
 
 ```bash
 git clone https://github.com/21nCo/devroll.git
@@ -129,7 +130,7 @@ pnpm --filter @iterbar/example-vite-react dev
 Open the page Vite prints: the bar loads, and the plugin starts the daemon for the example's folder,
 `products/iterbar/examples/vite-react`. To have an agent answer what you leave there, set that folder up with the
 checkout's own command line (inside the checkout, `npx iterbar init` stops, because the plugin's nested copy of the CLI
-is one npx can't run), then run step 4 of the quick start in that folder:
+is one npx can't run), then start your agent in that folder and paste the prompt `init` printed:
 
 ```bash
 node products/iterbar/cli/dist/cli.js init --agent claude --root products/iterbar/examples/vite-react
@@ -146,7 +147,8 @@ A SvelteKit example is in
   running there and the tools still fail, read the error's message (a daemon that stops answering gives the same
   code) and restart that daemon.
 - **The test comment fails with `ECONNREFUSED` or can't read `.iterbar/daemon.json`.** The daemon isn't running in
-  this folder: start step 2 again, from the folder you run step 3 in.
+  this folder: start step 2 again, from the folder you run step 3 in. If `iterbar dev` then reports a held store
+  lock, a daemon is still running there: stop it and start step 2 again.
 - **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
   another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
   Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
@@ -155,8 +157,9 @@ A SvelteKit example is in
   `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
   [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
   lists the files).
-- **`init` kept an existing skill or server entry.** It keeps one that differs from its own (other than an older
-  entry it wrote itself, which it updates); pass `--force` to replace it, or `--dry-run` to see what it would change.
+- **`init` kept an existing skill or server entry.** It keeps one that differs from its own (some older entries it
+  wrote itself are updated; [Commands](#commands) has the exact rules); pass `--force` to replace it, or `--dry-run`
+  to see what it would change.
   It never writes through a linked file or folder, even with `--force` (see the CLI's known limits).
 - **Codex doesn't see the server.** `init` prints an `[mcp_servers.iterbar]` table instead of editing Codex's config:
   add it to `config.toml` in `$CODEX_HOME` (default `~/.codex`), then start Codex.
