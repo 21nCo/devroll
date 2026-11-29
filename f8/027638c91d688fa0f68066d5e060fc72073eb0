@@ -1,0 +1,35 @@
+pnpm-lock.yaml
+  s_7be7bffead38cd::t_ed51d3c7092769 266-267,2127-2130,5870-5871
+products/iterbar/bar/README.md
+  s_7be7bffead38cd::t_cbbf050efee63c 282-286,293-295
+products/iterbar/bar/package.json
+  s_7be7bffead38cd::t_d2b5a74172f955 48
+products/iterbar/bar/src/evidence/mask.test.ts
+  s_7be7bffead38cd::t_218cf725edae45 3,88-114,120-125,129-135,182-197
+products/iterbar/bar/src/evidence/mask.ts
+  s_7be7bffead38cd::t_44621edcb8af25 1-10,21-22,203-212,227-228,244-247,251,254,258-259
+products/iterbar/bar/src/evidence/recorder.test.ts
+  s_7be7bffead38cd::t_c0b1af865922fc 2-4,27,107,109,111-114,118,127
+products/iterbar/bar/src/evidence/recorder.ts
+  s_7be7bffead38cd::t_30476ffe83a5c0 4,27,148,180,304,306,342,352,369
+products/iterbar/bar/test/evidence.pw.ts
+  s_7be7bffead38cd::t_040c97d41569cd 619-620,643-699
+products/iterbar/skills/iterbar/references/tools.md
+  s_7be7bffead38cd::t_4651e947c64042 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f8027638c91d688fa0f68066d5e060fc72073eb0",
+  "prompts": {},
+  "sessions": {
+    "s_7be7bffead38cd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f7743920-4630-46a1-a5dc-f7c544c70a11",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
