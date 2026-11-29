@@ -54,6 +54,7 @@ describe("redactText", () => {
       `token:${"[".repeat(10_000)}`, `https://${"a".repeat(10_000)}`, "%s".repeat(5000), "//".repeat(5000),
       `token:${'\\"'.repeat(5000)}`, "bearer ".repeat(2000), "digest x ".repeat(1100), `//${"@".repeat(10_000)}`, `?${"a".repeat(10_000)}`,
       `saved ${JSON.stringify(Array.from({ length: 2000 }, () => "Cookie: id=test-cookie"))}`, `${"a".repeat(10_000)}":`, "\\".repeat(10_000), 'x":'.repeat(3000), "\\u0041".repeat(2000), '{"token":'.repeat(1000), `"${"\\".repeat(10_000)}":`,
+      `"${"x\\':x':".repeat(2000)}`, "%6B".repeat(5000), `"${"x':".repeat(3000)}`,
     ];
     const started = performance.now();
     for (const text of words) redactText(text);
@@ -69,6 +70,8 @@ describe("redactText", () => {
     const unknown = { ...placeholders, args: ["token: %j ".repeat(1000), ...Array.from({ length: 1000 }, () => "x")] } as EvidenceEvent;
     for (let event = 0; event < 10; event += 1) redactEvent(placeholders);
     for (let event = 0; event < 10; event += 1) redactEvent(unknown);
+    const encoded = { ...placeholders, args: ["detail %j ?%6Bey=%s ".repeat(1000), ...Array.from({ length: 1000 }, () => " ")] } as EvidenceEvent;
+    for (let event = 0; event < 10; event += 1) redactEvent(encoded);
     // Matching each mask against every part took over three seconds.
     expect(performance.now() - started).toBeLessThan(1500);
   });
@@ -113,7 +116,8 @@ describe("redactEvent", () => {
       (redactEvent({ ...consoleEvent, args }) as { args: unknown }).args;
     expect(split(["token:", fake("token")])).toEqual(["token:", REDACTED]);
     expect(split(["Authorization: %s", `Bearer ${fake("bearer")}`])).toEqual(["Authorization: %s", REDACTED]);
-    expect(split(["user %s, password: %s, %d%%", "ann", fake("password"), 3])).toEqual(["user %s, password: %s, %d%%", "ann", REDACTED, 3]);
+    // Every argument printed after a name is masked whole; one printed before it is kept.
+    expect(split(["user %s, password: %s, %d%%", "ann", fake("password"), 3])).toEqual(["user %s, password: %s, %d%%", "ann", REDACTED, REDACTED]);
     expect(split(["count:", 3])).toEqual(["count:", 3]);
     // Still catchfn evidence events v1, and the recorded events are left as they were.
     for (const event of [redactedConsole, redactedError]) expect(validateEvidenceEvent(event)).toEqual([]);
@@ -152,7 +156,7 @@ describe("console redaction as the printed message", () => {
     ["a scheme before an object", ["retrying with bearer %o", { id: leak }], ["retrying with bearer %o", REDACTED]],
     ["a header line a quote opens", [`received "Cookie: id=a; refresh=${leak}"`], [`received "Cookie: ${REDACTED}"`]],
     ["an escaped header line a quote opens", [`sent {\\"note\\":\\"Cookie: id=a; refresh=${leak}\\"}`], [`sent {\\"note\\":\\"Cookie: ${REDACTED}\\"}`]],
-    ["a header line in a JSON string, its sibling kept", ['saved {"note":"Cookie: id=%s","status":"%s"}', leak, "ready"], [`saved {"note":"Cookie: ${REDACTED}","status":"%s"}`, REDACTED, "ready"]],
+    ["a header line in a JSON string, and the argument after it", ['saved {"note":"Cookie: id=%s","status":"%s"}', leak, "ready"], [`saved {"note":"Cookie: ${REDACTED}","status":"%s"}`, REDACTED, REDACTED]],
     ["%j and spaces before a separator", ["password: %j  , status %s", leak], [`password: ${REDACTED}, status %s`, REDACTED]],
     ["%j in a bracketed value", ["session: [%j], status %s", leak], [`session: ${REDACTED}, status %s`, REDACTED]],
     ["%j in a quoted value", ['saved {"password":"%j notes","status":"%s"}', leak], [`saved {"password":"${REDACTED}","status":"%s"}`, REDACTED]],
@@ -186,8 +190,8 @@ describe("console redaction as the printed message", () => {
     ["a scheme spelled with a JSON escape", [`{"note":"\\u0042earer ${leak}"}`], [`{"note":"Bearer ${REDACTED}"}`]],
     ["a format text named by an argument", ["%s: " + leak, "token"], [`%s: ${REDACTED}`, "token"]],
     ["a credential running from an argument into the format", ["Bearer %s" + leak, "prefix"], [`Bearer ${REDACTED}`, REDACTED]],
-    ["a name split by a placeholder", ["pass%s: " + leak, "word"], [`pass%s: ${REDACTED}`, "word"]],
-    ["a scheme after a scheme-like word", [`token Bearer ${leak}`, `Negotiate Bearer ${leak}`], [`token ${REDACTED} ${REDACTED}`, `Negotiate ${REDACTED} ${REDACTED}`]],
+    ["a name split by a placeholder", ["pass%s: " + leak, "word"], [`pass%s: ${REDACTED}`, REDACTED]],
+    ["a scheme after a scheme-like word", [`token Bearer ${leak}`, `Negotiate Bearer ${leak}`], [`token ${REDACTED} ${REDACTED}`, REDACTED]],
     ["a key parameter after another parameter", [`GET /api?page=2;key=${leak}`], [`GET /api?page=2;key=${REDACTED}`]],
     ["a %c argument a name takes", ["token: %c", `--private: ${leak}`], ["token: %c", REDACTED]],
     ["a JSON format with an escaped name", ['{"pass\\u0077ord":"%s"}', leak], ['{"password":"[REDACTED]"}', REDACTED]],
@@ -197,6 +201,17 @@ describe("console redaction as the printed message", () => {
     ["a key value holding a semicolon", [`GET /api?key=prefix;${leak}&ok=1`], [`GET /api?key=${REDACTED}&ok=1`]],
     ["a key parameter inside a parameter value", [`GET /login?next=/x?key=${leak}&page=2`], [`GET /login?next=/x?key=${REDACTED}&page=2`]],
     ["an embedded JSON member named before a dot", [`saved {"session.id":"${leak}","user":"ann"}`], [`saved {"session.id":"${REDACTED}","user":"ann"}`]],
+    // Whatever the format's text around a name says the value is, every argument printed after the name goes.
+    ["%j then a percent-encoded key an empty argument fills", ["detail %j ?%6Bey=%s", "", leak], [`detail %j ?%6Bey=${REDACTED}`, REDACTED, REDACTED]],
+    ["%j then a percent-encoded key a blank argument fills", ["detail %j ?%6Bey=%s", " ", leak], [`detail %j ?%6Bey=${REDACTED}`, REDACTED, REDACTED]],
+    ["%j then a percent-encoded password parameter", ["detail %j &pass%77ord=%s", "", leak], [`detail %j &pass%77ord=${REDACTED}`, REDACTED, REDACTED]],
+    ["%j then user info a blank argument fills", ["detail %j //user:%s@example.test", " ", leak], ["detail %j //example.test", REDACTED, REDACTED]],
+    ["user info a placeholder fills, its value holding a slash", ["GET https://test-user:%s@example.test/x", `a/${leak}`], ["GET https://example.test/x", REDACTED]],
+    ["an apostrophe inside a double-quoted name", ['{"pass' + "word':hint" + '":"%s"}', leak], [REDACTED, REDACTED]],
+    ["a specifier inside a Bearer credential", ["Bearer x%j", leak], [`Bearer ${REDACTED}`, REDACTED]],
+    ["a specifier inside a Basic credential", ["Basic ab%j", leak], [`Basic ${REDACTED}`, REDACTED]],
+    ["a specifier inside a lowercase token credential", ["token abc%j", leak], [`token ${REDACTED}`, REDACTED]],
+    ["a specifier inside a credential, a placeholder after it", ["Bearer x%j %s", leak, "test-diagnostic"], [`Bearer ${REDACTED} %s`, REDACTED, REDACTED]],
     ["an escaped embedded JSON member named before a dot", [`saved {\\"session.id\\":\\"${leak}\\"}`], [`saved {\\"session.id\\":\\"${REDACTED}\\"}`]],
   ];
 
@@ -219,8 +234,20 @@ describe("console redaction as the printed message", () => {
     expect(JSON.stringify(redactEvent(errorEvent))).not.toContain(leak);
   });
 
+  it("masks an embedded name whose double quotes hold an apostrophe", () => {
+    const redacted = redactText(`saved {"pass${"word':hint"}":"${leak}","user":"ann"}`);
+    expect(redacted).not.toContain(leak);
+    expect(redacted).toMatch(/^saved \{"password':.*,"user":"ann"\}$/);
+  });
+
+  it("masks every argument printed after a sensitive word, scheme or URL part, and keeps those before it", () => {
+    expect(consoleArgs(["basic setup done", "token expired"])).toEqual(["basic setup done", REDACTED]);
+    expect(consoleArgs(["status %s, password: %s, retry %d", "ok", `${leak}%test`, 3])).toEqual(["status %s, password: %s, retry %d", "ok", REDACTED, REDACTED]);
+    expect(consoleArgs(["GET /x?session=%E2%9C%93, status %o", { status: 200 }])).toEqual([`GET /x?session=${REDACTED} status %o`, REDACTED]);
+  });
+
   it("keeps prose and the values nothing names", () => {
-    expect(consoleArgs(["basic setup done", "token expired"])).toEqual(["basic setup done", "token expired"]);
+    expect(consoleArgs(["basic setup done"])).toEqual(["basic setup done"]);
     expect(consoleArgs(["user %s logged in %d times", "ann", 3])).toEqual(["user %s logged in %d times", "ann", 3]);
     expect(consoleArgs(["100%% done, %s", "ok", "extra"])).toEqual(["100%% done, %s", "ok", "extra"]);
     expect(consoleArgs([`{"note":"ok"} %s`, "page"])).toEqual([`{"note":"ok"} %s`, "page"]);
@@ -228,9 +255,7 @@ describe("console redaction as the printed message", () => {
     expect(consoleArgs(["GET https://example.test/api//alice@example.test", "GET https:\\/\\/example.test\\/api\\/\\/alice@example.test"]))
       .toEqual(["GET https://example.test/api//alice@example.test", "GET https:\\/\\/example.test\\/api\\/\\/alice@example.test"]);
     expect(redactText('saved {"note":"Cookie: id=%s","status":"ready"}')).toBe(`saved {"note":"Cookie: ${REDACTED}","status":"ready"}`);
-    // Percent text in a value is not a format specifier: the arguments after it are kept.
-    expect(consoleArgs(["password: %s, retry %d", `${leak}%test`, 3])).toEqual(["password: %s, retry %d", REDACTED, 3]);
-    expect(consoleArgs(["GET /x?session=%E2%9C%93, status %o", { status: 200 }])).toEqual([`GET /x?session=${REDACTED} status %o`, { status: 200 }]);
+    expect(consoleArgs(["loaded %s in %d ms", "/api/items?page=2", 12])).toEqual(["loaded %s in %d ms", "/api/items?page=2", 12]);
   });
 
   it("masks every argument after a specifier of the format when a name or scheme follows it, whatever the placeholder took", () => {

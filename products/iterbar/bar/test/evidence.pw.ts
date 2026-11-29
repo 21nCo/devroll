@@ -561,11 +561,17 @@ test("credentials a console call spells out across its format and arguments are 
     // The argument %j leaves is printed after the line break.
     console.log("token: %j\n", fake);
     console.log("Authorization: Bearer %j\n", fake);
+    // Whatever the format's text says around a name, scheme or URL part, every argument printed after it goes.
+    console.log("detail %j ?%6Bey=%s", "", fake);
+    console.log("detail %j //user:%s@example.test", " ", fake);
+    console.log('{"pass' + "word':hint" + '":"%s"}', fake);
+    console.log("Bearer x%j", fake);
+    console.log("token abc%j", fake);
   });
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("7 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("12 events in the last 30 s");
   await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
@@ -580,6 +586,11 @@ test("credentials a console call spells out across its format and arguments are 
     ['received "Cookie: [REDACTED]"'],
     ["token: [REDACTED]\n", "[REDACTED]"],
     ["Authorization: [REDACTED]\n", "[REDACTED]"],
+    ["detail %j ?%6Bey=[REDACTED]", "[REDACTED]", "[REDACTED]"],
+    ["detail %j //example.test", "[REDACTED]", "[REDACTED]"],
+    ["[REDACTED]", "[REDACTED]"],
+    ["Bearer [REDACTED]", "[REDACTED]"],
+    ["token [REDACTED]", "[REDACTED]"],
   ]);
 });
 
