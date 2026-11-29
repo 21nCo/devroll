@@ -81,9 +81,9 @@ const isDigit = (code: number): boolean => code >= DIGIT_0 && code <= DIGIT_9;
 
 /**
  * The location that ends the frame line `stack[start, end)`: `…:<line>:<column>`, then an optional `\r`, read backwards
- * over at most a fixed number of characters. A `parenthesized` frame (one with a `(` after its `at `) must close with
- * `)` right after the location, and any other must not end with one. `null` when the line does not end that way or a
- * number has more than {@link MAX_DIGITS} digits. `step` is called once per character read.
+ * over at most a fixed number of characters. A `parenthesized` frame must close with `)` right after the location, and
+ * any other must not end with one. `null` when the line does not end that way or a number has more than
+ * {@link MAX_DIGITS} digits. `step` is called once per character read.
  */
 function frameLocation(stack: string, start: number, end: number, parenthesized: boolean, step: () => void): StackLocation | null {
   let at = end - 1;
@@ -126,19 +126,27 @@ export interface StackShape {
   /** How the engine that wrote the stack writes one. */
   readonly style: StackStyle;
   /**
-   * How many lines the header takes in a `"v8"` stack (its error's name and message, each of which may span lines):
-   * none of them is read as a frame, whatever it holds. Ignored for an `"at-sign"` stack, which has none.
+   * The header a `"v8"` stack must start with, exactly, followed by a line break or the stack's end: the error's name
+   * and message as V8 writes them, which may span lines. A stack that does not start with it has no frame that can be
+   * told apart from its header, and none is read. Ignored for an `"at-sign"` stack, which has no header.
    */
-  readonly headerLines: number;
+  readonly header: string;
 }
 
+const isBlank = (code: number): boolean => code === SPACE || code === TAB;
+
 /**
- * The numeric `line:column` locations of a stack's frames, top first, at most `maxFrames` of them. The header of a
- * `"v8"` stack is skipped, and a frame is then a line that starts with `at ` after its indentation; in an `"at-sign"`
- * stack a frame is a line that holds an `@`. Either ends with `:<line>:<column>`, in parentheses when the `at ` frame
- * opened one. Any other line, and every other part of a frame (function names, file names, URLs), is left out. Each
- * character is read a bounded number of times, so the work is linear in the stack's length whatever it holds; `steps`
- * counts the characters read.
+ * The numeric `line:column` locations of a stack's frames, top first, at most `maxFrames` of them.
+ *
+ * A `"v8"` stack must start with `shape.header`, which is skipped whatever it holds; otherwise no location is read. A
+ * frame is then a line that starts with `at ` after its indentation and ends with `<source>:<line>:<column>`: either
+ * with no parentheses at all, or as the content of the last of its balanced parenthesis groups, closed by the line's
+ * final `)` (which may hold nested groups, as V8's eval frames do). In an `"at-sign"` stack a frame is a line whose
+ * first `@` has no whitespace on either side and which ends with `:<line>:<column>`. Any other line, and every other
+ * part of a frame (function names, file names, URLs), is left out.
+ *
+ * Each character is read a bounded number of times, so the work is linear in the stack's length whatever it holds;
+ * `steps` counts the characters read.
  */
 export function scanStackLocations(
   stack: string, shape: StackShape, maxFrames = MAX_STACK_FRAMES,
@@ -149,31 +157,58 @@ export function scanStackLocations(
     steps += 1;
   };
   const v8 = shape.style === "v8";
-  let header = v8 ? shape.headerLines : 0;
-  let lineStart = 0;
+  let first = 0;
+  if (v8) {
+    const header = String(shape.header);
+    if (header.length > stack.length) return { locations, steps: 1 };
+    for (let index = 0; index < header.length; index += 1) {
+      step();
+      if (stack.charCodeAt(index) !== header.charCodeAt(index)) return { locations, steps };
+    }
+    step();
+    if (header.length < stack.length && stack.charCodeAt(header.length) !== NEWLINE) return { locations, steps };
+    first = header.length + 1;
+  }
+  let lineStart = first;
+  // The state of the current line.
   let indented = true;
   let framed = false;
-  let parenthesized = false;
-  for (let index = 0; index <= stack.length && locations.length < maxFrames; index += 1) {
+  let depth = 0;
+  let opened = false;
+  let unbalanced = false;
+  let signed = false;
+  let blankBefore = false;
+  for (let index = first; index <= stack.length && locations.length < maxFrames; index += 1) {
     step();
     const code = index < stack.length ? stack.charCodeAt(index) : NEWLINE;
     if (code === NEWLINE) {
-      const location = framed && header <= 0 ? frameLocation(stack, lineStart, index, parenthesized, step) : null;
+      const location = framed && !unbalanced && depth === 0 ? frameLocation(stack, lineStart, index, opened, step) : null;
       if (location) locations.push(location);
-      header -= 1;
       lineStart = index + 1;
       indented = true;
       framed = false;
-      parenthesized = false;
+      depth = 0;
+      opened = false;
+      unbalanced = false;
+      signed = false;
+      blankBefore = false;
       continue;
     }
     if (!v8) {
-      if (code === AT_SIGN) framed = true;
+      if (signed) continue;
+      if (code !== AT_SIGN) {
+        blankBefore = isBlank(code);
+        continue;
+      }
+      // The line's first `@`, read here once with the character after it.
+      signed = true;
+      step();
+      const next = index + 1 < stack.length ? stack.charCodeAt(index + 1) : NEWLINE;
+      framed = !blankBefore && !isBlank(next) && next !== NEWLINE && next !== CARRIAGE_RETURN;
       continue;
     }
-    if (code === OPENING_PARENTHESIS) parenthesized = true;
     if (indented) {
-      if (code === SPACE || code === TAB) continue;
+      if (isBlank(code)) continue;
       indented = false;
       // `at ` read here once per line: three more characters at most.
       if (code === LOWER_A) {
@@ -183,17 +218,32 @@ export function scanStackLocations(
           if (stack.charCodeAt(index + 2) === SPACE) framed = true;
         }
       }
+      continue;
+    }
+    if (!framed) continue;
+    if (code === OPENING_PARENTHESIS) {
+      depth += 1;
+      opened = true;
+    } else if (code === CLOSING_PARENTHESIS) {
+      if (depth === 0) unbalanced = true;
+      else depth -= 1;
     }
   }
   return { locations, steps };
 }
 
-/** How many line breaks a recorded name or message holds: the lines it adds to a V8 stack's header. */
-function lineBreaks(value: unknown): number {
-  if (typeof value !== "string") return 0;
-  let count = 0;
-  for (let index = value.indexOf("\n"); index !== -1; index = value.indexOf("\n", index + 1)) count += 1;
-  return count;
+/** The header V8 writes at the top of an error's stack, from the error's name and message. */
+const v8Header = (name: string, message: string): string =>
+  name === "" ? message : message === "" ? name : `${name}: ${message}`;
+
+/**
+ * The header a V8 stack of this error event must start with, or `null` when the recorded fields cannot tell it. Only a
+ * rejection records the error's own name and message, read when its stack was. An uncaught error records the error
+ * event's message instead, which the page can set to anything, including the first lines of the error's own message:
+ * its stack is never read, and its error event's `lineno` and `colno` tell where it was thrown.
+ */
+function expectedHeader(source: ErrorEvidenceEvent["source"], name: unknown, message: unknown): string | null {
+  return source === "unhandledrejection" && typeof name === "string" && typeof message === "string" ? v8Header(name, message) : null;
 }
 
 const isSeq = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
@@ -221,13 +271,13 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, st
   const masked: ErrorEvidenceEvent = { schemaVersion: 1, kind: "error", seq, timestamp, source, message: MASKED };
   if (name !== undefined) masked.name = MASKED;
   if (typeof stack === "string") {
-    // A V8 stack's header is the error's name and message, so it spans one line more than the line breaks in them: the
-    // recorded name and message are read for that count only. For an `error` event the message is the error event's
-    // own, which also holds the name: counting the name again only skips more, never less.
+    // A V8 stack starts with a header written from the error's name and message, which may hold lines shaped like
+    // frames, and the recorded fields may not be what it was written from: it is read only when it starts with exactly
+    // the header they make, and masked whole otherwise (always, for an uncaught error).
     // catchfn has already replaced each URL in the stack, with the location after it, by its own marker: such a frame
     // ends with no location and is left out, like any other line that is not a frame.
-    const headerLines = 1 + lineBreaks(name) + lineBreaks(message);
-    const locations = style === null ? [] : scanStackLocations(stack, { style, headerLines }).locations;
+    const header = style === "v8" ? expectedHeader(source, name, message) : "";
+    const locations = style === null || header === null ? [] : scanStackLocations(stack, { style, header }).locations;
     masked.stack = locations.length === 0
       ? MASKED
       : locations.map(({ line, column }) => `${MASKED}:${line}:${column}`).join("\n");

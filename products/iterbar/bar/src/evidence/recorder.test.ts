@@ -29,7 +29,10 @@ const networkEvent = (timestamp: number, url: string): NetworkEvidenceEvent =>
 const socketEvent = (timestamp: number, url: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "websocket", seq: seq++, timestamp, type: "open", url });
 const errorEvent = (timestamp: number, message: string): EvidenceEvent =>
-  ({ schemaVersion: 1, kind: "error", seq: seq++, timestamp, source: "error", message, stack: `Error: ${message}\n    at http://localhost:5173/src/app.ts:3:7` });
+  ({
+    schemaVersion: 1, kind: "error", seq: seq++, timestamp, source: "error", name: "Error", message: `Uncaught Error: ${message}`,
+    stack: `Error: ${message}\n    at http://localhost:5173/src/app.ts:3:7`,
+  });
 /** A made-up credential, built at runtime so no committed literal looks like one. */
 const fakeToken = ["test", "token", "value"].join("-");
 
@@ -125,7 +128,7 @@ describe("EvidenceRecorder.snapshot", () => {
     expect(text).not.toContain("app.ts");
     expect((JSON.parse(text) as EvidenceFile).events).toEqual([
       { schemaVersion: 1, kind: "console", seq: logged.seq, timestamp: ANCHOR, level: "error", args: [MASKED, MASKED, MASKED] },
-      { schemaVersion: 1, kind: "error", seq: thrown.seq, timestamp: ANCHOR, source: "error", message: MASKED, stack: `${MASKED}:3:7` },
+      { schemaVersion: 1, kind: "error", seq: thrown.seq, timestamp: ANCHOR, source: "error", message: MASKED, name: MASKED, stack: MASKED },
       failed,
     ]);
     expect(snapshot.window.eventCount).toBe(3);
