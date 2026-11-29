@@ -1,6 +1,6 @@
 import { ConsoleCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MASKED, engineStackStyle, maskEvidenceEvent, scanStackLocations, type StackShape } from "./mask.js";
+import { MASKED, MAX_ARGUMENTS, engineStackStyle, maskEvidenceEvent, scanStackLocations, type StackShape } from "./mask.js";
 import { EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
 // Synthetic markers, built at runtime: none of them may appear anywhere in a masked event or a serialized attachment.
@@ -85,19 +85,54 @@ describe("console evidence", () => {
     expect(serialized).not.toMatch(/synthetic|signed in|styled|localhost/);
   });
 
-  it("is left out when its fixed fields are not what catchfn records", () => {
-    const base = { schemaVersion: 1, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", args: [marker("arg")] };
+  it("reads no argument: a getter, toJSON or proxy trap of a logged value never runs", async () => {
+    for (const level of ["log", "error"] as const) vi.spyOn(console, level).mockImplementation(() => {});
+    let reads = 0;
+    const read = (): string => {
+      reads += 1;
+      return marker("getter");
+    };
+    const watched = { get secret() { return read(); }, toJSON: read, toString: read, valueOf: read };
+    const proxied = new Proxy({}, { get: read, has: () => (read(), false), ownKeys: () => (read(), []), getOwnPropertyDescriptor: () => (read(), undefined) });
+    const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(50)] });
+    const release = recorder.acquire();
+    const at = Date.now();
+    try {
+      console.log(watched, proxied, [watched]);
+      console.error("%o", proxied);
+    } finally {
+      release();
+    }
+    const serialized = await recorder.snapshot(at).file.text();
+
+    expect(reads).toBe(0);
+    expect((JSON.parse(serialized) as EvidenceFile).events.map((event) => event.kind === "console" && event.args.length)).toEqual([3, 2]);
+    expect(serialized).not.toContain("synthetic");
+  });
+
+  it("is left out when its fixed fields are not what catchfn records, and gets at most a fixed number of placeholders", () => {
+    const base = { schemaVersion: 2, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", argumentCount: 2, source: "console" };
     for (const broken of [
       { ...base, level: marker("level") },
       { ...base, seq: -1 },
       { ...base, seq: 1.5 },
       { ...base, timestamp: String(ANCHOR) },
-      { ...base, schemaVersion: 2 },
+      { ...base, argumentCount: -1 },
+      { ...base, argumentCount: 1.5 },
+      { ...base, argumentCount: "2" },
+      { ...base, argumentCount: undefined },
+      // An older console event, which carries its arguments: catchfn no longer records one.
+      { schemaVersion: 1, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", args: [marker("arg")] },
     ]) {
       expect(maskEvidenceEvent(broken as EvidenceEvent)).toBeNull();
     }
-    // An argument list that is not one is counted as none.
-    expect(maskEvidenceEvent({ ...base, args: marker("args") } as unknown as EvidenceEvent)).toEqual({ ...base, args: [] });
+    const v1 = { schemaVersion: 1, kind: "console", seq: 1, timestamp: ANCHOR, level: "log" };
+    expect(maskEvidenceEvent(base as EvidenceEvent)).toEqual({ ...v1, args: [MASKED, MASKED] });
+    expect(maskEvidenceEvent({ ...base, argumentCount: 0 } as EvidenceEvent)).toEqual({ ...v1, args: [] });
+    // A source location given with a console call has no place in a v1 console event: it is left out.
+    expect(maskEvidenceEvent({ ...base, lineno: 3, colno: 4 } as EvidenceEvent)).toEqual({ ...v1, args: [MASKED, MASKED] });
+    const many = maskEvidenceEvent({ ...base, argumentCount: 1_000_000 } as EvidenceEvent);
+    expect(many).toEqual({ ...v1, args: Array(MAX_ARGUMENTS).fill(MASKED) });
   });
 });
 
@@ -142,6 +177,22 @@ describe("error evidence", () => {
     expect(JSON.stringify(withoutTimes(masked!))).not.toMatch(/synthetic|http|localhost|native|30|40|50|60|@/);
     // A stack is masked whole when the engine's style is unknown.
     expect(maskEvidenceEvent(errorEvent({ stack }), null)).toMatchObject({ stack: MASKED });
+  });
+
+  it("keeps the locations of a stack as catchfn records it, whose URLs it has replaced with their locations", () => {
+    const stack = [
+      `Error: ${marker("message")} [REDACTED_URL]`,
+      "    at render ([REDACTED_URL])",
+      "    at [REDACTED_URL]",
+      `    at load (/srv/${marker("app")}/src/component:45:6)`,
+      `    at ${marker("bundled")} (src/main:7:8)`,
+    ].join("\n");
+    const masked = maskEvidenceEvent(errorEvent({ name: "Error", stack }), "v8");
+
+    expect(masked).toMatchObject({ stack: `${MASKED}:45:6\n${MASKED}:7:8` });
+    expect(JSON.stringify(withoutTimes(masked!))).not.toMatch(/synthetic|REDACTED|srv|src|render/);
+    // With only URL frames, nothing is left: masked whole.
+    expect(maskEvidenceEvent(errorEvent({ stack: "Error: x\n    at render ([REDACTED_URL])" }), "v8")).toMatchObject({ stack: MASKED });
   });
 
   it("keeps no number from a V8 stack's header: an error's name and message, on however many lines, are never frames", () => {

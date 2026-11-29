@@ -1,7 +1,7 @@
 import type * as Catchfn from "catchfn";
 import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
-import { maskEvidenceEvent } from "./mask.js";
+import { maskEvidenceEvent, type MaskedEvidenceEvent } from "./mask.js";
 
 /** Newest events each collector keeps; older ones are dropped as new ones arrive. */
 export const EVIDENCE_BUFFER_SIZE = 500;
@@ -24,7 +24,7 @@ export interface EvidenceFile {
   readonly schemaVersion: typeof EVIDENCE_FILE_VERSION;
   readonly window: { readonly start: number; readonly end: number };
   readonly omittedEvents: number;
-  readonly events: readonly EvidenceEvent[];
+  readonly events: readonly MaskedEvidenceEvent[];
 }
 
 /** Evidence ready to send: the draft's `evidenceWindow` and the file for the `evidence` part. */
@@ -145,7 +145,7 @@ interface Patch {
 const MAX_RETIRED_SOURCES = 8;
 
 /** Orders events as they happened across collectors: by time, then by catchfn's capture order. */
-function byTime(a: EvidenceEvent, b: EvidenceEvent): number {
+function byTime(a: MaskedEvidenceEvent, b: MaskedEvidenceEvent): number {
   return a.timestamp - b.timestamp || a.seq - b.seq;
 }
 
@@ -177,7 +177,7 @@ export class EvidenceRecorder {
    * Each collected event's masked form ({@link maskEvidenceEvent}), or `null` when it is left out: catchfn's events are
    * frozen and kept until their buffer drops them, so each is masked once, not on every count.
    */
-  readonly #masked = new WeakMap<object, EvidenceEvent | null>();
+  readonly #masked = new WeakMap<object, MaskedEvidenceEvent | null>();
 
   constructor(options: { readonly sources?: () => EvidenceSource[]; readonly now?: () => number } = {}) {
     this.#createSources = options.sources ?? catchfnSources;
@@ -301,9 +301,9 @@ export class EvidenceRecorder {
    * collector reports passes {@link maskEvidenceEvent} here, before it is counted, shown or attached, so a console or
    * error event leaves the recorder with its page-written values masked, and any other kind not at all.
    */
-  events(since: number, until: number): EvidenceEvent[] {
+  events(since: number, until: number): MaskedEvidenceEvent[] {
     const base = typeof location === "undefined" ? undefined : location.href;
-    const events: EvidenceEvent[] = [];
+    const events: MaskedEvidenceEvent[] = [];
     for (const source of [...this.#retired, ...(this.#sources ?? [])]) {
       let collected: readonly EvidenceEvent[];
       try {
@@ -339,7 +339,7 @@ export class EvidenceRecorder {
     };
   }
 
-  #mask(event: EvidenceEvent): EvidenceEvent | null {
+  #mask(event: EvidenceEvent): MaskedEvidenceEvent | null {
     if (typeof event !== "object" || event === null) return null;
     let safe = this.#masked.get(event);
     if (safe === undefined) {
@@ -349,7 +349,7 @@ export class EvidenceRecorder {
     return safe;
   }
 
-  #isOwn(event: EvidenceEvent, base: string | undefined): boolean {
+  #isOwn(event: MaskedEvidenceEvent, base: string | undefined): boolean {
     if (event.kind !== "network" && event.kind !== "websocket") return false;
     const url = hostOf(event.url, base);
     if (!url) return false;
@@ -366,7 +366,7 @@ const encoder = new TextEncoder();
  * when they do not all fit.
  */
 export function encodeEvidence(
-  events: readonly EvidenceEvent[], window: EvidenceFile["window"], maxBytes = MAX_EVIDENCE_BYTES,
+  events: readonly MaskedEvidenceEvent[], window: EvidenceFile["window"], maxBytes = MAX_EVIDENCE_BYTES,
 ): { text: string; eventCount: number } {
   const sizes = events.map((event) => encoder.encode(JSON.stringify(event)).byteLength + 1);
   const empty = (omittedEvents: number): string =>

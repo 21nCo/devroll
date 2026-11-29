@@ -616,7 +616,8 @@ test("console messages and page errors are attached masked, with numeric locatio
   expect(errors).toHaveLength(4);
   const uncaught = errors.find((event) => event.filename !== undefined);
   expect(uncaught).toMatchObject({ source: "error", message: MASKED, name: MASKED, filename: MASKED, lineno: expect.any(Number), colno: expect.any(Number) });
-  expect(uncaught!.stack).toMatch(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/);
+  // catchfn replaces each URL in a stack, with the location after it, so the script's frames keep none: masked whole.
+  expect(uncaught!.stack).toBe(MASKED);
   for (const event of errors) {
     for (const field of ["message", "name", "value", "filename"] as const) if (field in event) expect(event[field]).toBe(MASKED);
   }
@@ -637,6 +638,63 @@ test("console messages and page errors are attached masked, with numeric locatio
   const pageText = JSON.stringify([...logged, ...errors].map(untimed));
   expect(pageText).not.toMatch(/logged|ann|424242|765432|876543|TypeError|render|at |example|@/);
   expect(pageText).not.toContain(fixtureServer.origin);
+});
+
+test("recording console calls runs none of the page's getters or proxies, and long malformed stacks are recorded in bounded time", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  // The browser's own console formats and previews what it is given, which may read it: replaced, before the bar loads,
+  // by functions that read nothing, so a read can only be the recorder's.
+  await page.addInitScript(() => {
+    console.log = function log() {};
+    console.error = function error() {};
+  });
+  await open(page, openFixture, daemon);
+  const { reads, stackMs } = await page.evaluate(() => {
+    const state = { reads: 0 };
+    (window as unknown as { getterReads: typeof state }).getterReads = state;
+    const read = () => {
+      state.reads += 1;
+      return "test-getter-value";
+    };
+    const watched = { get secret() { return read(); }, toJSON: read, toString: read, valueOf: read };
+    const proxied = new Proxy({}, { get: read, has: () => (read(), false), ownKeys: () => (read(), []), getOwnPropertyDescriptor: () => (read(), undefined) });
+    console.log(watched, proxied, [watched]);
+    console.error("%o %s", proxied, watched);
+    // Stacks of 10 KB shaped to make a quadratic scan slow (catchfn 0.1.1 took over 150 ms on one): each is recorded as
+    // the page dispatches its rejection, so the dispatches take as long as recording them.
+    const shapes = [`Error: x\n    at http://x/${")".repeat(10_000)}`, `Error: ${"a".repeat(10_000)}`, `Error\n${"    at x (y:1:2\n".repeat(700)}`];
+    const started = performance.now();
+    for (let round = 0; round < 10; round += 1) {
+      for (const stack of shapes) {
+        const reason = new Error("test-slow-stack-value");
+        reason.stack = stack;
+        const promise = Promise.reject(reason);
+        promise.catch(() => {});
+        window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
+      }
+    }
+    return { reads: state.reads, stackMs: performance.now() - started };
+  });
+  expect(reads).toBe(0);
+  // Linear recording takes a few milliseconds for all 30; a quadratic one takes seconds.
+  expect(stackMs).toBeLessThan(1_000);
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Getters and stacks");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const file = readEvidence(daemon.posts[0]!.evidence);
+  expect(file.events.filter((event) => event.kind === "console").map(({ level, args }) => [level, args])).toEqual([
+    ["log", [MASKED, MASKED, MASKED]],
+    ["error", [MASKED, MASKED, MASKED]],
+  ]);
+  const slow = file.events.filter((event) => event.kind === "error");
+  expect(slow).toHaveLength(30);
+  for (const event of slow) expect(event).toMatchObject({ source: "unhandledrejection", message: MASKED, name: MASKED });
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-[a-z-]+-value/);
+  // Nor did counting, showing or attaching the events read them.
+  expect(await page.evaluate(() => (window as unknown as { getterReads: { reads: number } }).getterReads.reads)).toBe(0);
 });
 
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {

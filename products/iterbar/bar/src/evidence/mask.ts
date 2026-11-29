@@ -1,4 +1,13 @@
-import type { ConsoleEvidenceEvent, ErrorEvidenceEvent, EvidenceEvent } from "catchfn";
+import type {
+  ConsoleEvidenceEvent, ErrorEvidenceEvent, EvidenceEvent, LegacyConsoleEvidenceEvent, NetworkEvidenceEvent,
+  WebSocketEvidenceEvent,
+} from "catchfn";
+
+/**
+ * An event as the evidence holds it: a catchfn evidence event v1. Console calls are v1 console events whose arguments
+ * are all {@link MASKED}; errors have their page-written values masked; network and WebSocket events are catchfn's own.
+ */
+export type MaskedEvidenceEvent = LegacyConsoleEvidenceEvent | ErrorEvidenceEvent | NetworkEvidenceEvent | WebSocketEvidenceEvent;
 
 /**
  * What every page-controlled value of a console or error event becomes in the evidence: each console argument, and an
@@ -9,8 +18,8 @@ export const MASKED = "[Masked]";
 /** Most stack frame locations an error event keeps; the frames after them are left out. */
 export const MAX_STACK_FRAMES = 50;
 
-/** Most console arguments counted: catchfn keeps no more than this many of one call. */
-const MAX_ARGUMENTS = 200;
+/** Most placeholders one console call gets in the attachment: a call with more arguments is cut to this many. */
+export const MAX_ARGUMENTS = 200;
 
 /** Most digits a frame's line or column may have; a longer number is not a location. */
 const MAX_DIGITS = 9;
@@ -191,13 +200,16 @@ const isSeq = (value: unknown): value is number => Number.isSafeInteger(value) &
 const isLocationNumber = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < 10 ** MAX_DIGITS;
 
-function maskConsole(event: ConsoleEvidenceEvent, seq: number, timestamp: number): ConsoleEvidenceEvent | null {
-  const level = event.level;
-  if (!CONSOLE_LEVELS.has(level)) return null;
-  const args: unknown = event.args;
-  const length: unknown = Array.isArray(args) ? args.length : 0;
-  const count = Number.isSafeInteger(length) ? Math.min(length as number, MAX_ARGUMENTS) : 0;
-  return { schemaVersion: 1, kind: "console", seq, timestamp, level, args: Array.from({ length: count }, () => MASKED) };
+/**
+ * A console call as the v1 attachment holds it: its level and one placeholder per argument. catchfn (0.2.0 and later)
+ * records only the call's level and argument count (a v2 event), never an argument, so no argument is read here
+ * either. A v1 console event has no field for a source location, so none is kept.
+ */
+function maskConsole(event: ConsoleEvidenceEvent, seq: number, timestamp: number): LegacyConsoleEvidenceEvent | null {
+  const { level, argumentCount } = event as Partial<Record<keyof ConsoleEvidenceEvent, unknown>>;
+  if (!CONSOLE_LEVELS.has(level) || !isSeq(argumentCount)) return null;
+  const args = Array.from({ length: Math.min(argumentCount, MAX_ARGUMENTS) }, () => MASKED);
+  return { schemaVersion: 1, kind: "console", seq, timestamp, level: level as ConsoleEvidenceEvent["level"], args };
 }
 
 function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, style: StackStyle | null): ErrorEvidenceEvent | null {
@@ -212,6 +224,8 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, st
     // A V8 stack's header is the error's name and message, so it spans one line more than the line breaks in them: the
     // recorded name and message are read for that count only. For an `error` event the message is the error event's
     // own, which also holds the name: counting the name again only skips more, never less.
+    // catchfn has already replaced each URL in the stack, with the location after it, by its own marker: such a frame
+    // ends with no location and is left out, like any other line that is not a frame.
     const headerLines = 1 + lineBreaks(name) + lineBreaks(message);
     const locations = style === null ? [] : scanStackLocations(stack, { style, headerLines }).locations;
     masked.stack = locations.length === 0
@@ -227,20 +241,22 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, st
 
 /**
  * The event as the evidence may hold it, or `null` to leave it out. Network and WebSocket events are kept as catchfn
- * recorded them (it redacts their URLs and headers and never records a body). A console or error event is rebuilt
- * from its kind, time, capture order, console level or error source, argument count and verified numeric source
- * locations, with every value the page wrote replaced whole by {@link MASKED}. Any other kind, and an event whose
+ * recorded them (it redacts their URLs and headers and never records a body). A console or error event is rebuilt as
+ * a v1 event from its kind, time, capture order, console level or error source, argument count and verified numeric
+ * source locations, with every value the page wrote replaced whole by {@link MASKED}: a console call's v2 argument
+ * count becomes that many placeholders. Any other kind, and an event whose
  * fixed fields are not what catchfn records, is left out. A stack is read as `style` writes one (this engine's by
  * default), and masked whole when that is `null`. Never throws.
  */
-export function maskEvidenceEvent(event: EvidenceEvent, style: StackStyle | null = engineStackStyle()): EvidenceEvent | null {
+export function maskEvidenceEvent(event: EvidenceEvent, style: StackStyle | null = engineStackStyle()): MaskedEvidenceEvent | null {
   try {
     const kind: unknown = event.kind;
-    if (kind === "network" || kind === "websocket") return event;
+    if (kind === "network" || kind === "websocket") return event as NetworkEvidenceEvent | WebSocketEvidenceEvent;
     if (kind !== "console" && kind !== "error") return null;
     const seq: unknown = event.seq;
     const timestamp: unknown = event.timestamp;
-    if (event.schemaVersion !== 1 || !isSeq(seq) || !Number.isSafeInteger(timestamp)) return null;
+    // catchfn records console calls as v2 events and errors as v1 events; any other version is left out.
+    if (event.schemaVersion !== (kind === "console" ? 2 : 1) || !isSeq(seq) || !Number.isSafeInteger(timestamp)) return null;
     return kind === "console"
       ? maskConsole(event as ConsoleEvidenceEvent, seq, timestamp as number)
       : maskError(event as ErrorEvidenceEvent, seq, timestamp as number, style);

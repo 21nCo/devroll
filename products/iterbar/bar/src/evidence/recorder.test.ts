@@ -1,5 +1,7 @@
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, evidenceWindowSchema } from "@iterbar/core";
-import { ConsoleCollector, NetworkCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
+import {
+  ConsoleCollector, NetworkCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent, type NetworkEvidenceEvent,
+} from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MASKED } from "./mask.js";
 import { encodeEvidence, EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
@@ -22,7 +24,7 @@ function fixedSource(events: EvidenceEvent[]): EvidenceSource & { starts: number
 }
 
 let seq = 0;
-const networkEvent = (timestamp: number, url: string): EvidenceEvent =>
+const networkEvent = (timestamp: number, url: string): NetworkEvidenceEvent =>
   ({ schemaVersion: 1, kind: "network", seq: seq++, timestamp, transport: "fetch", method: "GET", url, status: 500 });
 const socketEvent = (timestamp: number, url: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "websocket", seq: seq++, timestamp, type: "open", url });
@@ -102,14 +104,18 @@ describe("EvidenceRecorder.snapshot", () => {
   });
 
   it("attaches and counts console and error events masked, and the network events as recorded", async () => {
+    // As catchfn records a console call: its level and argument count, never an argument.
     const logged: EvidenceEvent = {
-      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "error",
-      args: ["signed in", { authorization: fakeToken }, `Bearer ${fakeToken}`],
+      schemaVersion: 2, kind: "console", seq: seq++, timestamp: ANCHOR, level: "error", argumentCount: 3, source: "console",
     };
+    // An older console event, with its arguments, is not what catchfn records now: it is left out.
+    const legacy = {
+      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "log", args: ["signed in", `Bearer ${fakeToken}`],
+    } as EvidenceEvent;
     const thrown = errorEvent(ANCHOR, `request failed for ${fakeToken}`);
     const failed = networkEvent(ANCHOR, "http://localhost:5173/api/fail");
     const breadcrumb = { schemaVersion: 1, kind: "breadcrumb", seq: seq++, timestamp: ANCHOR, type: "custom", message: fakeToken } as EvidenceEvent;
-    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged, thrown, failed, breadcrumb])], now: () => ANCHOR });
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged, legacy, thrown, failed, breadcrumb])], now: () => ANCHOR });
     recorder.acquire();
 
     const snapshot = recorder.snapshot(ANCHOR);
@@ -118,7 +124,7 @@ describe("EvidenceRecorder.snapshot", () => {
     expect(text).not.toContain("signed in");
     expect(text).not.toContain("app.ts");
     expect((JSON.parse(text) as EvidenceFile).events).toEqual([
-      { ...logged, args: [MASKED, MASKED, MASKED] },
+      { schemaVersion: 1, kind: "console", seq: logged.seq, timestamp: ANCHOR, level: "error", args: [MASKED, MASKED, MASKED] },
       { schemaVersion: 1, kind: "error", seq: thrown.seq, timestamp: ANCHOR, source: "error", message: MASKED, stack: `${MASKED}:3:7` },
       failed,
     ]);

@@ -279,16 +279,20 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
 - Console messages and page errors (uncaught errors and unhandled
   rejections) are attached masked: anything the page wrote can hold
   credentials or source paths, so each is rebuilt from fixed fields before it
-  is counted, shown or attached. A console event keeps its level, time and
-  number of arguments, and every argument (format strings, objects, any
-  value) is replaced whole by `"[Masked]"`. An error event keeps its source
+  is counted, shown or attached. catchfn records a console call's level and
+  number of arguments only, never reading an argument (no getter, `toJSON` or
+  proxy of a logged value runs), and the attachment holds it as a v1 console
+  event with one `"[Masked]"` per argument (at most 200), so format strings,
+  objects and any other value are replaced whole. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one
   `[Masked]:<line>:<column>` per line (at most 50), or is `"[Masked]"` when
   no frame has one. Frames are read in the browser's own stack format, after
   the header a Chromium stack starts with, so no number from the error's
-  name or message is kept as a location. Nothing is kept by guessing which
+  name or message is kept as a location. catchfn replaces each URL in a stack,
+  with the location after it, before the bar reads it, so a frame whose
+  source is a URL keeps no location. Nothing is kept by guessing which
   values are sensitive.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments
