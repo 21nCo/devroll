@@ -277,26 +277,25 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   headers, never a body. catchfn redacts sensitive URL parameters and the
   `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
 - Console arguments and error details (name, message, stack and a thrown
-  value) are redacted before they are attached: a logged object's members
-  whose names hold `password`, `secret`, `token`, `auth`, `api key`,
-  `access key`, `cookie`, `session` or card data become `[REDACTED]`, at any
-  depth, and so do credentials written out in text (`Bearer …`, `Basic …`
-  and the other HTTP schemes in any case, the rest of an `Authorization:` or
-  `Cookie:` line, `token=…`, `"password": "…"`, and the members of JSON
-  text, escaped or not), URL user info (everything before the host's last
-  `@`, with or without a scheme, quotes and backslashes included), sensitive query parameters and `key`
-  (percent-encoded or not), and card numbers. A console call is redacted as
-  the message it prints, its format placeholders filled in as Chromium fills
-  them (`%s`, `%d`, `%i`, `%f`, `%o`, `%O`, `%c`, `%%`). Once that message
-  names a credential (a sensitive name, an HTTP auth scheme, URL user info or
-  a `key` parameter, also JSON-escaped or percent-encoded), every argument
-  printed after it is masked whole, whatever the format says around it
-  (`console.log("token:", value)`, `console.log("Authorization: Bearer %s",
-  value)`, `console.log("token: %j", value)`); arguments printed before it
-  are kept. Text is also read with its JSON escapes decoded, and a quoted name
-  is read whole, whatever it holds.
-  Redaction goes by name: a secret logged on its own, with nothing naming it,
-  is attached as it is.
+  value) are redacted per event before they are attached, never by reading
+  the format's placeholders. A console event in which any string holds a
+  credential cue has every argument replaced whole by `[REDACTED]` (the
+  number of arguments is kept). The strings read are every argument and
+  nested member, as written, with JSON escapes and percent-encoding decoded
+  at every level, and the arguments joined with each `%` pair dropped, so a
+  name split across arguments or by `%_` still counts. A cue is a sensitive
+  name as a whole word (`password`, `secret`, `token`, `auth`, `api key`,
+  `access key`, `credential`, `cookie`, `session`, `sid`, card data; in
+  camelCase, snake or kebab case too, but not inside a word such as
+  `Author` or in a URL path such as `/auth/session`), `Bearer`, `Basic`
+  before base64 `user:password`, `Digest` or `Negotiate` (not as lowercase
+  prose), URL user info, or a `key` query parameter. An error with a cue has
+  its message, name and value replaced, and keeps only the stack frames
+  that hold none. A member under a sensitive key is replaced alone, at any
+  depth. Everything else is attached exactly as logged, except card numbers,
+  which are masked as catchfn masks them. A secret logged with nothing
+  naming it is attached as it is: evidence is on by default, so remove it
+  from an item, or turn it off, before sending if the page logs such values.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments
   are sent with an empty attachment.

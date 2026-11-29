@@ -537,72 +537,63 @@ test("console arguments and error details are attached with their credentials re
   expect(text).not.toMatch(/test-(?:authorization|password|bearer|token)-value/);
   const file = readEvidence(daemon.posts[0]!.evidence);
   const logged = file.events.filter((event) => event.kind === "console").map((event) => event.args);
+  // A member under a sensitive key goes alone; a credential in text takes the whole event.
   expect(logged).toEqual([
     ["signed in", { user: "ann", authorization: "[REDACTED]", profile: { password: "[REDACTED]" } }],
-    ["request failed: Bearer [REDACTED]"],
+    ["[REDACTED]"],
   ]);
   const error = file.events.find((event) => event.kind === "error") as unknown as { message: string; stack?: string };
-  expect(error.message).toContain("token=[REDACTED]");
+  expect(error.message).toBe("[REDACTED]");
   expect(error.stack ?? "").not.toContain("test-token-value");
 });
 
-test("credentials a console call spells out across its format and arguments are redacted in the posted attachment", async ({ page, openFixture, fixtureServer }) => {
+test("a console call holding a credential cue anywhere is posted with every argument redacted, and one without is posted as logged", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon);
   // One obviously fake value, built in the page so no committed literal looks like a credential.
-  await page.evaluate(() => {
+  const cued = await page.evaluate(() => {
     const fake = ["test", "leak", "value"].join("-");
-    console.log("Authorization: Bearer %s", fake);
-    console.log(`retrying with bearer ${fake}`);
-    console.log(`GET https://${["test-user", `p@${fake}`].join(":")}@example.test/api`);
-    // Chromium prints %j as written, so %s takes the credential.
-    console.log("detail %j, Authorization: Bearer %s", fake, "details");
-    console.log(`received "Cookie: id=a; refresh=${fake}"`);
-    // The argument %j leaves is printed after the line break.
-    console.log("token: %j\n", fake);
-    console.log("Authorization: Bearer %j\n", fake);
-    // Whatever the format's text says around a name, scheme or URL part, every argument printed after it goes.
-    console.log("detail %j ?%6Bey=%s", "", fake);
-    console.log("detail %j //user:%s@example.test", " ", fake);
-    console.log('{"pass' + "word':hint" + '":"%s"}', fake);
-    console.log("Bearer x%j", fake);
-    console.log("token abc%j", fake);
-    // A masked part the format or another argument closes takes the argument it runs out of.
-    console.log("%s@example.test/x", `https://${["test-user", fake].join(":")}`);
-    console.log("%s %s", "4111 1111", "1111 1111");
-    console.log("%j %s Authorization: %s", fake, "test-other");
-    console.log(`saved {'session "main"':'${fake}'}`);
-    // A %c argument has no width in the message, so at a cue's place it counts as after it.
-    console.log("%c?%6Bey=%j", `--private: ${fake}`, fake);
+    const calls: unknown[][] = [
+      ["Authorization: Bearer %s", fake],
+      [`retrying with bearer ${fake}`],
+      [`GET https://${["test-user", `p@${fake}`].join(":")}@example.test/api`],
+      ["detail %j, Authorization: Bearer %s", fake, "details"],
+      [`received "Cookie: id=a; refresh=${fake}"`],
+      // Names split by a % pair Chromium prints as written or drops, or across arguments.
+      ["pass%_word: %s", "unused", fake],
+      ["pass%zword=%s", fake],
+      ["%s%s: %s", "pass", "word", fake],
+      [{ note: `Cookie: sid=${fake}` }],
+      ["detail %j ?%6Bey=%s", "", fake],
+      ["detail %j //user:%s@example.test", " ", fake],
+      ["Bearer x%j", fake],
+      ["%s %s", "4111 1111", "1111 1111"],
+      ["%c?%6Bey=%j", `--private: ${fake}`, fake],
+      [`saved {'session "main"':'${fake}'}`],
+    ];
+    for (const args of calls) console.log(...args);
+    return calls.map((args) => args.length);
   });
+  const kept: unknown[][] = [
+    ["Author loaded", { id: 42 }],
+    ['saved {"url":"https://api.example.test:8443","build":42,"owner":"ann@team.example.test","status":"ready"}'],
+    ["GET /auth/session", { id: 44 }],
+  ];
+  await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText("17 events in the last 30 s");
+  await expect(inBar(page, "[data-role=composer-evidence-count]")).toHaveText(`${cued.length + kept.length} events in the last 30 s`);
   await inBar(page, "[data-role=composer-text]").fill("Redacted console calls");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
 
-  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toContain("test-leak-value");
+  const text = daemon.posts[0]!.evidence!.toString("utf8");
+  expect(text).not.toContain("test-leak-value");
   const file = readEvidence(daemon.posts[0]!.evidence);
   expect(file.events.filter((event) => event.kind === "console").map((event) => event.args)).toEqual([
-    ["Authorization: [REDACTED]", "[REDACTED]"],
-    ["retrying with bearer [REDACTED]"],
-    ["GET https://example.test/api"],
-    ["detail %j, Authorization: [REDACTED]", "[REDACTED]", "[REDACTED]"],
-    ['received "Cookie: [REDACTED]"'],
-    ["token: [REDACTED]\n", "[REDACTED]"],
-    ["Authorization: [REDACTED]\n", "[REDACTED]"],
-    ["detail %j ?%6Bey=[REDACTED]", "[REDACTED]", "[REDACTED]"],
-    ["detail %j //example.test", "[REDACTED]", "[REDACTED]"],
-    ["[REDACTED]", "[REDACTED]"],
-    ["Bearer [REDACTED]", "[REDACTED]"],
-    ["token [REDACTED]", "[REDACTED]"],
-    ["example.test/x", "[REDACTED]"],
-    ["XXXX-XXXX-XXXX-XXXX", "[REDACTED]", "[REDACTED]"],
-    ["%j %s Authorization: %s", "[REDACTED]", "[REDACTED]"],
-    [`saved {'session "main"':'[REDACTED]'}`],
-    ["%c?%6Bey=[REDACTED]", "[REDACTED]", "[REDACTED]"],
+    ...cued.map((arity) => Array.from({ length: arity }, () => "[REDACTED]")),
+    ...kept,
   ]);
 });
 

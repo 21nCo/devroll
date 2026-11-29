@@ -78,12 +78,13 @@ screenshot limit, so pass `includeAttachments: false` and read the `path` when y
 The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents, events }`: catchfn evidence events v1
 (`kind` `console`, `network`, `error` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
-with sensitive values as `[REDACTED]`, and never a body. Console arguments and error details are redacted by name: object
-members named like a password, secret, token, auth, API or access key, cookie, session or card field, and such
-credentials written out in text (header lines, HTTP auth schemes in any case, URL user info, sensitive query parameters,
-escaped JSON members), read `[REDACTED]`. A console call is redacted as the message it prints: every argument printed after
-a sensitive name, auth scheme, URL user info or `key` parameter is masked whole (`console.log("Authorization: Bearer %s", value)`,
-`console.log("token: %j", value)`), and the arguments before it are kept; a value logged with nothing naming it is kept. `omittedEvents` counts the window's oldest events left out to
+with sensitive values as `[REDACTED]`, and never a body. Console and error events are redacted per event: when any string
+of a console event (any argument or nested member, decoded at every JSON and percent level, or the arguments joined with
+each `%` pair dropped) holds a credential cue (a sensitive name as a whole word, `Bearer`, `Basic` credentials, `Digest`
+or `Negotiate`, URL user info or a `key` parameter), every argument reads `[REDACTED]`, the number of arguments kept; an
+error with a cue has its message, name and value replaced and keeps only the stack frames without one. A member under a
+sensitive key (password, secret, token, auth, API or access key, credential, cookie, session, card field) reads
+`[REDACTED]` on its own. Everything else is kept exactly as logged, except card numbers, which are masked. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 
 ## `get_batch`

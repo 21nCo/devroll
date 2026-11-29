@@ -108,7 +108,8 @@ describe("EvidenceRecorder.snapshot", () => {
     const text = await snapshot.file.text();
     expect(text).not.toContain(fakeToken);
     expect((JSON.parse(text) as EvidenceFile).events).toEqual([
-      { ...logged, args: ["signed in", { authorization: "[REDACTED]", user: "ann" }, "Bearer [REDACTED]"] },
+      // A text cue (`Bearer …`) replaces every argument of the event whole.
+      { ...logged, args: ["[REDACTED]", "[REDACTED]", "[REDACTED]"] },
     ]);
     expect(snapshot.window.eventCount).toBe(1);
     expect(recorder.recentCount()).toBe(1);
