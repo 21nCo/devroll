@@ -30,7 +30,7 @@ export const tools: readonly DevrollTool[] = Object.freeze([
     summary:
       "Dev-mode bar for switching design variants, annotating UI and sending feedback with runtime evidence to local coding agents.",
     packageName: "iterbar",
-    status: "planned",
+    status: "preview",
   }),
 ]);
 
