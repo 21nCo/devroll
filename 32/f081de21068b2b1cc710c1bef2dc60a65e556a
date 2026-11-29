@@ -1,0 +1,19 @@
+products/diffpanel/core/README.md
+  s_ef6d8e3cb97485::t_fbfa039c85f64e 6,25-26,56-57,71-72,74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32f081de21068b2b1cc710c1bef2dc60a65e556a",
+  "prompts": {},
+  "sessions": {
+    "s_ef6d8e3cb97485": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2279f-2d0a-7433-b711-3998796840a1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
