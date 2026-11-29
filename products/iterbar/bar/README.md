@@ -296,7 +296,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   error was thrown. A Firefox or Safari stack (`<function>@<source>:<line>:<column>`
   lines, with no header) keeps each frame's numeric location for both
   sources; a line is a frame only when its first `@` has no whitespace on
-  either side and it ends with the location. A page can still supply
+  either side and it ends with the location. The bar tells the engine's
+  style once, from a stack it writes itself; when that stack is empty, of
+  another shape, or written while a `prepareStackTrace` formatter is
+  installed, every stack is masked whole. A page can still supply
   numbers, by writing frame-shaped lines into an error's `stack` itself or
   dispatching an error event with its own `lineno` and `colno`. catchfn
   replaces each URL in a stack, with the location after it, before the bar

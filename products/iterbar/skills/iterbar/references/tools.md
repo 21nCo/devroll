@@ -84,7 +84,8 @@ keeps its `level` and one `"[Masked]"` per argument; an error event keeps its `s
 `stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). A Chromium (V8) stack is always
 `"[Masked]"`, for uncaught errors and rejections alike; there, `lineno` and `colno` locate an uncaught error. A Firefox or
 Safari (`<function>@<source>:<line>:<column>`) stack keeps its frames' locations for both sources; a URL frame and every
-other line are left out. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
+other line are left out. When the bar cannot recognize the engine's own stack style (an empty or unknown probe stack,
+or a `prepareStackTrace` formatter installed), every stack is `"[Masked]"`. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
 dispatched the error event itself. They tell you when and where something
 was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.

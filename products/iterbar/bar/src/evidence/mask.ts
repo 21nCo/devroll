@@ -45,23 +45,58 @@ const PROBE = "iterbar-stack-style-probe";
 
 let engineStyle: StackStyle | null | undefined;
 
+/** Most objects of `Error`'s prototype chain {@link hasStackFormatter} looks through. */
+const MAX_PROTOTYPE_DEPTH = 16;
+
+/**
+ * Whether `Error` or an object of its prototype chain has a `prepareStackTrace` property: a V8 stack formatter the page
+ * (or the runtime) installed, which may write any stack at all. Read with property descriptors only, so no getter runs.
+ * `true` when the chain cannot be read.
+ */
+function hasStackFormatter(): boolean {
+  try {
+    let target: object | null = Error;
+    for (let depth = 0; target !== null; depth += 1) {
+      if (depth >= MAX_PROTOTYPE_DEPTH || Object.getOwnPropertyDescriptor(target, "prepareStackTrace") !== undefined) return true;
+      target = Reflect.getPrototypeOf(target);
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * How this engine writes a stack, read once from a stack it writes itself: a V8 stack starts with the error's name and
- * message, the others with their top frame. `null` when that cannot be told (no stack, or an unknown shape): stacks are
- * then masked whole.
+ * message; an at-sign stack starts with its top frame, a line {@link scanStackLocations} reads a location from. `null`
+ * when that cannot be told: no stack, an empty one, one of any other shape, or a stack formatter (`prepareStackTrace`)
+ * installed before or while the probe's stack was written. Stacks are then masked whole.
  */
 export function engineStackStyle(): StackStyle | null {
   if (engineStyle === undefined) {
     try {
+      // Checked before and after the stack is written: a formatter's getter may remove itself once V8 has read it.
+      const formatted = hasStackFormatter();
       const stack: unknown = new Error(PROBE).stack;
-      engineStyle = typeof stack !== "string" ? null
-        : stack.startsWith(`Error: ${PROBE}`) ? "v8"
-          : stack.includes(PROBE) ? null : "at-sign";
+      if (formatted || hasStackFormatter() || typeof stack !== "string" || stack.length === 0) {
+        engineStyle = null;
+      } else if (stack.startsWith(`Error: ${PROBE}`)) {
+        engineStyle = "v8";
+      } else {
+        const lineEnd = stack.indexOf("\n");
+        const topFrame = lineEnd === -1 ? stack : stack.slice(0, lineEnd);
+        engineStyle = !stack.includes(PROBE) && scanStackLocations(topFrame, 1).locations.length === 1 ? "at-sign" : null;
+      }
     } catch {
       engineStyle = null;
     }
   }
   return engineStyle;
+}
+
+/** Forgets the engine style {@link engineStackStyle} has read, so the next call probes again. For tests only. */
+export function resetEngineStackStyle(): void {
+  engineStyle = undefined;
 }
 
 const NEWLINE = 10;

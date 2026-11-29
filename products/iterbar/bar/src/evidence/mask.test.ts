@@ -1,6 +1,6 @@
 import { ConsoleCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MASKED, MAX_ARGUMENTS, engineStackStyle, maskEvidenceEvent, scanStackLocations } from "./mask.js";
+import { MASKED, MAX_ARGUMENTS, engineStackStyle, maskEvidenceEvent, resetEngineStackStyle, scanStackLocations } from "./mask.js";
 import { EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
 // Synthetic markers, built at runtime: none of them may appear anywhere in a masked event or a serialized attachment.
@@ -153,7 +153,7 @@ describe("error evidence", () => {
     const uncaught = errorEvent({ name: "TypeError", message: `Uncaught TypeError: ${marker("message")}`, stack, filename: url, lineno: 12, colno: 34 });
     const { text, file } = await attachment([rejected, uncaught]);
 
-    expect(engineStackStyle()).toBe("v8");
+    expect(engineStackStyle()).not.toBe("at-sign");
     expect(file.events).toEqual([{
       schemaVersion: 1, kind: "error", seq: rejected.seq, timestamp: ANCHOR, source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED,
     }, {
@@ -371,5 +371,76 @@ describe("scanStackLocations", () => {
 
   it("stops at the frame limit", () => {
     expect(scanStackLocations("@x:1:2\n".repeat(200)).locations).toHaveLength(50);
+  });
+});
+
+describe("engineStackStyle", () => {
+  // Node installs its own stack formatter; each test starts from none, as in a browser, and puts it back after.
+  const nodeFormatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  const removeFormatters = (): void => {
+    Reflect.deleteProperty(Error, "prepareStackTrace");
+    Reflect.deleteProperty(Function.prototype, "prepareStackTrace");
+  };
+  /** A rejection whose stack V8 writes natively, with a message line shaped like an at-sign frame. */
+  const leak = (): EvidenceEvent =>
+    errorEvent({ source: "unhandledrejection", name: "Error", message: "ctx", stack: new Error("ctx\nleak@x:1234:5678").stack });
+
+  afterEach(() => {
+    removeFormatters();
+    if (nodeFormatter) Object.defineProperty(Error, "prepareStackTrace", nodeFormatter);
+    resetEngineStackStyle();
+  });
+
+  it("recognizes V8 from a stack it writes with no formatter installed, which is masked whole", () => {
+    removeFormatters();
+    resetEngineStackStyle();
+    expect(engineStackStyle()).toBe("v8");
+    expect(maskEvidenceEvent(leak())).toMatchObject({ stack: MASKED });
+  });
+
+  const formatters: Record<string, () => void> = {
+    "an empty stack": () => {
+      Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: () => "" });
+    },
+    "a stack that is not a string": () => {
+      Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: () => 42 });
+    },
+    "a stack of one at-sign frame": () => {
+      Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: () => "leak@x:1:2" });
+    },
+    "a getter that removes itself once read": () => {
+      Object.defineProperty(Error, "prepareStackTrace", {
+        configurable: true,
+        get() {
+          Reflect.deleteProperty(Error, "prepareStackTrace");
+          return () => "leak@x:1:2";
+        },
+      });
+    },
+    "an inherited formatter": () => {
+      Object.defineProperty(Function.prototype, "prepareStackTrace", { configurable: true, writable: true, value: () => "leak@x:1:2" });
+    },
+  };
+
+  for (const [name, install] of Object.entries(formatters)) {
+    it(`fails closed when a formatter writes ${name} at probe time, and an at-sign line of a native V8 stack is masked`, () => {
+      removeFormatters();
+      install();
+      resetEngineStackStyle();
+      expect(engineStackStyle()).toBeNull();
+      // The native formatter is back, and the style stays unknown: the page's at-sign message line keeps no number.
+      removeFormatters();
+      const event = leak();
+      expect((event as { stack: string }).stack).toContain("leak@x:1234:5678");
+      expect(engineStackStyle()).toBeNull();
+      expect(maskEvidenceEvent(event)).toMatchObject({ stack: MASKED });
+    });
+  }
+
+  it("fails closed whenever Error has a prepareStackTrace property, even one holding undefined", () => {
+    removeFormatters();
+    Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: undefined });
+    resetEngineStackStyle();
+    expect(engineStackStyle()).toBeNull();
   });
 });

@@ -676,14 +676,20 @@ test("every Chromium stack is masked whole, however its name and message changed
   await inBar(page, "[data-role=composer-text]").fill("Chromium stacks");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
-  const errors = readEvidence(daemon.posts[0]!.evidence).events.filter((event) => event.kind === "error");
+  const events = readEvidence(daemon.posts[0]!.evidence).events;
+  const errors = events.filter((event) => event.kind === "error");
   expect(errors.map(({ source }) => source)).toEqual(["unhandledrejection", "unhandledrejection", "error", "error", "unhandledrejection", "unhandledrejection"]);
   expect(errors.map(({ stack }) => stack)).toEqual(Array.from({ length: 6 }, () => MASKED));
   for (const event of errors) {
     const locations = [event.lineno, event.colno];
     for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434]) expect(locations).not.toContain(planted);
   }
-  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-|765432|876543|filename|anonymous/);
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-|filename|anonymous/);
+  // The planted numbers are looked for only in the console and error events without their times and capture order: the
+  // rest of the attachment holds digits of its own (times, window bounds, request durations).
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  const pageText = JSON.stringify(events.filter((event) => event.kind === "error" || event.kind === "console").map(untimed));
+  expect(pageText).not.toMatch(/765432|876543/);
 });
 
 test("recording console calls runs none of the page's getters or proxies, and long malformed stacks are recorded in bounded time", async ({ page, openFixture, fixtureServer }) => {
