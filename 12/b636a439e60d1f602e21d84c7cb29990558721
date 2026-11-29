@@ -1,0 +1,21 @@
+.github/workflows/publish-tag.yml
+  s_d5a293352a5ea5::t_71f8cddd544d23 92-93,99-104
+products/iterbar/RELEASE-FIRST-PUBLISH.md
+  s_d5a293352a5ea5::t_bd271e8682fc52 23-27,66-67,72-73,78,89,95-96,143-145,148-153,155-156,158-161,189,194-196,200-201,204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "12b636a439e60d1f602e21d84c7cb29990558721",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
