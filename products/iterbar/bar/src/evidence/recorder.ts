@@ -1,6 +1,7 @@
 import type * as Catchfn from "catchfn";
 import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
+import { maskEvidenceEvent } from "./mask.js";
 
 /** Newest events each collector keeps; older ones are dropped as new ones arrive. */
 export const EVIDENCE_BUFFER_SIZE = 500;
@@ -16,8 +17,8 @@ export const EVIDENCE_FILE_VERSION = 1;
 
 /**
  * The `evidence` part of a feedback item: its window in epoch milliseconds, the catchfn evidence events v1 recorded in
- * it (network and WebSocket only), oldest first, and how many of the window's oldest events were left out
- * to keep the file within {@link MAX_EVIDENCE_BYTES}.
+ * it (network, WebSocket, and console and error events masked by {@link maskEvidenceEvent}), oldest first, and how
+ * many of the window's oldest events were left out to keep the file within {@link MAX_EVIDENCE_BYTES}.
  */
 export interface EvidenceFile {
   readonly schemaVersion: typeof EVIDENCE_FILE_VERSION;
@@ -39,12 +40,6 @@ export interface EvidenceSource {
   collect(window: CollectWindow): readonly EvidenceEvent[];
 }
 
-/**
- * The event kinds the bar records and attaches. Console and error events are left out, also when a collector records
- * them: their arguments, messages and stacks can hold credentials and source paths that cannot be masked reliably.
- */
-const EVIDENCE_KINDS: ReadonlySet<EvidenceEvent["kind"]> = new Set(["network", "websocket"]);
-
 /** A path segment only Iterbar's own dev server endpoints use (`/__iterbar/config`, `/__iterbar/updates`). */
 const OWN_PATH = "/__iterbar/";
 
@@ -57,14 +52,16 @@ const OWN_PATH = "/__iterbar/";
 const catchfn: typeof Catchfn | null = await import("catchfn").then((module) => module, () => null);
 
 /**
- * catchfn's network and WebSocket collectors, or none when catchfn cannot load; its console and error collectors are
- * never started ({@link EVIDENCE_KINDS}). The network collector
+ * catchfn's console, error, network and WebSocket collectors, or none when catchfn cannot load. The network collector
  * keeps catchfn's defaults: URLs and headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and
- * never a request or response body.
+ * never a request or response body. What the console and error collectors record is masked before it is read
+ * ({@link EvidenceRecorder.events}).
  */
 function catchfnSources(): EvidenceSource[] {
   if (!catchfn) return [];
   return [
+    new catchfn.ConsoleCollector(EVIDENCE_BUFFER_SIZE),
+    new catchfn.ErrorCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.NetworkCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.WebSocketCollector(EVIDENCE_BUFFER_SIZE),
   ];
@@ -176,6 +173,11 @@ export class EvidenceRecorder {
    * collector left there: tried again on the last release, while that is still what they hold.
    */
   #leftovers: { readonly slot: PageSlot; readonly left: unknown }[] = [];
+  /**
+   * Each collected event's masked form ({@link maskEvidenceEvent}), or `null` when it is left out: catchfn's events are
+   * frozen and kept until their buffer drops them, so each is masked once, not on every count.
+   */
+  readonly #masked = new WeakMap<object, EvidenceEvent | null>();
 
   constructor(options: { readonly sources?: () => EvidenceSource[]; readonly now?: () => number } = {}) {
     this.#createSources = options.sources ?? catchfnSources;
@@ -295,8 +297,9 @@ export class EvidenceRecorder {
   }
 
   /**
-   * The page's network and WebSocket events whose time lies in `[since, until]`, oldest first. Any other kind a
-   * collector records (console, error) is left out here, so it can neither be counted nor attached.
+   * The page's events whose time lies in `[since, until]`, oldest first, as the evidence may hold them: every event a
+   * collector reports passes {@link maskEvidenceEvent} here, before it is counted, shown or attached, so a console or
+   * error event leaves the recorder with its page-written values masked, and any other kind not at all.
    */
   events(since: number, until: number): EvidenceEvent[] {
     const base = typeof location === "undefined" ? undefined : location.href;
@@ -309,7 +312,8 @@ export class EvidenceRecorder {
         continue;
       }
       for (const event of collected) {
-        if (EVIDENCE_KINDS.has(event.kind) && !this.#isOwn(event, base)) events.push(event);
+        const safe = this.#mask(event);
+        if (safe && !this.#isOwn(safe, base)) events.push(safe);
       }
     }
     return events.sort(byTime);
@@ -333,6 +337,16 @@ export class EvidenceRecorder {
       window: { start: new Date(start).toISOString(), end: new Date(end).toISOString(), eventCount },
       file: new Blob([text], { type: "application/json" }),
     };
+  }
+
+  #mask(event: EvidenceEvent): EvidenceEvent | null {
+    if (typeof event !== "object" || event === null) return null;
+    let safe = this.#masked.get(event);
+    if (safe === undefined) {
+      safe = maskEvidenceEvent(event);
+      this.#masked.set(event, safe);
+    }
+    return safe;
   }
 
   #isOwn(event: EvidenceEvent, base: string | undefined): boolean {

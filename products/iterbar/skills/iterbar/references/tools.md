@@ -76,9 +76,13 @@ its `path` instead. Screenshots are always inlined when attachments are requeste
 screenshot limit, so pass `includeAttachments: false` and read the `path` when you do not need the image.
 
 The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents, events }`: catchfn evidence events v1
-(`kind` `network` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
+(`kind` `console`, `error`, `network` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
-with sensitive values as `[REDACTED]`, and never a body. Console messages and page errors are not recorded or attached. `omittedEvents` counts the window's oldest events left out to
+with sensitive values as `[REDACTED]`, and never a body. Console and error events are masked whole: a console event
+keeps its `level` and one `"[Masked]"` per argument; an error event keeps its `source` (`error` or
+`unhandledrejection`), `lineno` and `colno`, with its `message`, `name`, `value` and `filename` as `"[Masked]"` and its
+`stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). They tell you when and where something
+was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
 
 ## `get_batch`

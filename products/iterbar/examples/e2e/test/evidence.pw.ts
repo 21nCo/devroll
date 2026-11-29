@@ -12,10 +12,16 @@ import { iterbarPaths } from "@iterbar/core/node";
 import { validateEvidenceEvent } from "catchfn";
 import { APPS, projectRoot, startVite } from "./support/apps.js";
 
-// The bar in each example app's vite dev attaches the network and WebSocket evidence of the 30 s before and 5 s after a
-// comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence event v1
-// format, with Authorization and Cookie values redacted and no bodies; console messages and page errors are never
-// attached; a draft whose evidence the user removed is stored without it.
+// The bar in each example app's vite dev attaches the console, error, network and WebSocket evidence of the 30 s before
+// and 5 s after a comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence
+// event v1 format, with Authorization and Cookie values redacted and no bodies; console arguments and error messages,
+// names, values and scripts masked whole, keeping only numeric locations; a draft whose evidence the user removed is
+// stored without it.
+
+/** What every value a page writes into a console or error event becomes in the attachment. */
+const MASKED = "[Masked]";
+/** A stack as the attachment may hold it: numeric locations only. */
+const MASKED_STACK = /^\[Masked\](?::\d+:\d+(?:\n\[Masked\]:\d+:\d+)*)?$/;
 
 /** Credentials the page sends with a failed request, built here so no literal looks like a real one. */
 const CREDENTIALS = { authorization: ["Bearer", "example-evidence-token"].join(" "), cookie: ["session", "example-evidence-cookie"].join("=") };
@@ -87,7 +93,7 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 
 for (const app of APPS) {
   test.describe(app.name, () => {
-    test("a comment carries the network and WebSocket evidence of the window around its send, redacted, never console or errors, and a removed one is not sent", async ({ page }) => {
+    test("a comment carries the evidence of the window around its send, redacted and masked, and a removed one is not sent", async ({ page }) => {
       const dev = await startVite(app, "dev");
       const root = await projectRoot(app);
       const created: string[] = [];
@@ -112,7 +118,8 @@ for (const app of APPS) {
           console.error("evidence: in the window", credentials.authorization);
           console.log("evidence: signed in", { user: "ann", authorization: credentials.authorization, cookie: credentials.cookie });
           window.dispatchEvent(new ErrorEvent("error", { message: credentials.cookie, error: new Error(credentials.cookie) }));
-          setTimeout(() => { throw new Error(`evidence: uncaught ${credentials.authorization}`); }, 0);
+          // A rejection whose reason has the error event's own field names.
+          void Promise.reject({ kind: "network", source: "error", message: "evidence: rejected", stack: "    at evidence (x:999:999)", lineno: 999 });
           await fetch(`${path}failed`, { headers: { Authorization: credentials.authorization, Cookie: credentials.cookie } });
           await fetch(`${path}posted`, { method: "POST", body: "example-evidence-request-body" });
           await new Promise<void>((resolve, reject) => {
@@ -122,8 +129,11 @@ for (const app of APPS) {
             socket.onerror = () => reject(new Error("the routed WebSocket failed"));
           });
         }, { path: FAILING_PATH, socketPath: SOCKET_PATH, credentials: CREDENTIALS });
+        // An uncaught error from a page script (the page's timers are the test's clock, which reports their errors itself).
+        await page.addScriptTag({ content: `throw new Error(${JSON.stringify(`evidence: uncaught ${CREDENTIALS.authorization}`)});` });
 
         await pickAndWrite(page, "#hero", "evidence: sent with it");
+        const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/feedback");
         await bar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
         // Inside the window too: within 5 s after sending.
         await mark(page, "just-after-sending");
@@ -145,11 +155,27 @@ for (const app of APPS) {
           expect(timestamp).toBeLessThanOrEqual(file.window.end);
         }
 
-        // Only network and WebSocket events: the console messages and page errors in the window are not attached.
-        expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
-        expect(text).not.toContain("evidence: in the window");
-        expect(text).not.toContain("evidence: signed in");
-        expect(text).not.toContain("evidence: uncaught");
+        // The console messages and page errors in the window, every value the page wrote masked whole.
+        expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["console", "error", "network", "websocket"]));
+        const logged = file.events.filter((event) => event.kind === "console");
+        expect(logged.map(({ level, args }) => [level, args])).toEqual([["error", [MASKED, MASKED]], ["log", [MASKED, MASKED]]]);
+        const errors = file.events.filter((event) => event.kind === "error");
+        expect(errors.map((event) => event.source).sort()).toEqual(["error", "error", "unhandledrejection"]);
+        for (const event of errors) {
+          expect(event.message).toBe(MASKED);
+          for (const field of ["name", "value", "filename"]) if (field in event) expect(event[field]).toBe(MASKED);
+          if ("stack" in event) expect(event.stack).toMatch(MASKED_STACK);
+          expect(event.lineno).not.toBe(999);
+        }
+        for (const raw of ["evidence: in the window", "evidence: signed in", "evidence: uncaught", "evidence: rejected", "ann", "999"]) {
+          expect(text).not.toContain(raw);
+        }
+        // The request that posted the comment held none of them either.
+        const request = (await posted).postDataBuffer()?.toString("latin1") ?? "";
+        expect(request).toContain("evidence: sent with it");
+        for (const raw of ["evidence: in the window", "evidence: signed in", "evidence: uncaught", "evidence: rejected", "example-evidence-token", "example-evidence-cookie"]) {
+          expect(request).not.toContain(raw);
+        }
         expect(marks(file)).toEqual(["failed", "posted", "just-after-sending"]);
         const sockets = file.events.filter((event) => event.kind === "websocket" && String(event.url).includes(SOCKET_PATH));
         // Playwright answers the socket from the page, with events catchfn does not trust, so the page's send is recorded:

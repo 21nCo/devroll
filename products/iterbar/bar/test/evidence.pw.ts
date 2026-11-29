@@ -17,6 +17,9 @@ const PAGE_HTML = `
   <button type="button" data-testid="fifth">Fifth</button>
 </section>`;
 
+/** What every value a page writes into a console or error event becomes in the attachment. */
+const MASKED = "[Masked]";
+
 /** How long a test waits for a comment that carries evidence: the window's last 5 s, then the post. */
 const EVIDENCE_SEND_TIMEOUT_MS = 20_000;
 
@@ -24,7 +27,11 @@ interface EvidenceFile {
   schemaVersion: number;
   window: { start: number; end: number };
   omittedEvents: number;
-  events: { kind: string; url?: string; type?: string; direction?: string; size?: number; timestamp: number }[];
+  events: {
+    kind: string; url?: string; type?: string; direction?: string; size?: number; timestamp: number;
+    level?: string; args?: unknown[]; source?: string; message?: string; name?: string; stack?: string; filename?: string;
+    lineno?: number; colno?: number; value?: unknown;
+  }[];
 }
 
 async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemon: FakeDaemon): Promise<void> {
@@ -334,7 +341,7 @@ test("evidence removed after it was ready is not posted, even when evidence is t
   expect(daemon.posts[1]!.evidence).toBeNull();
 });
 
-test("the collectors run only while a bar that uses evidence is in the page, never patch the console, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
+test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   const patched = () => page.evaluate(() => ({
@@ -354,7 +361,7 @@ test("the collectors run only while a bar that uses evidence is in the page, nev
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = false;
   });
@@ -364,11 +371,11 @@ test("the collectors run only while a bar that uses evidence is in the page, nev
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await patched()).toEqual({ fetch: false, console: false });
   await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
 });
 
 test("on a page whose XMLHttpRequest send cannot be replaced, what the network collector had replaced is put back and the WebSocket collector records", async ({ page, openFixture, fixtureServer }) => {
@@ -389,9 +396,10 @@ test("on a page whose XMLHttpRequest send cannot be replaced, what the network c
 
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
-  expect(await restored()).toEqual([true, true, true, true]);
+  // The console collector runs; what the network collector had replaced is put back.
+  expect(await restored()).toEqual([false, false, true, true]);
 
-  // The WebSocket collector still records; the page's errors are never recorded.
+  // The WebSocket and error collectors still record.
   await socketTraffic(page);
   await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { message: "an uncaught error", error: new Error("an uncaught error") })));
   await inBar(page, "[data-role=comment]").click();
@@ -400,7 +408,10 @@ test("on a page whose XMLHttpRequest send cannot be replaced, what the network c
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(file.events).toEqual([expect.objectContaining({ kind: "websocket", type: "message", direction: "sent", url: SOCKET_URL })]);
+  expect(file.events).toEqual([
+    expect.objectContaining({ kind: "websocket", type: "message", direction: "sent", url: SOCKET_URL }),
+    expect.objectContaining({ kind: "error", message: MASKED }),
+  ]);
 
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true, true]);
@@ -538,8 +549,8 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
 
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
-  // The network collector failed after replacing fetch, which is put back; the WebSocket collector records.
-  expect(await restored()).toEqual([true, true, true]);
+  // The network collector failed after replacing fetch, which is put back; the console and WebSocket collectors record.
+  expect(await restored()).toEqual([false, false, true]);
   await mark(page, "not recorded");
   await socketTraffic(page);
   await inBar(page, "[data-role=comment]").click();
@@ -551,37 +562,69 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
   expect(await restored()).toEqual([true, true, true]);
 });
 
-test("console messages and page errors are never attached; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
+test("console messages and page errors are attached masked, with numeric locations only; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await routeSocket(page);
   await page.route(`${fixtureServer.origin}/evidence-failed`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "test-response-body" }));
   await open(page, openFixture, daemon);
-  // Obviously fake values, built in the page so no committed literal looks like a credential.
+  // Synthetic markers and obviously fake values, built in the page so no committed literal looks like a credential.
   await page.evaluate(async () => {
     const fake = (name: string) => ["test", name, "value"].join("-");
     console.log("signed in", { user: "ann", authorization: fake("authorization") });
-    console.error(`request failed: Bearer ${fake("bearer")}`);
+    console.info("%s logged %o with %d", fake("format"), { nested: { deep: [fake("nested")] } }, 424242);
+    console.error(`request failed: Bearer ${fake("bearer")}`, new Error(fake("logged-error")));
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
+    // A rejection whose reason has the error event's own field names.
+    void Promise.reject({ kind: "network", source: "error", message: fake("reason"), stack: "    at reason (x:999:999)", lineno: 999 });
+    void Promise.reject(new TypeError(fake("rejected")));
     await fetch("/evidence-failed", { method: "POST", headers: { Authorization: `Bearer ${fake("header")}` }, body: fake("request-body") });
   });
-  // An uncaught error thrown from a page script, which catchfn's error collector would record with its stack and URL.
-  await page.addScriptTag({ content: "setTimeout(function render() { throw new TypeError('render failed'); }, 0);" });
+  // An uncaught error thrown from a page script, with a stack and the script's URL, its query a marker.
+  await page.route(`${fixtureServer.origin}/evidence-script.js*`, (route) => route.fulfill({
+    contentType: "text/javascript", body: "setTimeout(function render() { throw new TypeError('test-render-value'); }, 0);",
+  }));
+  await page.addScriptTag({ url: `${fixtureServer.origin}/evidence-script.js?marker=test-query-value` });
   await socketTraffic(page);
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await inBar(page, "[data-role=composer-text]").fill("Network evidence only");
+  await inBar(page, "[data-role=composer-text]").fill("Masked evidence");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
 
   const text = daemon.posts[0]!.evidence!.toString("utf8");
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
+  // Every console call, its level and argument count kept, each argument masked whole.
+  const logged = file.events.filter((event) => event.kind === "console");
+  expect(logged.map(({ level, args }) => [level, args])).toEqual([
+    ["log", [MASKED, MASKED]],
+    ["info", [MASKED, MASKED, MASKED, MASKED]],
+    ["error", [MASKED, MASKED]],
+  ]);
+  for (const event of logged) expect(Object.keys(event).sort()).toEqual(["args", "kind", "level", "schemaVersion", "seq", "timestamp"]);
+  // Every page error: its message, name and value masked, its locations numeric.
+  const errors = file.events.filter((event) => event.kind === "error");
+  expect(errors).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: "error", message: MASKED, name: MASKED }),
+    { schemaVersion: 1, kind: "error", seq: expect.any(Number), timestamp: expect.any(Number), source: "unhandledrejection", message: MASKED, value: MASKED },
+    expect.objectContaining({ source: "unhandledrejection", message: MASKED, name: MASKED, stack: expect.stringMatching(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/) }),
+  ]));
+  expect(errors).toHaveLength(4);
+  const uncaught = errors.find((event) => event.filename !== undefined);
+  expect(uncaught).toMatchObject({ source: "error", message: MASKED, name: MASKED, filename: MASKED, lineno: expect.any(Number), colno: expect.any(Number) });
+  expect(uncaught!.stack).toMatch(/^\[Masked\]:\d+:\d+(?:\n\[Masked\]:\d+:\d+)*$/);
+  for (const event of errors) {
+    for (const field of ["message", "name", "value", "filename"] as const) if (field in event) expect(event[field]).toBe(MASKED);
+    expect(event.lineno).not.toBe(999);
+  }
+
   expect(file.events.filter((event) => event.kind === "network" && event.url?.endsWith("/evidence-failed"))).toHaveLength(1);
   expect(file.events.filter((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket")))
     .toEqual([expect.objectContaining({ type: "message", direction: "sent", size: "hello".length })]);
   expect(daemon.posts[0]!.draft.evidenceWindow!.eventCount).toBe(file.events.length);
-  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|render failed|uncaught error|hello/);
+  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|logged|ann|424242|999|TypeError|render|hello|at |evidence-script/);
+  // The page's URL appears only as the requests' own: never as a console or error event's source.
+  expect(JSON.stringify([...logged, ...errors])).not.toContain(fixtureServer.origin);
 });
 
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {

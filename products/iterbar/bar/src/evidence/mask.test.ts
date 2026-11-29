@@ -1,0 +1,230 @@
+import { ConsoleCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MASKED, maskEvidenceEvent, scanStackLocations } from "./mask.js";
+import { EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
+
+// Synthetic markers, built at runtime: none of them may appear anywhere in a masked event or a serialized attachment.
+const marker = (name: string): string => ["synthetic", name, "marker"].join("-");
+/** User info for a URL, built at runtime so no committed literal looks like a credential. */
+const userInfo = [marker("user"), marker("password")].join(":");
+
+const ANCHOR = Date.parse("2026-11-28T10:00:00.000Z");
+let seq = 0;
+
+function fixedSource(events: readonly EvidenceEvent[]): EvidenceSource {
+  return {
+    start() {},
+    stop() {},
+    collect: ({ since = -Infinity, until = Infinity }: CollectWindow) =>
+      events.filter((event) => event.timestamp >= since && event.timestamp <= until),
+  };
+}
+
+const errorEvent = (fields: Record<string, unknown>): EvidenceEvent =>
+  ({ schemaVersion: 1, kind: "error", seq: seq++, timestamp: ANCHOR, source: "error", message: marker("message"), ...fields }) as EvidenceEvent;
+
+/**
+ * The serialized attachment of a comment sent at {@link ANCHOR} with `events`, and the text of its events without their
+ * times and capture order, which hold digits of their own.
+ */
+async function attachment(events: readonly EvidenceEvent[]): Promise<{ text: string; file: EvidenceFile }> {
+  const recorder = new EvidenceRecorder({ sources: () => [fixedSource(events)], now: () => ANCHOR });
+  recorder.acquire();
+  const file = JSON.parse(await recorder.snapshot(ANCHOR).file.text()) as EvidenceFile;
+  return { text: untimed(file.events), file };
+}
+
+/** `event` without its time and capture order. */
+const withoutTimes = (event: EvidenceEvent): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+
+const untimed = (events: readonly EvidenceEvent[]): string => JSON.stringify(events.map(withoutTimes));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("console evidence", () => {
+  it("keeps each console call's level, time and argument count, every argument masked whole, whatever it holds", async () => {
+    // Silenced before the collector wraps the console, so the calls below print nothing.
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation(() => {});
+    const collector = new ConsoleCollector(50);
+    const recorder = new EvidenceRecorder({ sources: () => [collector] });
+    const release = recorder.acquire();
+    const at = Date.now();
+    const failure = new Error(marker("error-message"));
+    failure.stack = `Error: ${marker("error-message")}\n    at load (http://${userInfo}@localhost:5173/${marker("path")}.js:12:34)`;
+    try {
+      console.log(marker("plain"));
+      console.info(`%s signed in with %o (%d)`, marker("format-arg"), { [marker("key")]: marker("value") }, 424242);
+      console.warn({ outer: { inner: [marker("nested"), { deep: marker("deeper") }] } });
+      console.error(failure, null, true, 987654, Symbol(marker("symbol")), () => marker("function"), new Map([[marker("map"), 1]]));
+      console.debug(`${marker("format")} %c styled`, "color: red");
+    } finally {
+      release();
+    }
+    const snapshot = recorder.snapshot(at);
+    const serialized = await snapshot.file.text();
+    const events = (JSON.parse(serialized) as EvidenceFile).events;
+    const text = untimed(events);
+
+    expect(events.map((event) => event.kind === "console" && [event.level, event.args])).toEqual([
+      ["log", [MASKED]],
+      ["info", [MASKED, MASKED, MASKED, MASKED]],
+      ["warn", [MASKED]],
+      ["error", Array(7).fill(MASKED)],
+      ["debug", [MASKED, MASKED]],
+    ]);
+    for (const event of events) {
+      expect(validateEvidenceEvent(event)).toEqual([]);
+      expect(Object.keys(event).sort()).toEqual(["args", "kind", "level", "schemaVersion", "seq", "timestamp"]);
+    }
+    expect(snapshot.window.eventCount).toBe(5);
+    // No argument survives in any form: no marker, no number, no format directive, no stack, file or URL.
+    expect(text).not.toMatch(/synthetic|424242|987654|signed in|%[sodc]|color|styled|localhost|\.js|12|34|true|null/);
+    expect(serialized).not.toMatch(/synthetic|signed in|styled|localhost/);
+  });
+
+  it("is left out when its fixed fields are not what catchfn records", () => {
+    const base = { schemaVersion: 1, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", args: [marker("arg")] };
+    for (const broken of [
+      { ...base, level: marker("level") },
+      { ...base, seq: -1 },
+      { ...base, seq: 1.5 },
+      { ...base, timestamp: String(ANCHOR) },
+      { ...base, schemaVersion: 2 },
+    ]) {
+      expect(maskEvidenceEvent(broken as EvidenceEvent)).toBeNull();
+    }
+    // An argument list that is not one is counted as none.
+    expect(maskEvidenceEvent({ ...base, args: marker("args") } as unknown as EvidenceEvent)).toEqual({ ...base, args: [] });
+  });
+});
+
+describe("error evidence", () => {
+  it("keeps verified numeric locations of every frame shape, and no stack text, source name or URL", async () => {
+    const url = `http://${userInfo}@${marker("host")}.test/${marker("path")}/app.js?${marker("query")}=1#${marker("fragment")}`;
+    const stack = [
+      `TypeError: ${marker("message")}`,
+      `    at render (${url}:12:34)`,
+      `    at http://localhost:5173/src/${marker("extensionless")}:3:7`,
+      `    at load (/srv/${marker("app")}/src/component:45:6)\r`,
+      `    at async Promise.all (index 0)`,
+      `    at eval (eval at run (${url}:1:2), <anonymous>:9:10)`,
+      `${marker("function")}@${url}:8:15`,
+      `@http://localhost:5173/${marker("anonymous")}:20:1`,
+      `global code@http://localhost/${marker("safari")}:1:2`,
+      `forEach@[native code]`,
+    ].join("\n");
+    const { text, file } = await attachment([errorEvent({ name: "TypeError", stack, filename: url, lineno: 12, colno: 34 })]);
+
+    expect(file.events).toEqual([{
+      schemaVersion: 1, kind: "error", seq: expect.any(Number) as number, timestamp: ANCHOR, source: "error",
+      message: MASKED, name: MASKED, filename: MASKED, lineno: 12, colno: 34,
+      stack: ["12:34", "3:7", "45:6", "9:10", "8:15", "20:1", "1:2"].map((location) => `${MASKED}:${location}`).join("\n"),
+    }]);
+    expect(validateEvidenceEvent(file.events[0])).toEqual([]);
+    expect(text).not.toMatch(/synthetic|TypeError|http|localhost|srv|app\.js|component|render|eval|native|index 0|@/);
+  });
+
+  it("keeps no text of a malformed location: a stack with no recognized frame is masked whole, other numbers left out", async () => {
+    const stack = [
+      `Error: ${marker("message")} at ${marker("inline")}:11:22`,
+      `    at ${marker("letters")} (x:12a:3)`,
+      `    at ${marker("long-line")} (x:1234567890:5)`,
+      `    at ${marker("long-column")} (x:5:1234567890)`,
+      `    at ${marker("empty-line")} (x::5)`,
+      `    at :13:24`,
+      `    at ${marker("no-column")}:14:`,
+      `    at ${marker("one-number")}:15`,
+      `${marker("text")} 16:26`,
+      `    at ${marker("trailing")} (x:17:27) ${marker("after")}`,
+      `    at${marker("no-space")}:18:28`,
+    ].join("\n");
+    const { text, file } = await attachment([
+      errorEvent({ stack, filename: marker("filename"), lineno: -1, colno: 1.5 }),
+      errorEvent({ stack: "", lineno: "12", colno: Number.NaN }),
+    ]);
+
+    expect(file.events.map(withoutTimes)).toEqual([
+      { schemaVersion: 1, kind: "error", source: "error", message: MASKED, stack: MASKED, filename: MASKED },
+      { schemaVersion: 1, kind: "error", source: "error", message: MASKED, stack: MASKED },
+    ]);
+    expect(text).not.toMatch(/synthetic|x:|12a|1234567890/);
+  });
+
+  it("is built only from fixed values: keys of a thrown value or rejection reason never stand in for the event's own", async () => {
+    // A rejected promise whose reason is an object with the event's own field names, serialized as catchfn does.
+    const reason = {
+      kind: "network", source: "error", seq: 0, timestamp: 0, schemaVersion: 2, message: marker("reason-message"),
+      name: marker("reason-name"), stack: `    at ${marker("reason")} (x:999:999)`, filename: marker("reason-filename"),
+      lineno: 999, colno: 999, url: marker("reason-url"), args: [marker("reason-arg")],
+    };
+    const rejection = errorEvent({ source: "unhandledrejection", message: JSON.stringify(reason), value: reason });
+    // A synchronous error, and one whose event carries extra fields only a broken collector could add.
+    const thrown = errorEvent({
+      name: "RangeError", stack: `RangeError: ${marker("message")}\n    at run (http://localhost:5173/main.ts:4:9)`,
+      filename: "http://localhost:5173/main.ts", lineno: 4, colno: 9,
+    });
+    const padded = errorEvent({ url: marker("url"), level: "error", args: [marker("arg")], extra: marker("extra"), value: [marker("value")] });
+    const { text, file } = await attachment([rejection, thrown, padded]);
+
+    expect(file.events).toEqual([
+      { schemaVersion: 1, kind: "error", seq: rejection.seq, timestamp: ANCHOR, source: "unhandledrejection", message: MASKED, value: MASKED },
+      {
+        schemaVersion: 1, kind: "error", seq: thrown.seq, timestamp: ANCHOR, source: "error", message: MASKED, name: MASKED,
+        stack: `${MASKED}:4:9`, filename: MASKED, lineno: 4, colno: 9,
+      },
+      { schemaVersion: 1, kind: "error", seq: padded.seq, timestamp: ANCHOR, source: "error", message: MASKED, value: MASKED },
+    ]);
+    for (const event of file.events) expect(validateEvidenceEvent(event)).toEqual([]);
+    expect(text).not.toMatch(/synthetic|999|network|RangeError|main\.ts|localhost/);
+  });
+
+  it("is left out when its source is unknown or reading it throws, and so is any kind but console, error, network and WebSocket", () => {
+    expect(maskEvidenceEvent(errorEvent({ source: marker("source") }))).toBeNull();
+    const throwing = new Proxy(errorEvent({}), {
+      get: (target, key) => {
+        if (key === "stack") throw new Error(marker("getter"));
+        return Reflect.get(target, key) as unknown;
+      },
+    });
+    expect(maskEvidenceEvent(throwing)).toBeNull();
+    const breadcrumb = { schemaVersion: 1, kind: "breadcrumb", seq: 1, timestamp: ANCHOR, type: "custom", message: marker("breadcrumb") };
+    expect(maskEvidenceEvent(breadcrumb as EvidenceEvent)).toBeNull();
+    const network = { schemaVersion: 1, kind: "network", seq: 2, timestamp: ANCHOR, transport: "fetch", method: "GET", url: "/api", status: 500 };
+    expect(maskEvidenceEvent(network as EvidenceEvent)).toBe(network);
+  });
+});
+
+describe("scanStackLocations", () => {
+  /** Characters read per character of input, at most: one forward pass, plus a bounded look back from each line end. */
+  const LINEAR_BOUND = 4;
+  const malformed: Record<string, (size: number) => string> = {
+    "one long frame-like line with no end": (size) => `    at ${"1:".repeat(size / 2)}`,
+    "colons and digits after an @": (size) => `@${":1".repeat(size / 2)}`,
+    "frames whose numbers are too long": (size) => `    at x (${"9".repeat(20)}:${"9".repeat(20)})\n`.repeat(size / 50),
+    "lines of only digits and colons": (size) => "@1:2:3:4:5:6:7:8:9:0\n".repeat(size / 20),
+    "blank lines": (size) => "\n".repeat(size),
+    "indentation with no frame": (size) => " ".repeat(size),
+    "short valid frames": (size) => "@x:1:2\n".repeat(size / 7),
+  };
+
+  for (const [name, build] of Object.entries(malformed)) {
+    it(`reads ${name} in linear work as it grows`, () => {
+      const steps = [1_000, 10_000, 100_000].map((size) => {
+        const stack = build(size);
+        const result = scanStackLocations(stack, Infinity);
+        expect(result.steps).toBeLessThanOrEqual(LINEAR_BOUND * (stack.length + 1));
+        return result.steps / (stack.length + 1);
+      });
+      // The work per character stays the same as the input grows a hundredfold.
+      expect(Math.max(...steps) / Math.min(...steps)).toBeLessThan(1.1);
+    });
+  }
+
+  it("stops at the frame limit", () => {
+    const { locations } = scanStackLocations("@x:1:2\n".repeat(200));
+    expect(locations).toHaveLength(50);
+  });
+});
