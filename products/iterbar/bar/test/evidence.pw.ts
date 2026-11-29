@@ -570,6 +570,11 @@ test("a console call holding a credential cue anywhere is posted with every argu
       ["%s %s", "4111 1111", "1111 1111"],
       ["%c?%6Bey=%j", `--private: ${fake}`, fake],
       [`saved {'session "main"':'${fake}'}`],
+      // A cue the arguments complete, a compound name, and Basic credentials before a full stop.
+      ["%s@example.test/x", `https://${["test-user", fake].join(":")}`],
+      [`csrftoken=${fake}`],
+      [`login failed with Basic ${btoa(["test-user", fake].join(":"))}.`],
+      ["%s%d", "41111111", 11_111_111],
     ];
     for (const args of calls) console.log(...args);
     return calls.map((args) => args.length);
@@ -578,6 +583,7 @@ test("a console call holding a credential cue anywhere is posted with every argu
     ["Author loaded", { id: 42 }],
     ['saved {"url":"https://api.example.test:8443","build":42,"owner":"ann@team.example.test","status":"ready"}'],
     ["GET /auth/session", { id: 44 }],
+    ["GET https://example.test/api//alice@example.test", "tokenizer ready"],
   ];
   await page.evaluate((calls) => { for (const args of calls) console.log(...args); }, kept);
 

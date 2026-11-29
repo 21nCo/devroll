@@ -58,6 +58,23 @@ describe("console events with a credential cue", () => {
     ["a plural name", [`passwords: ${leak}`]],
     ["a card number printed in pieces", ["%s %s", "4111 1111", "1111 1111"]],
     ["a card number printed across arguments", ["4111 1111", "1111 1111"]],
+    ["a card number completed by a number", ["%s%d", "41111111", 11_111_111]],
+    ["URL user info completed by the next argument", ["%s@example.test/x", `https://${userinfo(leak)}`]],
+    ["Basic and its value as separate arguments", ["Basic", btoa(userinfo(leak))]],
+    ["a scheme formed by a substituted argument", [`Bear%s ${leak}`, "er"]],
+    ["a key parameter completed by an argument", ["GET /api?%s", `key=${leak}`]],
+    ["a key parameter name completed by an argument", ["GET /api?ke%s", `y=${leak}`]],
+    ["a raw quote in URL user info", [`GET https://${userinfo(`pa"${leak}`)}@example.test/x`]],
+    ["a raw comma in URL user info", [`GET https://${userinfo(`pa,${leak}`)}@example.test/x`]],
+    ["an apostrophe in URL user info", [`GET https://${userinfo(`pa'${leak}`)}@example.test/x`]],
+    ["an angle bracket in URL user info", [`GET https://${userinfo(`pa<${leak}`)}@example.test/x`]],
+    ["Basic credentials before a full stop", [`login failed with Basic ${btoa(userinfo(leak))}.`]],
+    ["Basic credentials after the word basic", [`basic Basic ${btoa(userinfo(leak))}`]],
+    ["base64url Basic credentials", [`Basic ${btoa(userinfo(`${leak}>>?`)).replace(/\+/g, "-").replace(/\//g, "_")}`]],
+    ["a lowercase negotiate before a lowercase token", ["negotiate abc", leak]],
+    ["a form-encoded key parameter", [`GET /api?+key+=${leak}`]],
+    ...["passwordhash", "sessionid", "csrftoken", "accesstoken", "refreshtoken", "clientsecret", "newpassword", "PHPSESSID", "JSESSIONID"]
+      .map((name): [string, unknown[]] => [`the compound name ${name}`, [`${name}=${leak}`]]),
   ];
 
   it.each(cases)("%s", (_, args) => {
@@ -100,6 +117,13 @@ describe("console events without a text cue", () => {
     ["a host named after a word", ["GET https://session.example.test/items?page=2"]],
     ["Vite's messages", ["[vite] connected."]],
     ["arguments printed apart that would spell a name together", ["status", "idle", "class", "name"]],
+    ["a spaced JSON url then an email", ['saved {"url": "https://api.example.test", "owner": "ann@team.example.test"}']],
+    ["a JS object url then an email", ["saved {url:'https://api.example.test',owner:'ann@team.example.test'}"]],
+    ["an array of a url and an email", ['["https://api.example.test","ann@team.example.test"]']],
+    ["an email after a path's double slash", ["GET https://example.test/api//alice@example.test"]],
+    ["an auth path after an IPv6 host", ["GET https://[::1]/auth/session"]],
+    ["words that start with a name", ["tokenizer ready", "secretary added", "authors listed", { id: 46 }]],
+    ["numbers that form no card number", ["%s%d", "id", 42]],
   ];
 
   it.each(kept)("%s", (_, args) => {
@@ -132,6 +156,20 @@ describe("error events", () => {
   it("replaces only a member under a sensitive key of an error without a text cue", () => {
     const event = errorEvent({ message: "failed", value: { [pw]: leak, reason: "timeout" } });
     expect(redactEvent(event)).toEqual({ ...event, value: { [pw]: REDACTED, reason: "timeout" } });
+    const compound = errorEvent({ message: "failed", value: { passwordhash: leak, reason: "timeout" } });
+    expect(redactEvent(compound)).toEqual({ ...compound, value: { passwordhash: REDACTED, reason: "timeout" } });
+    expect(consoleArgs([{ sessionid: leak, PHPSESSID: leak, title: "Draft" }])).toEqual([{ sessionid: REDACTED, PHPSESSID: REDACTED, title: "Draft" }]);
+  });
+
+  it("replaces the stack lines copied from a message with a cue, even ones written like a frame", () => {
+    const frame = "    at f (http://localhost:5173/src/a.ts:1:2)";
+    const event = errorEvent({ name: "Error", message: `token rejected:\n    at ${leak}`, stack: `Error: token rejected:\n    at ${leak}\n${frame}` });
+    expect((redactEvent(event) as ErrorEvent).stack).toBe(`${REDACTED}\n${REDACTED}\n${frame}`);
+  });
+
+  it("masks a card number in a frame line, and keeps the rest of the frame", () => {
+    const event = errorEvent({ message: "boom", stack: "Error: boom\n    at load (http://localhost:5173/src/4111111111111111.js:1:2)" });
+    expect((redactEvent(event) as ErrorEvent).stack).toBe("Error: boom\n    at load (http://localhost:5173/src/XXXX-XXXX-XXXX-XXXX.js:1:2)");
   });
 
   it("posts an error without a cue byte-identical, but replaces a frame line holding URL user info", () => {

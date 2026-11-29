@@ -14,6 +14,16 @@ const SENSITIVE_WORDS = new Set([
   "password", "passwd", "pwd", "passphrase", "secret", "token", "auth", "authorization", "authorisation", "apikey", "accesskey",
   "credential", "cookie", "session", "sid", "cvv", "ssn", "creditcard", "cardnumber",
 ]);
+/**
+ * Sensitive words also read inside a name written with no separator, after any letters and before one of
+ * `COMPOUND_ENDS` (`csrftoken`, `passwordhash`, `PHPSESSID`, `JSESSIONID`); `auth` only before one of them (`authkey`).
+ * Words that only start with one (`tokenizer`, `secretary`, `Author`) are not names.
+ */
+const COMPOUND_WORDS = [
+  "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "accesskey", "credential", "cookie", "session",
+  "sessid", "cvv", "creditcard", "cardnumber",
+];
+const COMPOUND_ENDS = ["id", "hash", "key", "value", "val", "data", "str", "string", "header", "cookie", "token"];
 /** Sensitive names written as two words (`api key`, `card_number`, `socialSecurity`). */
 const SENSITIVE_PAIRS = new Set(["api key", "access key", "credit card", "card number", "social security"]);
 /** The same names with nothing between their words, for a name formed where two printed pieces meet. */
@@ -25,15 +35,25 @@ const WORD = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
  * A URL, or a path standing on its own (`GET /auth/session`, a stack frame's file), whose words are not names. Each
  * part is matched atomically and must end where a path ends, so `/password=…` is still read as a name.
  */
-const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}[\]\\]*))\1(?=((?:\/[\w.~%+!-]*)*))\2|(?=((?:\/[\w.~%+!-]*)+))\3)(?=$|[\s?#"'<>()[\]{}\\,]|:\d)/gi;
-/** A URL's user info, within one authority: it never crosses a quote, comma, bracket, backslash or whitespace. */
-const URL_USERINFO = /\/\/[^\s/?#"'<>,{}[\]\\]*@/;
-/** A `key` query parameter (other sensitive parameter names are sensitive words). */
-const KEY_PARAMETER = /[?&;]key=/i;
+const URL_OR_PATH = /(?<![\w)\]}/.~%+!-])(?:(?:[a-z][a-z\d]{0,31}:)?\/\/(?=([^\s/?#"'<>,{}\\]*))\1(?=((?:\/[\w.~%+!-]*)*))\2|(?=((?:\/[\w.~%+!-]*)+))\3)(?=$|[\s?#"'<>()[\]{}\\,]|:\d)/gi;
+/**
+ * A URL's user info, within one authority: from slashes that start one (not a path's `//`) to an `@`, never crossing
+ * whitespace, `/?#\` or where one quoted string ends and the next begins (`","`, `',`), so a JSON URL and a later
+ * email are not read as one. Quotes, commas and brackets inside a password are read, as a URL parser reads them.
+ */
+const URL_USERINFO = /(?<![\w.~%+!/-])\/{2,}(?:(?!["'`]\s*[,;)}\]]|[,{[]\s*["'`])[^\s/?#\\])*@/;
+/** A `key` query parameter, `+` or spaces around the name too (other sensitive parameter names are sensitive words). */
+const KEY_PARAMETER = /[?&;][+\s]*key[+\s]*=/i;
 const BEARER = /\bbearer\b/i;
-/** `Basic` and the value after it: a cue only when the value is base64 of `user:password`, or holds a `%`. */
-const BASIC = /\bbasic[ \t]+([^\s"',;)}\]]+)/gi;
-/** `Digest` and `Negotiate`: a cue unless written in lowercase before a plain lowercase word (`sha digest of`). */
+/**
+ * `Basic` and the value after it (read ahead, so `basic Basic <value>` reads both): a cue only when the value is base64
+ * or base64url of `user:password`, or holds a `%`.
+ */
+const BASIC = /\bbasic[ \t]+(?=([^\s"',;)}\]]+))/gi;
+/**
+ * `Digest` and `Negotiate`. A Negotiate token is always a cue, and a capitalised scheme alone; a lowercase `digest`
+ * before a plain lowercase word is prose (`sha digest of`), since Digest credentials are `name=value` pairs.
+ */
 const WORD_SCHEME = /\b(digest|negotiate)\b(?:[ \t]+(\S+))?/gi;
 /** A stack frame line, in V8 (`    at f (url:1:2)`) or Firefox and Safari (`f@url:1:2`) form. */
 const STACK_FRAME = /^\s+at\s|^[^\s@]*@\S+:\d+:\d+$/;
@@ -75,14 +95,25 @@ function readings(text: string): string[] | undefined {
 function namesSensitive(text: string): boolean {
   const words = text.replace(URL_OR_PATH, " ").match(WORD)?.map((word) => word.toLowerCase()) ?? [];
   return words.some((word, index) =>
-    SENSITIVE_WORDS.has(word) || (word.endsWith("s") && SENSITIVE_WORDS.has(word.slice(0, -1)))
+    sensitiveWord(word) || (word.endsWith("s") && sensitiveWord(word.slice(0, -1)))
     || (index > 0 && SENSITIVE_PAIRS.has(`${words[index - 1]} ${word}`)));
 }
 
-/** Whether `value` is base64 (padded or not) of a `user:password` pair. */
+/** Whether one lowercase word is a sensitive name, alone or in a compound (`csrftoken`, `sessionid`). */
+function sensitiveWord(word: string): boolean {
+  if (SENSITIVE_WORDS.has(word)) return true;
+  return ["", ...COMPOUND_ENDS].some((end) => {
+    if (!word.endsWith(end)) return false;
+    const stem = word.slice(0, word.length - end.length);
+    return COMPOUND_WORDS.some((name) => stem.endsWith(name)) || (end !== "" && stem.endsWith("auth"));
+  });
+}
+
+/** Whether `value` starts with base64 or base64url (padded or not) of a `user:password` pair. */
 function basicCredentials(value: string): boolean {
+  const encoded = /^[\w+/-]*/.exec(value)![0].replace(/-/g, "+").replace(/_/g, "/");
   try {
-    return atob(value.padEnd(Math.ceil(value.length / 4) * 4, "=")).includes(":");
+    return atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")).includes(":");
   } catch {
     return false;
   }
@@ -93,7 +124,8 @@ function readingCue(text: string): boolean {
   if (namesSensitive(text) || BEARER.test(text) || URL_USERINFO.test(text) || KEY_PARAMETER.test(text)) return true;
   for (const [, value] of text.matchAll(BASIC)) if (value!.includes("%") || basicCredentials(value!)) return true;
   for (const [, scheme, value] of text.matchAll(WORD_SCHEME)) {
-    if (scheme !== scheme!.toLowerCase() || (value !== undefined && !/^[a-z]+$/.test(value))) return true;
+    const lowercase = scheme === scheme!.toLowerCase();
+    if (!lowercase || (value !== undefined && (scheme!.toLowerCase() === "negotiate" || !/^[a-z]+$/.test(value)))) return true;
   }
   return false;
 }
@@ -179,12 +211,13 @@ function* occurrences(text: string, name: string): Generator<[number, number]> {
 }
 
 /**
- * Whether a sensitive name or a card number is formed where printed pieces meet, in either order a console call may
- * print them. Nothing depends on which `%` pairs Chromium substitutes.
+ * Whether a credential cue or a card number is formed where printed pieces meet (`Bear%s` and `er`, `?%s` and
+ * `key=`), in either order a console call may print them. Nothing depends on which `%` pairs Chromium substitutes.
  */
 function joinedCue(args: readonly SerializedValue[]): boolean {
-  const pieces = args.map((arg) => (typeof arg === "string" ? arg : NOT_TEXT));
+  const pieces = args.map((arg) => (typeof arg === "string" ? arg : typeof arg === "number" ? String(arg) : NOT_TEXT));
   return [droppedView(pieces), substitutedView(pieces)].some(({ text, seams }) => {
+    if (textCue(text)) return true;
     // A card number printed in pieces goes with the event, since no one piece holds it.
     const cards = Array.from(text.matchAll(CARD_NUMBER), (match): [number, number] => [match.index, match.index + match[0].length]);
     if (crossesSeam(seams, cards)) return true;
@@ -215,13 +248,16 @@ function structural(value: SerializedValue): SerializedValue {
 }
 
 /**
- * A stack with each frame line that holds a cue replaced whole. Every other line is replaced too when the error holds
- * a cue (`masked`), and only has card numbers masked when it does not.
+ * A stack with each frame line that holds a cue replaced whole, and card numbers masked in the others. When the error
+ * holds a cue (`masked`), every line that is not a frame is replaced too, and so is each line the stack copies from
+ * the message (`message`), even one written like a frame.
  */
-function redactedStack(stack: string, masked: boolean): string {
-  return stack.split("\n").map((line) => {
-    if (!STACK_FRAME.test(line)) return masked ? REDACTED : cardMasked(line);
-    return textCue(line) ? REDACTED : line;
+function redactedStack(stack: string, masked: boolean, message = ""): string {
+  const at = masked && message !== "" ? stack.indexOf(message) : -1;
+  const messageLines = at === -1 ? 0 : stack.slice(0, at + message.length).split("\n").length;
+  return stack.split("\n").map((line, index) => {
+    if (index < messageLines || !STACK_FRAME.test(line)) return masked ? REDACTED : cardMasked(line);
+    return textCue(line) ? REDACTED : cardMasked(line);
   }).join("\n");
 }
 
@@ -267,7 +303,7 @@ function maskedEvent(event: EvidenceEvent): EvidenceEvent {
   if (event.value !== undefined) masked.value = REDACTED;
   if (event.stack !== undefined) {
     try {
-      masked.stack = redactedStack(event.stack, true);
+      masked.stack = redactedStack(event.stack, true, event.message);
     } catch {
       masked.stack = REDACTED;
     }

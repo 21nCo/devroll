@@ -282,17 +282,19 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   credential cue has every argument replaced whole by `[REDACTED]` (the
   number of arguments is kept). The strings read are every argument and
   nested member, as written, with JSON escapes and percent-encoding decoded
-  at every level, and the arguments joined with each `%` pair dropped, so a
-  name split across arguments or by `%_` still counts. A cue is a sensitive
-  name as a whole word (`password`, `secret`, `token`, `auth`, `api key`,
-  `access key`, `credential`, `cookie`, `session`, `sid`, card data; in
-  camelCase, snake or kebab case too, but not inside a word such as
-  `Author` or in a URL path such as `/auth/session`), `Bearer`, `Basic`
-  before base64 `user:password`, `Digest` or `Negotiate` (not as lowercase
-  prose), URL user info, or a `key` query parameter. An error with a cue has
-  its message, name and value replaced, and keeps only the stack frames
-  that hold none. A member under a sensitive key is replaced alone, at any
-  depth. Everything else is attached exactly as logged, except card numbers,
+  at every level, and the arguments joined with each `%` pair dropped or
+  filled by the next argument, so a cue split across arguments or by `%_`
+  still counts. A cue is a sensitive name as a whole word (`password`,
+  `secret`, `token`, `auth`, `api key`, `access key`, `credential`,
+  `cookie`, `session`, `sid`, card data; in camelCase, snake or kebab case
+  too, or ending a compound such as `csrftoken`, `sessionid` or
+  `passwordhash`, but not starting a word such as `Author` or `tokenizer`,
+  nor in a URL path such as `/auth/session`), `Bearer`, `Basic` before
+  base64 `user:password`, `Negotiate` and a token, `Digest` (not as
+  lowercase prose), URL user info, or a `key` query parameter. An error
+  with a cue has its message, name and value replaced, and keeps only the
+  stack frames that hold none and are not copied from the message. A member
+  under a sensitive key is replaced alone, at any depth. Everything else is attached exactly as logged, except card numbers,
   which are masked as catchfn masks them. A secret logged with nothing
   naming it is attached as it is: evidence is on by default, so remove it
   from an item, or turn it off, before sending if the page logs such values.

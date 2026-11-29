@@ -80,9 +80,10 @@ The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
 with sensitive values as `[REDACTED]`, and never a body. Console and error events are redacted per event: when any string
 of a console event (any argument or nested member, decoded at every JSON and percent level, or the arguments joined with
-each `%` pair dropped) holds a credential cue (a sensitive name as a whole word, `Bearer`, `Basic` credentials, `Digest`
-or `Negotiate`, URL user info or a `key` parameter), every argument reads `[REDACTED]`, the number of arguments kept; an
-error with a cue has its message, name and value replaced and keeps only the stack frames without one. A member under a
+each `%` pair dropped or filled by the next argument) holds a credential cue (a sensitive name as a whole word or ending
+a compound such as `csrftoken`, `Bearer`, `Basic` credentials, `Digest` or `Negotiate`, URL user info or a `key`
+parameter), every argument reads `[REDACTED]`, the number of arguments kept; an error with a cue has its message, name
+and value replaced and keeps only the stack frames without one that are not copied from the message. A member under a
 sensitive key (password, secret, token, auth, API or access key, credential, cookie, session, card field) reads
 `[REDACTED]` on its own. Everything else is kept exactly as logged, except card numbers, which are masked. `omittedEvents` counts the window's oldest events left out to
 bound the file's size.
