@@ -86,10 +86,12 @@ npm view "@iterbar/cli@$V" version    # prints V
 Pack from a fresh clone, so nothing local leaks into the tarballs. Use the pnpm version the repository pins:
 
 ```bash
-RELEASE_SHA="$(git rev-parse "iterbar-cli-v$V^{commit}")"   # the same commit, in case this is a new shell
+# In your usual checkout. In a new shell, set V again first.
+test -n "$V" && RELEASE_SHA="$(git rev-parse --verify "iterbar-cli-v$V^{commit}")" && echo "release commit $RELEASE_SHA"
+# Go on only after that printed the commit.
 git clone https://github.com/21nCo/devroll.git ~/iterbar-first-publish/devroll
 cd ~/iterbar-first-publish/devroll
-git checkout --detach "$RELEASE_SHA"
+git checkout --detach "$RELEASE_SHA" && test "$(git rev-parse HEAD)" = "$RELEASE_SHA" && echo "OK at $RELEASE_SHA"
 git status --porcelain                         # prints nothing
 PACKS="$HOME/iterbar-first-publish/packs" && mkdir -p "$PACKS"
 pnpm --version                                 # must print 11.16.0, the packageManager pin; if not:
@@ -140,16 +142,16 @@ instead of pnpm: don't publish it.
 ## 3. Publish each one by hand, in order
 
 `npm publish` asks for your one-time password (or opens the browser for a security key) on each run. Publish the
-tarball you checked, not the folder. Run one line at a time: each publishes one package, then checks that npm has it
+tarball you checked, not the folder, with `--tag latest` so your npm configuration can't pick another dist-tag. Run one line at a time: each publishes one package, then checks that npm has it
 at exactly `V`, and prints `OK` only then. Don't run the next line until the previous one printed its `OK`; if a
 publish fails, fix the cause and run the same line again:
 
 ```bash
-npm publish "$PACKS/iterbar-variants-$V.tgz" --access public && test "$(npm view "@iterbar/variants@$V" version)" = "$V" && echo "OK @iterbar/variants"
-npm publish "$PACKS/iterbar-bar-$V.tgz" --access public && test "$(npm view "@iterbar/bar@$V" version)" = "$V" && echo "OK @iterbar/bar"
-npm publish "$PACKS/iterbar-vite-$V.tgz" --access public && test "$(npm view "@iterbar/vite@$V" version)" = "$V" && echo "OK @iterbar/vite"
-npm publish "$PACKS/iterbar-react-$V.tgz" --access public && test "$(npm view "@iterbar/react@$V" version)" = "$V" && echo "OK @iterbar/react"
-npm publish "$PACKS/iterbar-svelte-$V.tgz" --access public && test "$(npm view "@iterbar/svelte@$V" version)" = "$V" && echo "OK @iterbar/svelte"
+npm publish "$PACKS/iterbar-variants-$V.tgz" --access public --tag latest && test "$(npm view "@iterbar/variants@$V" version)" = "$V" && echo "OK @iterbar/variants"
+npm publish "$PACKS/iterbar-bar-$V.tgz" --access public --tag latest && test "$(npm view "@iterbar/bar@$V" version)" = "$V" && echo "OK @iterbar/bar"
+npm publish "$PACKS/iterbar-vite-$V.tgz" --access public --tag latest && test "$(npm view "@iterbar/vite@$V" version)" = "$V" && echo "OK @iterbar/vite"
+npm publish "$PACKS/iterbar-react-$V.tgz" --access public --tag latest && test "$(npm view "@iterbar/react@$V" version)" = "$V" && echo "OK @iterbar/react"
+npm publish "$PACKS/iterbar-svelte-$V.tgz" --access public --tag latest && test "$(npm view "@iterbar/svelte@$V" version)" = "$V" && echo "OK @iterbar/svelte"
 ```
 
 The registry can take a moment to show a new version: if a `test` fails right after a successful publish, rerun only
