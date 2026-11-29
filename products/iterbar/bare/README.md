@@ -32,6 +32,9 @@ SDK, ws) are fetched only when the command runs. Requires Node.js 22.13 or newer
    npx iterbar init --agent claude   # or codex, cursor, all
    ```
 
+   For Codex, `init` prints an `[mcp_servers.iterbar]` table instead of writing one: add it to Codex's `config.toml`
+   (in `$CODEX_HOME`, default `~/.codex`) before you start Codex.
+
 3. Open your app's dev page, leave feedback in the bar, and paste the prompt `init` printed into your agent. The
    agent reads the feedback through the MCP tools `list_feedback`, `get_feedback`, `get_batch`, `wait_for_feedback`
    and `list_slots`, and answers with `reply` and `set_status`.
@@ -65,8 +68,9 @@ registering the server by hand.
 
 To run the command line without a download, or by its path (`node node_modules/@iterbar/cli/dist/cli.js`, as some MCP
 setups need), install it in the project with `npm install --save-dev @iterbar/cli`. That gives the project the
-`iterbar` command and the agent skill (`node_modules/@iterbar/cli/skills/iterbar`), and `npx iterbar` runs that copy
-when it is the same version.
+`iterbar` command and the agent skill (`node_modules/@iterbar/cli/skills/iterbar`). `npx iterbar` then runs that copy
+directly, whatever its version, so keep it at the version of `iterbar` you use; this package's own command runs a
+project copy only when it is the same version.
 
 ## Library
 
