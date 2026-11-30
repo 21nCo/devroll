@@ -1,0 +1,21 @@
+products/diffpanel/cli/src/front-door.test.ts
+  s_e281177f4c558d::t_6aa597f4f6c8d2 37-38,46-48,54
+scripts/verify-package-consumer.mjs
+  s_e281177f4c558d::t_9a03000e513ebc 207-208,212-213,218
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "054194c873ddb567766e0a29f721baa8c2a8d34e",
+  "prompts": {},
+  "sessions": {
+    "s_e281177f4c558d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b0c-7526-7280-b7ca-a5a930e2ba9a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
