@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EvidenceEvent } from "catchfn";
 import { MASKED, maskEvidenceEvent } from "./mask.js";
@@ -13,12 +14,32 @@ describe("thrownFields", () => {
     return "test-getter@x:7654321:8765432";
   };
 
+  const domExceptionCode = Object.getOwnPropertyDescriptor(DOMException.prototype, "code")!.get!;
+  const isDomException = (value: unknown): boolean => {
+    try {
+      domExceptionCode.call(value);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // Node has neither `Error.isError` nor Firefox's `Error.prototype.stack` accessor: both are installed before the
-  // module reads them, as a browser that has them would, and removed after.
+  // module reads them, as Firefox has them, and removed after. Like Firefox's, the `Error.isError` brand-checks without
+  // running code and accepts a DOMException too, and the `stack` getter walks a receiver that is not an error itself up
+  // its prototype chain to find one.
   beforeAll(async () => {
-    Object.defineProperty(Error, "isError", { configurable: true, writable: true, value: (value: unknown) => value instanceof Error });
+    Object.defineProperty(Error, "isError", {
+      configurable: true, writable: true, value: (value: unknown) => types.isNativeError(value) || isDomException(value),
+    });
     Object.defineProperty(Error.prototype, "stack", {
-      configurable: true, get(this: object) { return stacks.get(this); }, set(this: object, value: string) { stacks.set(this, value); },
+      configurable: true,
+      get(this: object) {
+        let found: object | null = Object(this) as object;
+        while (found !== null && !types.isNativeError(found)) found = Object.getPrototypeOf(found) as object | null;
+        return found === null ? undefined : stacks.get(found);
+      },
+      set(this: object, value: string) { stacks.set(this, value); },
     });
     vi.resetModules();
     errors = await import("./errors.js");
@@ -64,6 +85,26 @@ describe("thrownFields", () => {
     expect(fieldsOf(reason, "at-sign")).toEqual({ value: MASKED });
     expect(fieldsOf(undefined, "at-sign")).toEqual({ value: MASKED });
     expect(fieldsOf(null, "at-sign")).toEqual({ value: MASKED });
+    expect(state.reads).toBe(0);
+  });
+
+  it("masks a DOMException's stack without calling the stack accessor, so no proxy trap of its prototype runs", () => {
+    const traps = { count: 0 };
+    const counted = new Proxy(DOMException.prototype, Object.fromEntries(
+      (["get", "getPrototypeOf", "getOwnPropertyDescriptor", "has", "ownKeys"] as const).map((trap) => [trap, (...args: unknown[]) => {
+        traps.count += 1;
+        return (Reflect[trap] as (...a: unknown[]) => unknown)(...args);
+      }]),
+    ));
+    const exception = new DOMException("test-value", "test-name");
+    Reflect.deleteProperty(exception, "stack");
+    Object.setPrototypeOf(exception, counted);
+    stacks.set(exception, "render@x:7:8");
+    expect(fieldsOf(exception, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    const own = new DOMException("test-value");
+    Object.defineProperty(own, "stack", { configurable: true, writable: true, value: "render@x:7:8" });
+    expect(fieldsOf(own, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    expect(traps.count).toBe(0);
     expect(state.reads).toBe(0);
   });
 

@@ -288,9 +288,11 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   in `omittedEvents`; a kept call never has fewer placeholders than arguments.
   Page errors are recorded by the bar itself, through the browser's own
   error event fields only: it never reads a thrown or rejected value (no
-  getter, `toJSON`, conversion or proxy trap of it runs, nor an error's own
-  `name`, `message` or `stack` accessor), and tells an error from any other
-  value with `Error.isError`. An error event keeps its source
+  getter, `toJSON`, conversion or proxy trap of it or its prototype chain
+  runs, nor an error's own `name`, `message` or `stack` accessor), and tells
+  an error from any other value with `Error.isError`. A DOMException, which
+  Firefox's `Error.isError` also accepts, keeps no stack locations: its stack
+  is always `"[Masked]"`. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one

@@ -39,9 +39,17 @@ const ERROR_EVENT_FILENAME = intrinsicGetter("ErrorEvent", "filename");
 const ERROR_EVENT_LINENO = intrinsicGetter("ErrorEvent", "lineno");
 const ERROR_EVENT_COLNO = intrinsicGetter("ErrorEvent", "colno");
 const REJECTION_REASON = intrinsicGetter("PromiseRejectionEvent", "reason");
-/** Firefox writes an error's stack through this accessor of `Error.prototype`. */
+/**
+ * Firefox writes an error's stack through this accessor of `Error.prototype`. Called only on an ordinary error: on any
+ * other receiver Firefox's getter walks its prototype chain, running a page proxy's traps there.
+ */
 const ERROR_STACK = intrinsicGetter("Error", "stack");
-/** `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included. */
+/** `DOMException.prototype`'s own `code` getter: it throws for a receiver that is not a DOMException and runs no page code. */
+const DOM_EXCEPTION_CODE = intrinsicGetter("DOMException", "code");
+/**
+ * `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included. It
+ * accepts an ordinary error and, in Firefox, a DOMException.
+ */
 const IS_ERROR = intrinsicFunction<(value: unknown) => boolean>(() => Reflect.get(Error, "isError"));
 const ADD_LISTENER = intrinsicFunction<EventTarget["addEventListener"]>(() => EventTarget.prototype.addEventListener);
 const REMOVE_LISTENER = intrinsicFunction<EventTarget["removeEventListener"]>(() => EventTarget.prototype.removeEventListener);
@@ -60,13 +68,20 @@ function platformRead(get: ((this: unknown) => unknown) | undefined, target: unk
 }
 
 /**
- * The stack text of `error`, a real error, read only on an engine that writes at-sign stacks (`style`, the only stacks
- * whose locations are kept) and only as the engine wrote it: an own data property (Safari), or `Error.prototype`'s
- * own accessor (Firefox) when the error has no `stack` of its own. A `stack` accessor the page defined is never
- * called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole line.
+ * Whether `error`, accepted by `Error.isError`, is an ordinary ECMAScript error rather than a DOMException: told by
+ * {@link DOM_EXCEPTION_CODE}'s brand check, so no page code runs. Without that getter it cannot be told, and is not.
+ */
+const isOrdinaryError = (error: object): boolean => DOM_EXCEPTION_CODE !== undefined && platformRead(DOM_EXCEPTION_CODE, error) === NOT_READ;
+
+/**
+ * The stack text of `error`, an ordinary error (a DOMException's stack is always masked), read only on an engine that
+ * writes at-sign stacks (`style`, the only stacks whose locations are kept) and only as the engine wrote it: an own
+ * data property (Safari), or `Error.prototype`'s own accessor (Firefox) when the error has no `stack` of its own. A
+ * `stack` accessor the page defined is never called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole
+ * line.
  */
 function atSignStack(error: object, style: StackStyle | null): string {
-  if (style !== "at-sign") return MASKED;
+  if (style !== "at-sign" || !isOrdinaryError(error)) return MASKED;
   try {
     const own = Object.getOwnPropertyDescriptor(error, "stack");
     const stack: unknown = own === undefined ? platformRead(ERROR_STACK, error) : ownField(own, "value");
@@ -79,9 +94,10 @@ function atSignStack(error: object, style: StackStyle | null): string {
 
 /**
  * The fields a thrown or rejected `value` adds to its error event, read without running any of its code: an error
- * gets a masked `name` and its stack (see {@link atSignStack}; `style` is this engine's by default), any other value,
- * `null` and `undefined` included, a masked `value`. Nothing else of it is read, so a getter or proxy trap on it never
- * runs. Where an error cannot be told apart that way, neither is added.
+ * (a DOMException included) gets a masked `name` and its stack (see {@link atSignStack}; `style` is this engine's by
+ * default), any other value, `null` and `undefined` included, a masked `value`. Nothing else of it is read, so no
+ * getter or proxy trap on it, or on its prototype chain, runs. Where an error cannot be told apart that way, neither is
+ * added.
  */
 export function thrownFields(value: unknown, style?: StackStyle | null): Pick<ErrorEvidenceEvent, "name" | "stack" | "value"> {
   if (value === NOT_READ || !IS_ERROR) return {};
