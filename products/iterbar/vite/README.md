@@ -76,10 +76,12 @@ present), and component tests see the DOM as the components render it.
 
 ## Leftover variants: `iterbar check`
 
-In `vite build` the plugin reads every `Variants` element of the project's
-source as the framework compilers parse it: Svelte components through the
-app's `svelte/compiler`, React modules through `@vitejs/plugin-react`'s Babel
-pass. A slot whose `variants` (or `versions`) object lists more than one
+In `vite build` the plugin reads every `Variants` element of the modules the
+build compiles as the framework compilers parse them: Svelte components and
+script modules through the app's `svelte/compiler`, React modules through
+`@vitejs/plugin-react`'s Babel pass. That covers modules outside the Vite root
+(a sibling workspace package, reported with a `../` path) and module ids with a
+query; third-party modules in `node_modules` are not read. A slot whose `variants` (or `versions`) object lists more than one
 variant gets a build warning; the build still succeeds and renders each slot's
 default.
 
@@ -87,10 +89,14 @@ default.
 its usual output) and exits with code 1 while any slot has more than one
 variant, so CI can block it. It fails closed: a `variants` value it cannot read
 statically (a function call, a condition, spread props, a variable used
-anywhere else, `Variants` passed around or re-exported, or a module that
-imports `@iterbar/react` but that no `@vitejs/plugin-react` Babel pass
-compiled) counts as more than one, and so does a build that never ran the
-plugin. `--root`, `--config` and `--mode` choose the app, its Vite config and
+anywhere else or exported, `Variants` passed around, re-exported or loaded
+with `import()`, an import of either package's entry under another name, such as a
+`resolve.alias`, or a module that imports
+`@iterbar/react` but that no `@vitejs/plugin-react` Babel pass compiled)
+counts as more than one, and so does a build that never ran the plugin. Uses
+that are only types (`import type`, `export type { Variants }`) are ignored.
+The check always builds once, even when the app's config sets
+`build.watch`. `--root`, `--config` and `--mode` choose the app, its Vite config and
 the mode. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
 ## The daemon

@@ -1,8 +1,7 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type SlotState } from "@iterbar/core";
+import { MAX_COMMENT_LENGTH } from "./composer.js";
+import { DaemonRequestError } from "./connection.js";
 import { h } from "./dom.js";
-
-/** Longest note sent with a choice, as for a comment. */
-const MAX_NOTE_LENGTH = 20_000;
 
 /**
  * The `choose_variant` feedback that tells the agent to keep `choice` and delete the slot's other variants. Like a
@@ -28,14 +27,22 @@ export function chooseVariantDraft(
 }
 
 export interface ChooseWinnerOptions {
-  /** Sends the choice and its note; rejects with a message for the user. */
+  /** Sends the choice and its note; rejects with a message for the user (a `DaemonRequestError` from the daemon). */
   readonly send: (choice: ActiveVariant, note: string) => Promise<void>;
+}
+
+/** The choice an open confirmation asks about: fixed when it opens, whatever the panel shows afterwards. */
+interface Confirmation {
+  readonly choice: ActiveVariant;
+  readonly others: number;
 }
 
 /**
  * "Choose as winner" under a slot's variants: marks the variant shown now as the one to keep. A first press asks for
  * confirmation, with an optional note, since the agent then deletes the other variants; sending posts a
- * `choose_variant` feedback item. A slot with a single variant has nothing to choose, so the control is hidden.
+ * `choose_variant` feedback item. The confirmation names, and sends, the slot and variant shown when it opened; showing
+ * another slot withdraws it (once a send in progress settles), so a winner for that slot needs a confirmation of its
+ * own. A slot with a single variant has nothing to choose, so the control is hidden.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -43,7 +50,7 @@ export class ChooseWinner {
   readonly #start = h("button", { type: "button", class: "choose-start", "data-role": "choose-winner" });
   readonly #question = h("p", { class: "choose-question", "data-role": "choose-question", id: "iterbar-choose-question" });
   readonly #note = h("textarea", {
-    class: "composer-text", "data-role": "choose-note", rows: "2", maxlength: String(MAX_NOTE_LENGTH),
+    class: "composer-text", "data-role": "choose-note", rows: "2", maxlength: String(MAX_COMMENT_LENGTH),
     placeholder: "Note for your agent (optional)", "aria-label": "Note for your agent (optional)",
     "aria-describedby": "iterbar-choose-question",
   });
@@ -53,12 +60,13 @@ export class ChooseWinner {
     this.#question, this.#note, h("div", { class: "draft-actions" }, this.#send, this.#cancel));
   readonly #status = h("p", { class: "muted choose-status", "data-role": "choose-status", role: "status" });
   #slot: SlotState | null = null;
+  #open: Confirmation | null = null;
   #sending = false;
 
   constructor(options: ChooseWinnerOptions) {
     this.#options = options;
     this.element = h("div", { class: "choose", "data-role": "choose", hidden: true }, this.#start, this.#confirm, this.#status);
-    this.#start.addEventListener("click", () => this.#open());
+    this.#start.addEventListener("click", () => this.#ask());
     this.#cancel.addEventListener("click", () => this.#close(true));
     this.#send.addEventListener("click", () => void this.#submit());
     this.#confirm.addEventListener("keydown", (event) => {
@@ -73,26 +81,38 @@ export class ChooseWinner {
     });
   }
 
-  /** Follows the slot the panel shows, or `null` when it shows none. Another slot closes an open confirmation. */
+  /**
+   * Follows the slot the panel shows, or `null` when it shows none. Another slot, or one without the confirmed
+   * variant, withdraws an open confirmation; during a send, once it settles.
+   */
   update(slot: SlotState | null): void {
     const previous = this.#slot;
     this.#slot = slot && slot.variants.length > 1 ? slot : null;
-    if (previous?.slot !== this.#slot?.slot) {
+    if (!this.#sending && (previous?.slot !== this.#slot?.slot || !this.#stillShown())) {
       this.#close(false);
-      this.#status.textContent = "";
+      if (previous?.slot !== this.#slot?.slot) this.#status.textContent = "";
     }
     this.element.hidden = this.#slot === null;
     if (!this.#slot) return;
     const { slot: name, activeVariant } = this.#slot;
     this.#start.textContent = `Choose ${activeVariant} as the winner`;
     this.#start.title = `Ask your agent to keep ${activeVariant} of ${name} and delete its other variants`;
-    this.#question.textContent = `Keep ${activeVariant} of ${name}? Your agent deletes the other ${this.#slot.variants.length - 1} `
-      + `${this.#slot.variants.length === 2 ? "variant" : "variants"}.`;
   }
 
-  #open(): void {
+  /** Whether the panel still shows the open confirmation's slot, with its variant. */
+  #stillShown(): boolean {
+    const open = this.#open;
+    return open === null || (this.#slot?.slot === open.choice.slot && this.#slot.variants.includes(open.choice.variant));
+  }
+
+  #ask(): void {
     if (!this.#slot || this.#sending) return;
+    const { slot, activeVariant, variants } = this.#slot;
+    this.#open = { choice: { slot, variant: activeVariant }, others: variants.length - 1 };
+    this.#question.textContent = `Keep ${activeVariant} of ${slot}? Your agent deletes the other ${this.#open.others} `
+      + `${this.#open.others === 1 ? "variant" : "variants"}.`;
     this.#status.textContent = "";
+    this.#note.value = "";
     this.#start.hidden = true;
     this.#confirm.hidden = false;
     this.#note.focus();
@@ -100,6 +120,7 @@ export class ChooseWinner {
 
   #close(focusStart: boolean): void {
     if (this.#sending) return;
+    this.#open = null;
     this.#confirm.hidden = true;
     this.#start.hidden = false;
     this.#note.value = "";
@@ -107,25 +128,33 @@ export class ChooseWinner {
   }
 
   async #submit(): Promise<void> {
-    const slot = this.#slot;
-    if (!slot || this.#sending || this.#confirm.hidden) return;
-    // The variant shown when Send is pressed, which the question names.
-    const choice = { slot: slot.slot, variant: slot.activeVariant };
+    const open = this.#open;
+    if (!open || this.#sending || this.#confirm.hidden) return;
+    const { slot, variant } = open.choice;
     this.#sending = true;
     this.#send.disabled = true;
     this.#cancel.disabled = true;
     this.#status.textContent = "Sending…";
+    let message: string;
+    let keepOpen = false;
     try {
-      await this.#options.send(choice, this.#note.value);
-      this.#sending = false;
-      this.#close(true);
-      this.#status.textContent = `Sent: your agent keeps ${choice.variant} of ${choice.slot}.`;
+      await this.#options.send(open.choice, this.#note.value);
+      message = `Sent: your agent keeps ${variant} of ${slot}.`;
     } catch (error) {
-      this.#status.textContent = `The choice was not sent: ${(error as Error).message}`;
-    } finally {
-      this.#sending = false;
-      this.#send.disabled = false;
-      this.#cancel.disabled = false;
+      if (error instanceof DaemonRequestError && error.mayBeStored) {
+        // No clear answer: the daemon may have filed it, and a second one would be a second instruction.
+        message = `Your choice of ${variant} for ${slot} may already be stored: the daemon gave no clear answer. `
+          + "Check the inbox before choosing again.";
+      } else {
+        message = `Your choice of ${variant} for ${slot} was not sent: ${(error as Error).message}`;
+        keepOpen = true;
+      }
     }
+    this.#sending = false;
+    this.#send.disabled = false;
+    this.#cancel.disabled = false;
+    // A refusal keeps the confirmation to try again, unless the panel has moved to another slot meanwhile.
+    if (!keepOpen || !this.#stillShown()) this.#close(true);
+    this.#status.textContent = message;
   }
 }

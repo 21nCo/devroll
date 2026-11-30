@@ -51,8 +51,19 @@ function isReference(parent: Node | null, field: string | null): boolean {
   if (parent.type === "Property" && field === "key" && !parent.computed && !parent.shorthand) return false;
   // Only a type reads nothing at runtime; any other TypeScript node around an identifier may (`Variants<T>`, `Variants!`).
   if (TYPE_ONLY.has(parent.type)) return false;
+  // `export { name }` reads the local `name` (the parser gives both fields one node); an exported alias is no variable.
+  if (parent.type === "ExportSpecifier") return field === "local" || parent.local === parent.exported;
   return !["LabeledStatement", "BreakStatement", "ContinueStatement", "ImportSpecifier", "ImportDefaultSpecifier",
-    "ImportNamespaceSpecifier", "ExportSpecifier", "MethodDefinition", "PropertyDefinition"].includes(parent.type);
+    "ImportNamespaceSpecifier", "MethodDefinition", "PropertyDefinition"].includes(parent.type);
+}
+
+/** Whether a call or `import()` loads `@iterbar/svelte` at runtime: `import("@iterbar/svelte")`, `require(...)`. */
+function loadsPackage(node: Node): boolean {
+  if (node.type === "ImportExpression") return literalString(node.source as Node) === SVELTE_PACKAGE;
+  if (node.type !== "CallExpression" || !Array.isArray(node.arguments)) return false;
+  const callee = node.callee as Node;
+  const named = (callee.type === "Identifier" && callee.name === "require") || callee.type === "Import";
+  return named && literalString(node.arguments[0] as Node | undefined) === SVELTE_PACKAGE;
 }
 
 function attributeValue(attribute: AST.Attribute): Node | "text" | null {
@@ -66,10 +77,26 @@ function attributeValue(attribute: AST.Attribute): Node | "text" | null {
 }
 
 /**
+ * The `Variants` uses of a script module (`.js`, `.ts`, `.svelte.ts`) that names `@iterbar/svelte`, read as the module
+ * script of a component, with offsets in the module's own code. Null when it does not parse.
+ */
+export function svelteScriptVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): Found[] | null {
+  const open = `<script module${typescript ? ' lang="ts"' : ""}>`;
+  const found = svelteVariants(parser, `${open}${code}</script>`, filename);
+  return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
+}
+
+/** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
+function typeOnly(declaration: Node, specifier: Node | null): boolean {
+  return declaration.exportKind === "type" || specifier?.exportKind === "type";
+}
+
+/**
  * The `Variants` uses of a Svelte component, as the Svelte compiler's parser reads it: every `<Variants>` element with
  * the variants its attributes spell out, and every other use of `Variants` (`<svelte:component this={Variants}>`, a
- * script that passes it on or re-exports it) as one whose variants cannot be read. Null when the component does not
- * parse; its build then fails on it.
+ * script that passes it on, re-exports it or loads the package at runtime) as one whose variants cannot be read. Only
+ * type-only uses, which the compiler erases, are ignored. Null when the component does not parse; its build then fails
+ * on it.
  */
 export function svelteVariants(parser: SvelteParser, code: string, filename: string): Found[] | null {
   let ast: AST.Root;
@@ -81,29 +108,42 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   const found: Found[] = [];
   const named = new Set<string>();
   const namespaces = new Set<string>();
-  let imports = false;
-  for (const script of [ast.module, ast.instance]) {
-    for (const statement of (script?.content.body ?? []) as unknown as Node[]) {
-      const source = isNode(statement.source) ? statement.source.value : null;
-      if (source !== SVELTE_PACKAGE) continue;
-      if (statement.type === "ImportDeclaration") {
-        imports = true;
-        if (statement.importKind === "type") continue;
-        for (const specifier of statement.specifiers as Node[]) {
-          const local = String((specifier.local as Node).name);
-          if (specifier.type === "ImportSpecifier") {
-            const imported = specifier.imported as Node;
-            if ((imported.name ?? imported.value) === "Variants" && specifier.importKind !== "type") named.add(local);
-          } else namespaces.add(local);
-        }
-      } else if (statement.type === "ExportAllDeclaration" || (statement.type === "ExportNamedDeclaration"
-        && (statement.specifiers as Node[]).some((specifier) => (specifier.local as Node).name === "Variants"))) {
-        found.push({ start: Number(statement.start), slot: null, variants: { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" } });
+  /** The identifiers of type-only exports and of `export … from`, which read no local variable. */
+  const notReads = new Set<Node>();
+  let readsPackage = false;
+  const statements = [ast.module, ast.instance].flatMap((script) => (script?.content.body ?? []) as unknown as Node[]);
+  for (const statement of statements) {
+    const source = isNode(statement.source) ? statement.source.value : null;
+    if (statement.type === "ExportNamedDeclaration") {
+      for (const specifier of (statement.specifiers ?? []) as Node[]) {
+        if (source !== null || typeOnly(statement, specifier)) notReads.add(specifier.local as Node);
       }
     }
+    if (source !== SVELTE_PACKAGE) continue;
+    readsPackage = true;
+    if (statement.type === "ImportDeclaration") {
+      if (statement.importKind === "type") continue;
+      for (const specifier of statement.specifiers as Node[]) {
+        const local = String((specifier.local as Node).name);
+        if (specifier.type === "ImportSpecifier") {
+          const imported = specifier.imported as Node;
+          if ((imported.name ?? imported.value) === "Variants" && specifier.importKind !== "type") named.add(local);
+        } else namespaces.add(local);
+      }
+    } else if (!typeOnly(statement, null) && (statement.type === "ExportAllDeclaration" || (statement.type === "ExportNamedDeclaration"
+      && (statement.specifiers as Node[]).some((specifier) => !typeOnly(statement, specifier)
+        && ((specifier.local as Node).name ?? (specifier.local as Node).value) === "Variants")))) {
+      found.push({ start: Number(statement.start), slot: null, variants: { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" } });
+    }
   }
+  // A runtime load of the package, which the analysis cannot follow.
+  walk([ast.module, ast.instance, ast.fragment], (node) => {
+    if (!loadsPackage(node)) return;
+    readsPackage = true;
+    found.push({ start: Number(node.start), slot: null, variants: { reason: `${SVELTE_PACKAGE} is loaded at runtime, so its Variants cannot be checked` } });
+  });
   // A component that names the package but whose scripts the parser did not read (a preprocessor language) fails closed.
-  if (!imports && code.includes(SVELTE_PACKAGE)) {
+  if (!readsPackage && code.includes(SVELTE_PACKAGE)) {
     return [{ start: 0, slot: null, variants: { reason: `the component mentions ${SVELTE_PACKAGE} but its imports could not be read` } }];
   }
   if (named.size === 0 && namespaces.size === 0) return found;
@@ -131,7 +171,7 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
       const name = String(node.id.name);
       declared.set(name, declared.has(name) ? null : node);
     }
-    if (node.type !== "Identifier" || !isReference(parent, field)) return;
+    if (node.type !== "Identifier" || !isReference(parent, field) || notReads.has(node)) return;
     if (parent?.type === "VariableDeclarator" && field === "id") return;
     const list = references.get(String(node.name)) ?? [];
     list.push(node);
@@ -144,7 +184,9 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
     const declaration = declarator ? findDeclaration(ast, declarator) : null;
     const init = isNode(declarator?.init) ? unwrapExpression(declarator.init) : null;
     const onlyHere = (references.get(name) ?? []).every((reference) => allowed.has(reference));
-    if (declaration?.kind !== "const" || init?.type !== "ObjectExpression" || !onlyHere) return { reason: dynamicReason(identifier) };
+    if (declaration?.node.kind !== "const" || declaration.exported || init?.type !== "ObjectExpression" || !onlyHere) {
+      return { reason: dynamicReason(identifier) };
+    }
     return objectVariants(init);
   };
 
@@ -184,11 +226,13 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   return found;
 }
 
-/** The declaration (`const`, `let`) a declarator belongs to. */
-function findDeclaration(ast: AST.Root, declarator: Node): Node | null {
-  let result: Node | null = null;
-  walk([ast.module, ast.instance, ast.fragment], (node) => {
-    if (node.type === "VariableDeclaration" && (node.declarations as unknown[]).includes(declarator)) result = node;
+/** The declaration (`const`, `let`) a declarator belongs to, and whether it is exported (`export const`). */
+function findDeclaration(ast: AST.Root, declarator: Node): { node: Node; exported: boolean } | null {
+  let result: { node: Node; exported: boolean } | null = null;
+  walk([ast.module, ast.instance, ast.fragment], (node, parent) => {
+    if (node.type === "VariableDeclaration" && (node.declarations as unknown[]).includes(declarator)) {
+      result = { node, exported: parent?.type === "ExportNamedDeclaration" };
+    }
   });
   return result;
 }

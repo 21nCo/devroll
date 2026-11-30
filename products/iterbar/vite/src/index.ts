@@ -1,8 +1,10 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis } from "./check/analysis.js";
+import { REACT_PACKAGE } from "./check/react.js";
+import { SVELTE_PACKAGE } from "./check/svelte.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -170,7 +172,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
        * to dev only: it adds the Babel plugin that stamps JSX host elements with their source location.
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
-        if (building(config)) return analysis.reactBabel(babel, context.id, sourceRootOf(config));
+        if (building(config)) return analysis.reactBabel(babel, context.id);
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
@@ -187,6 +189,16 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (building(resolved)) analysis.start();
+    },
+
+    // What each Variants package resolves to in this build, so the analysis finds an import of it under an alias.
+    async buildStart() {
+      const config = this.environment.getTopLevelConfig();
+      if (!building(config)) return;
+      for (const name of [REACT_PACKAGE, SVELTE_PACKAGE]) {
+        const resolved = await this.resolve(name, join(config.root, "index.html"), { skipSelf: true }).catch(() => null);
+        analysis.resolved(name, resolved?.id ?? null);
+      }
     },
 
     resolveId(source, importer, resolveOptions) {
@@ -219,10 +231,11 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     },
 
     // Ahead of `vite-plugin-svelte`'s preprocessors and compiler, so each stamp names the component as written, and
-    // ahead of `@vitejs/plugin-react`'s Babel pass, which the analysis joins for the modules it marks here.
+    // ahead of `@vitejs/plugin-react`'s Babel pass, which the analysis joins for the modules it marks here. A build's
+    // analysis reads every module of the project (any type, with a query or outside the root), not third-party ones.
     transform: {
       order: "pre",
-      filter: { id: /\.svelte$|\.[cm]?[jt]sx?$/ },
+      filter: { id: { exclude: /[\\/]node_modules[\\/]/ } },
       handler(code, id) {
         const config = this.environment.getTopLevelConfig();
         if (building(config)) {
@@ -306,7 +319,16 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     },
 
     buildEnd() {
-      if (building(this.environment.getTopLevelConfig())) analysis.finish((message) => this.warn(message));
+      const config = this.environment.getTopLevelConfig();
+      if (!building(config)) return;
+      const graph = {
+        ids: this.getModuleIds(),
+        importsOf: (id: string) => {
+          const info = this.getModuleInfo(id);
+          return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
+        },
+      };
+      analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

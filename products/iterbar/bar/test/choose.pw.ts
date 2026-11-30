@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@iterbar/cli/daemon";
 import { bearerAuthorization, SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { feedbackRecordPath } from "@iterbar/core/node";
+import { fakeDaemon } from "./support/fake-daemon.js";
 import { expect, HERO, inBar, mountBar, openPanel, PRICING, registerSlots, test } from "./support/fixtures.js";
 
 // Choosing a slot's winner from the bar, against the real daemon from iterbar: the choice is stored as a
@@ -107,6 +108,60 @@ test("without a daemon, says why the choice was not sent and keeps it open", asy
   await openPanel(page, "variants");
   await inBar(page, "[data-role=choose-winner]").click();
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toContainText("The choice was not sent: Choosing a winner needs the Iterbar daemon");
+  await expect(inBar(page, "[data-role=choose-status]")).toContainText("Your choice of v1 for pricing was not sent: Choosing a winner needs the Iterbar daemon");
   await expect(inBar(page, "[data-role=choose-confirm]")).toBeVisible();
+});
+
+test("showing another slot during a send withdraws the confirmation: a refusal does not turn it into a choice for that slot", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING, HERO]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  let release!: () => void;
+  fake.holdFeedback = new Promise((resolve) => { release = resolve; });
+  fake.failFeedback = 409;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-note]").fill("About pricing");
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sending…");
+  await inBar(page, "[data-role=slot-select]").selectOption("hero");
+  release();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Your choice of v1 for pricing was not sent: The daemon refused it (409): The store is locked");
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose a as the winner");
+
+  // The other slot's winner needs its own confirmation, which starts without the first one's note.
+  fake.holdFeedback = null;
+  fake.failFeedback = null;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep a of hero? Your agent deletes the other 1 variant.");
+  await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps a of hero.");
+  expect(fake.requests.filter((request) => request.method === "POST" && request.path === "/feedback")).toHaveLength(2);
+  expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "hero", variant: "a" }, text: "" })]);
+});
+
+test("a choice that gets no clear answer may be stored: the bar says so and asks for a fresh confirmation", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  fake.dropFeedbackAnswer = true;
+  await inBar(page, "[data-role=choose-winner]").click();
+  // The confirmation keeps the variant it asked about while the page shows another.
+  await inBar(page, "[data-variant=v2]").click();
+  await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep v1 of pricing? Your agent deletes the other 2 variants.");
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(
+    "Your choice of v1 for pricing may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.");
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose v2 as the winner");
+  expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" } })]);
 });

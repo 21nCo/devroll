@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { createBuilder, type InlineConfig } from "vite";
+import { createBuilder, type InlineConfig, type Plugin } from "vite";
 import { describeUsage, installCollector, isLeftover, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
@@ -50,6 +50,24 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
 }
 
 /**
+ * Keeps `iterbar check` to one build that ends: the app's `build.watch`, top-level or of an environment, is turned off
+ * after every other plugin's config hooks (Vite's config merge skips a `null`, so an inline `build.watch: null` cannot).
+ */
+function oneBuild(): Plugin {
+  return {
+    name: "iterbar-check-one-build",
+    enforce: "post",
+    config(config) {
+      if (config.build) config.build.watch = null;
+      for (const environment of Object.values(config.environments ?? {})) if (environment.build) environment.build.watch = null;
+    },
+    configEnvironment(_name, environment) {
+      if (environment.build) environment.build.watch = null;
+    },
+  };
+}
+
+/**
  * `iterbar check`: builds the app as `vite build` does (its config, plugins and output), with the Iterbar plugin's
  * analysis recording every `Variants` usage the framework compilers read. It passes when every usage has exactly one
  * variant. A usage whose variants cannot be read statically counts as more than one, and so does a build that never
@@ -63,12 +81,19 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
     const builder = await createBuilder({
       logLevel: "warn",
       ...options.inlineConfig,
+      plugins: [...(options.inlineConfig?.plugins ?? []), oneBuild()],
       root,
       ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
       ...(options.mode === undefined ? {} : { mode: options.mode }),
     }, null);
-    await builder.buildApp();
-    if (collector.builds === 0) {
+    // A watching build would return before it compiles, and never end.
+    const watching = Object.values(builder.environments).filter((environment) => environment.config.build.watch);
+    if (watching.length > 0) {
+      error = `build.watch is still on for the ${watching.map((environment) => environment.name).join(", ")} build; iterbar check builds once`;
+    } else {
+      await builder.buildApp();
+    }
+    if (error === null && collector.builds === 0) {
       error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
     }
   } catch (cause) {

@@ -1,5 +1,4 @@
 import type { NodePath, PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
-import { sourcePath, type SourceRoot } from "../source/location.js";
 import { dynamicReason, lastIndex, literalString, objectVariants, unwrapExpression, type Node, type StaticVariants, type VariantsUsage } from "./usage.js";
 
 /** The package whose `Variants` the React analysis looks for. */
@@ -19,20 +18,25 @@ function attributeName(attribute: BabelTypes.JSXAttribute | BabelTypes.JSXSpread
   return attribute.type === "JSXAttribute" && attribute.name.type === "JSXIdentifier" ? attribute.name.name : null;
 }
 
-/** Whether `path` is only a type (`typeof Variants`), which renders nothing. */
+/** Whether `path` is only a type (`typeof Variants`, `export type { Variants }`), which the compiler erases. */
 function inType(path: NodePath): boolean {
+  const specifier = path.parentPath;
+  if (specifier?.isExportSpecifier() && (specifier.node.exportKind === "type"
+    || (specifier.parent as BabelTypes.ExportNamedDeclaration).exportKind === "type")) return true;
   return path.findParent((parent) => parent.isTSType() || parent.isTSTypeQuery() || parent.isTSInterfaceDeclaration()
     || parent.isTSTypeAliasDeclaration()) !== null;
 }
 
 /**
- * The variants of an identifier: a `const` bound to an object literal whose every use is the variants prop of a
- * `Variants` element, so nothing else can add to it. Anything else cannot be read statically.
+ * The variants of an identifier: a `const` bound by name (not destructured) to an object literal, not exported, whose
+ * every use is the variants prop of a `Variants` element, so nothing else can add to it. Anything else cannot be read
+ * statically.
  */
 function identifierVariants(path: NodePath<BabelTypes.Identifier>, isVariants: IsVariants): StaticVariants {
   const binding = path.scope.getBinding(path.node.name);
   const declarator = binding?.path;
-  if (!binding || !binding.constant || binding.kind !== "const" || !declarator?.isVariableDeclarator() || !declarator.node.init) {
+  if (!binding || !binding.constant || binding.kind !== "const" || !declarator?.isVariableDeclarator() || !declarator.node.init
+    || declarator.node.id.type !== "Identifier" || declarator.parentPath.parentPath?.isExportNamedDeclaration() !== false) {
     return { reason: dynamicReason(path.node as unknown as Node) };
   }
   const onlyHere = binding.referencePaths.every((reference) => {
@@ -48,12 +52,15 @@ function identifierVariants(path: NodePath<BabelTypes.Identifier>, isVariants: I
   return objectVariants(init);
 }
 
-/** The variants a `Variants` element passes, read from its props as React applies them (the last one wins). */
+/**
+ * The variants a `Variants` element passes, read from its props as React applies them: the last of a repeated prop
+ * wins, and `variants` wins over `versions`.
+ */
 function elementVariants(element: NodePath<BabelTypes.JSXOpeningElement>, isVariants: IsVariants): StaticVariants {
   const attributes = element.get("attributes");
   let index = -1;
   for (const name of ["variants", "versions"]) {
-    index = attributes.findIndex((attribute) => attributeName(attribute.node) === name);
+    index = lastIndex(attributes, (attribute) => attributeName(attribute.node) === name);
     if (index !== -1) break;
   }
   const lastSpread = lastIndex(attributes, (attribute) => attribute.isJSXSpreadAttribute());
@@ -87,27 +94,25 @@ function elementSlot(element: BabelTypes.JSXOpeningElement): string | null {
 
 function isPackageCall(t: typeof BabelTypes, node: BabelTypes.CallExpression): boolean {
   const [first] = node.arguments;
-  if (!first || first.type !== "StringLiteral" || first.value !== REACT_PACKAGE) return false;
+  if (!first || first.type === "SpreadElement" || first.type === "ArgumentPlaceholder"
+    || literalString(first as unknown as Node) !== REACT_PACKAGE) return false;
   return node.callee.type === "Import" || (t.isIdentifier(node.callee) && node.callee.name === "require");
 }
 
 /**
- * The Babel plugin that records each use of `@iterbar/react`'s `Variants` in a project source file, as
+ * The Babel plugin that records each use of `@iterbar/react`'s `Variants` in one module, reported as `file`, as
  * `@vitejs/plugin-react`'s Babel pass parses it: every `<Variants>` element with the variants its props spell out, and
  * every other use of `Variants` (passed to `createElement`, re-exported, imported dynamically) as one whose variants
- * cannot be read. It changes nothing.
+ * cannot be read. Only type-only uses, which the compiler erases, are ignored. It changes nothing.
  */
 export function reactVariantsPlugin(
-  root: SourceRoot, record: (usage: VariantsUsage) => void, analyzed: (id: string) => void,
+  file: string, record: (usage: VariantsUsage) => void, analyzed: () => void,
 ): (babel: BabelApi) => PluginObj<PluginPass> {
   return ({ types: t }) => ({
     name: "iterbar-variants-analysis",
     visitor: {
-      Program(program, state) {
-        const filename = state.file.opts.filename;
-        const file = filename ? sourcePath(root, filename.split("?")[0]!) : null;
-        if (!filename || file === null) return;
-        analyzed(filename);
+      Program(program) {
+        analyzed();
         const at = (node: BabelTypes.Node, slot: string | null, variants: StaticVariants) => record({
           file, line: node.loc?.start.line ?? 1, column: (node.loc?.start.column ?? 0) + 1, framework: "react", slot,
           variants: "variants" in variants ? variants.variants : null, reason: "reason" in variants ? variants.reason : null,
@@ -125,9 +130,10 @@ export function reactVariantsPlugin(
                 namespaces.push(specifier.local.name);
               }
             }
-          } else if ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source?.value === REACT_PACKAGE) {
+          } else if ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source?.value === REACT_PACKAGE
+            && node.exportKind !== "type") {
             const reexports = node.type === "ExportAllDeclaration" || node.specifiers.some((specifier) =>
-              specifier.type === "ExportNamespaceSpecifier" || (specifier.type === "ExportSpecifier"
+              specifier.type === "ExportNamespaceSpecifier" || (specifier.type === "ExportSpecifier" && specifier.exportKind !== "type"
                 && (specifier.local.type === "Identifier" ? specifier.local.name : "") === "Variants"));
             if (reexports) at(node, null, { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" });
           }

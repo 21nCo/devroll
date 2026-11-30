@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, type PluginOption } from "vite";
+import { build, type InlineConfig, type PluginOption } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import { runCheck, type CheckResult } from "./index.js";
@@ -34,9 +34,14 @@ async function write(files: Record<string, string>): Promise<void> {
 
 const BUILD = { write: false, rollupOptions: { external: [/^@iterbar\//] } };
 
-async function check(framework: "react" | "svelte", plugins: PluginOption[] = [iterbar()]): Promise<CheckResult> {
+async function check(framework: "react" | "svelte", plugins: PluginOption[] = [iterbar()], config: InlineConfig = {}): Promise<CheckResult> {
   const frameworkPlugin = framework === "react" ? react() : svelte();
-  return runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [frameworkPlugin, ...plugins], build: BUILD } });
+  return runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [frameworkPlugin, ...plugins], build: BUILD, ...config } });
+}
+
+/** The usages without their columns and framework, to compare. */
+function found(result: CheckResult): { file: string; line: number; slot: string | null; variants: readonly string[] | null; reason: string | null }[] {
+  return result.usages.map(({ file, line, slot, variants, reason }) => ({ file, line, slot, variants, reason }));
 }
 
 function reactApp(app: string): Record<string, string> {
@@ -122,6 +127,66 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
     expect(result.leftovers).toEqual([expect.objectContaining({ file: "src/main.js", reason: expect.stringContaining("did not compile it") })]);
   });
+
+  it("reads repeated props as React does, and fails closed on destructured, exported and runtime-loaded variants", async () => {
+    await write(reactApp(`${REACT_HEADER}const { variants } = { variants: { a: A, b: B } };\nexport const shared = { a: A };\n`
+      + "export const App = () => <>\n"
+      + "  <Variants slot=\"twice\" default=\"a\" variants={{ a: A }} variants={{ a: A, b: B }} />\n"
+      + "  <Variants slot=\"bound\" default=\"a\" variants={variants} />\n"
+      + "  <Variants slot=\"exported\" default=\"a\" variants={shared} />\n"
+      + "</>;\nexport const later = () => import(`@iterbar/react`);\n"));
+    const result = await check("react");
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 7, slot: "twice", variants: ["a", "b"], reason: null },
+      { file: "src/App.tsx", line: 8, slot: "bound", variants: null, reason: expect.stringContaining("the variable variants") },
+      { file: "src/App.tsx", line: 9, slot: "exported", variants: null, reason: expect.stringContaining("the variable shared") },
+      { file: "src/App.tsx", line: 11, slot: null, variants: null, reason: "@iterbar/react is loaded at runtime, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("passes a project whose other uses of Variants are only types", async () => {
+    await write({
+      ...reactApp(`import { Variants } from "@iterbar/react";\nimport type { Variants as Type } from "@iterbar/react";\nconst A = () => <p>A</p>;\n`
+        + "export type { Variants as Slot };\nexport type Props = typeof Variants | typeof Type;\n"
+        + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\n"),
+      "src/types.ts": 'export type { Variants } from "@iterbar/react";\nexport { type Variants as Other } from "@iterbar/react";\nexport type * from "@iterbar/react";\nexport const ready = true;\n',
+    });
+    await writeFile(join(root, "src/main.tsx"), 'import { createRoot } from "react-dom/client";\nimport { App } from "./App";\nimport { ready } from "./types";\n'
+      + 'if (ready) createRoot(document.getElementById("root")!).render(<App />);\n');
+    const result = await check("react");
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 6, slot: "pricing", variants: ["a"], reason: null }]);
+  });
+
+  it("checks modules from outside the root, with a query, and fails closed on an aliased import", async () => {
+    const app = join(root, "app");
+    const slot = (name: string) => `${REACT_HEADER}export const ${name} = () => <Variants slot="${name.toLowerCase()}" default="a" variants={{ a: A, b: B }} />;\n`;
+    await write({
+      "app/index.html": '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
+      "app/src/main.tsx": 'import { createRoot } from "react-dom/client";\nimport { Outside } from "../../lib/Outside";\nimport { Query } from "./Query.tsx?x";\n'
+        + 'import { Aliased } from "./Aliased";\ncreateRoot(document.getElementById("root")!).render(<><Outside /><Query /><Aliased /></>);\n',
+      "app/src/Query.tsx": slot("Query"),
+      "app/src/Aliased.tsx": 'import { Variants } from "ui";\nconst A = () => <p>A</p>;\nexport const Aliased = () => <Variants slot="aliased" default="a" variants={{ a: A }} />;\n',
+      "lib/Outside.tsx": slot("Outside"),
+    });
+    const result = await runCheck({ root: app, configFile: false, inlineConfig: {
+      logLevel: "silent", plugins: [react(), iterbar()], build: BUILD, resolve: { alias: { ui: "@iterbar/react" } },
+    } });
+    expect(found(result)).toEqual([
+      { file: "../lib/Outside.tsx", line: 4, slot: "outside", variants: ["a", "b"], reason: null },
+      { file: "src/Aliased.tsx", line: 1, slot: null, variants: null, reason: expect.stringContaining("imports @iterbar/react under another name") },
+      { file: "src/Query.tsx", line: 4, slot: "query", variants: ["a", "b"], reason: null },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("builds once when the app's config watches, and fails on what it found", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const result = await check("react", [iterbar()], { build: { ...BUILD, watch: {} } });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toEqual([expect.objectContaining({ slot: "pricing", variants: ["a", "b"] })]);
+  });
 });
 
 describe("iterbar check: Svelte", () => {
@@ -160,6 +225,43 @@ describe("iterbar check: Svelte", () => {
       { line: 10, slot: "two", variants: null, reason: "spread props may replace the variants" },
       { line: 11, slot: null, variants: null, reason: "Variants is used other than as an element" },
     ]);
+  });
+
+  it("fails closed on a component re-exported from a module script, exported variants and a runtime load", async () => {
+    await write({
+      ...SVELTE_PARTS,
+      "src/Lib.svelte": '<script module>\n  import { Variants as V } from "@iterbar/svelte";\n  import * as Iterbar from "@iterbar/svelte";\n  export { V, Iterbar as All };\n</script>\n',
+      ...svelteApp(`<script module lang="ts">\n  import { Variants } from "@iterbar/svelte";\n  import type { Variants as Type } from "@iterbar/svelte";\n  import A from "./A.svelte";\n`
+        + "  export const shared = { a: A };\n  export const later = () => import(\"@iterbar/svelte\");\n</script>\n<script lang=\"ts\">\n  import { V } from \"./Lib.svelte\";\n</script>\n\n"
+        + "<Variants slot=\"exported\" default=\"a\" variants={shared} />\n<V slot=\"elsewhere\" default=\"a\" variants={{ a: A, b: A }} />\n"),
+    });
+    const result = await check("svelte");
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 6, slot: null, variants: null, reason: "@iterbar/svelte is loaded at runtime, so its Variants cannot be checked" },
+      { file: "src/App.svelte", line: 12, slot: "exported", variants: null, reason: expect.stringContaining("the variable shared") },
+      { file: "src/Lib.svelte", line: 4, slot: null, variants: null, reason: "Variants is used other than as an element" },
+      { file: "src/Lib.svelte", line: 4, slot: null, variants: null, reason: "Variants is used other than as an element" },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("reads script modules, and passes one whose uses of Variants are only types", async () => {
+    await write({
+      ...SVELTE_PARTS,
+      "src/types.ts": 'import type { Variants as Type } from "@iterbar/svelte";\nexport type { Variants } from "@iterbar/svelte";\nexport type Slot = typeof Type;\nexport const ready = true;\n',
+      "src/slot.svelte.ts": 'import { Variants } from "@iterbar/svelte";\nexport const Slot: unknown = Variants;\n',
+      ...svelteApp(`<script module lang="ts">\n  export type { Variants } from "@iterbar/svelte";\n</script>\n${SVELTE_HEADER}</script>\n\n<Variants slot="pricing" default="a" variants={{ a: A }} />\n`),
+    });
+    await writeFile(join(root, "src/main.js"), 'import { mount } from "svelte";\nimport App from "./App.svelte";\nimport { ready } from "./types";\n'
+      + 'import { Slot } from "./slot.svelte.ts";\nif (ready) mount(App, { target: document.getElementById("app"), props: { Slot } });\n');
+    const result = await check("svelte");
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 10, slot: "pricing", variants: ["a"], reason: null },
+      { file: "src/slot.svelte.ts", line: 2, slot: null, variants: null, reason: "Variants is used other than as an element" },
+    ]);
+    await writeFile(join(root, "src/main.js"), 'import { mount } from "svelte";\nimport App from "./App.svelte";\nimport { ready } from "./types";\n'
+      + 'if (ready) mount(App, { target: document.getElementById("app") });\n');
+    expect(await check("svelte")).toMatchObject({ passed: true, error: null });
   });
 });
 
