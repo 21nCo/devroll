@@ -136,10 +136,10 @@ describe("thrownFields", () => {
   });
 
   // The built-in precondition the module documents: a built-in it takes when it loads runs as the page held it then,
-  // and one replaced later is not called; the global `Error`, which it looks up to tell the stack style at the first
-  // error, runs whatever the page installed by then.
+  // and one replaced later is not called for a thrown value; the global `Error` and its `stack`, which the stack-style
+  // probe looks up the first time a style is needed, run whatever the page installed by then.
   it("calls a taken built-in the page replaced before the bar loaded, not one replaced after, and the live Error", async () => {
-    const calls = { isError: 0, code: 0, stack: 0, probe: 0 };
+    const calls = { isError: 0, code: 0, stack: 0, probe: 0, probeStack: 0 };
     const isError = Object.getOwnPropertyDescriptor(Error, "isError")!;
     const code = Object.getOwnPropertyDescriptor(DOMException.prototype, "code")!;
     const stack = Object.getOwnPropertyDescriptor(Error.prototype, "stack")!;
@@ -155,23 +155,29 @@ describe("thrownFields", () => {
     Object.defineProperty(DOMException.prototype, "code", { ...code, get: counted("code", code.get!) });
     Object.defineProperty(Error.prototype, "stack", { ...stack, get: counted("stack", stack.get!) });
     // Counts are taken as each call returns: the matchers may call `Error.isError` themselves.
-    let after: typeof calls;
-    let before: typeof calls;
+    let replacedLater: typeof calls;
+    let replacedEarlier: typeof calls;
+    let probeAvoided: typeof calls;
     try {
       const replacedAfterLoad = fieldsOf(error, "at-sign");
-      after = { ...calls };
+      replacedLater = { ...calls };
       vi.resetModules();
       const replacedBeforeLoad: Errors = await import("./errors.js");
       const fields = replacedBeforeLoad.thrownFields(error, "at-sign");
-      before = { ...calls };
+      replacedEarlier = { ...calls };
+      // Replaced after load, as Firefox writes a stack: through `Error.prototype`, the error having none of its own.
+      Object.defineProperty(Error.prototype, "stack", { ...stack, get: counted("probeStack", stack.get!) });
       const PlatformError = Error;
       globalThis.Error = class extends PlatformError {
         constructor(message?: string) {
           super(message);
+          Reflect.deleteProperty(this, "stack");
           calls.probe += 1;
         }
       } as ErrorConstructor;
       try {
+        replacedBeforeLoad.thrownFields(error, "at-sign");
+        probeAvoided = { ...calls };
         replacedBeforeLoad.thrownFields(error);
       } finally {
         globalThis.Error = PlatformError;
@@ -183,9 +189,12 @@ describe("thrownFields", () => {
       Object.defineProperty(DOMException.prototype, "code", code);
       Object.defineProperty(Error.prototype, "stack", stack);
     }
-    expect(after).toEqual({ isError: 0, code: 0, stack: 0, probe: 0 });
-    expect(before).toEqual({ isError: 1, code: 1, stack: 1, probe: 0 });
-    expect(calls.probe).toBe(1);
+    expect(replacedLater).toEqual({ isError: 0, code: 0, stack: 0, probe: 0, probeStack: 0 });
+    expect(replacedEarlier).toEqual({ isError: 1, code: 1, stack: 1, probe: 0, probeStack: 0 });
+    // A thrown error's stack is read with the getter taken at load, never the later one; the probe reads the later one.
+    expect(probeAvoided).toMatchObject({ stack: 2, probe: 0, probeStack: 0 });
+    // The probe's own error has no stack here, so stacks are masked whole and the thrown one is not read again.
+    expect(calls).toMatchObject({ stack: 2, probe: 1, probeStack: 1 });
     expect(state.reads).toBe(0);
   });
 });

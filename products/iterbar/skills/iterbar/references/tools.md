@@ -90,10 +90,11 @@ dispatched the error event itself. Recording an error reads none of the thrown o
 proxy trap or diagnostic accessor of it or its prototype chain runs): an error gets a masked `name` and `stack`, any other
 value a masked `value`. A DOMException's inherited stack is never read (its stack is `"[Masked]"` unless it has its own).
 That holds only if the page did not replace the built-ins the bar uses for it: those taken when the bar loads
-(`Error.isError`, `Error.prototype.stack`, `DOMException.prototype.code`, the `ErrorEvent` and `PromiseRejectionEvent`
-getters, `addEventListener`, `removeEventListener`, `Date.now`) before then, and those looked up as an error is recorded
-(the global `Error`, whose constructor and stack tell the engine's stack style at the first error, and the `Reflect`,
-`Object`, `String` and `Number` built-ins) at all. A replacement runs in the built-in's place.
+(`Error.isError`, `DOMException.prototype.code`, the `Error.prototype.stack` getter a thrown error's stack is read with,
+the `ErrorEvent` and `PromiseRejectionEvent` getters, `addEventListener`, `removeEventListener`, `Date.now`) before
+then, and every other built-in, looked up when used, at all: among them the global `Error` and its `stack`, which the
+bar's stack-style probe reads the first time evidence is masked or an error recorded (possibly before any error), and
+`Reflect`, `Object`, `Array` and `Math`. A replacement runs in the built-in's place.
 They tell you when and where something
 was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
 bound the file's size, and any console call with more arguments than the file could hold placeholders for, which is

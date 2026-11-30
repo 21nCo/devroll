@@ -292,14 +292,15 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   runs, nor an error's own `name`, `message` or `stack` accessor), and tells
   an error from any other value with `Error.isError`. This holds only if
   the page has not replaced the built-ins the bar uses for it. Those it takes
-  when it loads (`Error.isError`, `Error.prototype.stack`,
-  `DOMException.prototype.code`, the `ErrorEvent` and `PromiseRejectionEvent`
-  getters, `addEventListener`, `removeEventListener` and `Date.now`) must not
-  be replaced before then; those it looks up as it records an error (the
-  global `Error`, whose constructor and stack tell the engine's stack style
-  at the first error, and the `Reflect`, `Object`, `String` and `Number`
-  built-ins) must not be replaced at all. A replacement runs in the
-  built-in's place. A DOMException, which
+  when it loads (`Error.isError`, `DOMException.prototype.code`, the
+  `Error.prototype.stack` getter it reads a thrown error's stack with, the
+  `ErrorEvent` and `PromiseRejectionEvent` getters, `addEventListener`,
+  `removeEventListener` and `Date.now`) must not be replaced before then.
+  Every other built-in it uses is looked up when used and must not be
+  replaced at all: among them the global `Error` and its `stack`, which the
+  bar's stack-style probe reads the first time evidence is masked or an
+  error recorded (possibly before any error), and `Reflect`, `Object`,
+  `Array` and `Math`. A replacement runs in the built-in's place. A DOMException, which
   Firefox's `Error.isError` also accepts, keeps stack locations only from a
   `stack` of its own; without one, its stack is `"[Masked]"`. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and

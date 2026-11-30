@@ -50,14 +50,15 @@ function intrinsicFunction<T extends (...args: never[]) => unknown>(read: () => 
 }
 
 /*
- * Built-in precondition: the functions and getters below (`Error.isError`, `Error.prototype.stack`,
- * `DOMException.prototype.code`, the `ErrorEvent` and `PromiseRejectionEvent` getters, `addEventListener`,
- * `removeEventListener` and `Date.now`) are taken from the page's globals as they are when this module loads: one the
- * page replaced before then runs in the built-in's place, one it replaces later is not called. Others are looked up
- * as an error is recorded and run whatever the page has installed then: the global `Error`, whose constructor and
- * stack tell the engine's stack style at the first error ({@link engineStackStyle}), and the `Reflect`, `Object`,
- * `String` and `Number` built-ins. Every guarantee in this module that no page code runs holds only when the page has
- * not replaced the former before the bar loads, nor the latter at all.
+ * Built-in precondition: the functions and getters below (`Error.isError`, `DOMException.prototype.code`, the
+ * `Error.prototype.stack` getter a thrown error's stack is read with, the `ErrorEvent` and `PromiseRejectionEvent`
+ * getters, `addEventListener`, `removeEventListener` and `Date.now`) are taken from the page's globals as they are when
+ * this module loads: one the page replaced before then runs in the built-in's place; one it replaces later is not
+ * called for a thrown value. Every other built-in used here or by {@link engineStackStyle} is looked up when used and
+ * runs whatever the page has installed then: among them the global `Error` and its `stack`, which the stack-style
+ * probe reads the first time a style is needed (an error recorded or evidence masked, possibly before any error), and
+ * the `Reflect`, `Object`, `Array`, `Math`, `String` and `Number` built-ins. Every guarantee in this module that no
+ * page code runs holds only when the page has not replaced the former before the bar loads, nor any other at all.
  */
 const ERROR_EVENT_ERROR = intrinsicGetter("ErrorEvent", "error");
 const ERROR_EVENT_FILENAME = intrinsicGetter("ErrorEvent", "filename");
