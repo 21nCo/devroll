@@ -5,7 +5,10 @@ import { describeUsage, installCollector, isLeftover, type VariantsUsage } from 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
 export interface CheckOptions {
-  /** The app's Vite root; defaults to the current directory. */
+  /**
+   * The app's Vite root, over its config's `root`. Without it the build is `vite build`'s in the current directory: its
+   * config's `root`, or the directory itself.
+   */
   readonly root?: string;
   /** Its Vite config file, or `false` for none; Vite finds `vite.config.*` in the root by default. */
   readonly configFile?: string | false;
@@ -74,7 +77,6 @@ function oneBuild(): Plugin {
  * ran the Iterbar plugin: the check fails closed.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const root = resolve(options.root ?? ".");
   const { collector, remove } = installCollector();
   let error: string | null = null;
   try {
@@ -82,7 +84,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       logLevel: "warn",
       ...options.inlineConfig,
       plugins: [...(options.inlineConfig?.plugins ?? []), oneBuild()],
-      root,
+      ...(options.root === undefined ? {} : { root: resolve(options.root) }),
       ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
       ...(options.mode === undefined ? {} : { mode: options.mode }),
     }, null);

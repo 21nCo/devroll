@@ -145,6 +145,56 @@ test("showing another slot during a send withdraws the confirmation: a refusal d
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "hero", variant: "a" }, text: "" })]);
 });
 
+test("showing another slot and coming back during a send still withdraws the confirmation once the refusal arrives", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING, HERO]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  let release!: () => void;
+  fake.holdFeedback = new Promise((resolve) => { release = resolve; });
+  fake.failFeedback = 409;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-note]").fill("About pricing");
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sending…");
+  await inBar(page, "[data-role=slot-select]").selectOption("hero");
+  await inBar(page, "[data-role=slot-select]").selectOption("pricing");
+  release();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Your choice of v1 for pricing was not sent: The daemon refused it (409): The store is locked");
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
+  expect(fake.posts).toEqual([]);
+});
+
+test("navigating to another page withdraws an open confirmation, so no choice is filed under the new page", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-note]").fill("For the first page");
+  // A single-page app's route change that keeps a slot of the same name and variants.
+  await page.evaluate(() => history.pushState({}, "", "/another-route"));
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeVisible();
+  expect(fake.posts).toEqual([]);
+
+  // A fresh confirmation on the new page files the choice under it.
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v1 of pricing.");
+  expect(fake.posts.map((post) => post.draft)).toEqual([
+    expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" }, pageUrl: expect.stringMatching(/\/another-route$/) }),
+  ]);
+});
+
 test("a choice that gets no clear answer may be stored: the bar says so and asks for a fresh confirmation", async ({ page, openFixture, fixtureServer }) => {
   const fake = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();

@@ -6,6 +6,8 @@ import react from "@vitejs/plugin-react";
 import { build, type InlineConfig, type PluginOption } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
+import * as parser from "svelte/compiler";
+import { VariantsAnalysis } from "./analysis.js";
 import { runCheck, type CheckResult } from "./index.js";
 
 // Each fixture is a small app in a temporary folder that resolves this package's React, Svelte and their Vite plugins.
@@ -181,6 +183,63 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("fails closed on an inline module script of index.html", async () => {
+    await write({
+      "index.html": '<!doctype html><html><body><div id="root"></div><script type="module">\n'
+        + 'import { Variants } from "@iterbar/react";\nimport { createElement } from "react";\nimport { createRoot } from "react-dom/client";\n'
+        + 'const A = () => null;\ncreateRoot(document.getElementById("root")).render(createElement(Variants, { slot: "inline", default: "a", variants: { a: A, b: A } }));\n'
+        + "</script></body></html>",
+    });
+    const result = await check("react");
+    expect(result.passed).toBe(false);
+    expect(result.leftovers).toEqual([expect.objectContaining({ file: "index.html", variants: null })]);
+  });
+
+  it("fails closed on a runtime import through an alias next to a type import by the package's name", async () => {
+    await write(reactApp('import type { VariantContent } from "@iterbar/react";\nimport { Variants } from "ui";\nconst A = () => <p>A</p>;\n'
+      + "export const parts: VariantContent[] = [];\nexport const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: A }} />;\n"));
+    const result = await check("react", [iterbar()], { resolve: { alias: { ui: "@iterbar/react" } } });
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: expect.stringContaining('imports @iterbar/react under another name ("ui")') },
+    ]);
+  });
+
+  it("keeps a leftover when the same file compiles again with a query and one variant at the same place", async () => {
+    const choice = (variants: string) => `${REACT_HEADER}export const Choice = () => <Variants slot="pricing" default="a" variants={{ ${variants} }} />;\n`;
+    // Both compile the Variants element at the same line and column; the one-variant copy compiles last.
+    const multi = `import "./Choice.tsx?single";\n${choice("a: A, b: B")}`;
+    const single = `// one variant\n${choice("a: A")}`;
+    const queries: PluginOption = {
+      name: "choice-queries",
+      enforce: "pre",
+      load: (id) => (id.endsWith("/Choice.tsx?multi") ? multi : id.endsWith("/Choice.tsx?single") ? single : null),
+    };
+    await write({ ...reactApp('import { Choice } from "./Choice.tsx?multi";\nexport const App = () => <Choice />;\n'), "src/Choice.tsx": single });
+    const result = await check("react", [iterbar(), queries]);
+    expect(found(result)).toEqual([{ file: "src/Choice.tsx", line: 5, slot: "pricing", variants: ["a", "b"], reason: null }]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("fails closed on a quoted runtime re-export of Variants", async () => {
+    await write({
+      ...reactApp('import { V } from "./ui";\nconst A = () => <p>A</p>;\nexport const App = () => <V slot="pricing" default="a" variants={{ a: A, b: A }} />;\n'),
+      "src/ui.ts": 'export { "Variants" as V } from "@iterbar/react";\nexport type { "Variants" as T } from "@iterbar/react";\n',
+    });
+    const result = await check("react");
+    expect(found(result)).toEqual([{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason: expect.stringContaining("re-exported") }]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("builds the root the Vite config names when no root is given", async () => {
+    await write({ ...Object.fromEntries(Object.entries(reactApp(
+      `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
+    )).map(([name, text]) => [`app/${name}`, text])), "vite.config.mjs": `export default { root: ${JSON.stringify(join(root, "app"))} };\n` });
+    const result = await runCheck({ configFile: join(root, "vite.config.mjs"), inlineConfig: { logLevel: "silent", plugins: [react(), iterbar()], build: BUILD } });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
   it("builds once when the app's config watches, and fails on what it found", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
     const result = await check("react", [iterbar()], { build: { ...BUILD, watch: {} } });
@@ -263,6 +322,40 @@ describe("iterbar check: Svelte", () => {
       + 'if (ready) mount(App, { target: document.getElementById("app") });\n');
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
   });
+  it("fails closed on a runtime import through an alias next to a type import by the package's name", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script lang="ts">\n  import type { VariantContent } from "@iterbar/svelte";\n  import { Variants } from "ui";\n'
+      + '  import A from "./A.svelte";\n  export const parts: VariantContent[] = [];\n</script>\n\n<Variants slot="pricing" default="a" variants={{ a: A, b: A }} />\n') });
+    const result = await check("svelte", [iterbar()], { resolve: { alias: { ui: "@iterbar/svelte" } } });
+    expect(result.passed).toBe(false);
+    expect(result.leftovers).toEqual([
+      expect.objectContaining({ file: "src/App.svelte", variants: null, reason: expect.stringContaining('imports @iterbar/svelte under another name ("ui")') }),
+    ]);
+  });
+
+  it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {
+    await write({
+      ...SVELTE_PARTS,
+      "src/maps.ts": 'import A from "./A.svelte";\nimport B from "./B.svelte";\nexport const variants = { a: A, b: B };\n',
+      "src/Wrap.svelte": "<slot variants={{}} />\n",
+      "src/Inner.svelte": `${SVELTE_HEADER}  import Wrap from "./Wrap.svelte";\n  const variants = { a: A };\n</script>\n\n<Wrap let:variants><Variants slot="slotted" default="a" {variants} /></Wrap>\n`,
+      ...svelteApp(`${SVELTE_HEADER}  import { variants } from "./maps";\n  import Inner from "./Inner.svelte";\n  function other() {\n    const variants = { a: A };\n    return variants;\n  }\n</script>\n\n`
+        + "<Variants slot=\"imported\" default=\"a\" {variants} />\n<Inner />{other()}\n"),
+    });
+    const result = await check("svelte");
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 13, slot: "imported", variants: null, reason: expect.stringContaining("the variable variants") },
+      { file: "src/Inner.svelte", line: 9, slot: "slotted", variants: null, reason: expect.stringContaining("the variable variants") },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("reads the markup the Svelte compiler receives, after the app's preprocessors", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp(`${SVELTE_HEADER}</script>\n\n<Variants slot="pricing" default="a" variants={{ a: A }} />\n`) });
+    const widen = { markup: ({ content }: { content: string }) => ({ code: content.replace("{{ a: A }}", "{{ a: A, b: B }}") }) };
+    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [svelte({ preprocess: [widen] }), iterbar()], build: BUILD } });
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([{ file: "src/App.svelte", line: 7, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
 });
 
 describe("iterbar check without the analysis", () => {
@@ -292,5 +385,28 @@ describe("iterbar() in a plain vite build", () => {
     });
     expect(warnings.join("\n")).toContain("A Variants slot still has more than one variant");
     expect(warnings.join("\n")).toContain("src/App.tsx:4:26 pricing: a, b");
+  });
+
+  it("warns again about a slot that became a leftover again in a watch rebuild, and forgets removed modules", () => {
+    const analysis = new VariantsAnalysis();
+    const source = { path: root, real: root };
+    const file = join(root, "src/App.svelte");
+    const component = (variants: string) => '<script>\n  import { Variants } from "@iterbar/svelte";\n  import A from "./A.svelte";\n</script>\n'
+      + `<Variants slot="pricing" default="a" variants={{ ${variants} }} />\n`;
+    const counts: number[] = [];
+    const rebuild = async (variants: string | null) => {
+      const warnings: string[] = [];
+      if (variants !== null) {
+        analysis.transform(component(variants), file, source, () => parser);
+        analysis.svelteMarkup(component(variants), file, source, parser);
+      }
+      const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, resolve: async () => null };
+      await analysis.finish(source, graph, (message) => warnings.push(message));
+      counts.push(warnings.length);
+    };
+    return (async () => {
+      for (const variants of ["a: A, b: A", "a: A", "a: A, b: A", null, "a: A, b: A"]) await rebuild(variants);
+      expect(counts).toEqual([1, 0, 1, 0, 1]);
+    })();
   });
 });

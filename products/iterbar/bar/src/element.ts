@@ -412,7 +412,10 @@ export class IterbarBarElement extends ElementBase {
     this.#slots = new SlotsPanel({
       onSlots: (slots) => this.#onSlots(slots),
       listPages: () => (this.#connection ? this.#connection.listSlots() : Promise.resolve(null)),
-      choose: { send: (choice, note) => this.#sendChoice(choice, note) },
+      choose: {
+        send: (choice, note, pageUrl) => this.#sendChoice(choice, note, pageUrl),
+        pageUrl: () => (/^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null),
+      },
     });
     this.#threads = new ThreadsPanel({
       onChange: () => {
@@ -1022,11 +1025,10 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
-  /** Sends the user's choice of a slot's winning variant as `choose_variant` feedback, and shows its thread. */
-  async #sendChoice(choice: ActiveVariant, note: string): Promise<void> {
+  /** Sends the user's choice of a slot's winning variant, on the page `pageUrl`, as `choose_variant` feedback. */
+  async #sendChoice(choice: ActiveVariant, note: string, pageUrl: string | null): Promise<void> {
     const connection = this.#connection;
     if (!connection) throw new Error("Choosing a winner needs the Iterbar daemon, and the bar has none. Start the dev server with the Iterbar plugin.");
-    const pageUrl = /^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null;
     if (pageUrl === null) throw new Error("This page's URL is not http or https, so the daemon cannot file a choice for it.");
     const feedback = await connection.sendFeedback(chooseVariantDraft(choice, note, pageUrl, readActiveVariants()), null, null);
     // The chooser's status line says it was sent.
@@ -1481,6 +1483,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #onUrlChange = (): void => {
     // Pins belong to the page they were left on.
     this.#pins.update(this.#threads.threads);
+    this.#slots.pageChanged();
     if (this.#slotsForReport && reportPageUrl(location.href) !== this.#reportedUrl) this.#queueReport(this.#slotsForReport);
   };
 

@@ -8,6 +8,8 @@ import { runCheckCommand, type ViteCheckModule } from "./check.js";
 
 /** The built command line; the package's build runs before its tests. */
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+/** The command's environment without the `NODE_PATH` a pnpm run sets, which would find this workspace's packages. */
+const CLI_ENV = { ...process.env, NODE_PATH: "" };
 
 let root: string;
 
@@ -61,8 +63,8 @@ describe("iterbar check", () => {
     expect(await runCheckCommand([`--root=${root}`], failing.io, async () => module(false))).toBe(1);
     expect(failing.out).toEqual({ stdout: "", stderr: "pricing: a, b\n" });
     expect(calls).toEqual([
-      { options: { root, mode: "staging", configFile: join(cwd, "vite.check.ts") }, cwd: root },
-      { options: { root }, cwd: root },
+      { options: { mode: "staging", configFile: join(cwd, "vite.check.ts") }, cwd: root },
+      { options: {}, cwd: root },
     ]);
     // Back where it started.
     expect(process.cwd()).toBe(cwd);
@@ -85,18 +87,18 @@ describe("iterbar check", () => {
 
   it("runs the @iterbar/vite check the project has installed, from the command line", async () => {
     await installViteCheck(false);
-    const failing = spawnSync(process.execPath, [cli, "check", "--root", root], { encoding: "utf8" });
+    const failing = spawnSync(process.execPath, [cli, "check", "--root", root], { encoding: "utf8", env: CLI_ENV });
     expect(failing.status).toBe(1);
-    expect(JSON.parse(failing.stderr.replace(/^report /, ""))).toEqual({ options: { root }, cwd: root });
+    expect(JSON.parse(failing.stderr.replace(/^report /, ""))).toEqual({ options: {}, cwd: root });
 
     await installViteCheck(true);
-    const passing = spawnSync(process.execPath, [cli, "check"], { cwd: root, encoding: "utf8" });
+    const passing = spawnSync(process.execPath, [cli, "check"], { cwd: root, encoding: "utf8", env: CLI_ENV });
     expect(passing.status).toBe(0);
     expect(passing.stdout).toContain("report ");
   }, 30_000);
 
   it("fails, saying what to install, in a project without @iterbar/vite", () => {
-    const result = spawnSync(process.execPath, [cli, "check", "--root", root], { encoding: "utf8" });
+    const result = spawnSync(process.execPath, [cli, "check", "--root", root], { encoding: "utf8", env: CLI_ENV });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`@iterbar/vite with "iterbar check" support is not installed in ${root}`);
   }, 30_000);

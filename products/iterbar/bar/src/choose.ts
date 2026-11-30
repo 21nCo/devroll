@@ -27,22 +27,30 @@ export function chooseVariantDraft(
 }
 
 export interface ChooseWinnerOptions {
-  /** Sends the choice and its note; rejects with a message for the user (a `DaemonRequestError` from the daemon). */
-  readonly send: (choice: ActiveVariant, note: string) => Promise<void>;
+  /**
+   * Sends the choice and its note, filed under `pageUrl`; rejects with a message for the user (a `DaemonRequestError`
+   * from the daemon).
+   */
+  readonly send: (choice: ActiveVariant, note: string, pageUrl: string | null) => Promise<void>;
+  /** The page URL the bar reports slots for now, or null when the page is not http or https. */
+  readonly pageUrl: () => string | null;
 }
 
 /** The choice an open confirmation asks about: fixed when it opens, whatever the panel shows afterwards. */
 interface Confirmation {
   readonly choice: ActiveVariant;
+  readonly pageUrl: string | null;
   readonly others: number;
+  /** Whether the panel has shown another page, slot or set of variants since it opened. */
+  stale: boolean;
 }
 
 /**
  * "Choose as winner" under a slot's variants: marks the variant shown now as the one to keep. A first press asks for
  * confirmation, with an optional note, since the agent then deletes the other variants; sending posts a
- * `choose_variant` feedback item. The confirmation names, and sends, the slot and variant shown when it opened; showing
- * another slot withdraws it (once a send in progress settles), so a winner for that slot needs a confirmation of its
- * own. A slot with a single variant has nothing to choose, so the control is hidden.
+ * `choose_variant` feedback item. The confirmation names, and sends, the page, slot and variant shown when it opened;
+ * showing another page or slot withdraws it (once a send in progress settles), even when the panel comes back to it, so
+ * any other send needs a confirmation of its own. A slot with a single variant has nothing to choose, so the control is hidden.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -82,15 +90,18 @@ export class ChooseWinner {
   }
 
   /**
-   * Follows the slot the panel shows, or `null` when it shows none. Another slot, or one without the confirmed
+   * Follows the slot the panel shows, or `null` when it shows none. Another page or slot, or one without the confirmed
    * variant, withdraws an open confirmation; during a send, once it settles.
    */
   update(slot: SlotState | null): void {
     const previous = this.#slot;
     this.#slot = slot && slot.variants.length > 1 ? slot : null;
-    if (!this.#sending && (previous?.slot !== this.#slot?.slot || !this.#stillShown())) {
+    const moved = previous?.slot !== this.#slot?.slot;
+    const open = this.#open;
+    if (open && (moved || !this.#stillShown(open))) open.stale = true;
+    if (!this.#sending && (moved || open?.stale === true)) {
       this.#close(false);
-      if (previous?.slot !== this.#slot?.slot) this.#status.textContent = "";
+      this.#status.textContent = "";
     }
     this.element.hidden = this.#slot === null;
     if (!this.#slot) return;
@@ -99,16 +110,21 @@ export class ChooseWinner {
     this.#start.title = `Ask your agent to keep ${activeVariant} of ${name} and delete its other variants`;
   }
 
-  /** Whether the panel still shows the open confirmation's slot, with its variant. */
-  #stillShown(): boolean {
-    const open = this.#open;
-    return open === null || (this.#slot?.slot === open.choice.slot && this.#slot.variants.includes(open.choice.variant));
+  /** The page changed (single-page navigation): an open confirmation is for the page it was opened on. */
+  pageChanged(): void {
+    this.update(this.#slot);
+  }
+
+  /** Whether the panel still shows the confirmation's page and slot, with its variant. */
+  #stillShown(open: Confirmation): boolean {
+    return this.#options.pageUrl() === open.pageUrl && this.#slot?.slot === open.choice.slot
+      && this.#slot.variants.includes(open.choice.variant);
   }
 
   #ask(): void {
     if (!this.#slot || this.#sending) return;
     const { slot, activeVariant, variants } = this.#slot;
-    this.#open = { choice: { slot, variant: activeVariant }, others: variants.length - 1 };
+    this.#open = { choice: { slot, variant: activeVariant }, pageUrl: this.#options.pageUrl(), others: variants.length - 1, stale: false };
     this.#question.textContent = `Keep ${activeVariant} of ${slot}? Your agent deletes the other ${this.#open.others} `
       + `${this.#open.others === 1 ? "variant" : "variants"}.`;
     this.#status.textContent = "";
@@ -131,6 +147,11 @@ export class ChooseWinner {
     const open = this.#open;
     if (!open || this.#sending || this.#confirm.hidden) return;
     const { slot, variant } = open.choice;
+    if (open.stale || !this.#stillShown(open)) {
+      this.#close(true);
+      this.#status.textContent = `The page changed since you chose ${variant} for ${slot}; nothing was sent. Choose again.`;
+      return;
+    }
     this.#sending = true;
     this.#send.disabled = true;
     this.#cancel.disabled = true;
@@ -138,7 +159,7 @@ export class ChooseWinner {
     let message: string;
     let keepOpen = false;
     try {
-      await this.#options.send(open.choice, this.#note.value);
+      await this.#options.send(open.choice, this.#note.value, open.pageUrl);
       message = `Sent: your agent keeps ${variant} of ${slot}.`;
     } catch (error) {
       if (error instanceof DaemonRequestError && error.mayBeStored) {
@@ -153,8 +174,8 @@ export class ChooseWinner {
     this.#sending = false;
     this.#send.disabled = false;
     this.#cancel.disabled = false;
-    // A refusal keeps the confirmation to try again, unless the panel has moved to another slot meanwhile.
-    if (!keepOpen || !this.#stillShown()) this.#close(true);
+    // A refusal keeps the confirmation to try again, unless the panel has shown another page or slot meanwhile.
+    if (!keepOpen || open.stale || !this.#stillShown(open)) this.#close(true);
     this.#status.textContent = message;
   }
 }

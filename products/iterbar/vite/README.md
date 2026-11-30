@@ -77,11 +77,15 @@ present), and component tests see the DOM as the components render it.
 ## Leftover variants: `iterbar check`
 
 In `vite build` the plugin reads every `Variants` element of the modules the
-build compiles as the framework compilers parse them: Svelte components and
-script modules through the app's `svelte/compiler`, React modules through
-`@vitejs/plugin-react`'s Babel pass. That covers modules outside the Vite root
-(a sibling workspace package, reported with a `../` path) and module ids with a
-query; third-party modules in `node_modules` are not read. A slot whose `variants` (or `versions`) object lists more than one
+build compiles as the framework compilers parse them: Svelte components
+through the app's `svelte/compiler` after the app's own preprocessors (as the
+last preprocessor `vite-plugin-svelte` runs), Svelte script modules before
+they compile, React modules through `@vitejs/plugin-react`'s Babel pass. That
+covers modules outside the Vite root (a sibling workspace package, reported
+with a `../` path), module ids with a query and inline `<script type="module">`
+of an HTML page; third-party modules in `node_modules` are not read. A
+location compiled more than once (with two queries) counts each variant any of
+them lists. A slot whose `variants` (or `versions`) object lists more than one
 variant gets a build warning; the build still succeeds and renders each slot's
 default.
 
@@ -89,15 +93,18 @@ default.
 its usual output) and exits with code 1 while any slot has more than one
 variant, so CI can block it. It fails closed: a `variants` value it cannot read
 statically (a function call, a condition, spread props, a variable used
-anywhere else or exported, `Variants` passed around, re-exported or loaded
-with `import()`, an import of either package's entry under another name, such as a
-`resolve.alias`, or a module that imports
-`@iterbar/react` but that no `@vitejs/plugin-react` Babel pass compiled)
+anywhere else, exported or bound again under its name, `Variants` passed
+around, re-exported or loaded with `import()`, an import of either package
+under another name, such as a `resolve.alias` or a tsconfig path, or a module
+that imports either package but that the analysis did not read, such as one
+`@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it)
 counts as more than one, and so does a build that never ran the plugin. Uses
 that are only types (`import type`, `export type { Variants }`) are ignored.
 The check always builds once, even when the app's config sets
-`build.watch`. `--root`, `--config` and `--mode` choose the app, its Vite config and
-the mode. Programs can call `runCheck()` from `@iterbar/vite/check`.
+`build.watch`. `--root` (the app's directory, where Vite finds its config,
+whose own `root` applies), `--config` and `--mode` choose the app, its Vite
+config and the mode. A plain `vite build --watch` warns about a slot again
+each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
 ## The daemon
 

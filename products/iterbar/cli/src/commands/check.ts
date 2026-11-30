@@ -10,8 +10,9 @@ variants are not written out as an object literal counts as more than one. The b
 output.
 
 Options:
-  --root <directory>  The app's Vite root, where @iterbar/vite is installed (default: the current directory)
-  --config <file>     Its Vite config file (default: vite.config.* in the root)
+  --root <directory>  The app's directory, where @iterbar/vite is installed and its Vite config is
+                      (default: the current directory); the config's own root applies
+  --config <file>     Its Vite config file (default: vite.config.* in that directory)
   --mode <mode>       The Vite mode (default: production)
   -h, --help          Show this help
 `;
@@ -23,7 +24,7 @@ export interface CheckCommandIo {
 
 /** What `@iterbar/vite/check` exports, as far as the command uses it. */
 export interface ViteCheckModule {
-  readonly runCheck: (options: { root: string; configFile?: string; mode?: string }) => Promise<{ passed: boolean; report: string }>;
+  readonly runCheck: (options: { configFile?: string; mode?: string }) => Promise<{ passed: boolean; report: string }>;
 }
 
 /** Loads `@iterbar/vite/check` as the app at `root` resolves it, so the check runs the app's own Vite and plugin. */
@@ -96,10 +97,10 @@ export async function runCheckCommand(
   const cwd = process.cwd();
   try {
     const check = await load(root);
-    // Frameworks such as SvelteKit read their own config from the current directory, as under `vite build` there.
+    // The build runs as `vite build` in the app's directory: Vite finds its config there and applies the config's root,
+    // and frameworks such as SvelteKit read their own config from the current directory.
     process.chdir(root);
     const result = await check.runCheck({
-      root,
       ...(configFile === undefined ? {} : { configFile }),
       ...(parsed.mode === undefined ? {} : { mode: parsed.mode }),
     });

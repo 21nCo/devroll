@@ -166,11 +166,16 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   const references = new Map<string, Node[]>();
   /** Each name's declarator, or null for a name declared more than once (which the analysis does not tell apart). */
   const declared = new Map<string, Node | null>();
+  /** Names also bound without a declarator, by an import or the markup (`let:name`, an `{#each}` index). */
+  const bound = new Set<string>();
   walk([ast.module, ast.instance, ast.fragment], (node, parent, field) => {
     if (node.type === "VariableDeclarator" && isNode(node.id) && node.id.type === "Identifier") {
       const name = String(node.id.name);
       declared.set(name, declared.has(name) ? null : node);
     }
+    if (node.type === "ImportDeclaration") for (const specifier of node.specifiers as Node[]) bound.add(String((specifier.local as Node).name));
+    if (node.type === "LetDirective") bound.add(String(node.name));
+    if (node.type === "EachBlock" && typeof node.index === "string") bound.add(node.index);
     if (node.type !== "Identifier" || !isReference(parent, field) || notReads.has(node)) return;
     if (parent?.type === "VariableDeclarator" && field === "id") return;
     const list = references.get(String(node.name)) ?? [];
@@ -184,7 +189,9 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
     const declaration = declarator ? findDeclaration(ast, declarator) : null;
     const init = isNode(declarator?.init) ? unwrapExpression(declarator.init) : null;
     const onlyHere = (references.get(name) ?? []).every((reference) => allowed.has(reference));
-    if (declaration?.node.kind !== "const" || declaration.exported || init?.type !== "ObjectExpression" || !onlyHere) {
+    // Only a constant of a script's top level is the one the markup sees, and only when nothing else binds its name.
+    if (declaration?.node.kind !== "const" || declaration.exported || !declaration.topLevel || bound.has(name)
+      || init?.type !== "ObjectExpression" || !onlyHere) {
       return { reason: dynamicReason(identifier) };
     }
     return objectVariants(init);
@@ -226,12 +233,15 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   return found;
 }
 
-/** The declaration (`const`, `let`) a declarator belongs to, and whether it is exported (`export const`). */
-function findDeclaration(ast: AST.Root, declarator: Node): { node: Node; exported: boolean } | null {
-  let result: { node: Node; exported: boolean } | null = null;
+/**
+ * The declaration (`const`, `let`) a declarator belongs to, whether it is exported (`export const`), and whether it is
+ * at the top level of a script.
+ */
+function findDeclaration(ast: AST.Root, declarator: Node): { node: Node; exported: boolean; topLevel: boolean } | null {
+  let result: { node: Node; exported: boolean; topLevel: boolean } | null = null;
   walk([ast.module, ast.instance, ast.fragment], (node, parent) => {
     if (node.type === "VariableDeclaration" && (node.declarations as unknown[]).includes(declarator)) {
-      result = { node, exported: parent?.type === "ExportNamedDeclaration" };
+      result = { node, exported: parent?.type === "ExportNamedDeclaration", topLevel: parent?.type === "Program" };
     }
   });
   return result;

@@ -334,6 +334,11 @@ export class SlotsPanel {
     this.#chooser?.update(slot);
   }
 
+  /** Single-page navigation: a winner confirmation opened on the previous page is withdrawn. */
+  pageChanged(): void {
+    this.#chooser?.pageChanged();
+  }
+
   #renderWarnings(snapshot: RegistrySnapshot): void {
     const shown = snapshot.warnings.slice(0, MAX_SHOWN_WARNINGS);
     const rest = snapshot.warnings.length - shown.length;

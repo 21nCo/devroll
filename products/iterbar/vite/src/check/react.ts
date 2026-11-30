@@ -81,6 +81,12 @@ function elementVariants(element: NodePath<BabelTypes.JSXOpeningElement>, isVari
   return { reason: dynamicReason(inner.node as unknown as Node) };
 }
 
+/** The name an `export { … } from` specifier takes from its module: `Variants`, or the quoted `"Variants"`. */
+function exportedLocal(specifier: BabelTypes.ExportSpecifier): string {
+  const local = specifier.local as BabelTypes.Identifier | BabelTypes.StringLiteral;
+  return local.type === "Identifier" ? local.name : local.value;
+}
+
 function elementSlot(element: BabelTypes.JSXOpeningElement): string | null {
   const attribute = element.attributes.find((entry) => attributeName(entry) === "slot") as BabelTypes.JSXAttribute | undefined;
   const value = attribute?.value;
@@ -134,7 +140,7 @@ export function reactVariantsPlugin(
             && node.exportKind !== "type") {
             const reexports = node.type === "ExportAllDeclaration" || node.specifiers.some((specifier) =>
               specifier.type === "ExportNamespaceSpecifier" || (specifier.type === "ExportSpecifier" && specifier.exportKind !== "type"
-                && (specifier.local.type === "Identifier" ? specifier.local.name : "") === "Variants"));
+                && exportedLocal(specifier) === "Variants"));
             if (reexports) at(node, null, { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" });
           }
         }

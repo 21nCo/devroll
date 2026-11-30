@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
-import { VariantsAnalysis } from "./check/analysis.js";
+import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { REACT_PACKAGE } from "./check/react.js";
 import { SVELTE_PACKAGE } from "./check/svelte.js";
 import { DaemonLink } from "./daemon.js";
@@ -150,6 +150,17 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
   const analysis = new VariantsAnalysis();
   const building = (config: ResolvedConfig): boolean => config.command === "build";
+  /** The build's resolved config, once Vite resolved it; null in dev. */
+  let buildConfig: ResolvedConfig | null = null;
+  /** Whether Vite builds, known from the first config hook on. */
+  let isBuild = false;
+  /** A preprocessor that reads each Svelte component as its other preprocessors leave it, and changes nothing. */
+  const svelteAnalysis = {
+    name: "iterbar-variants-analysis",
+    markup({ content, filename }: { content: string; filename?: string }): undefined {
+      if (buildConfig && filename) analysis.svelteMarkup(content, filename, sourceRootOf(buildConfig), svelteCompilerOf(buildConfig.root));
+    },
+  };
 
   // Every close path of a server waits for the same shutdown: Vite exits the process once the awaited ones resolve.
   // The state stays findable until the shutdown ends, so a close path that comes second still waits for it.
@@ -176,19 +187,29 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
+      /**
+       * `vite-plugin-svelte` runs this preprocessor after the app's own, in a build only: the analysis reads the markup
+       * the Svelte compiler receives. Dev has none, so its deprecation notice for this field never shows.
+       */
+      get sveltePreprocess() {
+        return isBuild ? svelteAnalysis : undefined;
+      },
     },
 
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
     config(user, env) {
-      if (env.command === "build") return null;
+      isBuild = env.command === "build";
+      if (isBuild) return null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
 
     configResolved(resolved) {
       storeOf(resolved);
-      if (building(resolved)) analysis.start();
+      if (!building(resolved)) return;
+      buildConfig = resolved;
+      analysis.start();
     },
 
     // What each Variants package resolves to in this build, so the analysis finds an import of it under an alias.
@@ -318,17 +339,19 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       });
     },
 
-    buildEnd() {
+    async buildEnd() {
       const config = this.environment.getTopLevelConfig();
       if (!building(config)) return;
-      const graph = {
+      const graph: ModuleGraph = {
         ids: this.getModuleIds(),
-        importsOf: (id: string) => {
+        importsOf: (id) => {
           const info = this.getModuleInfo(id);
           return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
         },
+        astOf: (id) => this.getModuleInfo(id)?.ast ?? null,
+        resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
       };
-      analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message));
+      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name);
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
