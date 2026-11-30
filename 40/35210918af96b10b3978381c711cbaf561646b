@@ -1,0 +1,29 @@
+products/iterbar/bar/README.md
+  s_c6a0db0bad2d27::t_21e1dabfe43f38 291-304
+products/iterbar/bar/src/evidence/mask.test.ts
+  s_c6a0db0bad2d27::t_219618c9bb255f 3,140,150,158,164,167,173,183-192,197,199-202,204,209,212-225,237-244,248-249,251-252,257-264,266-271,274,276,278-281,283,286-289,341,343-345,347,350-351,355-360,362-364,367-369,373
+products/iterbar/bar/src/evidence/mask.ts
+  s_c6a0db0bad2d27::t_685f0a4c5432c4 79,82-85,87,112,115,121-124,126-127,132,138,143,147,155-157,160-164,190,194-196,199,216-218
+products/iterbar/bar/test/evidence.pw.ts
+  s_c6a0db0bad2d27::t_5fba1fdec2b1fc 614,619,621,642,652-653,656,658-659,661,666,670,676,681,683,686
+products/iterbar/examples/e2e/test/evidence.pw.ts
+  s_c6a0db0bad2d27::t_2ad3d4684876de 166-167
+products/iterbar/skills/iterbar/references/tools.md
+  s_c6a0db0bad2d27::t_abf5eaec5d4b58 84-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4035210918af96b10b3978381c711cbaf561646b",
+  "prompts": {},
+  "sessions": {
+    "s_c6a0db0bad2d27": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2297c-0f23-7a82-999d-306b7d681c20",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
