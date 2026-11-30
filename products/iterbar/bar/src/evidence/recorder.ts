@@ -61,9 +61,15 @@ const catchfn: typeof Catchfn | null = await import("catchfn").then((module) => 
  */
 function catchfnSources(): EvidenceSource[] {
   if (!catchfn) return [];
+  // A capture order from catchfn's sequence, which its collectors' events share: a breadcrumb is taken and dropped.
+  const crumbs = new catchfn.BreadcrumbCollector(1);
+  const takeSeq = (): number | undefined => {
+    crumbs.add({ type: "custom" });
+    return crumbs.collect()[0]?.seq;
+  };
   return [
     new catchfn.ConsoleCollector(EVIDENCE_BUFFER_SIZE),
-    new PageErrorCapture(EVIDENCE_BUFFER_SIZE),
+    new PageErrorCapture(EVIDENCE_BUFFER_SIZE, takeSeq),
     new catchfn.NetworkCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.WebSocketCollector(EVIDENCE_BUFFER_SIZE),
   ];

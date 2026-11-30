@@ -1,13 +1,24 @@
 import type { CollectWindow, ErrorEvidenceEvent } from "catchfn";
-import { engineStackStyle, MASKED } from "./mask.js";
+import { engineStackStyle, MASKED, type StackStyle } from "./mask.js";
+
+/**
+ * Most characters of a stack kept until it is masked: whole lines only, about 50 long frames. The frames after them are
+ * left out (at most 50 frames are read), so neither the buffer nor masking grows with what a page writes.
+ */
+export const MAX_STACK_CHARS = 16_384;
+
+/** `descriptor[field]` only when the descriptor has that field itself: an inherited one may be the page's accessor. */
+function ownField(descriptor: PropertyDescriptor | undefined, field: "get" | "value"): unknown {
+  return descriptor !== undefined && Object.hasOwn(descriptor, field) ? descriptor[field] : undefined;
+}
 
 /** `prototype[key]`'s own accessor getter, or `undefined`: read once, when the bar loads. */
 function intrinsicGetter(owner: string, key: string): ((this: unknown) => unknown) | undefined {
   try {
     const prototype: unknown = (Reflect.get(globalThis, owner) as { prototype?: unknown } | undefined)?.prototype;
     if (typeof prototype !== "object" || prototype === null) return undefined;
-    const get = Object.getOwnPropertyDescriptor(prototype, key)?.get;
-    return typeof get === "function" ? get : undefined;
+    const get = ownField(Object.getOwnPropertyDescriptor(prototype, key), "get");
+    return typeof get === "function" ? get as (this: unknown) => unknown : undefined;
   } catch {
     return undefined;
   }
@@ -49,16 +60,18 @@ function platformRead(get: ((this: unknown) => unknown) | undefined, target: unk
 }
 
 /**
- * The stack text of `error`, a real error, read only on an engine that writes at-sign stacks (the only stacks whose
- * locations are kept) and only as the engine wrote it: an own data property (Safari), or `Error.prototype`'s own
- * accessor (Firefox) when the error has no `stack` of its own. A `stack` accessor the page defined is never called.
+ * The stack text of `error`, a real error, read only on an engine that writes at-sign stacks (`style`, the only stacks
+ * whose locations are kept) and only as the engine wrote it: an own data property (Safari), or `Error.prototype`'s
+ * own accessor (Firefox) when the error has no `stack` of its own. A `stack` accessor the page defined is never
+ * called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole line.
  */
-function atSignStack(error: object): string {
-  if (engineStackStyle() !== "at-sign") return MASKED;
+function atSignStack(error: object, style: StackStyle | null): string {
+  if (style !== "at-sign") return MASKED;
   try {
     const own = Object.getOwnPropertyDescriptor(error, "stack");
-    const stack: unknown = own === undefined ? platformRead(ERROR_STACK, error) : own.value;
-    return typeof stack === "string" ? stack : MASKED;
+    const stack: unknown = own === undefined ? platformRead(ERROR_STACK, error) : ownField(own, "value");
+    if (typeof stack !== "string") return MASKED;
+    return stack.length <= MAX_STACK_CHARS ? stack : stack.slice(0, Math.max(0, stack.lastIndexOf("\n", MAX_STACK_CHARS)));
   } catch {
     return MASKED;
   }
@@ -66,18 +79,20 @@ function atSignStack(error: object): string {
 
 /**
  * The fields a thrown or rejected `value` adds to its error event, read without running any of its code: an error
- * gets a masked `name` and its stack (see {@link atSignStack}), any other value a masked `value`. Nothing else of it is
- * read, so a getter or proxy trap on it never runs. Where an error cannot be told apart that way, neither is added.
+ * gets a masked `name` and its stack (see {@link atSignStack}; `style` is this engine's by default), any other value,
+ * `null` and `undefined` included, a masked `value`. Nothing else of it is read, so a getter or proxy trap on it never
+ * runs. Where an error cannot be told apart that way, neither is added.
  */
-function thrownFields(value: unknown): Pick<ErrorEvidenceEvent, "name" | "stack" | "value"> {
-  if (value === undefined || value === null || value === NOT_READ || !IS_ERROR) return {};
+export function thrownFields(value: unknown, style?: StackStyle | null): Pick<ErrorEvidenceEvent, "name" | "stack" | "value"> {
+  if (value === NOT_READ || !IS_ERROR) return {};
   let isError: boolean;
   try {
     isError = Reflect.apply(IS_ERROR, Error, [value]) === true;
   } catch {
     return {};
   }
-  return isError ? { name: MASKED, stack: atSignStack(value as object) } : { value: MASKED };
+  if (!isError) return { value: MASKED };
+  return { name: MASKED, stack: atSignStack(value as object, style === undefined ? engineStackStyle() : style) };
 }
 
 const isLocationNumber = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
@@ -93,14 +108,21 @@ const isLocationNumber = (value: unknown): value is number => Number.isSafeInteg
 export class PageErrorCapture {
   readonly #events: ErrorEvidenceEvent[] = [];
   readonly #capacity: number;
+  readonly #takeSeq: (() => number | undefined) | undefined;
   #seq = 0;
   #listening = false;
 
-  constructor(capacity: number) {
+  /**
+   * `takeSeq` gives each event its capture order from the sequence the other collectors' events take theirs from
+   * (catchfn's), so events of the same millisecond keep the order they happened in; this capture counts its own without.
+   */
+  constructor(capacity: number, takeSeq?: () => number | undefined) {
     this.#capacity = capacity;
+    this.#takeSeq = takeSeq;
   }
 
   readonly #onError = (event: Event): void => {
+    if (!this.#listening) return;
     const error = platformRead(ERROR_EVENT_ERROR, event);
     if (error === NOT_READ) return;
     const filename = platformRead(ERROR_EVENT_FILENAME, event);
@@ -108,7 +130,8 @@ export class PageErrorCapture {
     const colno = platformRead(ERROR_EVENT_COLNO, event);
     this.#record({
       source: "error",
-      ...thrownFields(error),
+      // A cross-origin "Script error." carries no thrown value.
+      ...error === null || error === undefined ? {} : thrownFields(error),
       ...typeof filename === "string" && filename !== "" ? { filename: MASKED } : {},
       ...isLocationNumber(lineno) ? { lineno } : {},
       ...isLocationNumber(colno) ? { colno } : {},
@@ -116,6 +139,7 @@ export class PageErrorCapture {
   };
 
   readonly #onRejection = (event: Event): void => {
+    if (!this.#listening) return;
     const reason = platformRead(REJECTION_REASON, event);
     if (reason !== NOT_READ) this.#record({ source: "unhandledrejection", ...thrownFields(reason) });
   };
@@ -123,9 +147,17 @@ export class PageErrorCapture {
   #record(fields: Omit<ErrorEvidenceEvent, "schemaVersion" | "kind" | "seq" | "timestamp" | "message">): void {
     const timestamp = DATE_NOW ? Reflect.apply(DATE_NOW, Date, []) : Number.NaN;
     if (!Number.isSafeInteger(timestamp) || this.#capacity === 0) return;
-    const seq = this.#seq;
-    this.#seq = seq >= Number.MAX_SAFE_INTEGER ? 0 : seq + 1;
-    this.#events.push(Object.freeze({ schemaVersion: 1, kind: "error", seq, timestamp, message: MASKED, ...fields }));
+    let seq: number | undefined;
+    try {
+      seq = this.#takeSeq?.();
+    } catch {
+      // Counted here instead.
+    }
+    if (!Number.isSafeInteger(seq) || seq! < 0) {
+      seq = this.#seq;
+      this.#seq = seq >= Number.MAX_SAFE_INTEGER ? 0 : seq + 1;
+    }
+    this.#events.push(Object.freeze({ schemaVersion: 1, kind: "error", seq: seq!, timestamp, message: MASKED, ...fields }));
     if (this.#events.length > this.#capacity) this.#events.shift();
   }
 
@@ -137,11 +169,18 @@ export class PageErrorCapture {
     Reflect.apply(ADD_LISTENER, globalThis, ["unhandledrejection", this.#onRejection]);
   }
 
+  /** Stops recording at once; a listener that cannot be removed (the page wrapped the removal) records nothing more. */
   stop(): void {
-    if (!this.#listening || !REMOVE_LISTENER) return;
+    if (!this.#listening) return;
     this.#listening = false;
-    Reflect.apply(REMOVE_LISTENER, globalThis, ["error", this.#onError]);
-    Reflect.apply(REMOVE_LISTENER, globalThis, ["unhandledrejection", this.#onRejection]);
+    if (!REMOVE_LISTENER) return;
+    for (const [type, listener] of [["error", this.#onError], ["unhandledrejection", this.#onRejection]] as const) {
+      try {
+        Reflect.apply(REMOVE_LISTENER, globalThis, [type, listener]);
+      } catch {
+        // Inert while not listening; added again (not twice) on the next start.
+      }
+    }
   }
 
   /** The recorded events whose time lies in the window, oldest first. */

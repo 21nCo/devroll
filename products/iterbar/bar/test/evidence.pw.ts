@@ -28,7 +28,7 @@ interface EvidenceFile {
   window: { start: number; end: number };
   omittedEvents: number;
   events: {
-    kind: string; url?: string; type?: string; direction?: string; size?: number; timestamp: number;
+    kind: string; url?: string; type?: string; direction?: string; size?: number; seq: number; timestamp: number;
     level?: string; args?: unknown[]; source?: string; message?: string; name?: string; stack?: string; filename?: string;
     lineno?: number; colno?: number; value?: unknown;
   }[];
@@ -779,6 +779,8 @@ test("recording page errors and rejections runs none of the page's getters, prox
       promise.catch(() => {});
       window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
     };
+    // Logged right before the errors: the errors take their capture order after it, from the same sequence.
+    console.info("test-order-value");
     // A rejection whose reason is no error, with an enumerable getter, conversions and a JSON form that read.
     reject({ get secret() { return read(); }, toJSON: read, toString: read, valueOf: read });
     reject(new Proxy({}, traps));
@@ -794,7 +796,10 @@ test("recording page errors and rejections runs none of the page's getters, prox
   await inBar(page, "[data-role=composer-text]").fill("Error getters");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
-  const errors = readEvidence(daemon.posts[0]!.evidence).events.filter((event) => event.kind === "error");
+  const events = readEvidence(daemon.posts[0]!.evidence).events;
+  const errors = events.filter((event) => event.kind === "error");
+  const logged = events.find((event) => event.kind === "console" && event.level === "info");
+  expect(errors.every((event) => event.seq > logged!.seq && events.indexOf(event) > events.indexOf(logged!))).toBe(true);
   const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
   expect(errors.map(untimed)).toEqual([
     { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, value: MASKED },

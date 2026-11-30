@@ -1,0 +1,80 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { EvidenceEvent } from "catchfn";
+import { MASKED, maskEvidenceEvent } from "./mask.js";
+
+type Errors = typeof import("./errors.js");
+
+describe("thrownFields", () => {
+  let errors: Errors;
+  const stacks = new WeakMap<object, string>();
+  const state = { reads: 0 };
+  const read = (): string => {
+    state.reads += 1;
+    return "test-getter@x:7654321:8765432";
+  };
+
+  // Node has neither `Error.isError` nor Firefox's `Error.prototype.stack` accessor: both are installed before the
+  // module reads them, as a browser that has them would, and removed after.
+  beforeAll(async () => {
+    Object.defineProperty(Error, "isError", { configurable: true, writable: true, value: (value: unknown) => value instanceof Error });
+    Object.defineProperty(Error.prototype, "stack", {
+      configurable: true, get(this: object) { return stacks.get(this); }, set(this: object, value: string) { stacks.set(this, value); },
+    });
+    vi.resetModules();
+    errors = await import("./errors.js");
+  });
+  afterAll(() => {
+    Reflect.deleteProperty(Error.prototype, "stack");
+    Reflect.deleteProperty(Error, "isError");
+  });
+
+  /**
+   * `errors.thrownFields`, with a getter planted as `Object.prototype.value` meanwhile: a descriptor field read that is
+   * not its own would run it.
+   */
+  const fieldsOf = (value: unknown, style: "at-sign" | "v8"): ReturnType<Errors["thrownFields"]> => {
+    Object.defineProperty(Object.prototype, "value", { configurable: true, get: read });
+    try {
+      return errors.thrownFields(value, style);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "value");
+    }
+  };
+
+  const masked = (fields: object): unknown =>
+    maskEvidenceEvent({ schemaVersion: 1, kind: "error", seq: 0, timestamp: 0, source: "error", message: MASKED, ...fields } as EvidenceEvent, "at-sign");
+
+  it("reads an at-sign stack as the engine wrote it, own (Safari) or through Error.prototype (Firefox)", () => {
+    const own = new Error("test-value");
+    Object.defineProperty(own, "stack", { configurable: true, writable: true, value: "render@http://x.test/a.js?q#f:12:34\n@x:5:6" });
+    expect(masked(fieldsOf(own, "at-sign"))).toMatchObject({ name: MASKED, stack: `${MASKED}:12:34\n${MASKED}:5:6` });
+    const inherited = new Error("test-value");
+    Reflect.deleteProperty(inherited, "stack");
+    stacks.set(inherited, "render@x:7:8");
+    expect(masked(fieldsOf(inherited, "at-sign"))).toMatchObject({ stack: `${MASKED}:7:8` });
+    expect(state.reads).toBe(0);
+  });
+
+  it("never calls a stack, name or message accessor of the error, nor any getter or conversion of another value", () => {
+    const watched = new Error("test-value");
+    for (const field of ["name", "message", "stack"]) Object.defineProperty(watched, field, { configurable: true, get: read });
+    expect(fieldsOf(watched, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    expect(fieldsOf(watched, "v8")).toEqual({ name: MASKED, stack: MASKED });
+    const reason = { get secret() { return read(); }, toJSON: read, toString: read, valueOf: read };
+    expect(fieldsOf(reason, "at-sign")).toEqual({ value: MASKED });
+    expect(fieldsOf(undefined, "at-sign")).toEqual({ value: MASKED });
+    expect(fieldsOf(null, "at-sign")).toEqual({ value: MASKED });
+    expect(state.reads).toBe(0);
+  });
+
+  it("keeps at most MAX_STACK_CHARS of a stack, cut after a whole line", () => {
+    const long = new Error("test-value");
+    const frame = "f@x:1:2\n";
+    Object.defineProperty(long, "stack", { configurable: true, writable: true, value: frame.repeat(200_000) });
+    const { stack } = fieldsOf(long, "at-sign");
+    expect(stack!.length).toBeLessThanOrEqual(errors.MAX_STACK_CHARS);
+    expect(stack!.length % frame.length).toBe(frame.length - 1);
+    Object.defineProperty(long, "stack", { configurable: true, writable: true, value: "x".repeat(1_000_000) });
+    expect(fieldsOf(long, "at-sign").stack).toBe("");
+  });
+});
