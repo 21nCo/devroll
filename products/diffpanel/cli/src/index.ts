@@ -17,7 +17,9 @@ if (launcherCwd) {
   try {
     process.chdir(launcherCwd);
   } catch (error) {
-    process.stderr.write(`diffpanel: cannot return to ${launcherCwd}, the folder the diffpanel command ran in: ${error instanceof Error ? error.message : String(error)}\n`);
+    const message = `diffpanel: cannot return to ${launcherCwd}, the folder the diffpanel command ran in: ${error instanceof Error ? error.message : String(error)}\n`;
+    // Exit once the message has been written, so a full stderr pipe still gets it.
+    await new Promise<void>((done) => process.stderr.write(message, () => done()));
     process.exit(1);
   }
 }
