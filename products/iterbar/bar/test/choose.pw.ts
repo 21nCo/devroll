@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@iterbar/cli/daemon";
 import { bearerAuthorization, SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { feedbackRecordPath } from "@iterbar/core/node";
+import type { Page } from "@playwright/test";
 import { fakeDaemon } from "./support/fake-daemon.js";
 import { expect, HERO, inBar, mountBar, openPanel, PRICING, registerSlots, test } from "./support/fixtures.js";
 
@@ -214,4 +215,63 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
   await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose v2 as the winner");
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" } })]);
+});
+
+/** Registers `hero` with `variants`, as a mounted Variants component would, replacing any earlier registration this way. */
+async function mountHero(page: Page, variants: readonly string[]): Promise<void> {
+  await page.evaluate((next) => {
+    const scope = globalThis as unknown as { __heroDispose?: () => void };
+    const previous = scope.__heroDispose;
+    // A hot update mounts the new definition, then unmounts the old one, so the slot takes the new variants.
+    scope.__heroDispose = window.fixture.getVariantsRegistry().register({ slot: "hero", variants: [...next], defaultVariant: "a" });
+    previous?.();
+  }, variants);
+}
+
+test("a variant added to the slot while the confirmation is open withdraws it: the count it asked about no longer holds", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await mountHero(page, ["a", "b"]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep a of hero? Your agent deletes the other 1 variant.");
+  await inBar(page, "[data-role=choose-note]").fill("Keep the first");
+  await mountHero(page, ["a", "b", "c"]);
+  await expect(inBar(page, "[data-variant=c]")).toBeVisible();
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("The page changed since you chose a for hero; nothing was sent. Choose again.");
+  expect(fake.posts).toEqual([]);
+
+  // A fresh confirmation counts the variants shown now.
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep a of hero? Your agent deletes the other 2 variants.");
+  await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
+});
+
+test("a variant added during a send withdraws the confirmation once the refusal arrives, so nothing is retried against it", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await mountHero(page, ["a", "b"]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  let release!: () => void;
+  fake.holdFeedback = new Promise((resolve) => { release = resolve; });
+  fake.failFeedback = 409;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sending…");
+  await mountHero(page, ["a", "b", "c"]);
+  await expect(inBar(page, "[data-variant=c]")).toBeVisible();
+  // The send in progress keeps the confirmation until it settles.
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeVisible();
+  release();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Your choice of a for hero was not sent: The daemon refused it (409): The store is locked");
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  expect(fake.posts).toEqual([]);
+  expect(fake.requests.filter((request) => request.method === "POST" && request.path === "/feedback")).toHaveLength(1);
 });
