@@ -2,11 +2,11 @@
 // its own version and runs it. It lives here, not in the core, because the core cannot depend on the CLI that depends on
 // it; this package's own manifest (its `exports` lets Node.js resolve it by name from this folder) is the installed copy.
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const coreDir = resolve(packageDir, "..", "core");
@@ -25,14 +25,36 @@ async function temporary(prefix: string): Promise<string> {
   return directory;
 }
 
+/** A folder whose `npm` exits 97 and says so: first on PATH, it stands in for npm on macOS and Linux. */
+let npmStubDir = "";
+const NPM_STUB_MESSAGE = "npm stub: the launcher tried to fetch @diffpanel/cli";
+
+beforeAll(async () => {
+  npmStubDir = await realpath(await mkdtemp(join(tmpdir(), "diffpanel-front-door-npm-")));
+  const stub = join(npmStubDir, "npm");
+  await writeFile(stub, `#!/bin/sh\necho "${NPM_STUB_MESSAGE}" >&2\nexit 97\n`);
+  await chmod(stub, 0o755);
+});
+
+afterAll(async () => {
+  if (npmStubDir) await rm(npmStubDir, { recursive: true, force: true });
+});
+
 /**
- * Runs `file` with `args` in `cwd`: without NODE_PATH (pnpm's shims set it) and with an npm that does not exist, so a
- * run that does not find this CLI installed fails instead of fetching one.
+ * Runs `file` with `args` in `cwd`: without NODE_PATH (pnpm's shims set it), with an npm_execpath that does not exist
+ * and a failing `npm` first on PATH, so a run that does not find this CLI installed fails instead of fetching one.
  */
 function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}) {
-  const merged: NodeJS.ProcessEnv = { ...process.env, npm_execpath: join(cwd, "missing", "npm-cli.js"), ...env };
+  const merged: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
+    npm_execpath: join(cwd, "missing", "npm-cli.js"),
+    ...env,
+  };
   delete merged.NODE_PATH;
-  return spawnSync(process.execPath, [file, ...args], { cwd, encoding: "utf8", env: merged });
+  const result = spawnSync(process.execPath, [file, ...args], { cwd, encoding: "utf8", env: merged });
+  expect(result.stderr).not.toContain(NPM_STUB_MESSAGE);
+  return result;
 }
 
 describe("the diffpanel command", () => {

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const npmCli = resolve(dirname(process.execPath), process.platform === "win32"
@@ -204,7 +204,18 @@ try {
   assert(!JSON.stringify(diffpanelCliManifest).includes("workspace:"), "@diffpanel/cli's packed manifest must not name a workspace package");
   assert.equal(diffpanelCliManifest.version, diffpanelManifest.version, "diffpanel and @diffpanel/cli must share one version");
   assert.equal(diffpanelCliManifest.dependencies.diffpanel, diffpanelManifest.version, "@diffpanel/cli must pin diffpanel to its version");
-  const diffpanelEnv = { ...process.env, NODE_PATH: "", npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js"), DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home") };
+  // npm_execpath names no file, and on macOS and Linux the launcher would then run `npm` from PATH: a failing `npm`
+  // first on PATH makes a launcher that misses the installed CLI fail here instead of fetching the published one.
+  const npmStubDir = join(temporaryRoot, "npm-stub");
+  await mkdir(npmStubDir, { recursive: true });
+  await writeFile(join(npmStubDir, "npm"), "#!/bin/sh\necho 'npm stub: the launcher tried to fetch @diffpanel/cli' >&2\nexit 97\n", { mode: 0o755 });
+  const diffpanelEnv = {
+    ...process.env,
+    PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
+    NODE_PATH: "",
+    npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js"),
+    DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home"),
+  };
   const diffpanelCommand = (file, ...args) => execFileSync(process.execPath, [file, ...args], { cwd: diffpanelCliConsumer, encoding: "utf8", env: diffpanelEnv });
   const diffpanelCli = join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "dist", "index.js");
   const diffpanelFrontDoor = join(diffpanelCliConsumer, "node_modules", "diffpanel", "bin", "diffpanel.mjs");
