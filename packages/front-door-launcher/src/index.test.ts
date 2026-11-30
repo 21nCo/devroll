@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { binFile as binFileOf, findNpmCli, installedCli as installedCliOf, npmRunArgs as npmRunArgsOf, type LauncherConfig, type Manifest } from "./index.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,6 +18,23 @@ const installedCli = (cliVersion: string, from: string | URL) => installedCliOf(
 const npmRunArgs = (cliVersion: string, args: readonly string[]) => npmRunArgsOf(config, cliVersion, args);
 
 let temporary: string;
+/**
+ * This package's launcher, bundled from its source for this test run alone: a `pnpm --filter <pkg>... build` another
+ * package's tests run at the same time rebuilds dist, which this test then never loads.
+ */
+let bundleDir: string;
+let launcherUrl: string;
+
+beforeAll(async () => {
+  bundleDir = await mkdtemp(join(tmpdir(), "front-door-launcher-bundle-"));
+  const outfile = join(bundleDir, "launcher.mjs");
+  await build({ entryPoints: [join(packageDir, "src", "index.ts")], outfile, bundle: true, platform: "node", format: "esm", target: "node22", logLevel: "silent" });
+  launcherUrl = pathToFileURL(outfile).href;
+});
+
+afterAll(async () => {
+  await rm(bundleDir, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   // Resolved, as Node.js reports module paths (/var is a link to /private/var on macOS).
@@ -38,14 +56,13 @@ async function fakeCli(folder: string, cliVersion: string): Promise<string> {
 
 /**
  * A stand-in front door at `version`, installed in `<folder>/node_modules/sample`: its command runs this package's built
- * launcher with `config`, as the iterbar and diffpanel commands run theirs.
+ * launcher (bundled for this run) with `config`, as the iterbar and diffpanel commands run theirs.
  */
 async function installCopy(folder: string): Promise<string> {
   const target = join(folder, "node_modules", "sample");
   await mkdir(join(target, "bin"), { recursive: true });
   await writeFile(join(target, "package.json"), JSON.stringify({ name: "sample", version, type: "module", bin: { sample: "./bin/sample.mjs" } }));
-  const launcher = pathToFileURL(join(packageDir, "dist", "index.js")).href;
-  await writeFile(join(target, "bin", "sample.mjs"), `import { createLauncher } from ${JSON.stringify(launcher)};\n`
+  await writeFile(join(target, "bin", "sample.mjs"), `import { createLauncher } from ${JSON.stringify(launcherUrl)};\n`
     + `await createLauncher(${JSON.stringify(config)}).run(new URL("../package.json", import.meta.url));\n`);
   return join(target, "bin", "sample.mjs");
 }
@@ -141,7 +158,7 @@ describe("installedCli", () => {
 
   it("returns undefined when no CLI is installed", () => {
     // In a child process without NODE_PATH (see testEnv), so the workspace's own CLI is not found.
-    const script = `const { installedCli } = await import(${JSON.stringify(pathToFileURL(join(packageDir, "dist", "index.js")).href)});`
+    const script = `const { installedCli } = await import(${JSON.stringify(launcherUrl)});`
       + `process.stdout.write(String(installedCli(${JSON.stringify(config)}, ${JSON.stringify(version)}, ${JSON.stringify(pathToFileURL(join(temporary, "node_modules", "sample", "package.json")).href)})));`;
     const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], { encoding: "utf8", env: testEnv({}) });
     expect(result.stderr).toBe("");
