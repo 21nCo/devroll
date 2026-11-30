@@ -2,6 +2,7 @@ import type {
   ConsoleEvidenceEvent, ErrorEvidenceEvent, EvidenceEvent, LegacyConsoleEvidenceEvent, NetworkEvidenceEvent,
   WebSocketEvidenceEvent,
 } from "catchfn";
+import { MAX_EVIDENCE_BYTES } from "./limits.js";
 
 /**
  * An event as the evidence holds it: a catchfn evidence event v1. Console calls are v1 console events whose arguments
@@ -18,8 +19,26 @@ export const MASKED = "[Masked]";
 /** Most stack frame locations an error event keeps; the frames after them are left out. */
 export const MAX_STACK_FRAMES = 50;
 
-/** Most placeholders one console call gets in the attachment: a call with more arguments is cut to this many. */
-export const MAX_ARGUMENTS = 200;
+/**
+ * Bytes the serialized evidence file and one console event take besides the event's placeholders: its fixed fields and
+ * the file's envelope, with room to spare.
+ */
+const CONSOLE_EVENT_OVERHEAD_BYTES = 1024;
+
+/**
+ * Most arguments a console call may have to be kept: one with more is left out whole ({@link OMITTED}), since its
+ * placeholders alone (`"[Masked]",` each) could not fit in a file of {@link MAX_EVIDENCE_BYTES}. A call kept always has
+ * one placeholder per argument, never fewer.
+ */
+export const MAX_CONSOLE_ARGUMENTS = Math.floor(
+  (MAX_EVIDENCE_BYTES - CONSOLE_EVENT_OVERHEAD_BYTES) / (JSON.stringify(MASKED).length + 1),
+);
+
+/**
+ * What {@link maskEvidenceEvent} returns for an event the attachment can never hold (a console call with more than
+ * {@link MAX_CONSOLE_ARGUMENTS} arguments): it is left out whole and counted in the file's `omittedEvents`.
+ */
+export const OMITTED: unique symbol = Symbol("omitted evidence event");
 
 /** Most digits a frame's line or column may have; a longer number is not a location. */
 const MAX_DIGITS = 9;
@@ -210,10 +229,13 @@ const isLocationNumber = (value: unknown): value is number =>
  * records only the call's level and argument count (a v2 event), never an argument, so no argument is read here
  * either. A v1 console event has no field for a source location, so none is kept.
  */
-function maskConsole(event: ConsoleEvidenceEvent, seq: number, timestamp: number): LegacyConsoleEvidenceEvent | null {
+function maskConsole(
+  event: ConsoleEvidenceEvent, seq: number, timestamp: number,
+): LegacyConsoleEvidenceEvent | typeof OMITTED | null {
   const { level, argumentCount } = event as Partial<Record<keyof ConsoleEvidenceEvent, unknown>>;
   if (!CONSOLE_LEVELS.has(level) || !isSeq(argumentCount)) return null;
-  const args = Array.from({ length: Math.min(argumentCount, MAX_ARGUMENTS) }, () => MASKED);
+  if (argumentCount > MAX_CONSOLE_ARGUMENTS) return OMITTED;
+  const args = Array.from({ length: argumentCount }, () => MASKED);
   return { schemaVersion: 1, kind: "console", seq, timestamp, level: level as ConsoleEvidenceEvent["level"], args };
 }
 
@@ -248,11 +270,13 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, st
  * recorded them (it redacts their URLs and headers and never records a body). A console or error event is rebuilt as
  * a v1 event from its kind, time, capture order, console level or error source, argument count and verified numeric
  * source locations, with every value the page wrote replaced whole by {@link MASKED}: a console call's v2 argument
- * count becomes that many placeholders. Any other kind, and an event whose fixed fields are not what catchfn records,
- * is left out. A stack keeps its frames' locations only when `style` (this engine's by default) is `"at-sign"`, and is
+ * count becomes that many placeholders, or {@link OMITTED} when that many could never fit in the attachment. Any other
+ * kind, and an event whose fixed fields are not what catchfn records, is left out. A stack keeps its frames' locations only when `style` (this engine's by default) is `"at-sign"`, and is
  * masked whole otherwise. Never throws.
  */
-export function maskEvidenceEvent(event: EvidenceEvent, style: StackStyle | null = engineStackStyle()): MaskedEvidenceEvent | null {
+export function maskEvidenceEvent(
+  event: EvidenceEvent, style: StackStyle | null = engineStackStyle(),
+): MaskedEvidenceEvent | typeof OMITTED | null {
   try {
     const kind: unknown = event.kind;
     if (kind === "network" || kind === "websocket") return event as NetworkEvidenceEvent | WebSocketEvidenceEvent;

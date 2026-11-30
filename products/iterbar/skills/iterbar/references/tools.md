@@ -79,7 +79,7 @@ The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents,
 (`kind` `console`, `error`, `network` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
 with sensitive values as `[REDACTED]`, and never a body. Console and error events are masked whole: a console event
-keeps its `level` and one `"[Masked]"` per argument; an error event keeps its `source` (`error` or
+keeps its `level` and exactly one `"[Masked]"` per argument; an error event keeps its `source` (`error` or
 `unhandledrejection`), `lineno` and `colno`, with its `message`, `name`, `value` and `filename` as `"[Masked]"` and its
 `stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). A Chromium (V8) stack is always
 `"[Masked]"`, for uncaught errors and rejections alike; there, `lineno` and `colno` locate an uncaught error. A Firefox or
@@ -88,7 +88,8 @@ other line are left out. When the bar cannot recognize the engine's own stack st
 or a `prepareStackTrace` formatter installed), every stack is `"[Masked]"`. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
 dispatched the error event itself. They tell you when and where something
 was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
-bound the file's size.
+bound the file's size, and any console call with more arguments than the file could hold placeholders for, which is
+left out whole rather than shortened.
 
 ## `get_batch`
 

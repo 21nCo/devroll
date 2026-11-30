@@ -1,7 +1,10 @@
 import { ConsoleCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MASKED, MAX_ARGUMENTS, engineStackStyle, maskEvidenceEvent, resetEngineStackStyle, scanStackLocations } from "./mask.js";
-import { EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
+import {
+  MASKED, MAX_CONSOLE_ARGUMENTS, OMITTED, engineStackStyle, maskEvidenceEvent, resetEngineStackStyle, scanStackLocations,
+  type MaskedEvidenceEvent,
+} from "./mask.js";
+import { encodeEvidence, EvidenceRecorder, MAX_EVIDENCE_BYTES, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
 // Synthetic markers, built at runtime: none of them may appear anywhere in a masked event or a serialized attachment.
 const marker = (name: string): string => ["synthetic", name, "marker"].join("-");
@@ -39,6 +42,13 @@ const withoutTimes = (event: EvidenceEvent): Record<string, unknown> =>
   Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
 
 const untimed = (events: readonly EvidenceEvent[]): string => JSON.stringify(events.map(withoutTimes));
+
+/** {@link maskEvidenceEvent} of an event it never leaves out as {@link OMITTED}. */
+function maskOne(event: EvidenceEvent, style?: Parameters<typeof maskEvidenceEvent>[1]): MaskedEvidenceEvent | null {
+  const masked = maskEvidenceEvent(event, style);
+  if (masked === OMITTED) throw new Error("omitted");
+  return masked;
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -110,7 +120,7 @@ describe("console evidence", () => {
     expect(serialized).not.toContain("synthetic");
   });
 
-  it("is left out when its fixed fields are not what catchfn records, and gets at most a fixed number of placeholders", () => {
+  it("is left out when its fixed fields are not what catchfn records", () => {
     const base = { schemaVersion: 2, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", argumentCount: 2, source: "console" };
     for (const broken of [
       { ...base, level: marker("level") },
@@ -131,8 +141,54 @@ describe("console evidence", () => {
     expect(maskEvidenceEvent({ ...base, argumentCount: 0 } as EvidenceEvent)).toEqual({ ...v1, args: [] });
     // A source location given with a console call has no place in a v1 console event: it is left out.
     expect(maskEvidenceEvent({ ...base, lineno: 3, colno: 4 } as EvidenceEvent)).toEqual({ ...v1, args: [MASKED, MASKED] });
-    const many = maskEvidenceEvent({ ...base, argumentCount: 1_000_000 } as EvidenceEvent);
-    expect(many).toEqual({ ...v1, args: Array(MAX_ARGUMENTS).fill(MASKED) });
+  });
+
+  it("keeps one placeholder per argument, however many, through the real collector", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const recorder = new EvidenceRecorder({ sources: () => [new ConsoleCollector(50)] });
+    const release = recorder.acquire();
+    const at = Date.now();
+    try {
+      console.log(...Array.from({ length: 201 }, (_, index) => `${marker("arg")}-${index}`));
+      console.log(...Array.from({ length: 450 }, () => ({ [marker("key")]: marker("value") })));
+    } finally {
+      release();
+    }
+    const snapshot = recorder.snapshot(at);
+    const serialized = await snapshot.file.text();
+    const file = JSON.parse(serialized) as EvidenceFile;
+
+    expect(file.events.map((event) => event.kind === "console" && event.args)).toEqual([Array(201).fill(MASKED), Array(450).fill(MASKED)]);
+    expect(file.omittedEvents).toBe(0);
+    expect(snapshot.window.eventCount).toBe(2);
+    expect(serialized).not.toContain("synthetic");
+  });
+
+  it("leaves out whole, and counts as omitted, a call with more arguments than the attachment could hold", async () => {
+    const base = { schemaVersion: 2, kind: "console", seq: Number.MAX_SAFE_INTEGER, timestamp: ANCHOR, level: "debug", source: "console" };
+    const largest = maskEvidenceEvent({ ...base, argumentCount: MAX_CONSOLE_ARGUMENTS } as EvidenceEvent) as MaskedEvidenceEvent;
+    expect(largest).toMatchObject({ kind: "console", args: expect.any(Array) });
+    expect(largest.kind === "console" && largest.args.length).toBe(MAX_CONSOLE_ARGUMENTS);
+    // The largest call kept fits in an attachment on its own, so keeping it never pushes every other event out.
+    const alone = encodeEvidence([largest], { start: Number.MAX_SAFE_INTEGER, end: Number.MAX_SAFE_INTEGER }, MAX_EVIDENCE_BYTES, 2 ** 31);
+    expect(alone.eventCount).toBe(1);
+    expect(new TextEncoder().encode(alone.text).byteLength).toBeLessThanOrEqual(MAX_EVIDENCE_BYTES);
+    for (const argumentCount of [MAX_CONSOLE_ARGUMENTS + 1, 1_000_000, Number.MAX_SAFE_INTEGER]) {
+      expect(maskEvidenceEvent({ ...base, argumentCount } as EvidenceEvent)).toBe(OMITTED);
+    }
+
+    const kept = { ...base, seq: 1, level: "log", argumentCount: 2 };
+    const tooMany = { ...base, seq: 2, argumentCount: MAX_CONSOLE_ARGUMENTS + 1 };
+    const outside = { ...tooMany, seq: 3, timestamp: ANCHOR - 10 * 60 * 1000 };
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([kept, tooMany, outside] as EvidenceEvent[])], now: () => ANCHOR });
+    recorder.acquire();
+    const snapshot = recorder.snapshot(ANCHOR);
+    const file = JSON.parse(await snapshot.file.text()) as EvidenceFile;
+
+    expect(file.events).toEqual([{ schemaVersion: 1, kind: "console", seq: 1, timestamp: ANCHOR, level: "log", args: [MASKED, MASKED] }]);
+    expect(file.omittedEvents).toBe(1);
+    expect(snapshot.window.eventCount).toBe(1);
+    expect(recorder.events(ANCHOR - 1000, ANCHOR + 1000)).toHaveLength(1);
   });
 });
 
@@ -181,8 +237,8 @@ describe("error evidence", () => {
       `@ x:92:93`,
     ].join("\n");
     const kept = ["8:15", "20:1", "1:2", "45:6"].map((location) => `${MASKED}:${location}`).join("\n");
-    const rejected = maskEvidenceEvent(errorEvent({ source: "unhandledrejection", name: "Error", stack }), "at-sign");
-    const uncaught = maskEvidenceEvent(errorEvent({ name: "Error", stack, filename: url, lineno: 8, colno: 15 }), "at-sign");
+    const rejected = maskOne(errorEvent({ source: "unhandledrejection", name: "Error", stack }), "at-sign");
+    const uncaught = maskOne(errorEvent({ name: "Error", stack, filename: url, lineno: 8, colno: 15 }), "at-sign");
 
     expect(rejected).toMatchObject({ stack: kept });
     expect(uncaught).toMatchObject({ stack: kept, filename: MASKED, lineno: 8, colno: 15 });
@@ -191,7 +247,7 @@ describe("error evidence", () => {
       expect(JSON.stringify(withoutTimes(event!))).not.toMatch(/synthetic|http|localhost|native|srv|component|30|40|50|60|70|80|90|91|92|93|@/);
     }
     // A stack is masked whole when the engine's style is unknown.
-    expect(maskEvidenceEvent(errorEvent({ stack }), null)).toMatchObject({ stack: MASKED });
+    expect(maskOne(errorEvent({ stack }), null)).toMatchObject({ stack: MASKED });
   });
 
   it("keeps the locations of an at-sign stack as catchfn records it, whose URLs it has replaced with their locations", () => {
@@ -201,12 +257,12 @@ describe("error evidence", () => {
       `load@/srv/${marker("app")}/src/component:45:6`,
       `${marker("bundled")}@src/main:7:8`,
     ].join("\n");
-    const masked = maskEvidenceEvent(errorEvent({ source: "unhandledrejection", name: "Error", stack }), "at-sign");
+    const masked = maskOne(errorEvent({ source: "unhandledrejection", name: "Error", stack }), "at-sign");
 
     expect(masked).toMatchObject({ stack: `${MASKED}:45:6\n${MASKED}:7:8` });
     expect(JSON.stringify(withoutTimes(masked!))).not.toMatch(/synthetic|REDACTED|srv|src|render/);
     // With only URL frames, nothing is left: masked whole.
-    expect(maskEvidenceEvent(errorEvent({ stack: "render@[REDACTED_URL]\n@[REDACTED_URL]" }), "at-sign")).toMatchObject({ stack: MASKED });
+    expect(maskOne(errorEvent({ stack: "render@[REDACTED_URL]\n@[REDACTED_URL]" }), "at-sign")).toMatchObject({ stack: MASKED });
   });
 
   it("keeps no number of a V8 stack, however its header was written or its name and message changed after it", () => {
@@ -243,7 +299,7 @@ describe("error evidence", () => {
       errorEvent({ name: "Error", message: "Uncaught Error: other", stack: twoLines, lineno: 1, colno: 2 }),
       errorEvent({ name: "Error", message: `Uncaught ${String(bare.stack)}`, stack: bare.stack }),
     ];
-    const masked = events.map((event) => maskEvidenceEvent(event, "v8"));
+    const masked = events.map((event) => maskOne(event, "v8"));
 
     expect(String(shortened.stack).startsWith(`Error: ctx\n${planted}\n`)).toBe(true);
     expect(String(renamed.stack).startsWith(`Error\n${planted}: ctx\n`)).toBe(true);
@@ -278,7 +334,7 @@ describe("error evidence", () => {
     const atSign = [
       errorEvent({ source: "unhandledrejection", name: "Error", stack, filename: marker("filename"), lineno: -1, colno: 1.5 }),
       errorEvent({ stack: "", lineno: "12", colno: Number.NaN }),
-    ].map((event) => withoutTimes(maskEvidenceEvent(event, "at-sign")!));
+    ].map((event) => withoutTimes(maskOne(event, "at-sign")!));
 
     const expected = [
       { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED, filename: MASKED },
@@ -319,18 +375,18 @@ describe("error evidence", () => {
   });
 
   it("is left out when its source is unknown or reading it throws, and so is any kind but console, error, network and WebSocket", () => {
-    expect(maskEvidenceEvent(errorEvent({ source: marker("source") }))).toBeNull();
+    expect(maskOne(errorEvent({ source: marker("source") }))).toBeNull();
     const throwing = new Proxy(errorEvent({}), {
       get: (target, key) => {
         if (key === "stack") throw new Error(marker("getter"));
         return Reflect.get(target, key) as unknown;
       },
     });
-    expect(maskEvidenceEvent(throwing)).toBeNull();
+    expect(maskOne(throwing)).toBeNull();
     const breadcrumb = { schemaVersion: 1, kind: "breadcrumb", seq: 1, timestamp: ANCHOR, type: "custom", message: marker("breadcrumb") };
-    expect(maskEvidenceEvent(breadcrumb as EvidenceEvent)).toBeNull();
+    expect(maskOne(breadcrumb as EvidenceEvent)).toBeNull();
     const network = { schemaVersion: 1, kind: "network", seq: 2, timestamp: ANCHOR, transport: "fetch", method: "GET", url: "/api", status: 500 };
-    expect(maskEvidenceEvent(network as EvidenceEvent)).toBe(network);
+    expect(maskOne(network as EvidenceEvent)).toBe(network);
   });
 });
 
@@ -395,7 +451,7 @@ describe("engineStackStyle", () => {
     removeFormatters();
     resetEngineStackStyle();
     expect(engineStackStyle()).toBe("v8");
-    expect(maskEvidenceEvent(leak())).toMatchObject({ stack: MASKED });
+    expect(maskOne(leak())).toMatchObject({ stack: MASKED });
   });
 
   const formatters: Record<string, () => void> = {
@@ -433,7 +489,7 @@ describe("engineStackStyle", () => {
       const event = leak();
       expect((event as { stack: string }).stack).toContain("leak@x:1234:5678");
       expect(engineStackStyle()).toBeNull();
-      expect(maskEvidenceEvent(event)).toMatchObject({ stack: MASKED });
+      expect(maskOne(event)).toMatchObject({ stack: MASKED });
     });
   }
 

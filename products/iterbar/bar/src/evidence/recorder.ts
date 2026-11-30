@@ -1,16 +1,13 @@
 import type * as Catchfn from "catchfn";
 import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
-import { maskEvidenceEvent, type MaskedEvidenceEvent } from "./mask.js";
+import { MAX_EVIDENCE_BYTES } from "./limits.js";
+import { maskEvidenceEvent, OMITTED, type MaskedEvidenceEvent } from "./mask.js";
+
+export { MAX_EVIDENCE_BYTES };
 
 /** Newest events each collector keeps; older ones are dropped as new ones arrive. */
 export const EVIDENCE_BUFFER_SIZE = 500;
-
-/**
- * Largest evidence file the bar sends, in bytes: the oldest events of the window are left out past it. Well under the
- * daemon's attachment limit, so a page that logs a lot still gets its comment stored.
- */
-export const MAX_EVIDENCE_BYTES = 4 * 1024 * 1024;
 
 /** Version of the evidence file's own fields; each event in it is a catchfn evidence event v1. */
 export const EVIDENCE_FILE_VERSION = 1;
@@ -18,7 +15,8 @@ export const EVIDENCE_FILE_VERSION = 1;
 /**
  * The `evidence` part of a feedback item: its window in epoch milliseconds, the catchfn evidence events v1 recorded in
  * it (network, WebSocket, and console and error events masked by {@link maskEvidenceEvent}), oldest first, and how
- * many of the window's oldest events were left out to keep the file within {@link MAX_EVIDENCE_BYTES}.
+ * many of the window's events were left out: the oldest ones past {@link MAX_EVIDENCE_BYTES}, and any console call
+ * with more arguments than such a file could hold placeholders for ({@link MAX_CONSOLE_ARGUMENTS}).
  */
 export interface EvidenceFile {
   readonly schemaVersion: typeof EVIDENCE_FILE_VERSION;
@@ -174,10 +172,11 @@ export class EvidenceRecorder {
    */
   #leftovers: { readonly slot: PageSlot; readonly left: unknown }[] = [];
   /**
-   * Each collected event's masked form ({@link maskEvidenceEvent}), or `null` when it is left out: catchfn's events are
-   * frozen and kept until their buffer drops them, so each is masked once, not on every count.
+   * Each collected event's masked form ({@link maskEvidenceEvent}), or `null` when it is left out, or {@link OMITTED}
+   * when it is left out and counted as omitted: catchfn's events are frozen and kept until their buffer drops them, so
+   * each is masked once, not on every count.
    */
-  readonly #masked = new WeakMap<object, MaskedEvidenceEvent | null>();
+  readonly #masked = new WeakMap<object, MaskedEvidenceEvent | typeof OMITTED | null>();
 
   constructor(options: { readonly sources?: () => EvidenceSource[]; readonly now?: () => number } = {}) {
     this.#createSources = options.sources ?? catchfnSources;
@@ -302,8 +301,17 @@ export class EvidenceRecorder {
    * error event leaves the recorder with its page-written values masked, and any other kind not at all.
    */
   events(since: number, until: number): MaskedEvidenceEvent[] {
+    return this.#collect(since, until).events;
+  }
+
+  /**
+   * {@link events}, with how many of the window's events the evidence can never hold ({@link OMITTED}): they are left
+   * out whole and counted in the file's `omittedEvents`.
+   */
+  #collect(since: number, until: number): { events: MaskedEvidenceEvent[]; omitted: number } {
     const base = typeof location === "undefined" ? undefined : location.href;
     const events: MaskedEvidenceEvent[] = [];
+    let omitted = 0;
     for (const source of [...this.#retired, ...(this.#sources ?? [])]) {
       let collected: readonly EvidenceEvent[];
       try {
@@ -313,10 +321,11 @@ export class EvidenceRecorder {
       }
       for (const event of collected) {
         const safe = this.#mask(event);
-        if (safe && !this.#isOwn(safe, base)) events.push(safe);
+        if (safe === OMITTED) omitted += 1;
+        else if (safe && !this.#isOwn(safe, base)) events.push(safe);
       }
     }
-    return events.sort(byTime);
+    return { events: events.sort(byTime), omitted };
   }
 
   /** How many of the page's events lie in the window that ends now and starts {@link EVIDENCE_WINDOW_BEFORE_MS} ago. */
@@ -332,14 +341,15 @@ export class EvidenceRecorder {
   snapshot(anchor: number): EvidenceSnapshot {
     const start = anchor - EVIDENCE_WINDOW_BEFORE_MS;
     const end = anchor + EVIDENCE_WINDOW_AFTER_MS;
-    const { text, eventCount } = encodeEvidence(this.events(start, end), { start, end });
+    const { events, omitted } = this.#collect(start, end);
+    const { text, eventCount } = encodeEvidence(events, { start, end }, MAX_EVIDENCE_BYTES, omitted);
     return {
       window: { start: new Date(start).toISOString(), end: new Date(end).toISOString(), eventCount },
       file: new Blob([text], { type: "application/json" }),
     };
   }
 
-  #mask(event: EvidenceEvent): MaskedEvidenceEvent | null {
+  #mask(event: EvidenceEvent): MaskedEvidenceEvent | typeof OMITTED | null {
     if (typeof event !== "object" || event === null) return null;
     let safe = this.#masked.get(event);
     if (safe === undefined) {
@@ -363,23 +373,24 @@ const encoder = new TextEncoder();
 
 /**
  * Serializes `events` as an {@link EvidenceFile} of at most `maxBytes` UTF-8 bytes, leaving out the oldest events
- * when they do not all fit.
+ * when they do not all fit. `omitted` more of the window's events were already left out whole (see {@link OMITTED}),
+ * and are counted with them.
  */
 export function encodeEvidence(
-  events: readonly MaskedEvidenceEvent[], window: EvidenceFile["window"], maxBytes = MAX_EVIDENCE_BYTES,
+  events: readonly MaskedEvidenceEvent[], window: EvidenceFile["window"], maxBytes = MAX_EVIDENCE_BYTES, omitted = 0,
 ): { text: string; eventCount: number } {
   const sizes = events.map((event) => encoder.encode(JSON.stringify(event)).byteLength + 1);
   const empty = (omittedEvents: number): string =>
     JSON.stringify({ schemaVersion: EVIDENCE_FILE_VERSION, window, omittedEvents, events: [] } satisfies EvidenceFile);
   // The envelope as it would be with every event omitted, so its count never grows past what was reserved.
-  let total = encoder.encode(empty(events.length)).byteLength + sizes.reduce((sum, size) => sum + size, 0);
+  let total = encoder.encode(empty(omitted + events.length)).byteLength + sizes.reduce((sum, size) => sum + size, 0);
   let first = 0;
   while (first < events.length && total > maxBytes) {
     total -= sizes[first]!;
     first += 1;
   }
   const kept = events.slice(first);
-  const file: EvidenceFile = { schemaVersion: EVIDENCE_FILE_VERSION, window, omittedEvents: first, events: kept };
+  const file: EvidenceFile = { schemaVersion: EVIDENCE_FILE_VERSION, window, omittedEvents: omitted + first, events: kept };
   return { text: JSON.stringify(file), eventCount: kept.length };
 }
 

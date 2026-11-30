@@ -282,8 +282,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   is counted, shown or attached. catchfn records a console call's level and
   number of arguments only, never reading an argument (no getter, `toJSON` or
   proxy of a logged value runs), and the attachment holds it as a v1 console
-  event with one `"[Masked]"` per argument (at most 200), so format strings,
-  objects and any other value are replaced whole. An error event keeps its source
+  event with exactly one `"[Masked]"` per argument, so format strings,
+  objects and any other value are replaced whole. A call with more arguments
+  than a 4 MiB file could hold placeholders for is left out whole and counted
+  in `omittedEvents`; a kept call never has fewer placeholders than arguments. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one
@@ -319,7 +321,7 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   shows how many events the last 30 s hold, and a Remove evidence button. A
   sent thread shows its count in the inbox.
 - The file is UTF-8 JSON, at most 4 MiB (the oldest events are left out past
-  that and counted): `{ "schemaVersion": 1, "window": { "start", "end" }
+  that and counted, as is any console call too large for it): `{ "schemaVersion": 1, "window": { "start", "end" }
   (epoch ms), "omittedEvents", "events": [...] }`. The item's
   `evidence.window` has the same window as ISO timestamps and the number of
   events attached.
