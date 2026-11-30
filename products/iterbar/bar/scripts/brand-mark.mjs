@@ -1,15 +1,16 @@
 // Writes src/brand-mark.ts: the Iterbar mark the bar's logo draws (icons.ts logoMark), generated from the published
 // Iterbar brand files rather than copied by hand. It downloads the single-colour mark of the pinned brand version from
 // the 21n CDN, checks its SHA-256 and turns its shapes into data. The bar ships the shapes inline, so it never loads
-// the mark at run time. Runs before build, typecheck, test and lint (package.json); the output is git-ignored and
-// is only downloaded again when the pin changes.
+// the mark at run time. Runs before build, typecheck, test and lint (package.json). The verified SVG is cached in
+// node_modules/.cache, so it is downloaded once per pin; the output is regenerated from it on every run (never trusted
+// as it stands) and written atomically, only when it changes. Both are git-ignored.
 //
 //   node scripts/brand-mark.mjs
 //
 // ITERBAR_BRAND_MARK=<url or file path> reads the same file from somewhere else (a local 21nCo/21n checkout's
 // cms/content/iterbar/brand/v1/mark-mono.svg, for example); the checksum still has to match.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 /** The pinned brand version and the SHA-256 of its mark-mono.svg (see files.json in that version). */
 const VERSION = "v1";
@@ -22,13 +23,30 @@ const SOURCES = [
 ];
 
 const output = new URL("../src/brand-mark.ts", import.meta.url);
+const cache = new URL(`../node_modules/.cache/iterbar-brand/${VERSION}-${SHA256}.svg`, import.meta.url);
 const stamp = `iterbar brand ${VERSION} ${FILE} sha256 ${SHA256}`;
 
-if (existsSync(output) && readFileSync(output, "utf8").includes(stamp)) process.exit(0);
+const cached = existsSync(cache) ? readFileSync(cache) : null;
+const svg = cached && sha256(cached) === SHA256 ? cached.toString("utf8") : await download();
+if (!cached || sha256(cached) !== SHA256) writeAtomically(cache, svg);
 
-const svg = await download();
-writeFileSync(output, generate(svg));
-console.log(`wrote src/brand-mark.ts from ${stamp}`);
+const module = generate(svg);
+if (!existsSync(output) || readFileSync(output, "utf8") !== module) {
+  writeAtomically(output, module);
+  console.log(`wrote src/brand-mark.ts from ${stamp}`);
+}
+
+function sha256(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/** Writes through a temporary file and a rename, so a build reading the file in parallel never sees half of it. */
+function writeAtomically(url, data) {
+  mkdirSync(new URL(".", url), { recursive: true });
+  const temporary = new URL(`${url.href}.${process.pid}.${Date.now()}.tmp`);
+  writeFileSync(temporary, data);
+  renameSync(temporary, url);
+}
 
 async function download() {
   const sources = process.env.ITERBAR_BRAND_MARK ? [process.env.ITERBAR_BRAND_MARK] : SOURCES;
@@ -36,7 +54,7 @@ async function download() {
   for (const source of sources) {
     try {
       const data = /^https?:\/\//.test(source) ? await fetchBytes(source) : readFileSync(source);
-      const sha = createHash("sha256").update(data).digest("hex");
+      const sha = sha256(data);
       if (sha === SHA256) return data.toString("utf8");
       failures.push(`${source}: sha256 ${sha}, expected ${SHA256}`);
     } catch (error) {
