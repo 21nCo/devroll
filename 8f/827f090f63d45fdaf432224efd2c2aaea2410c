@@ -1,0 +1,21 @@
+growth/profile.md
+  s_d5a293352a5ea5::t_69406f7954a135 27,81,86,89,104,108,126-127,139-141,171-172
+products/iterbar/bare/README.md
+  s_d5a293352a5ea5::t_8520db421b01de 14-15,61,64,67,70-71,74,77,80,118-119,145-147,158-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f827f090f63d45fdaf432224efd2c2aaea2410c",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

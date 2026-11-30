@@ -1,0 +1,19 @@
+products/iterbar/RELEASE-FIRST-PUBLISH.md
+  s_d5a293352a5ea5::t_bfd2ff6e075943 89-91,94,145,150-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35480fd3f47d396b236c3d50d66b253c40971aaa",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

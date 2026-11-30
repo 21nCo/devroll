@@ -1,0 +1,25 @@
+.github/workflows/publish-tag.yml
+  s_d9eb13673e2604::t_8bb411e99bea52 205-207
+products/iterbar/RELEASE-FIRST-PUBLISH.md
+  s_d9eb13673e2604::t_b53fc909e28e91 67-95,98-104,215-220,253-259
+scripts/verify-package-consumer.mjs
+  s_d9eb13673e2604::t_012276d33152b3 273,302
+scripts/verify-svelte-entry.mjs
+  s_d9eb13673e2604::t_9f3bfad5fb8e46 1-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6362354f0b6577bba3db46d7892301f8f31134d3",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
