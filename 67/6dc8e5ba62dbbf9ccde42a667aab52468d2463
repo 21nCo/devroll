@@ -1,0 +1,21 @@
+products/diffpanel/cli/src/front-door.test.ts
+  s_1b9c1c2070d6bf::t_54d5f5f263e342 5,7,9,28-42,44-45,48-53,55-57
+scripts/verify-package-consumer.mjs
+  s_1b9c1c2070d6bf::t_a8612ecc244718 6,207-218
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "676dc8e5ba62dbbf9ccde42a667aab52468d2463",
+  "prompts": {},
+  "sessions": {
+    "s_1b9c1c2070d6bf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_1b9c1c2070d6bf",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
