@@ -328,6 +328,40 @@ describe("iterbar check: Svelte", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("fails closed on Variants or a variants map held in a class field, and passes class members only named so", async () => {
+    await write({
+      ...SVELTE_PARTS,
+      "src/Lib.svelte": '<script module>\n  import { Variants } from "@iterbar/svelte";\n  export class Holder {\n    static C = Variants;\n  }\n</script>\n',
+      ...svelteApp(`${SVELTE_HEADER}  import { Holder } from "./Lib.svelte";\n  const variants = { a: A };\n  class Map {\n    static map = variants;\n  }\n  Map.map.b = B;\n</script>\n\n`
+        + "<Variants slot=\"pricing\" default=\"a\" {variants} />\n<Holder.C slot=\"elsewhere\" default=\"a\" variants={{ a: A, b: B }} />\n"),
+    });
+    const leftover = await check("svelte");
+    expect(found(leftover)).toEqual([
+      { file: "src/App.svelte", line: 13, slot: "pricing", variants: null, reason: expect.stringContaining("the variable variants") },
+      { file: "src/Lib.svelte", line: 4, slot: null, variants: null, reason: "Variants is used other than as an element" },
+    ]);
+    expect(leftover.passed).toBe(false);
+    const warnings: string[] = [];
+    await build({
+      root, configFile: false, logLevel: "silent", plugins: [svelte(), iterbar()], build: BUILD,
+      customLogger: {
+        info: () => undefined, warn: (message) => warnings.push(message), warnOnce: (message) => warnings.push(message),
+        error: () => undefined, clearScreen: () => undefined, hasErrorLogged: () => false, hasWarned: false,
+      },
+    });
+    expect(warnings.join("\n")).toContain("src/Lib.svelte:4");
+
+    await write({
+      ...SVELTE_PARTS,
+      ...svelteApp(`${SVELTE_HEADER}  class Names {\n    static Variants = 1;\n    variants = 2;\n    Variants() {\n      return this.variants;\n    }\n  }\n  new Names().Variants();\n</script>\n\n`
+        + "<Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />\n"),
+    });
+    await rm(join(root, "src/Lib.svelte"));
+    const named = await check("svelte");
+    expect(found(named)).toEqual([{ file: "src/App.svelte", line: 15, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(named.passed).toBe(true);
+  });
+
   it("reads script modules, and passes one whose uses of Variants are only types", async () => {
     await write({
       ...SVELTE_PARTS,

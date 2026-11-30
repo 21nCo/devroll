@@ -44,17 +44,29 @@ function walk(root: unknown, visit: (node: Node, parent: Node | null, field: str
 const TYPE_ONLY = new Set(["TSTypeReference", "TSTypeQuery", "TSQualifiedName", "TSTypeAliasDeclaration", "TSInterfaceDeclaration",
   "TSPropertySignature", "TSMethodSignature", "TSTypeParameter", "TSImportType"]);
 
-/** Whether an identifier at this place reads a variable: not a property name, an object key or a label. */
+/** Nodes whose non-computed `key` names a property or a class member rather than reading a variable. */
+const KEYED = new Set(["Property", "PropertyDefinition", "AccessorProperty", "MethodDefinition"]);
+/** Nodes whose identifiers only name a label or an import binding, never read one. */
+const NAMING = new Set(["LabeledStatement", "BreakStatement", "ContinueStatement", "ImportSpecifier", "ImportDefaultSpecifier",
+  "ImportNamespaceSpecifier"]);
+
+/**
+ * Whether an identifier at this place reads a variable. Every value position reads, including class field values,
+ * static blocks, decorators and default parameters; only these places do not: a non-computed key of a property or
+ * class member, a non-computed member property, a label, an import specifier, the exported alias of an export
+ * specifier, and a type.
+ */
 function isReference(parent: Node | null, field: string | null): boolean {
   if (!parent) return true;
-  if ((parent.type === "MemberExpression") && field === "property" && !parent.computed) return false;
-  if (parent.type === "Property" && field === "key" && !parent.computed && !parent.shorthand) return false;
+  if (parent.type === "MemberExpression" && field === "property" && !parent.computed) return false;
+  // A shorthand `{ name }` reads `name`, whichever of its two fields the walk reaches.
+  if (KEYED.has(parent.type) && field === "key" && !parent.computed && !parent.shorthand) return false;
+  if (NAMING.has(parent.type)) return false;
   // Only a type reads nothing at runtime; any other TypeScript node around an identifier may (`Variants<T>`, `Variants!`).
   if (TYPE_ONLY.has(parent.type)) return false;
   // `export { name }` reads the local `name` (the parser gives both fields one node); an exported alias is no variable.
   if (parent.type === "ExportSpecifier") return field === "local" || parent.local === parent.exported;
-  return !["LabeledStatement", "BreakStatement", "ContinueStatement", "ImportSpecifier", "ImportDefaultSpecifier",
-    "ImportNamespaceSpecifier", "MethodDefinition", "PropertyDefinition"].includes(parent.type);
+  return true;
 }
 
 /** Whether a call or `import()` loads `@iterbar/svelte` at runtime: `import("@iterbar/svelte")`, `require(...)`. */
