@@ -34,6 +34,16 @@ async function write(files: Record<string, string>): Promise<void> {
   }
 }
 
+/** A second installation of `package` in the app, which an alias reaches as `ui`. */
+async function secondInstallation(name: string): Promise<InlineConfig> {
+  const directory = join(root, "vendor/node_modules", name);
+  await write({
+    [`vendor/node_modules/${name}/package.json`]: JSON.stringify({ name, type: "module", main: "dist/index.js" }),
+    [`vendor/node_modules/${name}/dist/index.js`]: "export function Variants() {}\n",
+  });
+  return { resolve: { alias: { ui: join(directory, "dist/index.js") } } };
+}
+
 const BUILD = { write: false, rollupOptions: { external: [/^@iterbar\//] } };
 
 async function check(framework: "react" | "svelte", plugins: PluginOption[] = [iterbar()], config: InlineConfig = {}): Promise<CheckResult> {
@@ -195,6 +205,20 @@ describe("iterbar check: React", () => {
     expect(result.leftovers).toEqual([expect.objectContaining({ file: "index.html", variants: null })]);
   });
 
+  it("fails closed on an import through an alias to another installation of @iterbar/react", async () => {
+    await write({
+      "index.html": '<!doctype html><html><body><div id="root"></div><script type="module">\n'
+        + 'import { Variants } from "ui";\nimport { createElement } from "react";\nimport { createRoot } from "react-dom/client";\n'
+        + 'const A = () => null;\ncreateRoot(document.getElementById("root")).render(createElement(Variants, { slot: "inline", default: "a", variants: { a: A, b: A } }));\n'
+        + "</script></body></html>",
+    });
+    const result = await check("react", [iterbar()], await secondInstallation("@iterbar/react"));
+    expect(result.passed).toBe(false);
+    expect(result.leftovers).toEqual([
+      expect.objectContaining({ file: "index.html", variants: null, reason: expect.stringContaining('imports @iterbar/react under another name ("ui")') }),
+    ]);
+  });
+
   it("fails closed on a runtime import through an alias next to a type import by the package's name", async () => {
     await write(reactApp('import type { VariantContent } from "@iterbar/react";\nimport { Variants } from "ui";\nconst A = () => <p>A</p>;\n'
       + "export const parts: VariantContent[] = [];\nexport const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: A }} />;\n"));
@@ -332,6 +356,16 @@ describe("iterbar check: Svelte", () => {
     ]);
   });
 
+  it("fails closed on an import through an alias to another installation of @iterbar/svelte", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script>\n  import { Variants } from "ui";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+      + '<Variants slot="pricing" default="a" variants={{ a: A, b: B }} />\n') });
+    const result = await check("svelte", [iterbar()], await secondInstallation("@iterbar/svelte"));
+    expect(result.passed).toBe(false);
+    expect(result.leftovers).toEqual([
+      expect.objectContaining({ file: "src/App.svelte", variants: null, reason: expect.stringContaining('imports @iterbar/svelte under another name ("ui")') }),
+    ]);
+  });
+
   it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {
     await write({
       ...SVELTE_PARTS,
@@ -355,6 +389,23 @@ describe("iterbar check: Svelte", () => {
     const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [svelte({ preprocess: [widen] }), iterbar()], build: BUILD } });
     expect(result.passed).toBe(false);
     expect(found(result)).toEqual([{ file: "src/App.svelte", line: 7, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
+  it("reads the markup after a preprocessor that a later Vite plugin adds, in iterbar check and a plain build", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp(`${SVELTE_HEADER}</script>\n\n<Variants slot="pricing" default="a" variants={{ a: A }} />\n`) });
+    const widen = { name: "widen", api: { sveltePreprocess: { markup: ({ content }: { content: string }) => ({ code: content.replace("{{ a: A }}", "{{ a: A, b: B }}") }) } } };
+    const result = await check("svelte", [iterbar(), widen]);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([{ file: "src/App.svelte", line: 7, slot: "pricing", variants: ["a", "b"], reason: null }]);
+    const warnings: string[] = [];
+    await build({
+      root, configFile: false, logLevel: "silent", plugins: [svelte(), iterbar(), widen], build: BUILD,
+      customLogger: {
+        info: () => undefined, warn: (message) => warnings.push(message), warnOnce: (message) => warnings.push(message),
+        error: () => undefined, clearScreen: () => undefined, hasErrorLogged: () => false, hasWarned: false,
+      },
+    });
+    expect(warnings.join("\n")).toContain("src/App.svelte:7:1 pricing: a, b");
   });
 });
 
@@ -398,7 +449,7 @@ describe("iterbar() in a plain vite build", () => {
       const warnings: string[] = [];
       if (variants !== null) {
         analysis.transform(component(variants), file, source, () => parser);
-        analysis.svelteMarkup(component(variants), file, source, parser);
+        analysis.svelteComponent(component(variants), file, source, parser);
       }
       const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, resolve: async () => null };
       await analysis.finish(source, graph, (message) => warnings.push(message));

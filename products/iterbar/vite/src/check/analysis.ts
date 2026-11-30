@@ -1,4 +1,5 @@
-import { isAbsolute, relative, sep } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
 import type { SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
@@ -51,6 +52,8 @@ const SCRIPT = /\.[cm]?[jt]sx?$/;
 /** Imports of a module as text or a URL (`?raw`, `?url`, `?inline`), which run none of it. */
 const NOT_CODE_QUERY = /[?&](?:raw|url|inline)(?:[&=]|$)/;
 
+const PACKAGES: readonly string[] = [REACT_PACKAGE, SVELTE_PACKAGE];
+
 /** One usage of a location: the union of every compiled module's usage there (a file compiled with two queries). */
 function merge(a: VariantsUsage | undefined, b: VariantsUsage): VariantsUsage {
   if (!a || a.variants === null) return a ?? b;
@@ -92,8 +95,8 @@ export class VariantsAnalysis {
   readonly #read = new Map<string, Set<string>>();
   /** React-capable modules that name `@iterbar/react`, by module id, with their path, until the Babel pass reads them. */
   readonly #pending = new Map<string, string>();
-  /** What each package resolves to in the build, to find imports of it under another name (an alias). */
-  readonly #packages = new Map<string, string>();
+  /** The name of the package each directory belongs to (its nearest `package.json` with a name), or null. */
+  readonly #packageNames = new Map<string, string | null>();
   /** Per build environment, the leftover locations its last build warned about. */
   readonly #warned = new Map<string, Set<string>>();
 
@@ -103,9 +106,34 @@ export class VariantsAnalysis {
     if (collector) collector.builds += 1;
   }
 
-  /** What `name` (one of the two packages) resolves to in a build. */
-  resolved(name: string, id: string | null): void {
-    if (id !== null) this.#packages.set(id, name);
+  /**
+   * The package (`@iterbar/react` or `@iterbar/svelte`) a resolved module id belongs to, from any installation: a file
+   * whose nearest named `package.json` names it, or an external import left by its name. Null for any other module.
+   */
+  packageOf(id: string): string | null {
+    const bare = PACKAGES.find((name) => id === name || id.startsWith(`${name}/`));
+    if (bare !== undefined) return bare;
+    const path = id.split("?")[0]!.replace(/^\0/, "");
+    if (!isAbsolute(path)) return null;
+    const name = this.#packageName(dirname(path));
+    return name !== null && PACKAGES.includes(name) ? name : null;
+  }
+
+  #packageName(directory: string): string | null {
+    const known = this.#packageNames.get(directory);
+    if (known !== undefined) return known;
+    let name: string | null = null;
+    try {
+      const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+      const field = typeof manifest === "object" && manifest !== null ? (manifest as { name?: unknown }).name : undefined;
+      if (typeof field === "string") name = field;
+    } catch {
+      // No package.json here, or one that cannot be read: the package is the parent directory's.
+    }
+    const parent = dirname(directory);
+    if (name === null && parent !== directory) name = this.#packageName(parent);
+    this.#packageNames.set(directory, name);
+    return name;
   }
 
   #record(id: string, usages: readonly VariantsUsage[], read: string | null): void {
@@ -120,8 +148,8 @@ export class VariantsAnalysis {
   /**
    * Reads one module ahead of the framework plugins, and forgets what an earlier build recorded for it. A script module
    * that names `@iterbar/svelte` is analysed here, one that names `@iterbar/react` when the Babel pass compiles it, and
-   * a Svelte component once its preprocessors have run ({@link svelteMarkup}). Any other module that imports either
-   * package fails closed at the end of the build.
+   * a Svelte component as the Svelte compiler receives it ({@link svelteComponent}). Any other module that imports
+   * either package fails closed at the end of the build.
    */
   transform(code: string, id: string, root: SourceRoot, svelte: () => SvelteParser | null): void {
     for (const state of [this.#usages, this.#read, this.#pending]) state.delete(id);
@@ -135,15 +163,15 @@ export class VariantsAnalysis {
   }
 
   /**
-   * A Svelte component's markup as its last preprocessor leaves it, which is what the Svelte compiler reads
-   * (`vite-plugin-svelte` runs the plugin's preprocessor after the app's own).
+   * A Svelte component, module `id`, exactly as `vite-plugin-svelte` hands it to the Svelte compiler: after every
+   * preprocessor (the app's and those other Vite plugins add) and every Vite transform before the compiler.
    */
-  svelteMarkup(code: string, filename: string, root: SourceRoot, parser: SvelteParser | null): void {
-    const file = analysisPath(root, filename);
+  svelteComponent(code: string, id: string, root: SourceRoot, parser: SvelteParser | null): void {
+    const file = analysisPath(root, id);
+    this.#usages.delete(id);
     if (file === null || !code.includes(SVELTE_PACKAGE)) return;
-    const found = parser ? svelteVariants(parser, code, filename) : null;
-    this.#usages.delete(filename);
-    if (found) this.#record(filename, svelteUsages(found, code, file), SVELTE_PACKAGE);
+    const found = parser ? svelteVariants(parser, code, id.split("?")[0]!) : null;
+    if (found) this.#record(id, svelteUsages(found, code, file), SVELTE_PACKAGE);
   }
 
   /** `api.reactBabel`: adds the analysis to `@vitejs/plugin-react`'s Babel pass of a module that names `@iterbar/react`. */
@@ -169,7 +197,8 @@ export class VariantsAnalysis {
         named ||= source === name;
         continue;
       }
-      if (this.#packages.get(await graph.resolve(source, id).catch(() => null) ?? "") === name) {
+      const resolved = await graph.resolve(source, id).catch(() => null);
+      if (resolved !== null && this.packageOf(resolved) === name) {
         return `the module imports ${name} under another name (${JSON.stringify(source)}), so its Variants cannot be checked`;
       }
     }
@@ -179,9 +208,11 @@ export class VariantsAnalysis {
   }
 
   /**
-   * The end of one build of an environment. Every project module of its graph that imports either package must have
-   * been read by an analysis through that package's own name, or it fails closed. `iterbar check` then collects the
-   * usages of the graph's modules; a plain build warns about each leftover it did not warn about in its last build.
+   * The end of one build of an environment. Every project module of its graph that imports either package, from any
+   * installation and under any name, must have been read by an analysis through that package's own name, or it fails
+   * closed. The packages' own modules (in a workspace, outside `node_modules`) are not the project's. `iterbar check`
+   * then collects the usages of the graph's modules; a plain build warns about each leftover it did not warn about in
+   * its last build.
    */
   async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = ""): Promise<void> {
     for (const [id, file] of this.#pending) {
@@ -192,9 +223,9 @@ export class VariantsAnalysis {
     const add = (usage: VariantsUsage) => usages.set(usageKey(usage), merge(usages.get(usageKey(usage)), usage));
     for (const id of graph.ids) {
       const file = analysisPath(root, id);
-      if (file === null) continue;
+      if (file === null || this.packageOf(id) !== null) continue;
       for (const usage of this.#usages.get(id) ?? []) add(usage);
-      const loaded = new Set(graph.importsOf(id).map((imported) => this.#packages.get(imported)).filter((name) => name !== undefined));
+      const loaded = new Set(graph.importsOf(id).map((imported) => this.packageOf(imported)).filter((name) => name !== null));
       for (const name of loaded) {
         const reason = await this.#unread(id, name, graph);
         if (reason !== null) add({ file, line: 1, column: 1, framework: name === REACT_PACKAGE ? "react" : "svelte", slot: null, variants: null, reason });

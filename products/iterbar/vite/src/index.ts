@@ -1,10 +1,8 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
-import { REACT_PACKAGE } from "./check/react.js";
-import { SVELTE_PACKAGE } from "./check/svelte.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -35,6 +33,12 @@ const RESOLVED_CLIENT_ID = "\0iterbar:client";
 const BAR_ID = "@iterbar/bar";
 /** This file, so the bar resolves from the plugin's own dependencies rather than the app's. */
 const PLUGIN_FILE = fileURLToPath(import.meta.url);
+/** The plugin `vite-plugin-svelte` shares its API on, `compileSvelte` included, which its compile plugin calls. */
+const SVELTE_CONFIG_PLUGIN = "vite-plugin-svelte:config";
+
+/** The part of `vite-plugin-svelte`'s `compileSvelte` (6.x) the analysis reads: the module and the code it compiles. */
+type CompileSvelte = (request: { readonly id: string }, code: string, ...rest: unknown[]) => unknown;
+
 /**
  * Vite's own `server.fs.deny` (7.3.x), which a config that sets the option replaces rather than extends. Vite does not
  * export it; plugin.test.ts compares this copy with the defaults the installed Vite resolves.
@@ -150,16 +154,23 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
   const analysis = new VariantsAnalysis();
   const building = (config: ResolvedConfig): boolean => config.command === "build";
-  /** The build's resolved config, once Vite resolved it; null in dev. */
-  let buildConfig: ResolvedConfig | null = null;
-  /** Whether Vite builds, known from the first config hook on. */
-  let isBuild = false;
-  /** A preprocessor that reads each Svelte component as its other preprocessors leave it, and changes nothing. */
-  const svelteAnalysis = {
-    name: "iterbar-variants-analysis",
-    markup({ content, filename }: { content: string; filename?: string }): undefined {
-      if (buildConfig && filename) analysis.svelteMarkup(content, filename, sourceRootOf(buildConfig), svelteCompilerOf(buildConfig.root));
-    },
+  /**
+   * Makes the analysis read each Svelte component a build compiles in the code `vite-plugin-svelte` passes to the Svelte
+   * compiler, after every preprocessor and earlier transform. Its config plugin sets `compileSvelte` in an early
+   * (`order: "pre"`) `configResolved`, and its compile plugin, which comes after this `enforce: "pre"` plugin, reads it
+   * in its own. Without that API no component is read, and each one that imports `@iterbar/svelte` fails closed.
+   */
+  const readSvelteCompiles = (config: ResolvedConfig): void => {
+    for (const plugin of config.plugins) {
+      const api = plugin.name === SVELTE_CONFIG_PLUGIN ? plugin.api as { compileSvelte?: unknown } | undefined : undefined;
+      if (!api || typeof api.compileSvelte !== "function") continue;
+      const compile = api.compileSvelte as CompileSvelte;
+      const read: CompileSvelte = (request, code, ...rest) => {
+        analysis.svelteComponent(code, request.id, sourceRootOf(config), svelteCompilerOf(config.root));
+        return compile(request, code, ...rest);
+      };
+      api.compileSvelte = read;
+    }
   };
 
   // Every close path of a server waits for the same shutdown: Vite exits the process once the awaited ones resolve.
@@ -187,20 +198,12 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
-      /**
-       * `vite-plugin-svelte` runs this preprocessor after the app's own, in a build only: the analysis reads the markup
-       * the Svelte compiler receives. Dev has none, so its deprecation notice for this field never shows.
-       */
-      get sveltePreprocess() {
-        return isBuild ? svelteAnalysis : undefined;
-      },
     },
 
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
     config(user, env) {
-      isBuild = env.command === "build";
-      if (isBuild) return null;
+      if (env.command === "build") return null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
@@ -208,18 +211,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      buildConfig = resolved;
       analysis.start();
-    },
-
-    // What each Variants package resolves to in this build, so the analysis finds an import of it under an alias.
-    async buildStart() {
-      const config = this.environment.getTopLevelConfig();
-      if (!building(config)) return;
-      for (const name of [REACT_PACKAGE, SVELTE_PACKAGE]) {
-        const resolved = await this.resolve(name, join(config.root, "index.html"), { skipSelf: true }).catch(() => null);
-        analysis.resolved(name, resolved?.id ?? null);
-      }
+      readSvelteCompiles(resolved);
     },
 
     resolveId(source, importer, resolveOptions) {

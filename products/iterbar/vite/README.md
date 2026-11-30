@@ -78,9 +78,9 @@ present), and component tests see the DOM as the components render it.
 
 In `vite build` the plugin reads every `Variants` element of the modules the
 build compiles as the framework compilers parse them: Svelte components
-through the app's `svelte/compiler` after the app's own preprocessors (as the
-last preprocessor `vite-plugin-svelte` runs), Svelte script modules before
-they compile, React modules through `@vitejs/plugin-react`'s Babel pass. That
+through the app's `svelte/compiler` exactly as `vite-plugin-svelte` hands
+them to the Svelte compiler (after every preprocessor, the app's and those
+other Vite plugins add), Svelte script modules before they compile, React modules through `@vitejs/plugin-react`'s Babel pass. That
 covers modules outside the Vite root (a sibling workspace package, reported
 with a `../` path), module ids with a query and inline `<script type="module">`
 of an HTML page; third-party modules in `node_modules` are not read. A
@@ -95,7 +95,8 @@ variant, so CI can block it. It fails closed: a `variants` value it cannot read
 statically (a function call, a condition, spread props, a variable used
 anywhere else, exported or bound again under its name, `Variants` passed
 around, re-exported or loaded with `import()`, an import of either package
-under another name, such as a `resolve.alias` or a tsconfig path, or a module
+under another name, such as a `resolve.alias` or a tsconfig path, including
+one that reaches another installation of it, or a module
 that imports either package but that the analysis did not read, such as one
 `@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it)
 counts as more than one, and so does a build that never ran the plugin. Uses
