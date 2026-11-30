@@ -456,6 +456,11 @@ p { margin: 0 0 6px; }
 }
 .variants .variant[aria-pressed="true"] { background: var(--ib-accent-soft); border-color: var(--ib-accent); color: var(--ib-fg); }
 .variants .variant[aria-pressed="true"]:hover:not(:disabled) { filter: none; }
+.choose { display: grid; gap: 6px; margin-top: 8px; }
+.choose-start { width: 100%; }
+.choose-confirm { display: grid; gap: 6px; }
+.choose-question { margin: 0; }
+.choose-status:empty { display: none; }
 .variant-text { display: grid; gap: 2px; min-width: 0; text-align: left; }
 .variant-head { display: flex; align-items: center; gap: 6px; }
 .variant-name { font-weight: 500; overflow-wrap: anywhere; }

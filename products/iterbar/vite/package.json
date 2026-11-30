@@ -21,6 +21,11 @@
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js",
       "default": "./dist/client.js"
+    },
+    "./check": {
+      "types": "./dist/check/index.d.ts",
+      "import": "./dist/check/index.js",
+      "default": "./dist/check/index.js"
     }
   },
   "engines": {
@@ -32,7 +37,7 @@
     "directory": "products/iterbar/vite"
   },
   "scripts": {
-    "build": "tsup src/index.ts src/client.ts --format esm --dts --sourcemap --clean --external vite --external svelte",
+    "build": "tsup src/index.ts src/client.ts src/check/index.ts --format esm --dts --sourcemap --clean --external vite --external svelte",
     "clean": "rm -rf dist coverage",
     "lint": "eslint src vitest.config.ts",
     "test": "vitest run",

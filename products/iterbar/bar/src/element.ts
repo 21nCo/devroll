@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
+import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
 import { h, isRendered } from "./dom.js";
@@ -411,6 +412,7 @@ export class IterbarBarElement extends ElementBase {
     this.#slots = new SlotsPanel({
       onSlots: (slots) => this.#onSlots(slots),
       listPages: () => (this.#connection ? this.#connection.listSlots() : Promise.resolve(null)),
+      choose: { send: (choice, note) => this.#sendChoice(choice, note) },
     });
     this.#threads = new ThreadsPanel({
       onChange: () => {
@@ -1018,6 +1020,17 @@ export class IterbarBarElement extends ElementBase {
       if (this.#sendingPick === pick) this.#sendingPick = null;
       if (this.#pick === pick) this.#composer.setBusy(false);
     }
+  }
+
+  /** Sends the user's choice of a slot's winning variant as `choose_variant` feedback, and shows its thread. */
+  async #sendChoice(choice: ActiveVariant, note: string): Promise<void> {
+    const connection = this.#connection;
+    if (!connection) throw new Error("Choosing a winner needs the Iterbar daemon, and the bar has none. Start the dev server with the Iterbar plugin.");
+    const pageUrl = /^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null;
+    if (pageUrl === null) throw new Error("This page's URL is not http or https, so the daemon cannot file a choice for it.");
+    const feedback = await connection.sendFeedback(chooseVariantDraft(choice, note, pageUrl, readActiveVariants()), null, null);
+    // The chooser's status line says it was sent.
+    if (this.#connection === connection) this.#threads.merge(feedback);
   }
 
   /** Why a comment on `pick` cannot be sent, or `null` when it can. */

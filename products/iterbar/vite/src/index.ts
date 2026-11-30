@@ -2,10 +2,13 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
+import { VariantsAnalysis } from "./check/analysis.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
-import { addReactSourcePlugin, sourceRoot, stampsSources, stampSvelteModule, type ReactBabelOptions, type SourceRoot } from "./source/index.js";
+import {
+  addReactSourcePlugin, sourceRoot, stampsSources, stampSvelteModule, svelteCompilerOf, type ReactBabelOptions, type SourceRoot,
+} from "./source/index.js";
 import { isLoadOfStore, STORE_DENY_PATTERN, storeGuard, type Store } from "./store.js";
 
 export type { BarConfigResponse } from "./endpoint.js";
@@ -111,8 +114,9 @@ interface ServerState {
  * that render their own HTML, such as SvelteKit. On the first page load it reuses the project's running daemon when
  * its `.iterbar/daemon.json` names the same project root, or starts one in the dev server's process, and registers
  * the dev server's origins with it. It never serves a `.iterbar/` store. It stamps each element of a project's React
- * and Svelte source files with `data-iterbar-src`, its source location. `vite build` and `vite preview` do not use it,
- * so a build has no Iterbar runtime and no stamps.
+ * and Svelte source files with `data-iterbar-src`, its source location. In `vite build` it only analyses: it warns
+ * about each `Variants` slot that still has more than one variant (`iterbar check` fails on them) and leaves the
+ * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
@@ -141,6 +145,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The installed versions and the CLI's path, read once. */
   let aboutCache: IterbarAbout | null = null;
   const about = (): IterbarAbout => (aboutCache ??= readAbout(PLUGIN_FILE));
+  /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
+  const analysis = new VariantsAnalysis();
+  const building = (config: ResolvedConfig): boolean => config.command === "build";
 
   // Every close path of a server waits for the same shutdown: Vite exits the process once the awaited ones resolve.
   // The state stays findable until the shutdown ends, so a close path that comes second still waits for it.
@@ -155,7 +162,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     name: "iterbar",
     // Before Vite's resolver, which would resolve `@iterbar/vite/client` to the package's empty module.
     enforce: "pre",
-    apply: (_config, env) => env.command === "serve" && !env.isPreview,
+    apply: (_config, env) => !env.isPreview,
 
     api: {
       /**
@@ -163,6 +170,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
        * to dev only: it adds the Babel plugin that stamps JSX host elements with their source location.
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
+        if (building(config)) return analysis.reactBabel(babel, context.id, sourceRootOf(config));
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
@@ -170,16 +178,20 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
 
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
-    config(user) {
+    config(user, env) {
+      if (env.command === "build") return null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
 
     configResolved(resolved) {
       storeOf(resolved);
+      if (building(resolved)) analysis.start();
     },
 
     resolveId(source, importer, resolveOptions) {
+      // A build resolves the client import to the package's empty module, and the bar to nothing of the plugin's.
+      if (building(this.environment.getTopLevelConfig())) return null;
       if (source === CLIENT_ID || source === RESOLVED_CLIENT_ID) {
         // A server render gets the package's empty module: the bar lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
@@ -195,6 +207,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       order: "pre",
       async handler(id) {
         const config = this.environment.getTopLevelConfig();
+        if (building(config)) return null;
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH), resolve(config.root, options.projectRoot ?? "."));
         }
@@ -205,21 +218,27 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       },
     },
 
-    // Ahead of `vite-plugin-svelte`'s preprocessors and compiler, so each stamp names the component as written.
+    // Ahead of `vite-plugin-svelte`'s preprocessors and compiler, so each stamp names the component as written, and
+    // ahead of `@vitejs/plugin-react`'s Babel pass, which the analysis joins for the modules it marks here.
     transform: {
       order: "pre",
-      filter: { id: /\.svelte$/ },
+      filter: { id: /\.svelte$|\.[cm]?[jt]sx?$/ },
       handler(code, id) {
         const config = this.environment.getTopLevelConfig();
-        if (!stampsSources(config)) return null;
+        if (building(config)) {
+          analysis.transform(code, id, sourceRootOf(config), () => svelteCompilerOf(config.root));
+          return null;
+        }
+        if (!id.endsWith(".svelte") || !stampsSources(config)) return null;
         return stampSvelteModule(code, id, sourceRootOf(config), config.root);
       },
     },
 
     transformIndexHtml(_html, { server }) {
+      if (!server) return [];
       const tag: HtmlTagDescriptor = {
         tag: "script",
-        attrs: { type: "module", src: withBase(server?.config.base ?? "/", `@id/${CLIENT_ID}`) },
+        attrs: { type: "module", src: withBase(server.config.base, `@id/${CLIENT_ID}`) },
         injectTo: "body",
       };
       return [tag];
@@ -284,6 +303,10 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
           sendJson(response, 503, { error: problem });
         });
       });
+    },
+
+    buildEnd() {
+      if (building(this.environment.getTopLevelConfig())) analysis.finish((message) => this.warn(message));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

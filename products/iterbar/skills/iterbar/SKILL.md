@@ -149,7 +149,7 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 ## Collapse to a chosen variant
 
 The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
-`text`), or says so in a comment.
+`text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment.
 
 1. `set_status` to `working` on the item.
 2. Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
@@ -158,7 +158,9 @@ The user picks a winner with a `choose_variant` feedback item (`choice: { slot, 
 3. Delete the other variants' components, and remove the slot's leftovers: imports, the Variants import if nothing
    else uses it, and test or story files written only for the discarded variants.
 4. Check that the project still builds and its tests pass, and that nothing else referenced the deleted variants
-   (search for their names).
+   (search for their names). Run `npx iterbar check` in the app's folder: it lists every slot that still has more
+   than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot
+   must no longer be among them. Other slots it lists are the user's to choose; leave them.
 5. `reply` with the variant that was kept and what was removed, then `set_status` to `done`.
 
 Never collapse a slot without an explicit choice from the user.

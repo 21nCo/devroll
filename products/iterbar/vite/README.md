@@ -1,9 +1,9 @@
 # @iterbar/vite
 
 The Iterbar Vite plugin. In `vite dev` it shows the Iterbar bar on every
-page, connected to the project's Iterbar daemon. `vite build` and
-`vite preview` do not use it, so a production build contains no Iterbar
-runtime.
+page, connected to the project's Iterbar daemon. In `vite build` it only
+checks for leftover variants (see below) and adds nothing to the bundle, so a
+production build contains no Iterbar runtime. `vite preview` does not use it.
 
 ```ts
 // vite.config.ts
@@ -68,11 +68,30 @@ are spreads (`<div {...props} />`), elements that already set
 attribute, so a later spread that carries `data-iterbar-src` still
 overrides it.
 
-The plugin applies to `vite dev` only, so `vite build` adds no stamps. A
+The plugin stamps in `vite dev` only, so `vite build` adds no stamps. A
 server render in dev gets the same stamps as the browser, so hydration
 matches. Vitest runs tests on a Vite dev server, so the plugin adds no stamps
 there either (in the `test` mode, or wherever Vitest's own plugins are
 present), and component tests see the DOM as the components render it.
+
+## Leftover variants: `iterbar check`
+
+In `vite build` the plugin reads every `Variants` element of the project's
+source as the framework compilers parse it: Svelte components through the
+app's `svelte/compiler`, React modules through `@vitejs/plugin-react`'s Babel
+pass. A slot whose `variants` (or `versions`) object lists more than one
+variant gets a build warning; the build still succeeds and renders each slot's
+default.
+
+`npx iterbar check` runs that build (the app's own config and plugins, writing
+its usual output) and exits with code 1 while any slot has more than one
+variant, so CI can block it. It fails closed: a `variants` value it cannot read
+statically (a function call, a condition, spread props, a variable used
+anywhere else, `Variants` passed around or re-exported, or a module that
+imports `@iterbar/react` but that no `@vitejs/plugin-react` Babel pass
+compiled) counts as more than one, and so does a build that never ran the
+plugin. `--root`, `--config` and `--mode` choose the app, its Vite config and
+the mode. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
 ## The daemon
 

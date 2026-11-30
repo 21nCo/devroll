@@ -47,7 +47,7 @@ const svelteCompilers = new Map<string, SvelteCompiler | null>();
  * The `svelte/compiler` the app at `appRoot` resolves, or null without one that loads: a module named `.svelte` is
  * then not a Svelte component there, and compiling it is left to `vite-plugin-svelte`.
  */
-function svelteCompilerOf(appRoot: string): SvelteCompiler | null {
+export function svelteCompilerOf(appRoot: string): SvelteCompiler | null {
   const require = createRequire(join(appRoot, "package.json"));
   let file: string;
   try {
