@@ -1,0 +1,45 @@
+products/iterbar/bar/test/choose.pw.ts
+  s_261997bf14fd4f::t_b544ffb3efe71e 148-197
+products/iterbar/cli/src/commands/check.test.ts
+  s_261997bf14fd4f::t_ab337bf6893aeb 11-12,66-67,90,92,95,101
+products/iterbar/cli/src/commands/check.ts
+  s_261997bf14fd4f::t_a1656fe1ed7ec0 13-15,27,100-101
+products/iterbar/vite/src/check/analysis.ts
+  s_261997bf14fd4f::t_06c244465d60ce 6,18,20-23,26-43,49,51,53-59,89-92,97-98,111-113,116-117,121-124,127,129-131,133-146,153-156,161-163,165-188,191-192,195-206,208-211
+products/iterbar/vite/src/check/check.test.ts
+  s_261997bf14fd4f::t_4cfc7c9c4eef13 9-10,186-242,325-358,389-411
+products/iterbar/vite/src/check/index.ts
+  s_261997bf14fd4f::t_32bf2ac1f6f641 8-11,87
+products/iterbar/vite/src/check/react.ts
+  s_261997bf14fd4f::t_6e27ce1710b66c 84-89,143
+products/iterbar/vite/src/check/svelte.ts
+  s_261997bf14fd4f::t_20c53e349ae7cf 169-170,176-178,192-194,236-241,244
+products/iterbar/vite/src/index.ts
+  s_261997bf14fd4f::t_5a026de8d02215 5,153-163,190-196,202-203,210-212,342,345,347,351-352,354
+products/iterbar/bar/src/choose.ts
+  s_261997bf14fd4f::t_d6fcb13291c104 30-36,42,44-45,51-53,93,99-102,104,113-121,127,150-154,162,177-178
+products/iterbar/bar/src/element.ts
+  s_261997bf14fd4f::t_a6c7078469dc0c 415-418,1028-1029,1486
+products/iterbar/bar/src/slots.ts
+  s_261997bf14fd4f::t_5b96165b589907 337-341
+products/iterbar/cli/README.md
+  s_261997bf14fd4f::t_ad157b80ca5af1 50
+products/iterbar/vite/README.md
+  s_261997bf14fd4f::t_15c77be923838a 80-88,96-100,104-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aaa8ab918d6cc6fa32198f83f0c58e121b98fac1",
+  "prompts": {},
+  "sessions": {
+    "s_261997bf14fd4f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "174e5514-f402-4685-b2b9-d7b22d42277e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
