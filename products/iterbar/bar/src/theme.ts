@@ -461,6 +461,8 @@ p { margin: 0 0 6px; }
 .choose-confirm { display: grid; gap: 6px; }
 .choose-question { margin: 0; }
 .choose-status:empty { display: none; }
+.choose-uncertain { display: grid; gap: 6px; justify-items: start; }
+.choose-uncertain:empty { display: none; }
 .variant-text { display: grid; gap: 2px; min-width: 0; text-align: left; }
 .variant-head { display: flex; align-items: center; gap: 6px; }
 .variant-name { font-weight: 500; overflow-wrap: anywhere; }

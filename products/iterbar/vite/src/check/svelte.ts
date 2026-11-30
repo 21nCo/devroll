@@ -20,53 +20,115 @@ function isNode(value: unknown): value is Node {
   return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
 }
 
-/** Every node below `root`, each with its parent and the field it sits in. */
-function walk(root: unknown, visit: (node: Node, parent: Node | null, field: string | null) => void): void {
-  const pending: { value: unknown; parent: Node | null; field: string | null }[] = [{ value: root, parent: null, field: null }];
-  const seen = new Set<object>();
-  while (pending.length > 0) {
-    const { value, parent, field } = pending.pop()!;
-    if (typeof value !== "object" || value === null || seen.has(value)) continue;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const item of value) pending.push({ value: item, parent, field });
-      continue;
-    }
-    const node = isNode(value) ? value : null;
-    if (node) visit(node, parent, field);
-    for (const [key, child] of Object.entries(value)) {
-      if (key === "loc" || key === "metadata" || key === "parent") continue;
-      pending.push({ value: child, parent: node ?? parent, field: node ? key : field });
-    }
-  }
+/**
+ * One occurrence of a name: binding it (`import`, `declaration`, `binding`), writing it as a component tag, being the
+ * whole variants attribute of a `Variants` element, reading nothing at runtime (`erased`), or reading it. `node` is the
+ * identifier or the markup node that holds the name as text; a tag keeps its dotted name, a tag or read the member it
+ * reads (`x.member`), and a declaration its object literal when it is an unexported `const` of a script's top level.
+ */
+interface Occurrence {
+  readonly kind: "import" | "declaration" | "binding" | "tag" | "variants-value" | "erased" | "read";
+  readonly start: number;
+  readonly node: Node;
+  readonly tag?: string;
+  readonly member?: string;
+  readonly constant?: Node | null;
 }
 
-const TYPE_ONLY = new Set(["TSTypeReference", "TSTypeQuery", "TSQualifiedName", "TSTypeAliasDeclaration", "TSInterfaceDeclaration",
-  "TSPropertySignature", "TSMethodSignature", "TSTypeParameter", "TSImportType"]);
-
-/** Nodes whose non-computed `key` names a property or a class member rather than reading a variable. */
-const KEYED = new Set(["Property", "PropertyDefinition", "AccessorProperty", "MethodDefinition"]);
-/** Nodes whose identifiers only name a label or an import binding, never read one. */
-const NAMING = new Set(["LabeledStatement", "BreakStatement", "ContinueStatement", "ImportSpecifier", "ImportDefaultSpecifier",
-  "ImportNamespaceSpecifier"]);
+/** Where the compiler erases every identifier below: a type. */
+const TYPE_ROOTS = new Set(["TSTypeAnnotation", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation", "TSDeclareFunction"]);
+/** Assertions whose `typeAnnotation` is a type: `x as T`, `x satisfies T`, `<T>x`. */
+const ASSERTIONS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion"]);
+/** Nodes whose non-computed `key` names a property or member rather than reading a variable. */
+const KEYED = new Set(["Property", "PropertyDefinition", "AccessorProperty", "MethodDefinition", "TSPropertySignature"]);
+const LABELLED = new Set(["LabeledStatement", "BreakStatement", "ContinueStatement"]);
+/** Pattern nodes, through which a binding position stays one. */
+const PATTERNS = new Set(["ObjectPattern", "ArrayPattern", "RestElement", "AssignmentPattern", "Property", "TSParameterProperty"]);
+/** The fields that bind names, in the scripts and the markup. */
+const BINDS: Readonly<Record<string, readonly string[]>> = {
+  VariableDeclarator: ["id"], FunctionDeclaration: ["id", "params"], FunctionExpression: ["id", "params"], ArrowFunctionExpression: ["params"],
+  ClassDeclaration: ["id"], ClassExpression: ["id"], CatchClause: ["param"], TSImportEqualsDeclaration: ["id"], TSEnumDeclaration: ["id"],
+  TSModuleDeclaration: ["id"], EachBlock: ["context"], AwaitBlock: ["value", "error"], SnippetBlock: ["expression", "parameters"],
+  LetDirective: ["expression"],
+};
+/** Directives that read the variable their name spells: `use:action`, `transition:fn`, `animate:fn`. */
+const NAMED_READS = new Set(["UseDirective", "TransitionDirective", "AnimateDirective"]);
 
 /**
- * Whether an identifier at this place reads a variable. Every value position reads, including class field values,
- * static blocks, decorators and default parameters; only these places do not: a non-computed key of a property or
- * class member, a non-computed member property, a label, an import specifier, the exported alias of an export
- * specifier, and a type.
+ * Every occurrence of every name in the scripts and the markup, in one walk that keeps each node's ancestors. An
+ * identifier reads its name unless it sits in one of a closed list of places that read nothing: a non-computed key, a
+ * non-computed member property, a label, an imported or exported alias, the local of a type-only or `export … from`
+ * specifier, or anything inside a type. `isElement` says which components are `Variants` elements.
  */
-function isReference(parent: Node | null, field: string | null): boolean {
-  if (!parent) return true;
-  if (parent.type === "MemberExpression" && field === "property" && !parent.computed) return false;
-  // A shorthand `{ name }` reads `name`, whichever of its two fields the walk reaches.
-  if (KEYED.has(parent.type) && field === "key" && !parent.computed && !parent.shorthand) return false;
-  if (NAMING.has(parent.type)) return false;
-  // Only a type reads nothing at runtime; any other TypeScript node around an identifier may (`Variants<T>`, `Variants!`).
-  if (TYPE_ONLY.has(parent.type)) return false;
-  // `export { name }` reads the local `name` (the parser gives both fields one node); an exported alias is no variable.
-  if (parent.type === "ExportSpecifier") return field === "local" || parent.local === parent.exported;
-  return true;
+function collectOccurrences(ast: AST.Root, isElement: (node: Node) => boolean, onNode: (node: Node) => void): Map<string, Occurrence[]> {
+  const byName = new Map<string, Occurrence[]>();
+  const add = (name: string, occurrence: Occurrence) => byName.set(name, [...(byName.get(name) ?? []), occurrence]);
+  const values = new Set<Node>();
+  const stack: { node: Node; field: string }[] = [];
+  const seen = new Set<object>();
+  const identifier = (node: Node, inType: boolean, binding: boolean): Occurrence => {
+    const [parent, grand, great] = [stack.at(-1), stack.at(-2), stack.at(-3)];
+    const at = { start: Number(node.start), node };
+    const up = parent?.node;
+    if (inType || (up && KEYED.has(up.type) && parent!.field === "key" && !up.computed)
+      || (up?.type === "MemberExpression" && parent!.field === "property" && !up.computed)
+      || (up && LABELLED.has(up.type) && parent!.field === "label") || parent?.field === "imported" || parent?.field === "exported"
+      || (up?.type === "ExportSpecifier" && grand !== undefined && (grand.node.source != null || typeOnly(grand.node, up)))) {
+      return { ...at, kind: "erased" };
+    }
+    if (up?.type.startsWith("Import") && parent!.field === "local") return { ...at, kind: "import" };
+    if (binding && up?.type === "VariableDeclarator") {
+      const init = isNode(up.init) ? unwrapExpression(up.init) : null;
+      const constant = grand?.node.kind === "const" && great?.node.type === "Program" && init?.type === "ObjectExpression" ? init : null;
+      return { ...at, kind: "declaration", constant };
+    }
+    if (binding) return { ...at, kind: "binding" };
+    if (values.has(node)) return { ...at, kind: "variants-value" };
+    const member = up?.type === "MemberExpression" && parent!.field === "object" && !up.computed ? (up.property as Node).name : undefined;
+    return { ...at, kind: "read", member: typeof member === "string" ? member : undefined };
+  };
+  const visit = (value: unknown, inType: boolean, binding: boolean): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, inType, binding);
+      return;
+    }
+    if (!isNode(value) || seen.has(value)) return;
+    const node = value;
+    seen.add(node);
+    const parent = stack.at(-1);
+    const typed = inType || TYPE_ROOTS.has(node.type) || (node.type === "TSModuleDeclaration" && node.declare === true)
+      || (parent !== undefined && ASSERTIONS.has(parent.node.type) && parent.field === "typeAnnotation");
+    onNode(node);
+    const text = typeof node.name === "string" ? node.name : "";
+    if (node.type === "Identifier") add(text, identifier(node, typed, binding));
+    else if (node.type === "Component") {
+      const [root = "", member] = text.split(".");
+      add(root, { kind: "tag", start: Number(node.start), node, tag: text, member });
+      if (isElement(node)) {
+        for (const attribute of (node as unknown as AST.Component).attributes) {
+          if (attribute.type !== "Attribute" || (attribute.name !== "variants" && attribute.name !== "versions")) continue;
+          const variants = attributeValue(attribute);
+          if (variants !== null && variants !== "text" && variants.type === "Identifier") values.add(variants);
+        }
+      }
+    } else if (NAMED_READS.has(node.type)) add(text.split(".")[0]!, { kind: "read", start: Number(node.start), node });
+    else if (node.type === "LetDirective" && !isNode(node.expression)) add(text, { kind: "binding", start: Number(node.start), node });
+    else if (node.type === "EachBlock" && typeof node.index === "string") add(node.index, { kind: "binding", start: Number(node.start), node });
+    const pattern = binding && PATTERNS.has(node.type);
+    for (const [field, child] of Object.entries(node)) {
+      if (field === "loc" || field === "metadata" || field === "parent") continue;
+      // An alias that is the local itself (`{ name }`, `import { name }`, `export { name }`) is visited as the local.
+      if ((field === "key" && node.shorthand === true) || ((field === "imported" || field === "exported") && child === node.local)) continue;
+      const binds = (pattern && !(node.type === "AssignmentPattern" && field === "right") && field !== "key")
+        || (BINDS[node.type]?.includes(field) ?? false);
+      stack.push({ node, field });
+      visit(child, typed, binds);
+      stack.pop();
+    }
+  };
+  visit([ast.module, ast.instance, ast.fragment], false, false);
+  return byName;
 }
 
 /** Whether a call or `import()` loads `@iterbar/svelte` at runtime: `import("@iterbar/svelte")`, `require(...)`. */
@@ -120,27 +182,23 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   const found: Found[] = [];
   const named = new Set<string>();
   const namespaces = new Set<string>();
-  /** The identifiers of type-only exports and of `export … from`, which read no local variable. */
-  const notReads = new Set<Node>();
+  /** The import specifiers of `@iterbar/svelte`'s Variants and namespace: their own bindings. */
+  const own = new Set<Node>();
   let readsPackage = false;
   const statements = [ast.module, ast.instance].flatMap((script) => (script?.content.body ?? []) as unknown as Node[]);
   for (const statement of statements) {
-    const source = isNode(statement.source) ? statement.source.value : null;
-    if (statement.type === "ExportNamedDeclaration") {
-      for (const specifier of (statement.specifiers ?? []) as Node[]) {
-        if (source !== null || typeOnly(statement, specifier)) notReads.add(specifier.local as Node);
-      }
-    }
-    if (source !== SVELTE_PACKAGE) continue;
+    if (!isNode(statement.source) || statement.source.value !== SVELTE_PACKAGE) continue;
     readsPackage = true;
     if (statement.type === "ImportDeclaration") {
       if (statement.importKind === "type") continue;
       for (const specifier of statement.specifiers as Node[]) {
-        const local = String((specifier.local as Node).name);
+        const local = specifier.local as Node;
         if (specifier.type === "ImportSpecifier") {
           const imported = specifier.imported as Node;
-          if ((imported.name ?? imported.value) === "Variants" && specifier.importKind !== "type") named.add(local);
-        } else namespaces.add(local);
+          if ((imported.name ?? imported.value) !== "Variants" || specifier.importKind === "type") continue;
+          named.add(String(local.name));
+        } else namespaces.add(String(local.name));
+        own.add(local);
       }
     } else if (!typeOnly(statement, null) && (statement.type === "ExportAllDeclaration" || (statement.type === "ExportNamedDeclaration"
       && (statement.specifiers as Node[]).some((specifier) => !typeOnly(statement, specifier)
@@ -148,8 +206,11 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
       found.push({ start: Number(statement.start), slot: null, variants: { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" } });
     }
   }
-  // A runtime load of the package, which the analysis cannot follow.
-  walk([ast.module, ast.instance, ast.fragment], (node) => {
+
+  const isVariantsName = (name: string) => named.has(name) || [...namespaces].some((namespace) => name === `${namespace}.Variants`);
+  const elements: AST.Component[] = [];
+  const occurrences = collectOccurrences(ast, (node) => isVariantsName(String(node.name)) && elements.push(node as unknown as AST.Component) > 0, (node) => {
+    // A runtime load of the package, which the analysis cannot follow.
     if (!loadsPackage(node)) return;
     readsPackage = true;
     found.push({ start: Number(node.start), slot: null, variants: { reason: `${SVELTE_PACKAGE} is loaded at runtime, so its Variants cannot be checked` } });
@@ -158,55 +219,17 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   if (!readsPackage && code.includes(SVELTE_PACKAGE)) {
     return [{ start: 0, slot: null, variants: { reason: `the component mentions ${SVELTE_PACKAGE} but its imports could not be read` } }];
   }
-  if (named.size === 0 && namespaces.size === 0) return found;
 
-  const isVariantsName = (name: string) => named.has(name) || [...namespaces].some((namespace) => name === `${namespace}.Variants`);
-  const elements: AST.Component[] = [];
-  /** Identifiers that are a `Variants` element's variants attribute, which a constant may be read through. */
-  const allowed = new Set<Node>();
-  walk(ast.fragment, (node) => {
-    if (node.type !== "Component" || !isVariantsName(String(node.name))) return;
-    elements.push(node as unknown as AST.Component);
-    for (const attribute of (node as unknown as AST.Component).attributes) {
-      if (attribute.type !== "Attribute" || (attribute.name !== "variants" && attribute.name !== "versions")) continue;
-      const value = attributeValue(attribute);
-      if (value !== null && value !== "text" && value.type === "Identifier") allowed.add(value);
-    }
-  });
-
-  // Every read of each identifier, in the scripts and the markup, to find other uses of Variants and of each constant.
-  const references = new Map<string, Node[]>();
-  /** Each name's declarator, or null for a name declared more than once (which the analysis does not tell apart). */
-  const declared = new Map<string, Node | null>();
-  /** Names also bound without a declarator, by an import or the markup (`let:name`, an `{#each}` index). */
-  const bound = new Set<string>();
-  walk([ast.module, ast.instance, ast.fragment], (node, parent, field) => {
-    if (node.type === "VariableDeclarator" && isNode(node.id) && node.id.type === "Identifier") {
-      const name = String(node.id.name);
-      declared.set(name, declared.has(name) ? null : node);
-    }
-    if (node.type === "ImportDeclaration") for (const specifier of node.specifiers as Node[]) bound.add(String((specifier.local as Node).name));
-    if (node.type === "LetDirective") bound.add(String(node.name));
-    if (node.type === "EachBlock" && typeof node.index === "string") bound.add(node.index);
-    if (node.type !== "Identifier" || !isReference(parent, field) || notReads.has(node)) return;
-    if (parent?.type === "VariableDeclarator" && field === "id") return;
-    const list = references.get(String(node.name)) ?? [];
-    list.push(node);
-    references.set(String(node.name), list);
-  });
-
+  // A constant's variants are read only when it is the one top-level `const` of its name, not exported, and nothing
+  // else binds or reads that name anywhere (over-inclusion: another scope's binding of the name counts too).
   const constantVariants = (identifier: Node): StaticVariants => {
-    const name = String(identifier.name);
-    const declarator = declared.get(name) ?? null;
-    const declaration = declarator ? findDeclaration(ast, declarator) : null;
-    const init = isNode(declarator?.init) ? unwrapExpression(declarator.init) : null;
-    const onlyHere = (references.get(name) ?? []).every((reference) => allowed.has(reference));
-    // Only a constant of a script's top level is the one the markup sees, and only when nothing else binds its name.
-    if (declaration?.node.kind !== "const" || declaration.exported || !declaration.topLevel || bound.has(name)
-      || init?.type !== "ObjectExpression" || !onlyHere) {
+    const uses = (occurrences.get(String(identifier.name)) ?? []).filter((occurrence) => occurrence.kind !== "erased");
+    const declarations = uses.filter((occurrence) => occurrence.kind === "declaration");
+    const constant = declarations.length === 1 ? declarations[0]!.constant : null;
+    if (!constant || !uses.every((occurrence) => occurrence.kind === "declaration" || occurrence.kind === "variants-value")) {
       return { reason: dynamicReason(identifier) };
     }
-    return objectVariants(init);
+    return objectVariants(constant);
   };
 
   for (const element of elements) {
@@ -235,39 +258,18 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
     found.push({ start: element.start, slot, variants });
   }
 
-  // Variants, or a namespace's Variants, read as a value rather than written as an element.
+  // Every other occurrence of Variants or of a namespace's Variants (a read, an export, another binding of the name) is
+  // a use the analysis cannot follow. Only the package's own imports, erased places, the elements themselves and a
+  // namespace's other members are not.
   for (const name of [...named, ...namespaces]) {
-    for (const reference of references.get(name) ?? []) {
-      if (namespaces.has(name) && !readsVariants(ast, reference)) continue;
-      found.push({ start: Number(reference.start), slot: null, variants: { reason: "Variants is used other than as an element" } });
+    for (const occurrence of occurrences.get(name) ?? []) {
+      if (occurrence.kind === "erased" || (occurrence.kind === "import" && own.has(occurrence.node))) continue;
+      if (occurrence.kind === "tag" && isVariantsName(occurrence.tag!)) continue;
+      if (namespaces.has(name) && occurrence.member !== undefined && occurrence.member !== "Variants") continue;
+      found.push({ start: occurrence.start, slot: null, variants: { reason: "Variants is used other than as an element" } });
     }
   }
   return found;
-}
-
-/**
- * The declaration (`const`, `let`) a declarator belongs to, whether it is exported (`export const`), and whether it is
- * at the top level of a script.
- */
-function findDeclaration(ast: AST.Root, declarator: Node): { node: Node; exported: boolean; topLevel: boolean } | null {
-  let result: { node: Node; exported: boolean; topLevel: boolean } | null = null;
-  walk([ast.module, ast.instance, ast.fragment], (node, parent) => {
-    if (node.type === "VariableDeclaration" && (node.declarations as unknown[]).includes(declarator)) {
-      result = { node, exported: parent?.type === "ExportNamedDeclaration", topLevel: parent?.type === "Program" };
-    }
-  });
-  return result;
-}
-
-/** Whether a namespace identifier is read as `namespace.Variants`, or on its own (which may reach Variants). */
-function readsVariants(ast: AST.Root, reference: Node): boolean {
-  let parent: Node | null = null;
-  walk([ast.module, ast.instance, ast.fragment], (node, at, field) => {
-    if (node === reference && field === "object" && at?.type === "MemberExpression") parent = at;
-  });
-  const member = parent as Node | null;
-  if (!member || member.computed) return true;
-  return (member.property as Node).name === "Variants";
 }
 
 /** Usages with their file, line and column, counting as the Svelte compiler does (UTF-16 code units). */

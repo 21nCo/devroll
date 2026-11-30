@@ -46,6 +46,13 @@ interface Confirmation {
   stale: boolean;
 }
 
+/** A choice whose send got no clear answer, so the daemon may have filed it: what the bar warns about until dismissed. */
+interface Uncertain {
+  readonly pageUrl: string | null;
+  readonly slot: string;
+  readonly winner: string;
+}
+
 /**
  * "Choose as winner" under a slot's variants: marks the variant shown now as the one to keep. A first press asks for
  * confirmation, with an optional note, since the agent then deletes the other variants; sending posts a
@@ -53,6 +60,8 @@ interface Confirmation {
  * against the slot's variants then; showing another page or slot, or the slot with other variants (a hot update or an
  * agent's edit), withdraws it (once a send in progress settles), even when the panel comes back to it, so any other
  * send needs a confirmation of its own. A slot with a single variant has nothing to choose, so the control is hidden.
+ * A send that got no clear answer may have been filed: a notice of its own, which showing another slot, hiding the
+ * chooser or asking again leaves in place, says so until the user dismisses it or a later choice for that slot is sent.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -69,16 +78,22 @@ export class ChooseWinner {
   readonly #confirm = h("div", { class: "choose-confirm", "data-role": "choose-confirm", hidden: true },
     this.#question, this.#note, h("div", { class: "draft-actions" }, this.#send, this.#cancel));
   readonly #status = h("p", { class: "muted choose-status", "data-role": "choose-status", role: "status" });
+  readonly #uncertainText = h("p", { class: "choose-question", "data-role": "choose-uncertain-text" });
+  readonly #dismiss = h("button", { type: "button", "data-role": "choose-uncertain-dismiss" }, "Dismiss");
+  readonly #uncertainRegion = h("div", { class: "choose-uncertain", "data-role": "choose-uncertain", role: "status" });
+  #uncertain: Uncertain | null = null;
   #slot: SlotState | null = null;
   #open: Confirmation | null = null;
   #sending = false;
 
   constructor(options: ChooseWinnerOptions) {
     this.#options = options;
-    this.element = h("div", { class: "choose", "data-role": "choose", hidden: true }, this.#start, this.#confirm, this.#status);
+    this.element = h("div", { class: "choose", "data-role": "choose", hidden: true }, this.#start, this.#confirm, this.#status,
+      this.#uncertainRegion);
     this.#start.addEventListener("click", () => this.#ask());
     this.#cancel.addEventListener("click", () => this.#close(true));
     this.#send.addEventListener("click", () => void this.#submit());
+    this.#dismiss.addEventListener("click", () => this.#setUncertain(null));
     this.#confirm.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !event.isComposing) {
         event.preventDefault();
@@ -167,11 +182,12 @@ export class ChooseWinner {
     try {
       await this.#options.send(open.choice, this.#note.value, open.pageUrl);
       message = `Sent: your agent keeps ${variant} of ${slot}.`;
+      if (this.#uncertain?.slot === slot && this.#uncertain.pageUrl === open.pageUrl) this.#setUncertain(null);
     } catch (error) {
       if (error instanceof DaemonRequestError && error.mayBeStored) {
         // No clear answer: the daemon may have filed it, and a second one would be a second instruction.
-        message = `Your choice of ${variant} for ${slot} may already be stored: the daemon gave no clear answer. `
-          + "Check the inbox before choosing again.";
+        message = "";
+        this.#setUncertain({ pageUrl: open.pageUrl, slot, winner: variant });
       } else {
         message = `Your choice of ${variant} for ${slot} was not sent: ${(error as Error).message}`;
         keepOpen = true;
@@ -184,6 +200,16 @@ export class ChooseWinner {
     // meanwhile.
     if (!keepOpen || open.stale || !this.#stillShown(open)) this.#close(true);
     this.#status.textContent = message;
+  }
+
+  /** Shows, or with `null` removes, the notice of a choice that may already be stored. */
+  #setUncertain(uncertain: Uncertain | null): void {
+    const focused = this.#dismiss.matches(":focus");
+    this.#uncertain = uncertain;
+    this.#uncertainText.textContent = uncertain ? `Your choice of ${uncertain.winner} for ${uncertain.slot} may already be stored: `
+      + "the daemon gave no clear answer. Check the inbox before choosing again." : "";
+    this.#uncertainRegion.replaceChildren(...(uncertain ? [this.#uncertainText, this.#dismiss] : []));
+    if (focused && !uncertain && !this.element.hidden) this.#start.focus();
   }
 }
 

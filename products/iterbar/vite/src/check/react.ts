@@ -8,8 +8,8 @@ interface BabelApi {
   readonly types: typeof BabelTypes;
 }
 
-/** Whether a JSX element name is this module's `Variants` (`<Variants>`, `<Iterbar.Variants>`). */
-type IsVariants = (name: BabelTypes.JSXOpeningElement["name"]) => boolean;
+/** Whether a JSX element is this module's `Variants` (`<Variants>`, `<Iterbar.Variants>`), by the binding its name resolves to. */
+type IsVariants = (element: NodePath<BabelTypes.JSXOpeningElement>) => boolean;
 
 /** The two props a slot's variants may be passed in: `variants`, or the earlier `versions`. */
 const VARIANT_PROPS = new Set(["variants", "versions"]);
@@ -45,7 +45,7 @@ function identifierVariants(path: NodePath<BabelTypes.Identifier>, isVariants: I
     const opening = attribute?.parentPath;
     return container?.isJSXExpressionContainer() === true && attribute?.isJSXAttribute() === true
       && VARIANT_PROPS.has(attributeName(attribute.node as BabelTypes.JSXAttribute) ?? "")
-      && opening?.isJSXOpeningElement() === true && isVariants((opening.node as BabelTypes.JSXOpeningElement).name);
+      && opening?.isJSXOpeningElement() === true && isVariants(opening as NodePath<BabelTypes.JSXOpeningElement>);
   });
   const init = unwrapExpression(declarator.node.init as unknown as Node);
   if (!onlyHere || init.type !== "ObjectExpression") return { reason: dynamicReason(path.node as unknown as Node) };
@@ -149,9 +149,18 @@ export function reactVariantsPlugin(
             if (isPackageCall(t, call.node)) at(call.node, null, { reason: `${REACT_PACKAGE} is loaded at runtime, so its Variants cannot be checked` });
           },
         });
-        const isVariants: IsVariants = (name) => (name.type === "JSXIdentifier" && named.includes(name.name))
-          || (name.type === "JSXMemberExpression" && name.object.type === "JSXIdentifier" && namespaces.includes(name.object.name)
-            && name.property.name === "Variants");
+        // A tag is Variants only when its name resolves, in the tag's own scope, to the import itself: an inner binding
+        // of the same name (a parameter, a local) is another component.
+        const resolves = (element: NodePath, name: string, locals: readonly string[]) => {
+          const binding = element.scope.getBinding(name);
+          return binding !== undefined && locals.some((local) => program.scope.getBinding(local) === binding);
+        };
+        const isVariants: IsVariants = (element) => {
+          const name = element.node.name;
+          if (name.type === "JSXIdentifier") return resolves(element, name.name, named);
+          return name.type === "JSXMemberExpression" && name.object.type === "JSXIdentifier" && name.property.name === "Variants"
+            && resolves(element, name.object.name, namespaces);
+        };
         const other = (reference: NodePath) => at(reference.node, null, { reason: "Variants is used other than as a JSX element" });
         for (const local of named) {
           for (const reference of program.scope.getBinding(local)?.referencePaths ?? []) {

@@ -210,11 +210,60 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   await inBar(page, "[data-variant=v2]").click();
   await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep v1 of pricing? Your agent deletes the other 2 variants.");
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(
-    "Your choice of v1 for pricing may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.");
+  await expect(inBar(page, "[data-role=choose-uncertain]")).toHaveText(
+    "Your choice of v1 for pricing may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.Dismiss");
   await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
   await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose v2 as the winner");
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" } })]);
+
+  // A later choice for the slot that is sent settles the question: the notice goes.
+  fake.dropFeedbackAnswer = false;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-uncertain-text]")).toBeVisible();
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v2 of pricing.");
+  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
+});
+
+test("the notice of a choice that may be stored stays through another slot, the chooser hiding and the next confirmation, until dismissed", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountHero(page, ["a", "b"]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  const notice = inBar(page, "[data-role=choose-uncertain-text]");
+  const text = "Your choice of a for hero may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.";
+  fake.dropFeedbackAnswer = true;
+  await inBar(page, "[data-role=slot-select]").selectOption("hero");
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(notice).toHaveText(text);
+
+  await inBar(page, "[data-role=slot-select]").selectOption("pricing");
+  await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose v1 as the winner");
+  await inBar(page, "[data-role=slot-select]").selectOption("hero");
+  await expect(notice).toHaveText(text);
+
+  // Hero down to one variant hides the chooser; the notice comes back with it.
+  await mountHero(page, ["a"]);
+  await expect(inBar(page, "[data-role=choose]")).toBeHidden();
+  await mountHero(page, ["a", "b"]);
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeVisible();
+  await expect(notice).toHaveText(text);
+
+  await inBar(page, "[data-role=choose-winner]").click();
+  await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep a of hero? Your agent deletes the other 1 variant.");
+  await expect(notice).toHaveText(text);
+  await inBar(page, "[data-role=choose-cancel]").click();
+  await expect(notice).toHaveText(text);
+
+  await inBar(page, "[data-role=choose-uncertain-dismiss]").click();
+  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeFocused();
+  expect(fake.posts).toHaveLength(1);
 });
 
 /** Registers `hero` with `variants`, as a mounted Variants component would, replacing any earlier registration this way. */

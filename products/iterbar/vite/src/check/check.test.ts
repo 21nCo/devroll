@@ -255,6 +255,34 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("reads a constant only through the imported Variants: not through an inner binding of its name or of the namespace", async () => {
+    await write(reactApp('import { Variants as V } from "@iterbar/react";\nimport * as Iterbar from "@iterbar/react";\nconst A = () => <p>A</p>;\n'
+      + "const maps = { a: A };\nconst other = { a: A };\n"
+      + "function Inner({ V }: { V: (props: object) => null }) {\n  return <V variants={maps} />;\n}\n"
+      + "function Shadow() {\n  const Iterbar = { Variants: (props: object) => null };\n  return <Iterbar.Variants variants={other} />;\n}\n"
+      + "export const App = () => <>\n"
+      + "  <V slot=\"one\" default=\"a\" variants={maps} />\n"
+      + "  <Iterbar.Variants slot=\"two\" default=\"a\" variants={other} />\n"
+      + "  <Inner V={() => null} />\n  <Shadow />\n</>;\n"));
+    const result = await check("react");
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 14, slot: "one", variants: null, reason: expect.stringContaining("the variable maps") },
+      { file: "src/App.tsx", line: 15, slot: "two", variants: null, reason: expect.stringContaining("the variable other") },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("fails closed on Variants re-exported by a TypeScript import alias", async () => {
+    await write({
+      ...reactApp('import { V } from "./lib";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+        + "export const App = () => <V slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"),
+      "src/lib.ts": 'import * as I from "@iterbar/react";\nexport import V = I.Variants;\n',
+    });
+    const result = await check("react");
+    expect(result.passed).toBe(false);
+    expect(result.leftovers).toEqual([expect.objectContaining({ file: "src/lib.ts", variants: null })]);
+  });
+
   it("builds the root the Vite config names when no root is given", async () => {
     await write({ ...Object.fromEntries(Object.entries(reactApp(
       `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
@@ -415,6 +443,55 @@ describe("iterbar check: Svelte", () => {
       { file: "src/Inner.svelte", line: 9, slot: "slotted", variants: null, reason: expect.stringContaining("the variable variants") },
     ]);
     expect(result.passed).toBe(false);
+  });
+
+  it.each([
+    ["namespace", 'import * as Iterbar from "@iterbar/svelte";\nexport import V = Iterbar.Variants;\n'],
+    ["named", 'import { Variants } from "@iterbar/svelte";\nexport import V = Variants;\n'],
+  ])("fails closed on Variants re-exported by a TypeScript import alias of the %s import, in iterbar check and a plain build", async (_, lib) => {
+    await write({
+      ...SVELTE_PARTS, "src/lib.ts": lib,
+      ...svelteApp('<script lang="ts">\n  import { V } from "./lib";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+        + '<V slot="pricing" default="a" variants={{ a: A, b: B }} />\n'),
+    });
+    const result = await check("svelte");
+    expect(found(result)).toEqual([
+      { file: "src/lib.ts", line: 2, slot: null, variants: null, reason: "Variants is used other than as an element" },
+    ]);
+    expect(result.passed).toBe(false);
+    const warnings: string[] = [];
+    await build({
+      root, configFile: false, logLevel: "silent", plugins: [svelte(), iterbar()], build: BUILD,
+      customLogger: {
+        info: () => undefined, warn: (message) => warnings.push(message), warnOnce: (message) => warnings.push(message),
+        error: () => undefined, clearScreen: () => undefined, hasErrorLogged: () => false, hasWarned: false,
+      },
+    });
+    expect(warnings.join("\n")).toContain("src/lib.ts:2");
+  });
+
+  it("fails closed on any other binding of Variants or of a variants constant's name, and passes uses that are only types", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp(`${SVELTE_HEADER}  const comps = [A];\n  const later = Promise.resolve(A);\n  const variants = { a: A };\n`
+      + "  function pick(Variants: unknown) {\n    const variants = { b: B };\n    return variants;\n  }\n</script>\n\n"
+      + "{#each comps as Variants}<p>each</p>{/each}\n{#snippet s(Variants: unknown)}<p>snippet</p>{/snippet}\n"
+      + "{#await later then Variants}<p>then</p>{/await}\n<Variants slot=\"pricing\" default=\"a\" {variants} />{pick(0)}\n") });
+    const shadowed = await check("svelte");
+    expect(found(shadowed)).toEqual([
+      { file: "src/App.svelte", line: 8, slot: null, variants: null, reason: "Variants is used other than as an element" },
+      { file: "src/App.svelte", line: 14, slot: null, variants: null, reason: "Variants is used other than as an element" },
+      { file: "src/App.svelte", line: 15, slot: null, variants: null, reason: "Variants is used other than as an element" },
+      { file: "src/App.svelte", line: 16, slot: null, variants: null, reason: "Variants is used other than as an element" },
+      { file: "src/App.svelte", line: 17, slot: "pricing", variants: null, reason: expect.stringContaining("the variable variants") },
+    ]);
+    expect(shadowed.passed).toBe(false);
+
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script lang="ts">\n  import * as Iterbar from "@iterbar/svelte";\n  import { Variants } from "@iterbar/svelte";\n'
+      + '  import A from "./A.svelte";\n  type Slot = typeof Variants;\n  let held: Iterbar.Variants | undefined;\n'
+      + "  const cast = held as unknown as Iterbar.Variants;\n  const checked = cast satisfies Slot | undefined;\n  export { checked };\n</script>\n\n"
+      + '<Variants slot="pricing" default="a" variants={{ a: A }} />\n') });
+    const typed = await check("svelte");
+    expect(found(typed)).toEqual([{ file: "src/App.svelte", line: 12, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(typed.passed).toBe(true);
   });
 
   it("reads the markup the Svelte compiler receives, after the app's preprocessors", async () => {
