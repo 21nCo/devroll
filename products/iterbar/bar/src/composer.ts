@@ -28,7 +28,7 @@ function isSubmitKey(event: KeyboardEvent): boolean {
  */
 export class Composer {
   readonly element: HTMLElement;
-  /** Whether the comment goes with its network evidence. */
+  /** Whether the comment goes with its evidence. */
   readonly evidence: EvidenceToggle;
   readonly #options: ComposerOptions;
   readonly #target = h("p", { class: "composer-target", "data-role": "composer-target" });

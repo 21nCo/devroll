@@ -76,10 +76,29 @@ its `path` instead. Screenshots are always inlined when attachments are requeste
 screenshot limit, so pass `includeAttachments: false` and read the `path` when you do not need the image.
 
 The evidence JSON is `{ schemaVersion: 1, window: { start, end }, omittedEvents, events }`: catchfn evidence events v1
-(`kind` `network` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
+(`kind` `console`, `error`, `network` or `websocket`, each with a `timestamp` in epoch milliseconds), oldest first,
 from 30 s before the comment was sent (Send, or Send all for a draft) to 5 s after. Network events hold the method, URL, status, duration and headers,
-with sensitive values as `[REDACTED]`, and never a body. Console messages and page errors are not recorded or attached. `omittedEvents` counts the window's oldest events left out to
-bound the file's size.
+with sensitive values as `[REDACTED]`, and never a body. Console and error events are masked whole: a console event
+keeps its `level` and exactly one `"[Masked]"` per argument; an error event keeps its `source` (`error` or
+`unhandledrejection`), `lineno` and `colno`, with its `message`, `name`, `value` and `filename` as `"[Masked]"` and its
+`stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). A Chromium (V8) stack is always
+`"[Masked]"`, for uncaught errors and rejections alike; there, `lineno` and `colno` locate an uncaught error. A Firefox or
+Safari (`<function>@<source>:<line>:<column>`) stack keeps its frames' locations for both sources; a URL frame and every
+other line are left out. When the bar cannot recognize the engine's own stack style (an empty or unknown probe stack,
+or a `prepareStackTrace` formatter installed), every stack is `"[Masked]"`. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
+dispatched the error event itself. Recording an error reads none of the thrown or rejected value (no getter, conversion,
+proxy trap or diagnostic accessor of it or its prototype chain runs): an error gets a masked `name` and `stack`, any other
+value a masked `value`. A DOMException's inherited stack is never read (its stack is `"[Masked]"` unless it has its own).
+That holds only if the page did not replace the built-ins the bar uses for it: those taken when the bar loads
+(`Error.isError`, `DOMException.prototype.code`, the `Error.prototype.stack` getter a thrown error's stack is read with,
+the `ErrorEvent` and `PromiseRejectionEvent` getters, `addEventListener`, `removeEventListener`, `Date.now`) before
+then, and every other built-in, looked up when used, at all: among them the global `Error` and its `stack`, which the
+bar's stack-style probe reads the first time evidence is masked or an error recorded (possibly before any error), and
+`Reflect`, `Object`, `Array` and `Math`. A replacement runs in the built-in's place.
+They tell you when and where something
+was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
+bound the file's size, and any console call with more arguments than the file could hold placeholders for, which is
+left out whole rather than shortened.
 
 ## `get_batch`
 

@@ -284,8 +284,8 @@ importers:
         specifier: ^22.15.30
         version: 22.20.1
       catchfn:
-        specifier: 0.1.1
-        version: 0.1.1
+        specifier: 0.2.0
+        version: 0.2.0
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
@@ -2146,6 +2146,10 @@ packages:
 
   catchfn@0.1.1:
     resolution: {integrity: sha512-6ujbDuWDfdcYaqNXw+JJ+cy6gi7jx+mdoDPd30ZDNAFaXJmZmYKo7E4SdLDuwK23Ft1Z460HmFPVqa92UnBW6g==}
+    engines: {node: '>=18.17.0'}
+
+  catchfn@0.2.0:
+    resolution: {integrity: sha512-zsBYZzvXRSloo3Xw8MxySSeRjSyd4oWLcAkUzOtHk1/TAH/QOv2u1dpMypPklEgLTZFq/Ot9avCi4ztr5tEiQQ==}
     engines: {node: '>=18.17.0'}
 
   chai@5.3.3:
@@ -5886,6 +5890,8 @@ snapshots:
   caniuse-lite@1.0.30001823: {}
 
   catchfn@0.1.1: {}
+
+  catchfn@0.2.0: {}
 
   chai@5.3.3:
     dependencies:

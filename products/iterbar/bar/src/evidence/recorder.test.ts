@@ -1,6 +1,9 @@
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, evidenceWindowSchema } from "@iterbar/core";
-import { ConsoleCollector, NetworkCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent } from "catchfn";
+import {
+  ConsoleCollector, NetworkCollector, validateEvidenceEvent, type CollectWindow, type EvidenceEvent, type NetworkEvidenceEvent,
+} from "catchfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MASKED } from "./mask.js";
 import { encodeEvidence, EvidenceRecorder, type EvidenceFile, type EvidenceSource } from "./recorder.js";
 
 /** A collector holding fixed events, which counts its starts and stops and filters like catchfn's (inclusive bounds). */
@@ -21,12 +24,15 @@ function fixedSource(events: EvidenceEvent[]): EvidenceSource & { starts: number
 }
 
 let seq = 0;
-const networkEvent = (timestamp: number, url: string): EvidenceEvent =>
+const networkEvent = (timestamp: number, url: string): NetworkEvidenceEvent =>
   ({ schemaVersion: 1, kind: "network", seq: seq++, timestamp, transport: "fetch", method: "GET", url, status: 500 });
 const socketEvent = (timestamp: number, url: string): EvidenceEvent =>
   ({ schemaVersion: 1, kind: "websocket", seq: seq++, timestamp, type: "open", url });
 const errorEvent = (timestamp: number, message: string): EvidenceEvent =>
-  ({ schemaVersion: 1, kind: "error", seq: seq++, timestamp, source: "error", message, stack: `Error: ${message}\n    at http://localhost:5173/src/app.ts:3:7` });
+  ({
+    schemaVersion: 1, kind: "error", seq: seq++, timestamp, source: "error", name: "Error", message: `Uncaught Error: ${message}`,
+    stack: `Error: ${message}\n    at http://localhost:5173/src/app.ts:3:7`,
+  });
 /** A made-up credential, built at runtime so no committed literal looks like one. */
 const fakeToken = ["test", "token", "value"].join("-");
 
@@ -100,23 +106,35 @@ describe("EvidenceRecorder.snapshot", () => {
     expect((await readFile(recorder.snapshot(ANCHOR).file)).events).toEqual(page);
   });
 
-  it("attaches and counts no console or error event, even one a collector recorded", async () => {
+  it("attaches and counts console and error events masked, and the network events as recorded", async () => {
+    // As catchfn records a console call: its level and argument count, never an argument.
     const logged: EvidenceEvent = {
-      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "error",
-      args: ["signed in", { authorization: fakeToken }, `Bearer ${fakeToken}`],
+      schemaVersion: 2, kind: "console", seq: seq++, timestamp: ANCHOR, level: "error", argumentCount: 3, source: "console",
     };
+    // An older console event, with its arguments, is not what catchfn records now: it is left out.
+    const legacy = {
+      schemaVersion: 1, kind: "console", seq: seq++, timestamp: ANCHOR, level: "log", args: ["signed in", `Bearer ${fakeToken}`],
+    } as EvidenceEvent;
     const thrown = errorEvent(ANCHOR, `request failed for ${fakeToken}`);
     const failed = networkEvent(ANCHOR, "http://localhost:5173/api/fail");
-    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged, thrown, failed])], now: () => ANCHOR });
+    const breadcrumb = { schemaVersion: 1, kind: "breadcrumb", seq: seq++, timestamp: ANCHOR, type: "custom", message: fakeToken } as EvidenceEvent;
+    const recorder = new EvidenceRecorder({ sources: () => [fixedSource([logged, legacy, thrown, failed, breadcrumb])], now: () => ANCHOR });
     recorder.acquire();
 
     const snapshot = recorder.snapshot(ANCHOR);
     const text = await snapshot.file.text();
     expect(text).not.toContain(fakeToken);
+    expect(text).not.toContain("signed in");
     expect(text).not.toContain("app.ts");
-    expect((JSON.parse(text) as EvidenceFile).events).toEqual([failed]);
-    expect(snapshot.window.eventCount).toBe(1);
-    expect(recorder.recentCount()).toBe(1);
+    expect((JSON.parse(text) as EvidenceFile).events).toEqual([
+      { schemaVersion: 1, kind: "console", seq: logged.seq, timestamp: ANCHOR, level: "error", args: [MASKED, MASKED, MASKED] },
+      { schemaVersion: 1, kind: "error", seq: thrown.seq, timestamp: ANCHOR, source: "error", message: MASKED, name: MASKED, stack: MASKED },
+      failed,
+    ]);
+    expect(snapshot.window.eventCount).toBe(3);
+    expect(recorder.recentCount()).toBe(3);
+    // The view, the composer's count and the attachment all read the masked events.
+    expect(recorder.events(ANCHOR, ANCHOR).map((event) => event.kind)).toEqual(["console", "error", "network"]);
   });
 
   it("is an empty attachment, not none, when the window holds no events", async () => {
@@ -129,32 +147,34 @@ describe("EvidenceRecorder.snapshot", () => {
 });
 
 describe("pageEvidence", () => {
-  it("records the page's network and WebSocket traffic from the moment a bar acquires it, and never its console or errors", async () => {
+  it("records the page's console, network and WebSocket traffic from the moment a bar acquires it, the console masked", async () => {
     vi.resetModules();
-    const { debug, log, error } = console;
+    // Silenced before the console collector wraps it, so the call below prints nothing.
+    const silent = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { error } = console;
     const { fetch, WebSocket } = globalThis;
     const { pageEvidence } = await import("./recorder.js");
-    const release = pageEvidence().acquire();
+    let release = (): void => {};
     try {
-      // Only the network and WebSocket collectors run: the console is left as the page has it.
+      release = pageEvidence().acquire();
       expect(globalThis.fetch).not.toBe(fetch);
       expect(globalThis.WebSocket).not.toBe(WebSocket);
-      expect([console.debug, console.log, console.error]).toEqual([debug, log, error]);
+      expect(console.error).not.toBe(error);
       const at = Date.now();
-      const silent = vi.spyOn(console, "error").mockImplementation(() => {});
-      try {
-        console.error(`Bearer ${fakeToken}`);
-      } finally {
-        silent.mockRestore();
-      }
+      console.error(`Bearer ${fakeToken}`, { authorization: fakeToken });
       await globalThis.fetch("data:text/plain,ok");
-      const kinds = pageEvidence().events(at, Date.now()).map((event) => event.kind);
-      expect(kinds).toEqual(["network"]);
+      const events = pageEvidence().events(at, Date.now());
+      expect(events.map((event) => event.kind)).toEqual(["console", "network"]);
+      expect(events[0]).toMatchObject({ kind: "console", level: "error", args: [MASKED, MASKED] });
       expect(await pageEvidence().snapshot(at).file.text()).not.toContain(fakeToken);
+      release();
+      // The last release puts back what the page had.
+      expect(globalThis.fetch).toBe(fetch);
+      expect(console.error).toBe(error);
     } finally {
       release();
+      silent.mockRestore();
     }
-    expect(globalThis.fetch).toBe(fetch);
   });
 });
 
@@ -273,8 +293,8 @@ describe("EvidenceRecorder.acquire", () => {
       const at = Date.now();
       console.log("recorded on a locked-down page");
       expect(recorded.collect({ since: at - 1000, until: at + 1000 })).toHaveLength(1);
-      // Recorded by an injected console collector, but never evidence.
-      expect(recorder.events(at - 1000, at + 1000)).toEqual([]);
+      // Evidence only masked.
+      expect(recorder.events(at - 1000, at + 1000)).toEqual([expect.objectContaining({ kind: "console", level: "log", args: [MASKED] })]);
       expect(() => release()).not.toThrow();
       expect(console.log).toBe(log);
     } finally {

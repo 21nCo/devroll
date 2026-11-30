@@ -17,6 +17,9 @@ const PAGE_HTML = `
   <button type="button" data-testid="fifth">Fifth</button>
 </section>`;
 
+/** What every value a page writes into a console or error event becomes in the attachment. */
+const MASKED = "[Masked]";
+
 /** How long a test waits for a comment that carries evidence: the window's last 5 s, then the post. */
 const EVIDENCE_SEND_TIMEOUT_MS = 20_000;
 
@@ -24,7 +27,11 @@ interface EvidenceFile {
   schemaVersion: number;
   window: { start: number; end: number };
   omittedEvents: number;
-  events: { kind: string; url?: string; type?: string; direction?: string; size?: number; timestamp: number }[];
+  events: {
+    kind: string; url?: string; type?: string; direction?: string; size?: number; seq: number; timestamp: number;
+    level?: string; args?: unknown[]; source?: string; message?: string; name?: string; stack?: string; filename?: string;
+    lineno?: number; colno?: number; value?: unknown;
+  }[];
 }
 
 async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemon: FakeDaemon): Promise<void> {
@@ -334,7 +341,7 @@ test("evidence removed after it was ready is not posted, even when evidence is t
   expect(daemon.posts[1]!.evidence).toBeNull();
 });
 
-test("the collectors run only while a bar that uses evidence is in the page, never patch the console, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
+test("the collectors run only while a bar that uses evidence is in the page, and restore what they patched", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   const patched = () => page.evaluate(() => ({
@@ -354,7 +361,7 @@ test("the collectors run only while a bar that uses evidence is in the page, nev
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = false;
   });
@@ -364,11 +371,11 @@ test("the collectors run only while a bar that uses evidence is in the page, nev
   await page.evaluate(() => {
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await patched()).toEqual({ fetch: false, console: false });
   await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
-  expect(await patched()).toEqual({ fetch: true, console: false });
+  expect(await patched()).toEqual({ fetch: true, console: true });
 });
 
 test("on a page whose XMLHttpRequest send cannot be replaced, what the network collector had replaced is put back and the WebSocket collector records", async ({ page, openFixture, fixtureServer }) => {
@@ -389,9 +396,10 @@ test("on a page whose XMLHttpRequest send cannot be replaced, what the network c
 
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
-  expect(await restored()).toEqual([true, true, true, true]);
+  // The console collector runs; what the network collector had replaced is put back.
+  expect(await restored()).toEqual([false, false, true, true]);
 
-  // The WebSocket collector still records; the page's errors are never recorded.
+  // The WebSocket and error collectors still record.
   await socketTraffic(page);
   await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { message: "an uncaught error", error: new Error("an uncaught error") })));
   await inBar(page, "[data-role=comment]").click();
@@ -400,7 +408,10 @@ test("on a page whose XMLHttpRequest send cannot be replaced, what the network c
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(file.events).toEqual([expect.objectContaining({ kind: "websocket", type: "message", direction: "sent", url: SOCKET_URL })]);
+  expect(file.events).toEqual([
+    expect.objectContaining({ kind: "websocket", type: "message", direction: "sent", url: SOCKET_URL }),
+    expect.objectContaining({ kind: "error", message: MASKED }),
+  ]);
 
   await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
   expect(await restored()).toEqual([true, true, true, true]);
@@ -538,8 +549,8 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
 
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: true });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
-  // The network collector failed after replacing fetch, which is put back; the WebSocket collector records.
-  expect(await restored()).toEqual([true, true, true]);
+  // The network collector failed after replacing fetch, which is put back; the console and WebSocket collectors record.
+  expect(await restored()).toEqual([false, false, true]);
   await mark(page, "not recorded");
   await socketTraffic(page);
   await inBar(page, "[data-role=comment]").click();
@@ -551,37 +562,256 @@ test("on a page whose XMLHttpRequest throws when read, the bar still connects, t
   expect(await restored()).toEqual([true, true, true]);
 });
 
-test("console messages and page errors are never attached; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
+test("console messages and page errors are attached masked, with numeric locations only; a failed request and WebSocket traffic are, without bodies or credentials", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await routeSocket(page);
   await page.route(`${fixtureServer.origin}/evidence-failed`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "test-response-body" }));
   await open(page, openFixture, daemon);
-  // Obviously fake values, built in the page so no committed literal looks like a credential.
+  // Synthetic markers and obviously fake values, built in the page so no committed literal looks like a credential.
   await page.evaluate(async () => {
     const fake = (name: string) => ["test", name, "value"].join("-");
     console.log("signed in", { user: "ann", authorization: fake("authorization") });
-    console.error(`request failed: Bearer ${fake("bearer")}`);
+    console.info("%s logged %o with %d", fake("format"), { nested: { deep: [fake("nested")] } }, 424242);
+    console.error(`request failed: Bearer ${fake("bearer")}`, new Error(fake("logged-error")));
     window.dispatchEvent(new ErrorEvent("error", { message: `token=${fake("token")}`, error: new Error(`token=${fake("token")}`) }));
+    // A rejection whose reason has the error event's own field names.
+    void Promise.reject({ kind: "network", source: "error", message: fake("reason"), stack: "    at reason (x:7654321:8765432)", lineno: 7654321 });
+    void Promise.reject(new TypeError(fake("rejected")));
     await fetch("/evidence-failed", { method: "POST", headers: { Authorization: `Bearer ${fake("header")}` }, body: fake("request-body") });
   });
-  // An uncaught error thrown from a page script, which catchfn's error collector would record with its stack and URL.
-  await page.addScriptTag({ content: "setTimeout(function render() { throw new TypeError('render failed'); }, 0);" });
+  // An uncaught error thrown from a page script, with a stack and the script's URL, its query a marker. Its message
+  // holds an address with a location-like suffix, and lines shaped like V8 frames: none of their numbers is a frame's.
+  await page.route(`${fixtureServer.origin}/evidence-script.js*`, (route) => route.fulfill({
+    contentType: "text/javascript",
+    body: "setTimeout(function render() { throw new TypeError("
+      + "'test-render-value test-user@example.test:7654322:8765433\\n    at test-fake (x:7654323:8765434)\\n    at x:7654324:8765435'"
+      + "); }, 0);",
+  }));
+  await page.addScriptTag({ url: `${fixtureServer.origin}/evidence-script.js?marker=test-query-value` });
   await socketTraffic(page);
 
   await inBar(page, "[data-role=comment]").click();
   await page.getByTestId("first").click();
-  await inBar(page, "[data-role=composer-text]").fill("Network evidence only");
+  await inBar(page, "[data-role=composer-text]").fill("Masked evidence");
   await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
   await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
 
   const text = daemon.posts[0]!.evidence!.toString("utf8");
   const file = readEvidence(daemon.posts[0]!.evidence);
-  expect(new Set(file.events.map((event) => event.kind))).toEqual(new Set(["network", "websocket"]));
+  // Every console call, its level and argument count kept, each argument masked whole.
+  const logged = file.events.filter((event) => event.kind === "console");
+  expect(logged.map(({ level, args }) => [level, args])).toEqual([
+    ["log", [MASKED, MASKED]],
+    ["info", [MASKED, MASKED, MASKED, MASKED]],
+    ["error", [MASKED, MASKED]],
+  ]);
+  for (const event of logged) expect(Object.keys(event).sort((a, b) => a.localeCompare(b))).toEqual(["args", "kind", "level", "schemaVersion", "seq", "timestamp"]);
+  // Every page error: its message, name and value masked, its locations numeric.
+  const errors = file.events.filter((event) => event.kind === "error");
+  expect(errors).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: "error", message: MASKED, name: MASKED }),
+    { schemaVersion: 1, kind: "error", seq: expect.any(Number), timestamp: expect.any(Number), source: "unhandledrejection", message: MASKED, value: MASKED },
+    expect.objectContaining({ source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED }),
+  ]));
+  expect(errors).toHaveLength(4);
+  const uncaught = errors.find((event) => event.filename !== undefined);
+  expect(uncaught).toMatchObject({ source: "error", message: MASKED, name: MASKED, filename: MASKED, lineno: expect.any(Number), colno: expect.any(Number) });
+  // Chromium writes V8 stacks, which are masked whole: only the error event's lineno and colno locate the throw.
+  for (const event of errors) {
+    for (const field of ["message", "name", "value", "filename", "stack"] as const) if (field in event) expect(event[field]).toBe(MASKED);
+  }
+  // No number the page wrote is kept: the locations are the browser's own.
+  for (const event of errors) {
+    const locations = [event.lineno, event.colno, ...(event.stack ?? "").split(/[\n:]/).filter((part) => /^\d+$/.test(part)).map(Number)];
+    for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434, 7654324, 8765435]) expect(locations).not.toContain(planted);
+  }
+
   expect(file.events.filter((event) => event.kind === "network" && event.url?.endsWith("/evidence-failed"))).toHaveLength(1);
   expect(file.events.filter((event) => event.kind === "websocket" && event.url?.includes("/evidence-socket")))
     .toEqual([expect.objectContaining({ type: "message", direction: "sent", size: "hello".length })]);
   expect(daemon.posts[0]!.draft.evidenceWindow!.eventCount).toBe(file.events.length);
-  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|signed in|render failed|uncaught error|hello/);
+  expect(text).not.toMatch(/test-[a-z-]+-value|test-response-body|test-user|signed in|hello|evidence-script/);
+  // The console and error events without their times and capture order, which hold digits of their own: nothing of the
+  // page's text, numbers or URL, which appears only as the requests' own.
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  const pageText = JSON.stringify([...logged, ...errors].map(untimed));
+  expect(pageText).not.toMatch(/logged|ann|424242|765432|876543|TypeError|render|at |example|@/);
+  expect(pageText).not.toContain(fixtureServer.origin);
+});
+
+test("every Chromium stack is masked whole, however its name and message changed after it was written", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await page.evaluate(() => {
+    const planted = "    at test-leak (x:7654321:8765432)";
+    const reject = (reason: Error) => {
+      const promise = Promise.reject(reason);
+      promise.catch(() => {});
+      window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
+    };
+    // Each stack is written when first read, then the error's message or name is shortened to a line prefix of the
+    // header it was written from: the stack is then byte-identical to a genuine one with the shortened fields.
+    const shortened = new Error(`test-value\n${planted}`);
+    void shortened.stack;
+    shortened.message = "test-value";
+    reject(shortened);
+    const renamed = new Error("test-value");
+    renamed.name = `Error\n${planted}`;
+    void renamed.stack;
+    renamed.name = "Error";
+    reject(renamed);
+    // An error event whose message is not the error's own: the browser's error event carries the page's message.
+    window.dispatchEvent(new ErrorEvent("error", { message: "Uncaught Error: test-value", error: new Error(`test-value\n${planted}`) }));
+    window.dispatchEvent(new ErrorEvent("error", { message: "test-other", error: new Error(`test-value\n${planted}`) }));
+    // A frame whose closing parenthesis ends no group its opening one starts, and a line that is no frame.
+    const unbalanced = new Error("test-value");
+    unbalanced.stack = "Error: test-value\n    at test-sample (filename):7654322:8765433)\n    test-word@ x:7654323:8765434";
+    reject(unbalanced);
+    // And an untouched error, whose frames are the browser's own <anonymous> ones.
+    reject(new Error(`test-value\n${planted}`));
+  });
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Chromium stacks");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const events = readEvidence(daemon.posts[0]!.evidence).events;
+  const errors = events.filter((event) => event.kind === "error");
+  expect(errors.map(({ source }) => source)).toEqual(["unhandledrejection", "unhandledrejection", "error", "error", "unhandledrejection", "unhandledrejection"]);
+  expect(errors.map(({ stack }) => stack)).toEqual(Array.from({ length: 6 }, () => MASKED));
+  for (const event of errors) {
+    const locations = [event.lineno, event.colno];
+    for (const planted of [7654321, 8765432, 7654322, 8765433, 7654323, 8765434]) expect(locations).not.toContain(planted);
+  }
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-|filename|anonymous/);
+  // The planted numbers are looked for only in the console and error events without their times and capture order: the
+  // rest of the attachment holds digits of its own (times, window bounds, request durations).
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  const pageText = JSON.stringify(events.filter((event) => event.kind === "error" || event.kind === "console").map(untimed));
+  expect(pageText).not.toMatch(/765432|876543/);
+});
+
+test("recording console calls runs none of the page's getters or proxies, and long malformed stacks are recorded in bounded time", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  // The browser's own console formats and previews what it is given, which may read it: replaced, before the bar loads,
+  // by functions that read nothing, so a read can only be the recorder's.
+  await page.addInitScript(() => {
+    console.log = function log() {};
+    console.error = function error() {};
+  });
+  await open(page, openFixture, daemon);
+  const { reads, stackMs } = await page.evaluate(() => {
+    const state = { reads: 0 };
+    (window as unknown as { getterReads: typeof state }).getterReads = state;
+    const read = () => {
+      state.reads += 1;
+      return "test-getter-value";
+    };
+    const watched = { get secret() { return read(); }, toJSON: read, toString: read, valueOf: read };
+    const proxied = new Proxy({}, {
+      get: read,
+      has: () => Boolean(read()) && false,
+      ownKeys: () => [read()].slice(1),
+      getOwnPropertyDescriptor: () => void read(),
+    });
+    console.log(watched, proxied, [watched]);
+    console.error("%o %s", proxied, watched);
+    // Stacks of 10 KB shaped to make a quadratic scan slow (catchfn 0.1.1 took over 150 ms on one): each is recorded as
+    // the page dispatches its rejection, so the dispatches take as long as recording them.
+    const shapes = [`Error: x\n    at http://x/${")".repeat(10_000)}`, `Error: ${"a".repeat(10_000)}`, `Error\n${"    at x (y:1:2\n".repeat(700)}`];
+    const started = performance.now();
+    for (let round = 0; round < 10; round += 1) {
+      for (const stack of shapes) {
+        const reason = new Error("test-slow-stack-value");
+        reason.stack = stack;
+        const promise = Promise.reject(reason);
+        promise.catch(() => {});
+        window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
+      }
+    }
+    return { reads: state.reads, stackMs: performance.now() - started };
+  });
+  expect(reads).toBe(0);
+  // Linear recording takes a few milliseconds for all 30; a quadratic one takes seconds.
+  expect(stackMs).toBeLessThan(1_000);
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Getters and stacks");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const file = readEvidence(daemon.posts[0]!.evidence);
+  expect(file.events.filter((event) => event.kind === "console").map(({ level, args }) => [level, args])).toEqual([
+    ["log", [MASKED, MASKED, MASKED]],
+    ["error", [MASKED, MASKED, MASKED]],
+  ]);
+  const slow = file.events.filter((event) => event.kind === "error");
+  expect(slow).toHaveLength(30);
+  for (const event of slow) expect(event).toMatchObject({ source: "unhandledrejection", message: MASKED, name: MASKED });
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-[a-z-]+-value/);
+  // Nor did counting, showing or attaching the events read them.
+  expect(await page.evaluate(() => (window as unknown as { getterReads: { reads: number } }).getterReads.reads)).toBe(0);
+});
+
+test("recording page errors and rejections runs none of the page's getters, proxy traps or diagnostic accessors", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  const reads = await page.evaluate(() => {
+    const state = { reads: 0 };
+    (window as unknown as { getterReads: typeof state }).getterReads = state;
+    const read = () => {
+      state.reads += 1;
+      return "test-getter-value";
+    };
+    const traps = Object.fromEntries(["get", "has", "ownKeys", "getOwnPropertyDescriptor", "getPrototypeOf"].map((trap) => [trap, () => {
+      read();
+      throw new Error("test-trap-value");
+    }]));
+    // Errors whose diagnostic fields are the page's own accessors.
+    const watchedError = (Type: ErrorConstructor) => {
+      const error = new Type("test-error-value");
+      for (const field of ["name", "message", "stack"]) Object.defineProperty(error, field, { configurable: true, enumerable: true, get: read });
+      return error;
+    };
+    const reject = (reason: unknown) => {
+      const promise = Promise.reject(reason);
+      promise.catch(() => {});
+      window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
+    };
+    // Logged right before the errors: the errors take their capture order after it, from the same sequence.
+    console.info("test-order-value");
+    // A rejection whose reason is no error, with an enumerable getter, conversions and a JSON form that read.
+    reject({ get secret() { return read(); }, toJSON: read, toString: read, valueOf: read });
+    reject(new Proxy({}, traps));
+    reject(watchedError(TypeError));
+    window.dispatchEvent(new ErrorEvent("error", { message: "test-message-value", error: watchedError(Error), lineno: 3, colno: 4 }));
+    window.dispatchEvent(new ErrorEvent("error", { message: "test-message-value", error: new Proxy({}, traps) }));
+    return state.reads;
+  });
+  expect(reads).toBe(0);
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Error getters");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const events = readEvidence(daemon.posts[0]!.evidence).events;
+  const errors = events.filter((event) => event.kind === "error");
+  const logged = events.find((event) => event.kind === "console" && event.level === "info");
+  expect(errors.every((event) => event.seq > logged!.seq && events.indexOf(event) > events.indexOf(logged!))).toBe(true);
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  expect(errors.map(untimed)).toEqual([
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, value: MASKED },
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, value: MASKED },
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED },
+    { schemaVersion: 1, kind: "error", source: "error", message: MASKED, name: MASKED, stack: MASKED, lineno: 3, colno: 4 },
+    // An error event made without a location has the browser's default 0 for each.
+    { schemaVersion: 1, kind: "error", source: "error", message: MASKED, value: MASKED, lineno: 0, colno: 0 },
+  ]);
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-[a-z-]+-value/);
+  // Nor did counting, showing or attaching the events read them.
+  expect(await page.evaluate(() => (window as unknown as { getterReads: { reads: number } }).getterReads.reads)).toBe(0);
 });
 
 test("on a page whose XMLHttpRequest throws when read before the bar loads, the bar mounts and posts a comment without evidence", async ({ page, openFixture, fixtureServer }) => {

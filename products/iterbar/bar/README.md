@@ -263,7 +263,7 @@ stored comment appears, before sending it again. Sends are never retried automat
 ## Evidence
 
 While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catchfn)'s
-network and WebSocket collectors (one set for the page, kept
+console, error, network and WebSocket collectors (one set for the page, kept
 until the last bar leaves it, which restores what they patched). Each comment
 carries an evidence attachment: the events from 30 s before the comment is
 sent to 5 s after, in catchfn's evidence event v1 format, oldest first. A
@@ -276,10 +276,56 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
 - Network events are request metadata only: method, URL, status, timing and
   headers, never a body. catchfn redacts sensitive URL parameters and the
   `Authorization`, `Cookie`, `Set-Cookie` and API key headers.
-- Console messages and page errors are not recorded or attached: their
-  arguments, messages and stacks can hold credentials and source paths, so
-  the bar starts no console or error collector, and drops any such event a
-  collector reports before counting or attaching the window.
+- Console messages and page errors (uncaught errors and unhandled
+  rejections) are attached masked: anything the page wrote can hold
+  credentials or source paths, so each is rebuilt from fixed fields before it
+  is counted, shown or attached. catchfn records a console call's level and
+  number of arguments only, never reading an argument (no getter, `toJSON` or
+  proxy of a logged value runs), and the attachment holds it as a v1 console
+  event with exactly one `"[Masked]"` per argument, so format strings,
+  objects and any other value are replaced whole. A call with more arguments
+  than a 4 MiB file could hold placeholders for is left out whole and counted
+  in `omittedEvents`; a kept call never has fewer placeholders than arguments.
+  Page errors are recorded by the bar itself, through the browser's own
+  error event fields only: it never reads a thrown or rejected value (no
+  getter, `toJSON`, conversion or proxy trap of it or its prototype chain
+  runs, nor an error's own `name`, `message` or `stack` accessor), and tells
+  an error from any other value with `Error.isError`. This holds only if
+  the page has not replaced the built-ins the bar uses for it. Those it takes
+  when it loads (`Error.isError`, `DOMException.prototype.code`, the
+  `Error.prototype.stack` getter it reads a thrown error's stack with, the
+  `ErrorEvent` and `PromiseRejectionEvent` getters, `addEventListener`,
+  `removeEventListener` and `Date.now`) must not be replaced before then.
+  Every other built-in it uses is looked up when used and must not be
+  replaced at all: among them the global `Error` and its `stack`, which the
+  bar's stack-style probe reads the first time evidence is masked or an
+  error recorded (possibly before any error), and `Reflect`, `Object`,
+  `Array` and `Math`. A replacement runs in the built-in's place. A DOMException, which
+  Firefox's `Error.isError` also accepts, keeps stack locations only from a
+  `stack` of its own; without one, its stack is `"[Masked]"`. An error event keeps its source
+  (`error` or `unhandledrejection`) and time; its message, name, value and
+  script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
+  numbers, and its stack keeps only each frame's numeric location, one
+  `[Masked]:<line>:<column>` per line (at most 50), or is `"[Masked]"` when
+  no frame has one. A Chromium (V8) stack is always masked whole, for both
+  sources: V8 writes its header from the error's name and message, which can
+  span lines shaped like frames, when the stack is first read, and the page
+  can change both afterwards, so where the header ends cannot be verified.
+  In Chromium, the error event's `lineno` and `colno` tell where an uncaught
+  error was thrown. A Firefox or Safari stack (`<function>@<source>:<line>:<column>`
+  lines, with no header) keeps each frame's numeric location for both
+  sources; a line is a frame only when its first `@` has no whitespace on
+  either side and it ends with the location. The bar tells the engine's
+  style once, from a stack it writes itself; when that stack is empty, of
+  another shape, or written while a `prepareStackTrace` formatter is
+  installed, every stack is masked whole. A page can still supply
+  numbers, by writing frame-shaped lines into an error's `stack` itself or
+  dispatching an error event with its own `lineno` and `colno`. Only there
+  is a stack read at all, and only as the engine wrote it, never through an
+  accessor the page put on the error; a frame whose source is a URL keeps its
+  location, never the URL. Nothing is
+  kept by guessing
+  which values are sensitive.
 - If catchfn cannot load on the page (it reads globals such as
   `XMLHttpRequest` when it loads), the bar works without evidence: comments
   are sent with an empty attachment.
@@ -287,13 +333,13 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   the dev server's `/__iterbar/` endpoints. A screenshot's image and font
   requests, made when an element is picked, go through the page's `fetch` and
   are recorded as page requests.
-- The composer's "Attach network evidence" box (ticked for each
+- The composer's "Attach console and network evidence" box (ticked for each
   new comment) shows how many events the last 30 s hold; unticking it sends
   the comment without evidence. Each draft in the tray that keeps its evidence
   shows how many events the last 30 s hold, and a Remove evidence button. A
   sent thread shows its count in the inbox.
 - The file is UTF-8 JSON, at most 4 MiB (the oldest events are left out past
-  that and counted): `{ "schemaVersion": 1, "window": { "start", "end" }
+  that and counted, as is any console call too large for it): `{ "schemaVersion": 1, "window": { "start", "end" }
   (epoch ms), "omittedEvents", "events": [...] }`. The item's
   `evidence.window` has the same window as ISO timestamps and the number of
   events attached.
