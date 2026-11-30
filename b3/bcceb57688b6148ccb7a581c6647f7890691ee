@@ -1,0 +1,19 @@
+products/iterbar/bar/src/icons.ts
+  s_1c16d6f13792ad::t_5627debdd26b53 43-45,48-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3bcceb57688b6148ccb7a581c6647f7890691ee",
+  "prompts": {},
+  "sessions": {
+    "s_1c16d6f13792ad": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c5a-ac2f-7aa2-970f-6ef24b06ae3d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
