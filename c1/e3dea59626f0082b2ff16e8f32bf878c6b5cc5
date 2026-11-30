@@ -1,0 +1,25 @@
+products/iterbar/bar/README.md
+  s_db50180d67654c::t_514ed8baac74cb 291-295
+products/iterbar/bar/src/evidence/errors.test.ts
+  s_db50180d67654c::t_e6f17b95fe62cb 1,17-26,28-30,32-34,36-42,91-110
+products/iterbar/bar/src/evidence/errors.ts
+  s_db50180d67654c::t_1b7b50195865b1 42-45,47-52,71-81,84,97-100
+products/iterbar/skills/iterbar/references/tools.md
+  s_db50180d67654c::t_7879183215e138 90-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1e3dea59626f0082b2ff16e8f32bf878c6b5cc5",
+  "prompts": {},
+  "sessions": {
+    "s_db50180d67654c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ae7-c2f4-7173-b1f5-fdfd73ec770a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
