@@ -135,10 +135,11 @@ describe("thrownFields", () => {
     expect(fieldsOf(long, "at-sign").stack).toBe("");
   });
 
-  // The load-order precondition the module documents: the built-ins it calls are captured when it loads. One the page
-  // replaces later is never called; one the page replaced before the bar loaded is captured as is and runs in place.
-  it("calls a built-in the page replaced before the bar loaded, and never one replaced after", async () => {
-    const calls = { isError: 0, code: 0, stack: 0 };
+  // The built-in precondition the module documents: a built-in it takes when it loads runs as the page held it then,
+  // and one replaced later is not called; the global `Error`, which it looks up to tell the stack style at the first
+  // error, runs whatever the page installed by then.
+  it("calls a taken built-in the page replaced before the bar loaded, not one replaced after, and the live Error", async () => {
+    const calls = { isError: 0, code: 0, stack: 0, probe: 0 };
     const isError = Object.getOwnPropertyDescriptor(Error, "isError")!;
     const code = Object.getOwnPropertyDescriptor(DOMException.prototype, "code")!;
     const stack = Object.getOwnPropertyDescriptor(Error.prototype, "stack")!;
@@ -162,7 +163,19 @@ describe("thrownFields", () => {
       vi.resetModules();
       const replacedBeforeLoad: Errors = await import("./errors.js");
       const fields = replacedBeforeLoad.thrownFields(error, "at-sign");
-      before = { isError: calls.isError - after.isError, code: calls.code - after.code, stack: calls.stack - after.stack };
+      before = { ...calls };
+      const PlatformError = Error;
+      globalThis.Error = class extends PlatformError {
+        constructor(message?: string) {
+          super(message);
+          calls.probe += 1;
+        }
+      } as ErrorConstructor;
+      try {
+        replacedBeforeLoad.thrownFields(error);
+      } finally {
+        globalThis.Error = PlatformError;
+      }
       expect(masked(replacedAfterLoad)).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
       expect(masked(fields)).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
     } finally {
@@ -170,8 +183,9 @@ describe("thrownFields", () => {
       Object.defineProperty(DOMException.prototype, "code", code);
       Object.defineProperty(Error.prototype, "stack", stack);
     }
-    expect(after).toEqual({ isError: 0, code: 0, stack: 0 });
-    expect(before).toEqual({ isError: 1, code: 1, stack: 1 });
+    expect(after).toEqual({ isError: 0, code: 0, stack: 0, probe: 0 });
+    expect(before).toEqual({ isError: 1, code: 1, stack: 1, probe: 0 });
+    expect(calls.probe).toBe(1);
     expect(state.reads).toBe(0);
   });
 });
