@@ -257,8 +257,13 @@ export class VariantsAnalysis {
     return owner;
   }
 
-  /** How a reason names an imported module: the package it belongs to, or its id. */
-  #label(id: string): string {
+  /**
+   * How a reason names an imported module: a file outside `node_modules` by its path ({@link analysisPath}), since the
+   * package it belongs to may be the app's own; any other by the package it belongs to, or its id.
+   */
+  #label(id: string, root: SourceRoot): string {
+    const path = modulePath(id);
+    if (isAbsolute(path) && nodeModulesPackage(path) === null) return analysisPath(root, id) ?? id;
     const owner = this.#ownerOf(id);
     if (owner !== null && owner !== UNREADABLE) return owner.name;
     const inPackage = nodeModulesPackage(modulePath(id));
@@ -365,14 +370,16 @@ export class VariantsAnalysis {
 
   /**
    * What an external import (one the build leaves to the runtime) of module `importer` loads, per
-   * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or the package an
-   * external file belongs to ({@link #owner}). {@link UNREADABLE} for an import that names no installed package (a
-   * URL, a relative path, a file in no named package), null for a Node builtin.
+   * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or for an external
+   * file, the package it belongs to ({@link #owner}) inside `node_modules` and every manifest up to its package
+   * elsewhere ({@link #manifestsLoad}). {@link UNREADABLE} for an import that names no installed package (a URL, a
+   * relative path, a file in no named package), null for a Node builtin.
    */
   #externalLoad(imported: string, importer: string, root: SourceRoot): string | null {
     if (isBuiltin(imported)) return null;
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
+      if (nodeModulesPackage(path) === null) return this.#manifestsLoad(dirname(path));
       const owner = this.#owner(path);
       return owner === null || owner === UNREADABLE ? UNREADABLE : this.#packageLoad(owner.installed);
     }
@@ -380,6 +387,25 @@ export class VariantsAnalysis {
     const from = modulePath(importer);
     const found = name === null ? null : installed(name, isAbsolute(from) ? dirname(from) : root.path);
     return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
+  }
+
+  /**
+   * What a file outside `node_modules` in `directory` loads, per {@link #packageLoad}: through every `package.json`
+   * from its directory up to and including the nearest one with a name (its package, {@link #owner}), each manifest's
+   * dependencies resolved from its own directory, since a nameless manifest on the way (a workspace folder's) may list
+   * dependencies of its own. A manifest that only sets the module type adds nothing. {@link UNREADABLE} when a manifest
+   * on the way cannot be read or none has a name.
+   */
+  #manifestsLoad(directory: string): string | null {
+    for (let current = directory; ; current = dirname(current)) {
+      const found = readManifest(current);
+      if (found === UNREADABLE) return UNREADABLE;
+      if (found !== null) {
+        const load = this.#packageLoad(found);
+        if (load !== null || typeof found.manifest.name === "string") return load;
+      }
+      if (dirname(current) === current) return UNREADABLE;
+    }
   }
 
   /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise null. */
@@ -457,9 +483,9 @@ export class VariantsAnalysis {
       }
       for (const imported of graph.importsOf(id)) {
         const external = this.#dependencyLoad(imported, id, root, graph);
-        if (external !== null) add(dependencyUsage(file, this.#label(imported), external));
+        if (external !== null) add(dependencyUsage(file, this.#label(imported, root), external));
         const bundled = thirdParty.get(imported);
-        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported), bundled));
+        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
     const collector = activeCollector();

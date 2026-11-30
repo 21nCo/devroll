@@ -81,6 +81,24 @@ async function nestedPackage(name: string, folder: string, fields: Record<string
 /** A build that leaves the resolved files of `ds` and `@scope/ds` to the runtime: their external ids are absolute paths. */
 const EXTERNAL_DS_FILES: InlineConfig = { build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /[\\/]node_modules[\\/](?:@scope[\\/])?ds[\\/]/] } } };
 
+/**
+ * A folder `packages/design` outside `node_modules`, under the app's manifest (named `app`, with `appFields`), with
+ * `package.json` holding `fields` and an entry `dist/index.js` next to a `dist/package.json` that only sets the module
+ * type. `design` is an alias to the entry, which the build leaves to the runtime by its absolute path.
+ */
+async function workspaceFolder(fields: Record<string, unknown>, appFields: Record<string, unknown> = {}): Promise<InlineConfig> {
+  await write({
+    "package.json": JSON.stringify({ name: "app", private: true, type: "module", ...appFields }),
+    "packages/design/package.json": JSON.stringify(fields),
+    "packages/design/dist/package.json": JSON.stringify({ type: "module" }),
+    "packages/design/dist/index.js": "export function Variants() {}\nexport const tone = \"warm\";\n",
+  });
+  return {
+    resolve: { alias: { design: join(root, "packages/design/dist/index.js") } },
+    build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /[\\/]packages[\\/]design[\\/]/] } },
+  };
+}
+
 /** What a plain `vite build` of the fixture warns. */
 async function plainBuildWarnings(plugins: PluginOption[], config: InlineConfig = {}): Promise<string> {
   const warnings: string[] = [];
@@ -422,6 +440,28 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(true);
   });
 
+  it("fails closed on an external file outside node_modules under a nameless package.json that loads @iterbar/react", async () => {
+    await write(reactApp('import { Variants } from "design";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    const config = await workspaceFolder({ private: true, dependencies: { "@iterbar/react": "^0.1.0" } });
+    const result = await check("react", [iterbar()], config);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports packages/design/dist/index.js, which loads @iterbar/react, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([react(), iterbar()], config)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports packages/design/dist/index.js, which loads @iterbar/react");
+  });
+
+  it("passes a single-variant slot next to an external file outside node_modules whose named package loads neither package", async () => {
+    await write(reactApp(`${REACT_HEADER}import { tone } from "design";\n`
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
+    // The walk stops at the file's own package: what the app's manifest lists is not the folder's.
+    const config = await workspaceFolder({ name: "design", private: true, type: "module" }, { dependencies: { "@iterbar/react": "^0.1.0" } });
+    const result = await check("react", [iterbar()], config);
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 5, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(result.passed).toBe(true);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
@@ -611,6 +651,18 @@ describe("iterbar check: Svelte", () => {
     ]);
     expect(result.passed).toBe(false);
     expect(await plainBuildWarnings([svelte(), iterbar()], EXTERNAL_DS_FILES)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports ds, which loads");
+  });
+
+  it("fails closed on an external file outside node_modules under a nameless package.json that loads @iterbar/svelte", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script>\n  import { Variants } from "design";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+      + '<Variants slot="pricing" default="a" variants={{ a: A, b: B }} />\n') });
+    const config = await workspaceFolder({ private: true, dependencies: { "@iterbar/svelte": "^0.1.0" } });
+    const result = await check("svelte", [iterbar()], config);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 1, slot: null, variants: null, reason: "the module imports packages/design/dist/index.js, which loads @iterbar/svelte, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([svelte(), iterbar()], config)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports packages/design/dist/index.js, which loads @iterbar/svelte");
   });
 
   it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {
