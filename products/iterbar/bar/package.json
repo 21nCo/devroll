@@ -28,12 +28,13 @@
     "directory": "products/iterbar/bar"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --no-splitting --dts --sourcemap --clean --loader .woff2=dataurl",
+    "build": "node scripts/brand-mark.mjs && tsup src/index.ts --format esm --no-splitting --dts --sourcemap --clean --loader .woff2=dataurl",
     "clean": "rm -rf dist coverage test-results playwright-report",
-    "lint": "eslint src test playwright.config.ts vitest.config.ts",
-    "test": "vitest run",
+    "lint": "node scripts/brand-mark.mjs && eslint src test playwright.config.ts vitest.config.ts",
+    "test": "node scripts/brand-mark.mjs && vitest run",
     "test:browser": "pnpm --filter @iterbar/bar... build && playwright test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node scripts/brand-mark.mjs && tsc --noEmit",
+    "brand": "node scripts/brand-mark.mjs"
   },
   "dependencies": {
     "@iterbar/variants": "workspace:*",

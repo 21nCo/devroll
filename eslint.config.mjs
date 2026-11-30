@@ -13,6 +13,8 @@ export default defineConfig([
       '**/test-results/**',
       '**/playwright-report/**',
       '**/.svelte-kit/**',
+      // Generated before each bar task from the pinned brand file (products/iterbar/bar/scripts/brand-mark.mjs).
+      'products/iterbar/bar/src/brand-mark.ts',
       ...['.claude', '.codex', '.cursor', '.factory', '.gemini', '.entire', '.opencode', '.pi']
         .map((directory) => `**/${directory}/**`),
     ],

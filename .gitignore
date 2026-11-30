@@ -15,3 +15,6 @@ playwright-report/
 
 # Copied from products/iterbar/skills at build time (see cli/scripts/bundle-skill.mjs)
 products/iterbar/cli/skills/
+
+# Generated from the pinned Iterbar brand version at build time (see bar/scripts/brand-mark.mjs)
+products/iterbar/bar/src/brand-mark.ts
