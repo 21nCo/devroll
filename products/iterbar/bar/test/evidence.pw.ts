@@ -605,7 +605,7 @@ test("console messages and page errors are attached masked, with numeric locatio
     ["info", [MASKED, MASKED, MASKED, MASKED]],
     ["error", [MASKED, MASKED]],
   ]);
-  for (const event of logged) expect(Object.keys(event).sort()).toEqual(["args", "kind", "level", "schemaVersion", "seq", "timestamp"]);
+  for (const event of logged) expect(Object.keys(event).sort((a, b) => a.localeCompare(b))).toEqual(["args", "kind", "level", "schemaVersion", "seq", "timestamp"]);
   // Every page error: its message, name and value masked, its locations numeric.
   const errors = file.events.filter((event) => event.kind === "error");
   expect(errors).toEqual(expect.arrayContaining([
@@ -709,7 +709,12 @@ test("recording console calls runs none of the page's getters or proxies, and lo
       return "test-getter-value";
     };
     const watched = { get secret() { return read(); }, toJSON: read, toString: read, valueOf: read };
-    const proxied = new Proxy({}, { get: read, has: () => (read(), false), ownKeys: () => (read(), []), getOwnPropertyDescriptor: () => (read(), undefined) });
+    const proxied = new Proxy({}, {
+      get: read,
+      has: () => Boolean(read()) && false,
+      ownKeys: () => [read()].slice(1),
+      getOwnPropertyDescriptor: () => void read(),
+    });
     console.log(watched, proxied, [watched]);
     console.error("%o %s", proxied, watched);
     // Stacks of 10 KB shaped to make a quadratic scan slow (catchfn 0.1.1 took over 150 ms on one): each is recorded as
@@ -744,6 +749,61 @@ test("recording console calls runs none of the page's getters or proxies, and lo
   const slow = file.events.filter((event) => event.kind === "error");
   expect(slow).toHaveLength(30);
   for (const event of slow) expect(event).toMatchObject({ source: "unhandledrejection", message: MASKED, name: MASKED });
+  expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-[a-z-]+-value/);
+  // Nor did counting, showing or attaching the events read them.
+  expect(await page.evaluate(() => (window as unknown as { getterReads: { reads: number } }).getterReads.reads)).toBe(0);
+});
+
+test("recording page errors and rejections runs none of the page's getters, proxy traps or diagnostic accessors", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  const reads = await page.evaluate(() => {
+    const state = { reads: 0 };
+    (window as unknown as { getterReads: typeof state }).getterReads = state;
+    const read = () => {
+      state.reads += 1;
+      return "test-getter-value";
+    };
+    const traps = Object.fromEntries(["get", "has", "ownKeys", "getOwnPropertyDescriptor", "getPrototypeOf"].map((trap) => [trap, () => {
+      read();
+      throw new Error("test-trap-value");
+    }]));
+    // Errors whose diagnostic fields are the page's own accessors.
+    const watchedError = (Type: ErrorConstructor) => {
+      const error = new Type("test-error-value");
+      for (const field of ["name", "message", "stack"]) Object.defineProperty(error, field, { configurable: true, enumerable: true, get: read });
+      return error;
+    };
+    const reject = (reason: unknown) => {
+      const promise = Promise.reject(reason);
+      promise.catch(() => {});
+      window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise, reason }));
+    };
+    // A rejection whose reason is no error, with an enumerable getter, conversions and a JSON form that read.
+    reject({ get secret() { return read(); }, toJSON: read, toString: read, valueOf: read });
+    reject(new Proxy({}, traps));
+    reject(watchedError(TypeError));
+    window.dispatchEvent(new ErrorEvent("error", { message: "test-message-value", error: watchedError(Error), lineno: 3, colno: 4 }));
+    window.dispatchEvent(new ErrorEvent("error", { message: "test-message-value", error: new Proxy({}, traps) }));
+    return state.reads;
+  });
+  expect(reads).toBe(0);
+
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Error getters");
+  await inBar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  const errors = readEvidence(daemon.posts[0]!.evidence).events.filter((event) => event.kind === "error");
+  const untimed = (event: object) => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "seq" && key !== "timestamp"));
+  expect(errors.map(untimed)).toEqual([
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, value: MASKED },
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, value: MASKED },
+    { schemaVersion: 1, kind: "error", source: "unhandledrejection", message: MASKED, name: MASKED, stack: MASKED },
+    { schemaVersion: 1, kind: "error", source: "error", message: MASKED, name: MASKED, stack: MASKED, lineno: 3, colno: 4 },
+    // An error event made without a location has the browser's default 0 for each.
+    { schemaVersion: 1, kind: "error", source: "error", message: MASKED, value: MASKED, lineno: 0, colno: 0 },
+  ]);
   expect(daemon.posts[0]!.evidence!.toString("utf8")).not.toMatch(/test-[a-z-]+-value/);
   // Nor did counting, showing or attaching the events read them.
   expect(await page.evaluate(() => (window as unknown as { getterReads: { reads: number } }).getterReads.reads)).toBe(0);

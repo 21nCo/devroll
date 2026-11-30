@@ -1,8 +1,11 @@
 import type * as Catchfn from "catchfn";
-import type { CollectWindow, EvidenceEvent } from "catchfn";
 import { EVIDENCE_WINDOW_AFTER_MS, EVIDENCE_WINDOW_BEFORE_MS, type EvidenceWindow } from "@iterbar/core";
 import { MAX_EVIDENCE_BYTES } from "./limits.js";
+import { PageErrorCapture } from "./errors.js";
 import { maskEvidenceEvent, OMITTED, type MaskedEvidenceEvent } from "./mask.js";
+
+type CollectWindow = Catchfn.CollectWindow;
+type EvidenceEvent = Catchfn.EvidenceEvent;
 
 export { MAX_EVIDENCE_BYTES };
 
@@ -50,16 +53,17 @@ const OWN_PATH = "/__iterbar/";
 const catchfn: typeof Catchfn | null = await import("catchfn").then((module) => module, () => null);
 
 /**
- * catchfn's console, error, network and WebSocket collectors, or none when catchfn cannot load. The network collector
- * keeps catchfn's defaults: URLs and headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and
- * never a request or response body. What the console and error collectors record is masked before it is read
+ * catchfn's console, network and WebSocket collectors and Iterbar's own error capture ({@link PageErrorCapture}, which
+ * reads no thrown or rejected value), or none when catchfn cannot load. The network collector keeps catchfn's
+ * defaults: URLs and headers redacted (`authorization`, `cookie`, `set-cookie` and API key headers), and never a
+ * request or response body. What the console and error sources record is masked before it is read
  * ({@link EvidenceRecorder.events}).
  */
 function catchfnSources(): EvidenceSource[] {
   if (!catchfn) return [];
   return [
     new catchfn.ConsoleCollector(EVIDENCE_BUFFER_SIZE),
-    new catchfn.ErrorCollector(EVIDENCE_BUFFER_SIZE),
+    new PageErrorCapture(EVIDENCE_BUFFER_SIZE),
     new catchfn.NetworkCollector(EVIDENCE_BUFFER_SIZE),
     new catchfn.WebSocketCollector(EVIDENCE_BUFFER_SIZE),
   ];
@@ -262,16 +266,7 @@ export class EvidenceRecorder {
       } catch {
         broken = true;
       }
-      for (const { slot, installed } of this.#patches.get(source) ?? []) {
-        let current: unknown;
-        try {
-          current = Reflect.get(slot.owner, slot.key) as unknown;
-        } catch {
-          continue;
-        }
-        if (current !== installed) continue;
-        if (!restoreSlot(slot)) this.#leftovers.push({ slot, left: installed });
-      }
+      for (const patch of this.#patches.get(source) ?? []) this.#undo(patch);
     }
     this.#patches.clear();
     if (broken && this.#sources) {
@@ -287,6 +282,17 @@ export class EvidenceRecorder {
       }
       return !restoreSlot(slot);
     });
+  }
+
+  /** Puts the page's own global back where `patch` still holds what the collector put there. */
+  #undo({ slot, installed }: Patch): void {
+    let current: unknown;
+    try {
+      current = Reflect.get(slot.owner, slot.key) as unknown;
+    } catch {
+      return;
+    }
+    if (current === installed && !restoreSlot(slot)) this.#leftovers.push({ slot, left: installed });
   }
 
   /** Leaves out the requests and WebSocket traffic to the daemon at `url`: they are the bar's own. */
@@ -325,7 +331,8 @@ export class EvidenceRecorder {
         else if (safe && !this.#isOwn(safe, base)) events.push(safe);
       }
     }
-    return { events: events.sort(byTime), omitted };
+    events.sort(byTime);
+    return { events, omitted };
   }
 
   /** How many of the page's events lie in the window that ends now and starts {@link EVIDENCE_WINDOW_BEFORE_MS} ago. */

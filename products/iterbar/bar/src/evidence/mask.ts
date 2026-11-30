@@ -75,11 +75,13 @@ const MAX_PROTOTYPE_DEPTH = 16;
 function hasStackFormatter(): boolean {
   try {
     let target: object | null = Error;
-    for (let depth = 0; target !== null; depth += 1) {
-      if (depth >= MAX_PROTOTYPE_DEPTH || Object.getOwnPropertyDescriptor(target, "prepareStackTrace") !== undefined) return true;
+    // At most MAX_PROTOTYPE_DEPTH objects are read; a longer chain counts as one with a formatter.
+    for (let depth = 0; depth < MAX_PROTOTYPE_DEPTH; depth += 1) {
+      if (target === null) return false;
+      if (Object.getOwnPropertyDescriptor(target, "prepareStackTrace") !== undefined) return true;
       target = Reflect.getPrototypeOf(target);
     }
-    return false;
+    return true;
   } catch {
     return true;
   }
@@ -251,8 +253,7 @@ function maskError(event: ErrorEvidenceEvent, seq: number, timestamp: number, st
     // Only an at-sign stack is read: it has no header, so each of its lines is a frame or not. A V8 stack, and one
     // written in an unknown style, is masked whole (see scanStackLocations). The error event's `lineno` and `colno`
     // still tell where an uncaught error was thrown.
-    // catchfn has already replaced each URL in the stack, with the location after it, by its own marker: such a frame
-    // ends with no location and is left out, like any other line that is not a frame.
+    // Only each frame's numbers are kept, never its function name, file name or URL.
     const locations = style === "at-sign" ? scanStackLocations(stack).locations : [];
     masked.stack = locations.length === 0
       ? MASKED

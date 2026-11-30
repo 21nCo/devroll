@@ -285,7 +285,12 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   event with exactly one `"[Masked]"` per argument, so format strings,
   objects and any other value are replaced whole. A call with more arguments
   than a 4 MiB file could hold placeholders for is left out whole and counted
-  in `omittedEvents`; a kept call never has fewer placeholders than arguments. An error event keeps its source
+  in `omittedEvents`; a kept call never has fewer placeholders than arguments.
+  Page errors are recorded by the bar itself, through the browser's own
+  error event fields only: it never reads a thrown or rejected value (no
+  getter, `toJSON`, conversion or proxy trap of it runs, nor an error's own
+  `name`, `message` or `stack` accessor), and tells an error from any other
+  value with `Error.isError`. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one
@@ -303,9 +308,10 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   another shape, or written while a `prepareStackTrace` formatter is
   installed, every stack is masked whole. A page can still supply
   numbers, by writing frame-shaped lines into an error's `stack` itself or
-  dispatching an error event with its own `lineno` and `colno`. catchfn
-  replaces each URL in a stack, with the location after it, before the bar
-  reads it, so a frame whose source is a URL keeps no location. Nothing is
+  dispatching an error event with its own `lineno` and `colno`. Only there
+  is a stack read at all, and only as the engine wrote it, never through an
+  accessor the page put on the error; a frame whose source is a URL keeps its
+  location, never the URL. Nothing is
   kept by guessing
   which values are sensitive.
 - If catchfn cannot load on the page (it reads globals such as

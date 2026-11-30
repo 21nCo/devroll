@@ -160,7 +160,7 @@ for (const app of APPS) {
         const logged = file.events.filter((event) => event.kind === "console");
         expect(logged.map(({ level, args }) => [level, args])).toEqual([["error", [MASKED, MASKED]], ["log", [MASKED, MASKED]]]);
         const errors = file.events.filter((event) => event.kind === "error");
-        expect(errors.map((event) => event.source).sort()).toEqual(["error", "error", "unhandledrejection"]);
+        expect(errors.map((event) => String(event.source)).sort((a, b) => a.localeCompare(b))).toEqual(["error", "error", "unhandledrejection"]);
         for (const event of errors) {
           expect(event.message).toBe(MASKED);
           // Chromium writes V8 stacks, which are masked whole.
