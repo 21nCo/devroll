@@ -1,0 +1,57 @@
+products/diffpanel/cli/LICENSE
+  s_47282488b27488::t_cffbb61da94d8f 1-21
+products/diffpanel/core/bin/diffpanel.mjs
+  s_47282488b27488::t_ec8cf233b8a483 1-5
+products/diffpanel/core/package.json
+  s_47282488b27488::t_189450b6c1b0de 3-4,9,14-16,28-29,40,42
+products/diffpanel/core/src/launcher.test.ts
+  s_47282488b27488::t_7ffe45be60b0a3 1-248
+products/diffpanel/core/src/launcher.ts
+  s_47282488b27488::t_742e41be3de75a 1-210
+.github/workflows/publish-tag.yml
+  s_5730c6d757693c::t_eb62673473e017 12,81-82,91-92,136,182,204-222
+pnpm-lock.yaml
+  s_5730c6d757693c::t_76668c6492561a 60,63
+products/diffpanel/README.md
+  s_5730c6d757693c::t_97fee3839c8013 7,9,85-87
+products/diffpanel/cli/README.md
+  s_5730c6d757693c::t_89275b818d597e 1-41
+products/diffpanel/cli/package.json
+  s_5730c6d757693c::t_18caadf141fd08 3-4,6-11,15-25,36-37
+products/diffpanel/cli/src/front-door.test.ts
+  s_5730c6d757693c::t_e06aa8ec322bf5 1-84
+products/diffpanel/cli/src/index.ts
+  s_5730c6d757693c::t_2da508f969f2d2 2,9-25,30
+products/diffpanel/core/README.md
+  s_5730c6d757693c::t_f36a3b8ba65625 9-11,13-64,150-152,157-158,162,165-166
+release-packages.json
+  s_5730c6d757693c::t_684d828a02c861 8
+scripts/release-targets.test.mjs
+  s_5730c6d757693c::t_ee3de35d56395a 58-94
+scripts/verify-package-consumer.mjs
+  s_5730c6d757693c::t_69cc7b5efd18d1 32,50-51,175-215
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49d083159f4a860a387e29172f575dd06e47f43c",
+  "prompts": {},
+  "sessions": {
+    "s_47282488b27488": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b01-584c-7d11-a09f-7d42fcbfcf04",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_5730c6d757693c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_5730c6d757693c",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
