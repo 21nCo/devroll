@@ -342,6 +342,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
           return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
         },
         astOf: (id) => this.getModuleInfo(id)?.ast ?? null,
+        isExternal: (id) => this.getModuleInfo(id)?.isExternal ?? false,
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
       };
       await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name);

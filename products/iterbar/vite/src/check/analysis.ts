@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
 import { sourcePath, type SourceRoot } from "../source/location.js";
@@ -20,6 +21,8 @@ export interface ModuleGraph {
   readonly importsOf: (id: string) => readonly string[];
   /** The parsed compiled code of a module (Rollup's ESTree AST), or null. */
   readonly astOf: (id: string) => unknown;
+  /** Whether the build leaves module `id` external: its code is not in the graph. */
+  readonly isExternal: (id: string) => boolean;
   /** What `source` imported from `importer` resolves to, or null. */
   readonly resolve: (source: string, importer: string) => Promise<string | null>;
 }
@@ -66,6 +69,78 @@ function inNodeModules(id: string): boolean {
   return id.split("?")[0]!.split(/[\\/]/).includes("node_modules");
 }
 
+/** What a dependency loads when its manifests cannot be found or read: unknown, so it fails closed. */
+const UNREADABLE = "";
+
+/** The fields of a `package.json` the analysis reads. */
+interface Manifest {
+  readonly name?: unknown;
+  readonly dependencies?: unknown;
+  readonly peerDependencies?: unknown;
+  readonly optionalDependencies?: unknown;
+  readonly peerDependenciesMeta?: unknown;
+}
+
+/** An installed package: its real directory (a pnpm link resolved) and its manifest. */
+interface Installed {
+  readonly directory: string;
+  readonly manifest: Manifest;
+}
+
+/** The manifest in `directory`: null when it has none, {@link UNREADABLE} when one exists but cannot be read. */
+function readManifest(directory: string): Installed | null | typeof UNREADABLE {
+  let text: string;
+  try {
+    text = readFileSync(join(directory, "package.json"), "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : UNREADABLE;
+  }
+  try {
+    const manifest: unknown = JSON.parse(text);
+    return typeof manifest === "object" && manifest !== null && !Array.isArray(manifest)
+      ? { directory: realpathSync(directory), manifest } : UNREADABLE;
+  } catch {
+    return UNREADABLE;
+  }
+}
+
+/**
+ * The package `name` that code in `directory` loads, found the way Node looks it up (`node_modules/<name>` in the
+ * directory and each ancestor) and read directly, so its `exports` do not apply: null when none is installed,
+ * {@link UNREADABLE} when a `node_modules/<name>` there has no manifest that can be read.
+ */
+function installed(name: string, directory: string): Installed | null | typeof UNREADABLE {
+  for (let current = directory; ; current = dirname(current)) {
+    const candidate = join(current, "node_modules", name);
+    const found = readManifest(candidate);
+    if (found !== null) return found;
+    if (statSync(candidate, { throwIfNoEntry: false })) return UNREADABLE;
+    if (dirname(current) === current) return null;
+  }
+}
+
+/** The package a bare specifier names (`ds`, `@scope/ds/button` is `@scope/ds`), or null for any other specifier. */
+function specifierPackage(specifier: string): string | null {
+  return /^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/|$)/.exec(specifier)?.[1] ?? null;
+}
+
+/** The names a manifest's dependency field lists. */
+function dependencyNames(field: unknown): string[] {
+  return typeof field === "object" && field !== null && !Array.isArray(field) ? Object.keys(field) : [];
+}
+
+/** The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE}). */
+function dependencyUsage(file: string, dependency: string, load: string): VariantsUsage {
+  const svelte = load === SVELTE_PACKAGE || (load === UNREADABLE && file.endsWith(".svelte"));
+  return {
+    file, line: 1, column: 1, framework: svelte ? "svelte" : "react", slot: null, variants: null,
+    reason: load === UNREADABLE
+      ? `the module imports ${dependency}, whose package.json cannot be read, so its Variants cannot be checked`
+      : `the module imports ${dependency}, which loads ${load}, so its Variants cannot be checked`,
+  };
+}
+
 /**
  * The path a module is reported under: relative to the project root, `../`-relative when the build compiles it from
  * outside the root (a sibling workspace package), or the id itself for a virtual module. Its query is dropped. Null for
@@ -95,6 +170,8 @@ export class VariantsAnalysis {
   readonly #pending = new Map<string, string>();
   /** The name of the package each directory belongs to (its nearest `package.json` with a name), or null. */
   readonly #packageNames = new Map<string, string | null>();
+  /** Real package directories whose dependencies, followed to the end, load neither package. */
+  readonly #clean = new Set<string>();
   /** Per build environment, the leftover locations its last build warned about. */
   readonly #warned = new Map<string, Set<string>>();
 
@@ -206,18 +283,72 @@ export class VariantsAnalysis {
   }
 
   /**
-   * The third-party modules of the graph (in a `node_modules` directory, not an Iterbar package) that load an Iterbar
-   * package, themselves or through other third-party modules, with the package: a dependency that re-exports
-   * `Variants` hides its uses from the analysis, which does not read `node_modules`.
+   * What an installed package loads at runtime, through the dependencies, peer dependencies and optional dependencies
+   * of its manifest followed to the end (each resolved from the real directory of the package that lists it): an
+   * Iterbar package, {@link UNREADABLE} when a manifest on the way cannot be read or a dependency it requires is not
+   * installed, or null. A peer or optional dependency that is not installed loads nothing.
    */
-  #thirdPartyLoads(ids: readonly string[], graph: ModuleGraph): Map<string, string> {
+  #packageLoad(start: Installed): string | null {
+    const visited = new Set<string>();
+    const pending = [start];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      const { directory, manifest } = current;
+      if (visited.has(directory) || this.#clean.has(directory)) continue;
+      visited.add(directory);
+      if (typeof manifest.name === "string" && PACKAGES.includes(manifest.name)) return manifest.name;
+      const required = new Set(dependencyNames(manifest.dependencies));
+      const names = new Set([...required, ...dependencyNames(manifest.peerDependencies), ...dependencyNames(manifest.optionalDependencies)]);
+      for (const name of names) {
+        if (PACKAGES.includes(name)) return name;
+        const found = installed(name, directory);
+        if (found === UNREADABLE || (found === null && required.has(name))) return UNREADABLE;
+        if (found !== null) pending.push(found);
+      }
+    }
+    for (const directory of visited) this.#clean.add(directory);
+    return null;
+  }
+
+  /**
+   * What an external import (one the build leaves to the runtime) of module `importer` loads, per
+   * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or the package an
+   * external file belongs to. {@link UNREADABLE} for an import that names no installed package (a URL, a relative
+   * path), null for a Node builtin.
+   */
+  #externalLoad(imported: string, importer: string, root: SourceRoot): string | null {
+    if (isBuiltin(imported)) return null;
+    const path = imported.split("?")[0]!;
+    if (isAbsolute(path)) {
+      for (let directory = dirname(path); ; directory = dirname(directory)) {
+        const found = readManifest(directory);
+        if (found !== null) return found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
+        if (dirname(directory) === directory) return UNREADABLE;
+      }
+    }
+    const name = specifierPackage(path);
+    const from = importer.split("?")[0]!.replace(/^\0/, "");
+    const found = name === null ? null : installed(name, isAbsolute(from) ? dirname(from) : root.path);
+    return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
+  }
+
+  /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise null. */
+  #dependencyLoad(imported: string, importer: string, root: SourceRoot, graph: ModuleGraph): string | null {
+    return graph.isExternal(imported) && this.packageOf(imported) === null ? this.#externalLoad(imported, importer, root) : null;
+  }
+
+  /**
+   * The third-party modules of the graph (in a `node_modules` directory, not an Iterbar package) that load an Iterbar
+   * package, themselves, through an external dependency or through other third-party modules, with what they load: a
+   * dependency that re-exports `Variants` hides its uses from the analysis, which does not read `node_modules`.
+   */
+  #thirdPartyLoads(ids: readonly string[], root: SourceRoot, graph: ModuleGraph): Map<string, string> {
     const loads = new Map<string, string>();
     const importers = new Map<string, string[]>();
     const pending: string[] = [];
     for (const id of ids) {
-      if (!inNodeModules(id) || this.packageOf(id) !== null) continue;
+      if (!inNodeModules(id) || graph.isExternal(id) || this.packageOf(id) !== null) continue;
       for (const imported of graph.importsOf(id)) {
-        const name = this.packageOf(imported);
+        const name = this.packageOf(imported) ?? this.#dependencyLoad(imported, id, root, graph);
         if (name !== null && !loads.has(id)) {
           loads.set(id, name);
           pending.push(id);
@@ -240,8 +371,9 @@ export class VariantsAnalysis {
   /**
    * The end of one build of an environment. Every project module of its graph that imports either package, from any
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
-   * closed, and so does one that imports a third-party module loading either package. The packages' own modules (in a
-   * workspace, outside `node_modules`) are not the project's. `iterbar check`
+   * closed, and so does one that imports a third-party module or an external dependency loading either package, or one
+   * whose manifests cannot be read. The packages' own modules (in a workspace, outside `node_modules`) are not the
+   * project's. `iterbar check`
    * then collects the usages of the graph's modules; a plain build warns about each leftover it did not warn about in
    * its last build.
    */
@@ -251,12 +383,12 @@ export class VariantsAnalysis {
     }
     this.#pending.clear();
     const ids = [...graph.ids];
-    const thirdParty = this.#thirdPartyLoads(ids, graph);
+    const thirdParty = this.#thirdPartyLoads(ids, root, graph);
     const usages = new Map<string, VariantsUsage>();
     const add = (usage: VariantsUsage) => usages.set(usageKey(usage), merge(usages.get(usageKey(usage)), usage));
     for (const id of ids) {
       const file = analysisPath(root, id);
-      if (file === null || this.packageOf(id) !== null) continue;
+      if (file === null || graph.isExternal(id) || this.packageOf(id) !== null) continue;
       for (const usage of this.#usages.get(id) ?? []) add(usage);
       const loaded = new Set(graph.importsOf(id).map((imported) => this.packageOf(imported)).filter((name) => name !== null));
       for (const name of loaded) {
@@ -264,11 +396,11 @@ export class VariantsAnalysis {
         if (reason !== null) add({ file, line: 1, column: 1, framework: name === REACT_PACKAGE ? "react" : "svelte", slot: null, variants: null, reason });
       }
       for (const imported of graph.importsOf(id)) {
-        const name = thirdParty.get(imported);
-        if (name === undefined) continue;
-        const dependency = this.#packageName(dirname(imported.split("?")[0]!.replace(/^\0/, ""))) ?? imported;
-        add({ file, line: 1, column: 1, framework: name === REACT_PACKAGE ? "react" : "svelte", slot: null, variants: null,
-          reason: `the module imports ${dependency}, which loads ${name}, so its Variants cannot be checked` });
+        const external = this.#dependencyLoad(imported, id, root, graph);
+        if (external !== null) add(dependencyUsage(file, imported, external));
+        const bundled = thirdParty.get(imported);
+        if (bundled === undefined) continue;
+        add(dependencyUsage(file, this.#packageName(dirname(imported.split("?")[0]!.replace(/^\0/, ""))) ?? imported, bundled));
       }
     }
     const collector = activeCollector();
