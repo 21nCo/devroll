@@ -151,6 +151,21 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
 `text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment.
 
+A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
+confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
+first. Before you collapse anything:
+
+1. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
+   cursor), and take the items whose status is `open` or `working`. Group them by `choice.slot`. For a slot with more
+   than one, apply only the newest by `createdAt`; on each older one `reply` that a later choice (name its variant)
+   replaced it, then `set_status` `resolved`. Never apply an older choice, even one that arrived or was listed first.
+   A `created` event that later brings one of those older items is handled.
+2. If the slot no longer renders through `Variants` (it is already collapsed, by you or by hand), change no code:
+   `reply` with the variant that is kept, then `set_status` `done` when it is the chosen variant, or `needs-info` when
+   it is not (ask whether they want the chosen variant back).
+
+To apply the newest choice for a slot:
+
 1. `set_status` to `working` on the item.
 2. Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
    original, move its code to where the original lived and give it the original's name, so imports elsewhere keep

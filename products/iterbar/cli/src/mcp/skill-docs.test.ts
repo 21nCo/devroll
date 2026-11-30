@@ -33,6 +33,25 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
+  it("applies only the newest choice of a slot and changes no code for a slot already collapsed", async () => {
+    const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
+    const start = text.indexOf("## Collapse to a chosen variant");
+    expect(start).toBeGreaterThan(-1);
+    const end = text.indexOf("## ", start + 3);
+    const choose = text.slice(start, end === -1 ? undefined : end);
+    // Several open choices for one slot: the newest wins and the older ones are resolved as replaced, never applied.
+    expect(choose).toContain("list_feedback and kind: \"choose_variant\"");
+    expect(choose).toContain("apply only the newest by createdAt");
+    expect(choose).toContain("replaced it, then set_status resolved");
+    expect(choose).toContain("Never apply an older choice");
+    // A choice for a slot that no longer renders through Variants deletes nothing.
+    expect(choose).toContain("If the slot no longer renders through Variants");
+    expect(choose).toContain("change no code");
+    expect(choose).toContain("set_status done when it is the chosen variant, or needs-info when it is not");
+    // The rules come before the collapse steps, so the agent groups choices before deleting any variant.
+    expect(choose.indexOf("apply only the newest")).toBeLessThan(choose.indexOf("Delete the other variants"));
+  });
+
   it("requires the startup check over every status, the reopening of a resolved thread and attachment-free detail reads", () => {
     const without = (part: string) => deliveryContractProblems(`${SESSION_RULE.replace(part, "")} ${HANDLED_EVENT_RULE}`);
     expect(without("whatever its status, resolved and done ones included, ")).toEqual(["missing: a session starts by checking every item of every status"]);
