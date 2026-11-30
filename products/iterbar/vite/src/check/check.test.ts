@@ -66,6 +66,21 @@ async function installed(packages: Record<string, Record<string, unknown>>): Pro
 /** A build that leaves `ds` and `ds-core` to the runtime, as it does `@iterbar/*`. */
 const EXTERNAL_DS: InlineConfig = { build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /^ds(-core)?$/] } } };
 
+/**
+ * A package `name` installed in `src/node_modules` whose entry is `<folder>/index.js`, next to a nested
+ * `<folder>/package.json` (`nested`) as packages ship one to set the module type; the owner's manifest has `fields`.
+ */
+async function nestedPackage(name: string, folder: string, fields: Record<string, unknown>, nested: Record<string, unknown> = { type: "module" }): Promise<void> {
+  await write({
+    [`src/node_modules/${name}/package.json`]: JSON.stringify({ name, version: "1.0.0", type: "module", main: `${folder}/index.js`, ...fields }),
+    [`src/node_modules/${name}/${folder}/package.json`]: JSON.stringify(nested),
+    [`src/node_modules/${name}/${folder}/index.js`]: "export function Variants() {}\nexport const tone = \"warm\";\n",
+  });
+}
+
+/** A build that leaves the resolved files of `ds` and `@scope/ds` to the runtime: their external ids are absolute paths. */
+const EXTERNAL_DS_FILES: InlineConfig = { build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /[\\/]node_modules[\\/](?:@scope[\\/])?ds[\\/]/] } } };
+
 /** What a plain `vite build` of the fixture warns. */
 async function plainBuildWarnings(plugins: PluginOption[], config: InlineConfig = {}): Promise<string> {
   const warnings: string[] = [];
@@ -373,6 +388,40 @@ describe("iterbar check: React", () => {
     ]);
   });
 
+  it("fails closed on an external file of a package that loads @iterbar/react, past a nested package.json", async () => {
+    await write(reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    await nestedPackage("ds", "dist", { peerDependencies: { "@iterbar/react": "^0.1.0" } });
+    const result = await check("react", [iterbar()], EXTERNAL_DS_FILES);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads @iterbar/react, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+    expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS_FILES)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which loads");
+  });
+
+  it("fails closed on an external file of a scoped package that loads @iterbar/react, past a nested package.json", async () => {
+    await write(reactApp('import { Variants } from "@scope/ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    await nestedPackage("@scope/ds", "esm", { dependencies: { "ds-core": "^1.0.0" } }, { type: "module", sideEffects: false });
+    await installed({ "ds-core": { peerDependencies: { "@iterbar/react": "^0.1.0" } } });
+    const result = await check("react", [iterbar()], EXTERNAL_DS_FILES);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports @scope/ds, which loads @iterbar/react, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+  });
+
+  it("passes a single-variant slot next to an external file whose package loads neither package, whatever its nested package.json lists", async () => {
+    await write(reactApp(`${REACT_HEADER}import { tone } from "@scope/ds";\n`
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
+    // A nested manifest is not the package's: Node installs nothing for it, so the dependency it names is not followed.
+    await nestedPackage("@scope/ds", "esm", { peerDependencies: { react: "^19.0.0" } }, { name: "@scope/ds/esm", dependencies: { "ds-missing": "^1.0.0" } });
+    const result = await check("react", [iterbar()], EXTERNAL_DS_FILES);
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 5, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(result.passed).toBe(true);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
@@ -552,6 +601,18 @@ describe("iterbar check: Svelte", () => {
     expect(await plainBuildWarnings([svelte(), iterbar()], EXTERNAL_DS)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports ds, which loads");
   });
 
+  it("fails closed on an external file of a package that loads @iterbar/svelte, past a nested package.json", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script>\n  import { Variants } from "ds";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+      + '<Variants slot="pricing" default="a" variants={{ a: A, b: B }} />\n') });
+    await nestedPackage("ds", "dist", { peerDependencies: { "@iterbar/svelte": "^0.1.0" } });
+    const result = await check("svelte", [iterbar()], EXTERNAL_DS_FILES);
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads @iterbar/svelte, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+    expect(await plainBuildWarnings([svelte(), iterbar()], EXTERNAL_DS_FILES)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports ds, which loads");
+  });
+
   it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {
     await write({
       ...SVELTE_PARTS,
@@ -694,5 +755,21 @@ describe("iterbar() in a plain vite build", () => {
       for (const variants of ["a: A, b: A", "a: A", "a: A, b: A", null, "a: A, b: A"]) await rebuild(variants);
       expect(counts).toEqual([1, 0, 1, 0, 1]);
     })();
+  });
+
+  it("reads an external dependency's manifests again in each build of one plugin instance", async () => {
+    const analysis = new VariantsAnalysis();
+    const source = { path: root, real: root };
+    const file = join(root, "src/App.tsx");
+    const graph = { ids: [file], importsOf: () => ["ds"], astOf: () => null, isExternal: (id: string) => id === "ds", resolve: async () => null };
+    const rebuild = async () => {
+      const warnings: string[] = [];
+      await analysis.finish(source, graph, (message) => warnings.push(message));
+      return warnings.join("\n");
+    };
+    await installed({ ds: {} });
+    expect(await rebuild()).toBe("");
+    await installed({ ds: { peerDependencies: { "@iterbar/react": "^0.1.0" } } });
+    expect(await rebuild()).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which loads @iterbar/react");
   });
 });
