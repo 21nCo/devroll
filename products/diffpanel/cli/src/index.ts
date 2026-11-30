@@ -1,15 +1,37 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
 import { captureReview, type CaptureRequest } from "@diffpanel/git";
 import { DiffpanelStore, defaultDiffpanelHome } from "@diffpanel/storage";
 
+// Run by the diffpanel package's command through npm: `npm exec` starts a command in an npm workspace package's own
+// folder, not the folder it was run from. Back to that folder before any option reads the current directory, so a
+// relative or omitted --repository means the same with and without a local copy of this CLI. Removed once read, so
+// nothing this CLI starts inherits it. If that folder can't be entered, stop: running in npm's folder instead could
+// pick a different repository.
+const launcherCwd = process.env.DIFFPANEL_LAUNCHER_CWD;
+delete process.env.DIFFPANEL_LAUNCHER_CWD;
+if (launcherCwd) {
+  try {
+    process.chdir(launcherCwd);
+  } catch (error) {
+    const message = `diffpanel: cannot return to ${launcherCwd}, the folder the diffpanel command ran in: ${error instanceof Error ? error.message : String(error)}\n`;
+    // Exit once the message has been written, so a full stderr pipe still gets it.
+    await new Promise<void>((done) => process.stderr.write(message, () => done()));
+    process.exit(1);
+  }
+}
+
+// This package's version, from its manifest next to dist/ (or src/ when run from source).
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+
 const program = new Command();
 program
   .name("diffpanel")
   .description("Prepare, publish, and inspect persistent Diffpanel review runs.")
-  .version("0.0.0");
+  .version(version);
 
 program
   .command("prep")

@@ -55,6 +55,43 @@ test("every Iterbar package releases together at one version", async () => {
   assert.deepEqual(cli.bin, { iterbar: "./dist/cli.js" });
 });
 
+/**
+ * The diffpanel front door: `npx diffpanel` runs @diffpanel/cli at exactly diffpanel's version, so the two release
+ * together at one version. Its default install is the core and zod: the CLI (which pins diffpanel, so it is released
+ * after it) is never a dependency of any kind, which would also make a workspace cycle.
+ */
+function assertDiffpanelFrontDoor(bare, cli) {
+  assert.equal(bare.version, cli.version, `diffpanel and @diffpanel/cli must share one version, found ${bare.version} and ${cli.version}`);
+  assert.deepEqual(bare.bin, { diffpanel: "./bin/diffpanel.mjs" });
+  assert.deepEqual(cli.bin, { diffpanel: "./dist/index.js" });
+  assert(bare.files?.includes("bin"), "diffpanel must pack its bin folder");
+  assert.deepEqual(Object.keys(bare.dependencies ?? {}), ["zod"], "diffpanel must depend on zod only");
+  for (const field of ["peerDependencies", "optionalDependencies", "devDependencies"]) {
+    assert(!Object.keys(bare[field] ?? {}).some((name) => name.startsWith("@diffpanel/")), `diffpanel ${field} must not name a @diffpanel package`);
+  }
+  assert.equal(cli.dependencies?.diffpanel, "workspace:*", "@diffpanel/cli must pin diffpanel to its version");
+}
+
+test("diffpanel and @diffpanel/cli release together at one version", async () => {
+  const targets = await readJson("release-packages.json");
+  const manifestOf = async (name) => {
+    const target = targets.find((candidate) => candidate.name === name);
+    assert(target, `${name} must be a release target`);
+    return readJson(`${target.path}/package.json`);
+  };
+  assertDiffpanelFrontDoor(await manifestOf("diffpanel"), await manifestOf("@diffpanel/cli"));
+});
+
+test("the diffpanel front-door check fails when diffpanel and @diffpanel/cli versions differ", async () => {
+  const bare = await readJson("products/diffpanel/core/package.json");
+  const cli = await readJson("products/diffpanel/cli/package.json");
+  assert.doesNotThrow(() => assertDiffpanelFrontDoor(bare, cli));
+  assert.throws(() => assertDiffpanelFrontDoor(bare, { ...cli, version: "9.9.9" }), /diffpanel and @diffpanel\/cli must share one version/);
+  assert.throws(() => assertDiffpanelFrontDoor({ ...bare, version: "9.9.9" }, cli), /must share one version/);
+  assert.throws(() => assertDiffpanelFrontDoor({ ...bare, dependencies: { ...bare.dependencies, "@diffpanel/cli": "workspace:*" } }, cli), /zod only/);
+  assert.throws(() => assertDiffpanelFrontDoor({ ...bare, devDependencies: { ...bare.devDependencies, "@diffpanel/cli": "workspace:*" } }, cli), /devDependencies/);
+});
+
 test("a release target depends only on workspace packages released before it, pinned to their version", async () => {
   const targets = await readJson("release-packages.json");
   const names = targets.map((target) => target.name);

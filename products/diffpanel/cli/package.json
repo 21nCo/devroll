@@ -1,23 +1,40 @@
 {
   "name": "@diffpanel/cli",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.4",
+  "description": "Diffpanel command line: prepare immutable review snapshots, validate and publish agent-generated review chapters, and inspect the local review library. `npx diffpanel` runs it.",
   "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
     "diffpanel": "./dist/index.js"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "products/diffpanel/cli"
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --sourcemap --external better-sqlite3 && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
     "clean": "rm -rf dist coverage",
     "dev": "tsx src/index.ts",
     "lint": "eslint src",
-    "test": "pnpm --filter @diffpanel/cli... build && vitest run",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "diffpanel": "workspace:*",
-    "@diffpanel/git": "workspace:*",
-    "@diffpanel/storage": "workspace:*",
+    "@diffpanel/git": ">=0.0.1 <0.1.0",
+    "@diffpanel/storage": ">=0.0.1 <0.1.0",
     "commander": "^14.0.0"
   },
   "devDependencies": {

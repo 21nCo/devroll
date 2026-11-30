@@ -60,6 +60,7 @@
     }
   },
   "devDependencies": {
+    "@devroll/front-door-launcher": "workspace:*",
     "@iterbar/cli": "workspace:*",
     "@types/node": "^22.15.30",
     "tsup": "^8.5.0",
