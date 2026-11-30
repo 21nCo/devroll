@@ -1,0 +1,25 @@
+.gitignore
+  s_3c8335f5bcc32d::t_b9a612526bbd60 18-20
+products/iterbar/bar/package.json
+  s_3c8335f5bcc32d::t_7891164195e100 31,33-34,36-37
+products/iterbar/bar/scripts/brand-mark.mjs
+  s_3c8335f5bcc32d::t_ed1447a564d173 1-77
+products/iterbar/bar/src/icons.ts
+  s_3c8335f5bcc32d::t_bfa337ea6df05c 1,29-31,35,41-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a2975295fed311a06162c46d50ce52b8575059f5",
+  "prompts": {},
+  "sessions": {
+    "s_3c8335f5bcc32d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_3c8335f5bcc32d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
