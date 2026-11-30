@@ -290,7 +290,12 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   error event fields only: it never reads a thrown or rejected value (no
   getter, `toJSON`, conversion or proxy trap of it or its prototype chain
   runs, nor an error's own `name`, `message` or `stack` accessor), and tells
-  an error from any other value with `Error.isError`. A DOMException, which
+  an error from any other value with `Error.isError`. This holds only if
+  the page has not replaced `Error`, `Error.isError`, `Error.prototype.stack`,
+  `DOMException` or `DOMException.prototype.code`, `ErrorEvent` or
+  `PromiseRejectionEvent` before the bar loads: the bar takes these built-ins
+  as the page holds them then, so a replacement made earlier runs in their
+  place, while one made later is never called. A DOMException, which
   Firefox's `Error.isError` also accepts, keeps stack locations only from a
   `stack` of its own; without one, its stack is `"[Masked]"`. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and

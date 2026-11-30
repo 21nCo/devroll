@@ -134,4 +134,44 @@ describe("thrownFields", () => {
     Object.defineProperty(long, "stack", { configurable: true, writable: true, value: "x".repeat(1_000_000) });
     expect(fieldsOf(long, "at-sign").stack).toBe("");
   });
+
+  // The load-order precondition the module documents: the built-ins it calls are captured when it loads. One the page
+  // replaces later is never called; one the page replaced before the bar loaded is captured as is and runs in place.
+  it("calls a built-in the page replaced before the bar loaded, and never one replaced after", async () => {
+    const calls = { isError: 0, code: 0, stack: 0 };
+    const isError = Object.getOwnPropertyDescriptor(Error, "isError")!;
+    const code = Object.getOwnPropertyDescriptor(DOMException.prototype, "code")!;
+    const stack = Object.getOwnPropertyDescriptor(Error.prototype, "stack")!;
+    const counted = <K extends keyof typeof calls>(key: K, original: (this: unknown, ...args: never[]) => unknown) =>
+      function (this: unknown, ...args: never[]): unknown {
+        calls[key] += 1;
+        return Reflect.apply(original, this, args);
+      };
+    const error = new Error("test-value");
+    Reflect.deleteProperty(error, "stack");
+    stacks.set(error, "render@x:7:8");
+    Object.defineProperty(Error, "isError", { ...isError, value: counted("isError", isError.value as () => boolean) });
+    Object.defineProperty(DOMException.prototype, "code", { ...code, get: counted("code", code.get!) });
+    Object.defineProperty(Error.prototype, "stack", { ...stack, get: counted("stack", stack.get!) });
+    // Counts are taken as each call returns: the matchers may call `Error.isError` themselves.
+    let after: typeof calls;
+    let before: typeof calls;
+    try {
+      const replacedAfterLoad = fieldsOf(error, "at-sign");
+      after = { ...calls };
+      vi.resetModules();
+      const replacedBeforeLoad: Errors = await import("./errors.js");
+      const fields = replacedBeforeLoad.thrownFields(error, "at-sign");
+      before = { isError: calls.isError - after.isError, code: calls.code - after.code, stack: calls.stack - after.stack };
+      expect(masked(replacedAfterLoad)).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
+      expect(masked(fields)).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
+    } finally {
+      Object.defineProperty(Error, "isError", isError);
+      Object.defineProperty(DOMException.prototype, "code", code);
+      Object.defineProperty(Error.prototype, "stack", stack);
+    }
+    expect(after).toEqual({ isError: 0, code: 0, stack: 0 });
+    expect(before).toEqual({ isError: 1, code: 1, stack: 1 });
+    expect(state.reads).toBe(0);
+  });
 });

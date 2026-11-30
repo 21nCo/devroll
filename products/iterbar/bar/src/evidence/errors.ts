@@ -49,6 +49,13 @@ function intrinsicFunction<T extends (...args: never[]) => unknown>(read: () => 
   }
 }
 
+/*
+ * Load-order precondition: each built-in below is captured from the page's globals as they are when this module loads.
+ * If page code replaced one before then (`Error`, `Error.isError`, `Error.prototype.stack`, `DOMException` or
+ * `DOMException.prototype.code`, `ErrorEvent` or `PromiseRejectionEvent`), the replacement is captured as is and runs
+ * where the platform's would. Every guarantee in this module that no page code runs holds only when the page has not
+ * replaced these built-ins before the bar loads; one replaced later is never called.
+ */
 const ERROR_EVENT_ERROR = intrinsicGetter("ErrorEvent", "error");
 const ERROR_EVENT_FILENAME = intrinsicGetter("ErrorEvent", "filename");
 const ERROR_EVENT_LINENO = intrinsicGetter("ErrorEvent", "lineno");
@@ -66,8 +73,8 @@ const ERROR_STACK = intrinsicGetter("Error", "stack");
  */
 const DOM_EXCEPTION_CODE = intrinsicGetter("DOMException", "code");
 /**
- * `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included. It
- * accepts an ordinary error and, in Firefox, a DOMException.
+ * `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included
+ * (unless the page replaced it before the bar loaded). It accepts an ordinary error and, in Firefox, a DOMException.
  */
 const IS_ERROR = intrinsicFunction<(value: unknown) => boolean>(() => Reflect.get(Error, "isError"));
 const ADD_LISTENER = intrinsicFunction<EventTarget["addEventListener"]>(() => EventTarget.prototype.addEventListener);
@@ -76,7 +83,10 @@ const DATE_NOW = intrinsicFunction<() => number>(() => Date.now);
 
 const NOT_READ: unique symbol = Symbol("not read");
 
-/** `get` called on `target`: a platform getter, which runs no page code. {@link NOT_READ} when it is missing or throws. */
+/**
+ * `get` called on `target`: a platform getter captured when the bar loads, which runs no page code if the page had not
+ * replaced it by then (see the load-order precondition above). {@link NOT_READ} when it is missing or throws.
+ */
 function platformRead(get: ((this: unknown) => unknown) | undefined, target: unknown): unknown {
   if (!get) return NOT_READ;
   try {
@@ -118,8 +128,9 @@ function atSignStack(error: object, style: StackStyle | null): string {
  * The fields a thrown or rejected `value` adds to its error event, read without running any of its code: an error
  * (a DOMException included) gets a masked `name` and its stack (see {@link atSignStack}; `style` is this engine's by
  * default), any other value, `null` and `undefined` included, a masked `value`. Nothing else of it is read, so no
- * getter or proxy trap on it, or on its prototype chain, runs. Where an error cannot be told apart that way, neither is
- * added.
+ * getter, conversion or proxy trap on it, or on its prototype chain, runs, provided the page had not replaced the
+ * built-ins this module captures before the bar loaded (see the load-order precondition above). Where an error cannot
+ * be told apart that way, neither is added.
  */
 export function thrownFields(value: unknown, style?: StackStyle | null): Pick<ErrorEvidenceEvent, "name" | "stack" | "value"> {
   if (value === NOT_READ || !IS_ERROR) return {};
@@ -140,8 +151,9 @@ const isLocationNumber = (value: unknown): value is number => Number.isSafeInteg
  * error collector, which serializes a rejected value and reads an error's `name`, `message` and `stack`, running any
  * getter the page put there. This reads only what the browser itself reports through its own getters: the event's
  * thrown value, script URL and numeric `lineno` and `colno`. Of the thrown value it reads nothing at all, except an
- * error's stack as the engine wrote it on an engine whose stack locations are kept. Every text is {@link MASKED} here
- * already; {@link maskEvidenceEvent} still projects each event.
+ * error's stack as the engine wrote it on an engine whose stack locations are kept. It runs no page code only if the
+ * page had not replaced the built-ins it captures before the bar loaded (see the load-order precondition above). Every
+ * text is {@link MASKED} here already; {@link maskEvidenceEvent} still projects each event.
  */
 export class PageErrorCapture {
   readonly #events: ErrorEvidenceEvent[] = [];
