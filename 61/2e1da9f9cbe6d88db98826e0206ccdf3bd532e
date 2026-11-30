@@ -1,0 +1,21 @@
+products/iterbar/bar/scripts/brand-mark.mjs
+  s_ad25a380e57ee5::t_49292454177458 4-6,13,26,29-31,33-49,57
+turbo.json
+  s_ad25a380e57ee5::t_c3940b302f024a 3-5,8-13,16-18,22-24,29-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "612e1da9f9cbe6d88db98826e0206ccdf3bd532e",
+  "prompts": {},
+  "sessions": {
+    "s_ad25a380e57ee5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_ad25a380e57ee5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
