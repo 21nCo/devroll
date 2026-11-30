@@ -277,7 +277,7 @@ now being on npm:
   replacing the HTTP test comment. Test it from npm in a new folder after the release.
 - In **Packages**, list all eight as released together at one version, and drop the sentence that says the framework
   packages aren't on npm.
-- In `growth/profile.md`, move the five to `published` and clear `activation_blockers`.
+- In `cx/profile.md`, move the five to `published` and clear `activation_blockers`.
 
 ## Every later release: OIDC only
 
