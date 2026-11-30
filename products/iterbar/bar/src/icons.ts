@@ -39,18 +39,21 @@ export function logoMark(): SVGSVGElement {
   const pin = document.createElementNS(SVG, "path");
   pin.setAttribute("d", "M16 5.5a4.5 4.5 0 0 1 4.5 4.5c0 2.6-2.4 4.4-4.5 6-2.1-1.6-4.5-3.4-4.5-6a4.5 4.5 0 0 1 4.5-4.5Z");
   pin.setAttribute("fill", "currentColor");
-  svg.append(pin);
   // The back variant, faded, then the front one, solid.
-  for (const [y, height, opacity] of [[17.5, 3.5, "0.45"], [22.5, 4, null]] as const) {
-    const variant = document.createElementNS(SVG, "rect");
-    variant.setAttribute("x", "13.5");
-    variant.setAttribute("y", String(y));
-    variant.setAttribute("width", "5");
-    variant.setAttribute("height", String(height));
-    variant.setAttribute("rx", String(height / 2));
-    variant.setAttribute("fill", "currentColor");
-    if (opacity) variant.setAttribute("opacity", opacity);
-    svg.append(variant);
-  }
+  const back = stemVariant(17.5, 3.5);
+  back.setAttribute("opacity", "0.45");
+  svg.append(pin, back, stemVariant(22.5, 4));
   return svg;
+}
+
+/** One variant in the stack monogram's stem: a pill 5 units wide at `y`, in `currentColor`. */
+function stemVariant(y: number, height: number): SVGRectElement {
+  const variant = document.createElementNS(SVG, "rect");
+  variant.setAttribute("x", "13.5");
+  variant.setAttribute("y", String(y));
+  variant.setAttribute("width", "5");
+  variant.setAttribute("height", String(height));
+  variant.setAttribute("rx", String(height / 2));
+  variant.setAttribute("fill", "currentColor");
+  return variant;
 }
