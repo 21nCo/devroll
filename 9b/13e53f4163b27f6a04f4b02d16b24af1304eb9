@@ -1,0 +1,19 @@
+products/iterbar/bar/test/logo.pw.ts
+  s_c1cf41a2cfdb79::t_f3e79b64f68e47 1-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9b13e53f4163b27f6a04f4b02d16b24af1304eb9",
+  "prompts": {},
+  "sessions": {
+    "s_c1cf41a2cfdb79": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70f75898-6c3e-4564-8380-14fd41f1bde3",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
