@@ -1,0 +1,29 @@
+products/iterbar/bar/src/choose.ts
+  s_4c02d079d740db::t_e3b0766a8e1166 43-44,52-55,95-96,106-107,121,123-126,132-135,158,183-184,189-193
+products/iterbar/bar/test/choose.pw.ts
+  s_715581eb1405ec::t_17f69677689015 7,219-277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da27ac2faf8ea15e5fe5d711b5af44fdd0e74cad",
+  "prompts": {},
+  "sessions": {
+    "s_4c02d079d740db": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8009228b-5a76-448e-9db3-af1db57551de",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_715581eb1405ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5fc3562b-15ea-4f25-afe9-de5727614679",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
