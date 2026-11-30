@@ -88,7 +88,7 @@ describe("thrownFields", () => {
     expect(state.reads).toBe(0);
   });
 
-  it("never calls the stack accessor on a DOMException, so no proxy trap of its prototype runs; its own stack is kept", () => {
+  it("calls the stack accessor only on a native error, so no proxy trap of a DOMException's or an error's prototype runs", () => {
     const traps = { count: 0 };
     const counted = new Proxy(DOMException.prototype, Object.fromEntries(
       (["get", "getPrototypeOf", "getOwnPropertyDescriptor", "has", "ownKeys"] as const).map((trap) => [trap, (...args: unknown[]) => {
@@ -104,6 +104,16 @@ describe("thrownFields", () => {
     const own = new DOMException("test-value");
     Object.defineProperty(own, "stack", { configurable: true, writable: true, value: "render@x:7:8" });
     expect(masked(fieldsOf(own, "at-sign"))).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
+    const proxied = new Error("test-value");
+    Reflect.deleteProperty(proxied, "stack");
+    Object.setPrototypeOf(proxied, new Proxy(Error.prototype, { getPrototypeOf: () => { traps.count += 1; return Object.prototype; } }));
+    stacks.set(proxied, "render@x:7:8");
+    expect(fieldsOf(proxied, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    class SubclassError extends Error {}
+    const subclass = new SubclassError("test-value");
+    Reflect.deleteProperty(subclass, "stack");
+    stacks.set(subclass, "render@x:7:8");
+    expect(fieldsOf(subclass, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
     expect(traps.count).toBe(0);
     expect(state.reads).toBe(0);
   });

@@ -12,11 +12,26 @@ function ownField(descriptor: PropertyDescriptor | undefined, field: "get" | "va
   return descriptor !== undefined && Object.hasOwn(descriptor, field) ? descriptor[field] : undefined;
 }
 
+/**
+ * The global constructor `owner`'s `prototype`, or `undefined`: read once, when the bar loads, through own data
+ * properties only, so no getter the page put on the global runs.
+ */
+function intrinsicPrototype(owner: string): object | undefined {
+  try {
+    const constructor = ownField(Object.getOwnPropertyDescriptor(globalThis, owner), "value");
+    if (typeof constructor !== "function") return undefined;
+    const prototype = ownField(Object.getOwnPropertyDescriptor(constructor, "prototype"), "value");
+    return typeof prototype === "object" && prototype !== null ? prototype : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `prototype[key]`'s own accessor getter, or `undefined`: read once, when the bar loads. */
 function intrinsicGetter(owner: string, key: string): ((this: unknown) => unknown) | undefined {
   try {
-    const prototype: unknown = (Reflect.get(globalThis, owner) as { prototype?: unknown } | undefined)?.prototype;
-    if (typeof prototype !== "object" || prototype === null) return undefined;
+    const prototype = intrinsicPrototype(owner);
+    if (prototype === undefined) return undefined;
     const get = ownField(Object.getOwnPropertyDescriptor(prototype, key), "get");
     return typeof get === "function" ? get as (this: unknown) => unknown : undefined;
   } catch {
@@ -40,12 +55,16 @@ const ERROR_EVENT_LINENO = intrinsicGetter("ErrorEvent", "lineno");
 const ERROR_EVENT_COLNO = intrinsicGetter("ErrorEvent", "colno");
 const REJECTION_REASON = intrinsicGetter("PromiseRejectionEvent", "reason");
 /**
- * Firefox writes an error's stack through this accessor of `Error.prototype`. Called only on an ordinary error: on any
- * other receiver Firefox's getter walks its prototype chain, running a page proxy's traps there.
+ * Firefox writes an error's stack through this accessor of `Error.prototype`. Called only on an error made by a native
+ * error constructor (see {@link NATIVE_ERROR_PROTOTYPES}): on any other receiver Firefox's getter walks its prototype
+ * chain, running a page proxy's traps there.
  */
 const ERROR_STACK = intrinsicGetter("Error", "stack");
-/** `DOMException.prototype`'s own `code` getter: it throws for a receiver that is not a DOMException and runs no page code. */
-const DOM_EXCEPTION_CODE = intrinsicGetter("DOMException", "code");
+/** The prototypes of the native error constructors, read when the bar loads. */
+const NATIVE_ERROR_PROTOTYPES: ReadonlySet<object> = new Set(
+  ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"]
+    .map(intrinsicPrototype).filter((prototype) => prototype !== undefined),
+);
 /**
  * `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included. It
  * accepts an ordinary error and, in Firefox, a DOMException.
@@ -68,15 +87,17 @@ function platformRead(get: ((this: unknown) => unknown) | undefined, target: unk
 }
 
 /**
- * Whether `error`, accepted by `Error.isError`, is an ordinary ECMAScript error rather than a DOMException: told by
- * {@link DOM_EXCEPTION_CODE}'s brand check, so no page code runs. Without that getter it cannot be told, and is not.
+ * Whether `error`, accepted by `Error.isError` (so not a proxy), was made by a native error constructor: its own
+ * prototype is one of {@link NATIVE_ERROR_PROTOTYPES}. Reading that prototype runs no page code. Anything else (a
+ * DOMException, which Firefox's `Error.isError` also accepts, an instance of a subclass, or one whose prototype the page
+ * replaced) is not told apart, so its inherited stack is not read.
  */
-const isOrdinaryError = (error: object): boolean => DOM_EXCEPTION_CODE !== undefined && platformRead(DOM_EXCEPTION_CODE, error) === NOT_READ;
+const hasNativeErrorPrototype = (error: object): boolean => NATIVE_ERROR_PROTOTYPES.has(Object.getPrototypeOf(error) as object);
 
 /**
  * The stack text of `error`, read only on an engine that writes at-sign stacks (`style`, the only stacks whose locations
  * are kept) and only as the engine wrote it: an own data property (Safari), or, when the error has no `stack` of its
- * own and is an ordinary error, `Error.prototype`'s own accessor (Firefox); a DOMException without one keeps none. A
+ * own and its prototype is a native error's, `Error.prototype`'s own accessor (Firefox); any other keeps none. A
  * `stack` accessor the page defined is never called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole
  * line.
  */
@@ -86,7 +107,7 @@ function atSignStack(error: object, style: StackStyle | null): string {
     const own = Object.getOwnPropertyDescriptor(error, "stack");
     let stack: unknown = MASKED;
     if (own !== undefined) stack = ownField(own, "value");
-    else if (isOrdinaryError(error)) stack = platformRead(ERROR_STACK, error);
+    else if (hasNativeErrorPrototype(error)) stack = platformRead(ERROR_STACK, error);
     if (typeof stack !== "string") return MASKED;
     return stack.length <= MAX_STACK_CHARS ? stack : stack.slice(0, Math.max(0, stack.lastIndexOf("\n", MAX_STACK_CHARS)));
   } catch {
