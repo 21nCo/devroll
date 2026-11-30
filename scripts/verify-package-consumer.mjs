@@ -204,16 +204,18 @@ try {
   assert(!JSON.stringify(diffpanelCliManifest).includes("workspace:"), "@diffpanel/cli's packed manifest must not name a workspace package");
   assert.equal(diffpanelCliManifest.version, diffpanelManifest.version, "diffpanel and @diffpanel/cli must share one version");
   assert.equal(diffpanelCliManifest.dependencies.diffpanel, diffpanelManifest.version, "@diffpanel/cli must pin diffpanel to its version");
-  // npm_execpath names no file, and on macOS and Linux the launcher would then run `npm` from PATH: a failing `npm`
-  // first on PATH makes a launcher that misses the installed CLI fail here instead of fetching the published one.
+  // A failing npm-cli.js in npm_execpath (which the launcher prefers) and a failing `npm` first on PATH make a launcher
+  // that misses the installed CLI fail here instead of fetching the published one.
   const npmStubDir = join(temporaryRoot, "npm-stub");
   await mkdir(npmStubDir, { recursive: true });
   await writeFile(join(npmStubDir, "npm"), "#!/bin/sh\necho 'npm stub: the launcher tried to fetch @diffpanel/cli' >&2\nexit 97\n", { mode: 0o755 });
+  // The launcher prefers npm_execpath's npm-cli.js on every platform (on Windows it would otherwise find Node's npm).
+  await writeFile(join(npmStubDir, "npm-cli.js"), "process.stderr.write('npm stub: the launcher tried to fetch @diffpanel/cli\\n');\nprocess.exit(97);\n");
   const diffpanelEnv = {
     ...process.env,
     PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
     NODE_PATH: "",
-    npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js"),
+    npm_execpath: join(npmStubDir, "npm-cli.js"),
     DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home"),
   };
   const diffpanelCommand = (file, ...args) => execFileSync(process.execPath, [file, ...args], { cwd: diffpanelCliConsumer, encoding: "utf8", env: diffpanelEnv });

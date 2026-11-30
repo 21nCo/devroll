@@ -34,6 +34,8 @@ beforeAll(async () => {
   const stub = join(npmStubDir, "npm");
   await writeFile(stub, `#!/bin/sh\necho "${NPM_STUB_MESSAGE}" >&2\nexit 97\n`);
   await chmod(stub, 0o755);
+  // The launcher prefers npm_execpath's npm-cli.js on every platform (on Windows it would otherwise find Node's npm).
+  await writeFile(join(npmStubDir, "npm-cli.js"), `process.stderr.write(${JSON.stringify(NPM_STUB_MESSAGE + "\n")});\nprocess.exit(97);\n`);
 });
 
 afterAll(async () => {
@@ -41,14 +43,15 @@ afterAll(async () => {
 });
 
 /**
- * Runs `file` with `args` in `cwd`: without NODE_PATH (pnpm's shims set it), with an npm_execpath that does not exist
- * and a failing `npm` first on PATH, so a run that does not find this CLI installed fails instead of fetching one.
+ * Runs `file` with `args` in `cwd`: without NODE_PATH (pnpm's shims set it), with npm_execpath naming a failing
+ * npm-cli.js and a failing `npm` first on PATH, so a run that does not find this CLI installed fails instead of
+ * fetching one.
  */
 function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}) {
   const merged: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
-    npm_execpath: join(cwd, "missing", "npm-cli.js"),
+    npm_execpath: join(npmStubDir, "npm-cli.js"),
     ...env,
   };
   delete merged.NODE_PATH;
