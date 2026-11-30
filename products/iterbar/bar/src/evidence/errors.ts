@@ -55,16 +55,16 @@ const ERROR_EVENT_LINENO = intrinsicGetter("ErrorEvent", "lineno");
 const ERROR_EVENT_COLNO = intrinsicGetter("ErrorEvent", "colno");
 const REJECTION_REASON = intrinsicGetter("PromiseRejectionEvent", "reason");
 /**
- * Firefox writes an error's stack through this accessor of `Error.prototype`. Called only on an error made by a native
- * error constructor (see {@link NATIVE_ERROR_PROTOTYPES}): on any other receiver Firefox's getter walks its prototype
- * chain, running a page proxy's traps there.
+ * Firefox writes an error's stack through this accessor of `Error.prototype`. Called only on an ordinary error (see
+ * {@link isOrdinaryError}): on any other receiver Firefox's getter walks its prototype chain, running a page proxy's
+ * traps there.
  */
 const ERROR_STACK = intrinsicGetter("Error", "stack");
-/** The prototypes of the native error constructors, read when the bar loads. */
-const NATIVE_ERROR_PROTOTYPES: ReadonlySet<object> = new Set(
-  ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"]
-    .map(intrinsicPrototype).filter((prototype) => prototype !== undefined),
-);
+/**
+ * `DOMException.prototype`'s own `code` getter, read when the bar loads like every platform function here: a brand
+ * check that throws for a receiver that is not a DOMException, without reading its properties or prototype chain.
+ */
+const DOM_EXCEPTION_CODE = intrinsicGetter("DOMException", "code");
 /**
  * `Error.isError`: tells an error apart from any other value without running any of its code, a proxy's included. It
  * accepts an ordinary error and, in Firefox, a DOMException.
@@ -87,17 +87,16 @@ function platformRead(get: ((this: unknown) => unknown) | undefined, target: unk
 }
 
 /**
- * Whether `error`, accepted by `Error.isError` (so not a proxy), was made by a native error constructor: its own
- * prototype is one of {@link NATIVE_ERROR_PROTOTYPES}. Reading that prototype runs no page code. Anything else (a
- * DOMException, which Firefox's `Error.isError` also accepts, an instance of a subclass, or one whose prototype the page
- * replaced) is not told apart, so its inherited stack is not read.
+ * Whether `error`, accepted by `Error.isError`, is an ordinary ECMAScript error (a subclass's or another same-origin
+ * realm's included) rather than a DOMException, which Firefox's `Error.isError` also accepts: told by
+ * {@link DOM_EXCEPTION_CODE}'s brand check. Without that getter it cannot be told, and is not.
  */
-const hasNativeErrorPrototype = (error: object): boolean => NATIVE_ERROR_PROTOTYPES.has(Object.getPrototypeOf(error) as object);
+const isOrdinaryError = (error: object): boolean => DOM_EXCEPTION_CODE !== undefined && platformRead(DOM_EXCEPTION_CODE, error) === NOT_READ;
 
 /**
  * The stack text of `error`, read only on an engine that writes at-sign stacks (`style`, the only stacks whose locations
  * are kept) and only as the engine wrote it: an own data property (Safari), or, when the error has no `stack` of its
- * own and its prototype is a native error's, `Error.prototype`'s own accessor (Firefox); any other keeps none. A
+ * own and is an ordinary error, `Error.prototype`'s own accessor (Firefox); a DOMException without one keeps none. A
  * `stack` accessor the page defined is never called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole
  * line.
  */
@@ -107,7 +106,7 @@ function atSignStack(error: object, style: StackStyle | null): string {
     const own = Object.getOwnPropertyDescriptor(error, "stack");
     let stack: unknown = MASKED;
     if (own !== undefined) stack = ownField(own, "value");
-    else if (hasNativeErrorPrototype(error)) stack = platformRead(ERROR_STACK, error);
+    else if (isOrdinaryError(error)) stack = platformRead(ERROR_STACK, error);
     if (typeof stack !== "string") return MASKED;
     return stack.length <= MAX_STACK_CHARS ? stack : stack.slice(0, Math.max(0, stack.lastIndexOf("\n", MAX_STACK_CHARS)));
   } catch {

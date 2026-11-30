@@ -88,7 +88,7 @@ other line are left out. When the bar cannot recognize the engine's own stack st
 or a `prepareStackTrace` formatter installed), every stack is `"[Masked]"`. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
 dispatched the error event itself. Recording an error reads none of the thrown or rejected value (no getter, conversion,
 proxy trap or diagnostic accessor of it or its prototype chain runs): an error gets a masked `name` and `stack`, any other
-value a masked `value`. In Firefox, a DOMException or an instance of an `Error` subclass gets a `"[Masked]"` stack.
+value a masked `value`. A DOMException's inherited stack is never read (its stack is `"[Masked]"` unless it has its own).
 They tell you when and where something
 was logged or thrown, never what it said. `omittedEvents` counts the window's oldest events left out to
 bound the file's size, and any console call with more arguments than the file could hold placeholders for, which is

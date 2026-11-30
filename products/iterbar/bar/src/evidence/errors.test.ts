@@ -24,11 +24,16 @@ describe("thrownFields", () => {
     }
   };
 
+  // Node exposes `DOMException` through an accessor of the global, where a browser has a data property, which the
+  // module reads; it is set as one, as a browser has it, and restored after.
+  const domExceptionGlobal = Object.getOwnPropertyDescriptor(globalThis, "DOMException")!;
+
   // Node has neither `Error.isError` nor Firefox's `Error.prototype.stack` accessor: both are installed before the
   // module reads them, as Firefox has them, and removed after. Like Firefox's, the `Error.isError` brand-checks without
   // running code and accepts a DOMException too, and the `stack` getter walks a receiver that is not an error itself up
   // its prototype chain to find one.
   beforeAll(async () => {
+    Object.defineProperty(globalThis, "DOMException", { configurable: true, writable: true, value: DOMException });
     Object.defineProperty(Error, "isError", {
       configurable: true, writable: true, value: (value: unknown) => types.isNativeError(value) || isDomException(value),
     });
@@ -47,6 +52,7 @@ describe("thrownFields", () => {
   afterAll(() => {
     Reflect.deleteProperty(Error.prototype, "stack");
     Reflect.deleteProperty(Error, "isError");
+    Object.defineProperty(globalThis, "DOMException", domExceptionGlobal);
   });
 
   /**
@@ -88,7 +94,7 @@ describe("thrownFields", () => {
     expect(state.reads).toBe(0);
   });
 
-  it("calls the stack accessor only on a native error, so no proxy trap of a DOMException's or an error's prototype runs", () => {
+  it("never calls the stack accessor on a DOMException, so no proxy trap of its prototype chain runs; an own stack is kept", () => {
     const traps = { count: 0 };
     const counted = new Proxy(DOMException.prototype, Object.fromEntries(
       (["get", "getPrototypeOf", "getOwnPropertyDescriptor", "has", "ownKeys"] as const).map((trap) => [trap, (...args: unknown[]) => {
@@ -104,16 +110,16 @@ describe("thrownFields", () => {
     const own = new DOMException("test-value");
     Object.defineProperty(own, "stack", { configurable: true, writable: true, value: "render@x:7:8" });
     expect(masked(fieldsOf(own, "at-sign"))).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
-    const proxied = new Error("test-value");
-    Reflect.deleteProperty(proxied, "stack");
-    Object.setPrototypeOf(proxied, new Proxy(Error.prototype, { getPrototypeOf: () => { traps.count += 1; return Object.prototype; } }));
-    stacks.set(proxied, "render@x:7:8");
-    expect(fieldsOf(proxied, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    const nested = new DOMException("test-value");
+    Reflect.deleteProperty(nested, "stack");
+    Object.setPrototypeOf(nested, Object.create(counted) as object);
+    stacks.set(nested, "render@x:7:8");
+    expect(fieldsOf(nested, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
     class SubclassError extends Error {}
     const subclass = new SubclassError("test-value");
     Reflect.deleteProperty(subclass, "stack");
     stacks.set(subclass, "render@x:7:8");
-    expect(fieldsOf(subclass, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    expect(masked(fieldsOf(subclass, "at-sign"))).toMatchObject({ stack: `${MASKED}:7:8` });
     expect(traps.count).toBe(0);
     expect(state.reads).toBe(0);
   });
