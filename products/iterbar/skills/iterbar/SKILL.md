@@ -153,13 +153,17 @@ The user picks a winner with a `choose_variant` feedback item (`choice: { slot, 
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
-first. Before you collapse anything:
+first. Slot names are unique only within a page: a slot is the `Variants` element that renders on the item's `pageUrl`
+under the name `choice.slot`. Before you collapse anything:
 
 1. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
-   cursor), and take the items whose status is `open` or `working`. Group them by `choice.slot`. For a slot with more
-   than one, apply only the newest by `createdAt`; on each older one `reply` that a later choice (name its variant)
-   replaced it, then `set_status` `resolved`. Never apply an older choice, even one that arrived or was listed first.
-   A `created` event that later brings one of those older items is handled.
+   cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
+   together, and also put choices from different URLs in one group when you find they render the same `Variants`
+   element. Choices for different elements are independent, even with the same slot name: apply each of them. For a
+   slot with more than one choice, apply only the newest: the latest `createdAt`, and on a tie the one `list_feedback`
+   lists later (it lists oldest first). On each older one `reply` that a later choice (name its variant) replaced it,
+   then `set_status` `resolved`. Never apply an older choice, even one that arrived or was listed first. A `created`
+   event that later brings one of those older items is handled.
 2. If the slot no longer renders through `Variants` (it is already collapsed, by you or by hand), change no code:
    `reply` with the variant that is kept, then `set_status` `done` when it is the chosen variant, or `needs-info` when
    it is not (ask whether they want the chosen variant back).

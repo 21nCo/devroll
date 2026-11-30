@@ -144,9 +144,14 @@ export function reactVariantsPlugin(
             if (reexports) at(node, null, { reason: "Variants is re-exported, so its elements elsewhere cannot be checked" });
           }
         }
+        // `import()` is a CallExpression, or an ImportExpression when the parser creates those (Babel 8's default).
+        const loaded = (node: BabelTypes.Node) => at(node, null, { reason: `${REACT_PACKAGE} is loaded at runtime, so its Variants cannot be checked` });
         program.traverse({
           CallExpression(call) {
-            if (isPackageCall(t, call.node)) at(call.node, null, { reason: `${REACT_PACKAGE} is loaded at runtime, so its Variants cannot be checked` });
+            if (isPackageCall(t, call.node)) loaded(call.node);
+          },
+          ImportExpression(expression) {
+            if (literalString(expression.node.source as unknown as Node) === REACT_PACKAGE) loaded(expression.node);
           },
         });
         // A tag is Variants only when its name resolves, in the tag's own scope, to the import itself: an inner binding

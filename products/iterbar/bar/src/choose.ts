@@ -66,8 +66,9 @@ interface Uncertain {
  * A send that got no clear answer may have been filed: each such send keeps a notice of its own, listed whatever the
  * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it or a later choice
  * for that page and slot is sent. A later confirmed choice may clear it because the newest choice for a slot
- * supersedes every earlier one: the skill has the agent apply only the newest open `choose_variant` of a slot (by
- * `createdAt`), resolve the older ones as replaced, and change no code for a choice whose slot is already collapsed,
+ * supersedes every earlier one: the skill has the agent group the open `choose_variant` items by page and slot (the
+ * same key this notice is cleared by), apply only the newest of each group (latest `createdAt`, a tie going to the one
+ * listed later), resolve the older ones as replaced, and change no code for a choice whose slot is already collapsed,
  * so an earlier send the daemon did file never undoes the user's final winner.
  */
 export class ChooseWinner {

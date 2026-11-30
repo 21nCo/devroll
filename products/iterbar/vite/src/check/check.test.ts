@@ -46,6 +46,28 @@ async function secondInstallation(name: string): Promise<InlineConfig> {
 
 const BUILD = { write: false, rollupOptions: { external: [/^@iterbar\//] } };
 
+/** A third-party package `ds` in a `node_modules` directory, which re-exports `Variants` from `package`; an alias reaches it. */
+async function reexportingDependency(name: string): Promise<InlineConfig> {
+  await write({
+    "vendor/node_modules/ds/package.json": JSON.stringify({ name: "ds", type: "module", main: "index.js" }),
+    "vendor/node_modules/ds/index.js": `export { Variants } from "${name}";\n`,
+  });
+  return { resolve: { alias: { ds: join(root, "vendor/node_modules/ds/index.js") } } };
+}
+
+/** What a plain `vite build` of the fixture warns. */
+async function plainBuildWarnings(plugins: PluginOption[], config: InlineConfig = {}): Promise<string> {
+  const warnings: string[] = [];
+  await build({
+    root, configFile: false, logLevel: "silent", plugins, build: BUILD, ...config,
+    customLogger: {
+      info: () => undefined, warn: (message) => warnings.push(message), warnOnce: (message) => warnings.push(message),
+      error: () => undefined, clearScreen: () => undefined, hasErrorLogged: () => false, hasWarned: false,
+    },
+  });
+  return warnings.join("\n");
+}
+
 async function check(framework: "react" | "svelte", plugins: PluginOption[] = [iterbar()], config: InlineConfig = {}): Promise<CheckResult> {
   const frameworkPlugin = framework === "react" ? react() : svelte();
   return runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [frameworkPlugin, ...plugins], build: BUILD, ...config } });
@@ -283,6 +305,32 @@ describe("iterbar check: React", () => {
     expect(result.leftovers).toEqual([expect.objectContaining({ file: "src/lib.ts", variants: null })]);
   });
 
+  it("fails closed on @iterbar/react loaded by an import() the parser keeps as an ImportExpression", async () => {
+    await write(reactApp('import { createElement, lazy } from "react";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "const Later = lazy(() => import(\"@iterbar/react\").then(({ Variants }) => ({\n"
+      + "  default: () => createElement(Variants, { slot: \"pricing\", default: \"a\", variants: { a: A, b: B } }),\n})));\n"
+      + "export const App = () => <Later />;\n"));
+    const parsing = react({ babel: { parserOpts: { createImportExpressions: true } } });
+    const result = await check("react", [iterbar()], { plugins: [parsing, iterbar()] });
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 4, slot: null, variants: null, reason: "@iterbar/react is loaded at runtime, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+    expect(await plainBuildWarnings([parsing, iterbar()])).toContain("src/App.tsx:4:");
+  });
+
+  it("fails closed on a third-party package that re-exports Variants from @iterbar/react", async () => {
+    await write(reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    const config = await reexportingDependency("@iterbar/react");
+    const result = await check("react", [iterbar()], config);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads @iterbar/react, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+    expect(await plainBuildWarnings([react(), iterbar()], config)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds");
+  });
+
   it("builds the root the Vite config names when no root is given", async () => {
     await write({ ...Object.fromEntries(Object.entries(reactApp(
       `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
@@ -426,6 +474,18 @@ describe("iterbar check: Svelte", () => {
     expect(result.leftovers).toEqual([
       expect.objectContaining({ file: "src/App.svelte", variants: null, reason: expect.stringContaining('imports @iterbar/svelte under another name ("ui")') }),
     ]);
+  });
+
+  it("fails closed on a third-party package that re-exports Variants from @iterbar/svelte", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script>\n  import { Variants } from "ds";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+      + '<Variants slot="pricing" default="a" variants={{ a: A, b: B }} />\n') });
+    const config = await reexportingDependency("@iterbar/svelte");
+    const result = await check("svelte", [iterbar()], config);
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads @iterbar/svelte, so its Variants cannot be checked" },
+    ]);
+    expect(result.passed).toBe(false);
+    expect(await plainBuildWarnings([svelte(), iterbar()], config)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports ds");
   });
 
   it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {

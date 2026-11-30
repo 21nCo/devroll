@@ -33,7 +33,7 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
-  it("applies only the newest choice of a slot and changes no code for a slot already collapsed", async () => {
+  it("applies only the newest choice of a page's slot, ties going to the later listed one, and changes no code for a slot already collapsed", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");
     expect(start).toBeGreaterThan(-1);
@@ -41,7 +41,11 @@ describe("the shipped Iterbar skill", () => {
     const choose = text.slice(start, end === -1 ? undefined : end);
     // Several open choices for one slot: the newest wins and the older ones are resolved as replaced, never applied.
     expect(choose).toContain("list_feedback and kind: \"choose_variant\"");
-    expect(choose).toContain("apply only the newest by createdAt");
+    expect(choose).toContain("apply only the newest: the latest createdAt, and on a tie the one list_feedback lists later");
+    // A slot is a page's Variants element: the same slot name on another page is a different slot, applied on its own.
+    expect(choose).toContain("Group them by slot: by pageUrl and choice.slot together");
+    expect(choose).toContain("render the same Variants element");
+    expect(choose).toContain("Choices for different elements are independent, even with the same slot name: apply each of them");
     expect(choose).toContain("replaced it, then set_status resolved");
     expect(choose).toContain("Never apply an older choice");
     // A choice for a slot that no longer renders through Variants deletes nothing.

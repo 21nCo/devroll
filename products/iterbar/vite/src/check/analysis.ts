@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
-import type { SourceRoot } from "../source/location.js";
+import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
 import { activeCollector, describeUsage, isLeftover, literalString, usageKey, type Node, type VariantsUsage } from "./usage.js";
@@ -61,11 +61,9 @@ function merge(a: VariantsUsage | undefined, b: VariantsUsage): VariantsUsage {
   return { ...a, variants: [...new Set([...a.variants, ...b.variants])] };
 }
 
-/** `path` relative to `from` with `/` separators, or null when it is outside it. */
-function inside(from: string, path: string): string | null {
-  const rel = relative(from, path);
-  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return null;
-  return rel.split(sep).join("/");
+/** Whether module `id` is a file in a `node_modules` directory. */
+function inNodeModules(id: string): boolean {
+  return id.split("?")[0]!.split(/[\\/]/).includes("node_modules");
 }
 
 /**
@@ -75,9 +73,9 @@ function inside(from: string, path: string): string | null {
  */
 export function analysisPath(root: SourceRoot, id: string): string | null {
   const path = id.split("?")[0]!;
-  if (path.split(/[\\/]/).includes("node_modules")) return null;
+  if (inNodeModules(path)) return null;
   if (!isAbsolute(path) || path.includes("\0")) return path.replaceAll("\0", "");
-  return inside(root.real, path) ?? inside(root.path, path) ?? relative(root.path, path).split(sep).join("/");
+  return sourcePath(root, path) ?? relative(root.path, path).split(sep).join("/");
 }
 
 /**
@@ -208,9 +206,42 @@ export class VariantsAnalysis {
   }
 
   /**
+   * The third-party modules of the graph (in a `node_modules` directory, not an Iterbar package) that load an Iterbar
+   * package, themselves or through other third-party modules, with the package: a dependency that re-exports
+   * `Variants` hides its uses from the analysis, which does not read `node_modules`.
+   */
+  #thirdPartyLoads(ids: readonly string[], graph: ModuleGraph): Map<string, string> {
+    const loads = new Map<string, string>();
+    const importers = new Map<string, string[]>();
+    const pending: string[] = [];
+    for (const id of ids) {
+      if (!inNodeModules(id) || this.packageOf(id) !== null) continue;
+      for (const imported of graph.importsOf(id)) {
+        const name = this.packageOf(imported);
+        if (name !== null && !loads.has(id)) {
+          loads.set(id, name);
+          pending.push(id);
+        }
+        const known = importers.get(imported);
+        if (known) known.push(id);
+        else importers.set(imported, [id]);
+      }
+    }
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      for (const importer of importers.get(id) ?? []) {
+        if (loads.has(importer)) continue;
+        loads.set(importer, loads.get(id)!);
+        pending.push(importer);
+      }
+    }
+    return loads;
+  }
+
+  /**
    * The end of one build of an environment. Every project module of its graph that imports either package, from any
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
-   * closed. The packages' own modules (in a workspace, outside `node_modules`) are not the project's. `iterbar check`
+   * closed, and so does one that imports a third-party module loading either package. The packages' own modules (in a
+   * workspace, outside `node_modules`) are not the project's. `iterbar check`
    * then collects the usages of the graph's modules; a plain build warns about each leftover it did not warn about in
    * its last build.
    */
@@ -219,9 +250,11 @@ export class VariantsAnalysis {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
     this.#pending.clear();
+    const ids = [...graph.ids];
+    const thirdParty = this.#thirdPartyLoads(ids, graph);
     const usages = new Map<string, VariantsUsage>();
     const add = (usage: VariantsUsage) => usages.set(usageKey(usage), merge(usages.get(usageKey(usage)), usage));
-    for (const id of graph.ids) {
+    for (const id of ids) {
       const file = analysisPath(root, id);
       if (file === null || this.packageOf(id) !== null) continue;
       for (const usage of this.#usages.get(id) ?? []) add(usage);
@@ -229,6 +262,13 @@ export class VariantsAnalysis {
       for (const name of loaded) {
         const reason = await this.#unread(id, name, graph);
         if (reason !== null) add({ file, line: 1, column: 1, framework: name === REACT_PACKAGE ? "react" : "svelte", slot: null, variants: null, reason });
+      }
+      for (const imported of graph.importsOf(id)) {
+        const name = thirdParty.get(imported);
+        if (name === undefined) continue;
+        const dependency = this.#packageName(dirname(imported.split("?")[0]!.replace(/^\0/, ""))) ?? imported;
+        add({ file, line: 1, column: 1, framework: name === REACT_PACKAGE ? "react" : "svelte", slot: null, variants: null,
+          reason: `the module imports ${dependency}, which loads ${name}, so its Variants cannot be checked` });
       }
     }
     const collector = activeCollector();
