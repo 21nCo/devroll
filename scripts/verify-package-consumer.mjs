@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { builtinModules } from "node:module";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -52,6 +53,33 @@ const separatelyInstalled = new Set(["products/diffpanel/cli", "products/iterbar
 // A package with workspace references is packed with pnpm, as the publish workflow packs it: pnpm writes their
 // versions into the packed manifest, where npm pack would leave the workspace references.
 const hasWorkspaceReferences = (packagePath) => readFileSync(join(root, packagePath, "package.json"), "utf8").includes('"workspace:');
+// The shared launcher behind the iterbar and diffpanel commands: private, so each front door bundles it.
+const frontDoorLauncher = "@devroll/front-door-launcher";
+
+/**
+ * A front door's command, `bin`, and every file it loads by a relative path, import only Node.js built-ins: the
+ * launcher (bundled into its dist) must run before any of the CLI's packages are installed.
+ */
+function assertCommandLoadsNodeBuiltinsOnly(bin) {
+  const builtins = new Set(builtinModules);
+  const seen = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readFileSync(file, "utf8");
+    const specifiers = [
+      ...source.matchAll(/^\s*(?:import|export)\b[^;'"]*?\bfrom\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/^\s*import\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g),
+    ].map((match) => match[1]);
+    for (const specifier of specifiers) {
+      if (specifier.startsWith("./") || specifier.startsWith("../")) visit(resolve(dirname(file), specifier));
+      else assert(specifier.startsWith("node:") || builtins.has(specifier), `${file} imports ${specifier}, which is not a Node.js built-in`);
+    }
+  };
+  visit(bin);
+  assert(seen.size > 1, `${bin} must load its launcher`);
+}
 
 try {
   await Promise.all([packDirectory, consumerDirectory, repository].map((directory) => mkdir(directory, { recursive: true })));
@@ -188,6 +216,10 @@ try {
   const diffpanelManifest = JSON.parse(await readFile(join(diffpanelConsumer, "node_modules", "diffpanel", "package.json"), "utf8"));
   assert.deepEqual(diffpanelManifest.bin, { diffpanel: "./bin/diffpanel.mjs" });
   assert(existsSync(join(diffpanelConsumer, "node_modules", "diffpanel", "dist", "launcher.js")), "diffpanel must pack its launcher");
+  assertCommandLoadsNodeBuiltinsOnly(join(diffpanelConsumer, "node_modules", "diffpanel", "bin", "diffpanel.mjs"));
+  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+    assert(!(frontDoorLauncher in (diffpanelManifest[field] ?? {})), `diffpanel ${field} must not name ${frontDoorLauncher}`);
+  }
   execFileSync(process.execPath, ["--input-type=module", "--eval", String.raw`
     import assert from "node:assert/strict";
     import { validateGeneratedReview } from "diffpanel";
@@ -285,6 +317,7 @@ try {
   const coreManifest = JSON.parse(await readFile(join(iterbarConsumer, "node_modules", "@iterbar", "core", "package.json"), "utf8"));
   assert(!JSON.stringify(bareManifest).includes("workspace:"), "iterbar's packed manifest must not name a workspace package");
   assert.deepEqual(bareManifest.dependencies, { "@iterbar/core": coreManifest.version }, "iterbar must pin @iterbar/core to its exact version");
+  assertCommandLoadsNodeBuiltinsOnly(join(iterbarConsumer, "node_modules", "iterbar", "bin", "iterbar.mjs"));
   assert.equal(bareManifest.version, coreManifest.version, "iterbar and @iterbar/core must share one version");
   assert.deepEqual(bareManifest.peerDependencies, { "@iterbar/cli": `^${bareManifest.version}` });
   for (const name of ["@iterbar/cli", "ws", "@modelcontextprotocol/sdk"]) {
