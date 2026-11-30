@@ -1,0 +1,21 @@
+cx/profile.md
+  s_3c4d734fbbca00::t_683912fb77bb3d 2-3,127,130,132-134
+products/iterbar/RELEASE-FIRST-PUBLISH.md
+  s_3c4d734fbbca00::t_bc72df98c48720 280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f9d665fa77e4dbe8bd2d65fee5f261b3d83267a",
+  "prompts": {},
+  "sessions": {
+    "s_3c4d734fbbca00": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a39c003be2602ec0f",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

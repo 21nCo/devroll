@@ -1,0 +1,19 @@
+products/diffpanel/cli/src/index.ts
+  s_d832c078cdad5f::t_7fcdb8f10b3eaa 20-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a1b238185f52b8728e9afffbc8f4140bdb2ba149",
+  "prompts": {},
+  "sessions": {
+    "s_d832c078cdad5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a5cc6e31-a3bb-4560-a8e6-3426f9cc949c",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

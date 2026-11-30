@@ -1,0 +1,21 @@
+products/diffpanel/cli/package.json
+  s_f1a6571365fb3c::t_05df88fe809ca5 31
+products/diffpanel/vscode/package.json
+  s_f1a6571365fb3c::t_d3ae4fdff6f7b1 195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29498b39de825787df2b7588f2e8049fd3182bcd",
+  "prompts": {},
+  "sessions": {
+    "s_f1a6571365fb3c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c7757f37-c15c-43c2-8920-94209f8bb685",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
