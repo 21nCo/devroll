@@ -24,32 +24,33 @@ export function icon(name: IconName): SVGSVGElement {
 }
 
 /**
- * The Iterbar mark: a lowercase "i" standing on a bar, in the accent fill's text colour, on the accent disc the
+ * The Iterbar mark, the stack monogram (as on iterbar.com): an "i" whose dot is the pin you drop and whose stem is two
+ * variants, the back one faded and the front one solid. Drawn in the accent fill's text colour, on the accent disc the
  * stylesheet draws behind it. Hidden from assistive technology; the logo button carries the name.
  */
 export function logoMark(): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("viewBox", "0 0 32 32");
   svg.setAttribute("width", "20");
   svg.setAttribute("height", "20");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   svg.setAttribute("class", "logo-mark");
-  const dot = document.createElementNS(SVG, "circle");
-  dot.setAttribute("cx", "12");
-  dot.setAttribute("cy", "5.75");
-  dot.setAttribute("r", "1.9");
-  dot.setAttribute("fill", "currentColor");
-  svg.append(dot);
-  for (const [x, y, width, height] of [[10.6, 9.25, 2.8, 8.5], [5.5, 16.25, 13, 2.8]] as const) {
-    const bar = document.createElementNS(SVG, "rect");
-    bar.setAttribute("x", String(x));
-    bar.setAttribute("y", String(y));
-    bar.setAttribute("width", String(width));
-    bar.setAttribute("height", String(height));
-    bar.setAttribute("rx", "1.4");
-    bar.setAttribute("fill", "currentColor");
-    svg.append(bar);
+  const pin = document.createElementNS(SVG, "path");
+  pin.setAttribute("d", "M16 5.5a4.5 4.5 0 0 1 4.5 4.5c0 2.6-2.4 4.4-4.5 6-2.1-1.6-4.5-3.4-4.5-6a4.5 4.5 0 0 1 4.5-4.5Z");
+  pin.setAttribute("fill", "currentColor");
+  svg.append(pin);
+  // The back variant, faded, then the front one, solid.
+  for (const [y, height, opacity] of [[17.5, 3.5, "0.45"], [22.5, 4, null]] as const) {
+    const variant = document.createElementNS(SVG, "rect");
+    variant.setAttribute("x", "13.5");
+    variant.setAttribute("y", String(y));
+    variant.setAttribute("width", "5");
+    variant.setAttribute("height", String(height));
+    variant.setAttribute("rx", String(height / 2));
+    variant.setAttribute("fill", "currentColor");
+    if (opacity) variant.setAttribute("opacity", opacity);
+    svg.append(variant);
   }
   return svg;
 }
