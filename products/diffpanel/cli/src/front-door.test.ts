@@ -86,6 +86,18 @@ describe("the diffpanel command", () => {
 });
 
 describe("DIFFPANEL_LAUNCHER_CWD", () => {
+  it("stops when the folder the diffpanel command ran in is gone", async () => {
+    const home = await temporary("diffpanel-launcher-cwd-gone-home-");
+    const gone = join(home, "removed-folder");
+    const result = run(join(packageDir, "dist", "index.js"), ["prep", "--worktree", "--json"], home, {
+      DIFFPANEL_HOME: home,
+      DIFFPANEL_LAUNCHER_CWD: gone,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`diffpanel: cannot return to ${gone}`);
+  });
+
   it("runs the CLI in the folder the diffpanel command ran in", async () => {
     const repository = await temporary("diffpanel-launcher-cwd-repo-");
     const home = await temporary("diffpanel-launcher-cwd-home-");
