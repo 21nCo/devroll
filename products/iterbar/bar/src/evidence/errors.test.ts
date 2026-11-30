@@ -88,7 +88,7 @@ describe("thrownFields", () => {
     expect(state.reads).toBe(0);
   });
 
-  it("masks a DOMException's stack without calling the stack accessor, so no proxy trap of its prototype runs", () => {
+  it("never calls the stack accessor on a DOMException, so no proxy trap of its prototype runs; its own stack is kept", () => {
     const traps = { count: 0 };
     const counted = new Proxy(DOMException.prototype, Object.fromEntries(
       (["get", "getPrototypeOf", "getOwnPropertyDescriptor", "has", "ownKeys"] as const).map((trap) => [trap, (...args: unknown[]) => {
@@ -103,7 +103,7 @@ describe("thrownFields", () => {
     expect(fieldsOf(exception, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
     const own = new DOMException("test-value");
     Object.defineProperty(own, "stack", { configurable: true, writable: true, value: "render@x:7:8" });
-    expect(fieldsOf(own, "at-sign")).toEqual({ name: MASKED, stack: MASKED });
+    expect(masked(fieldsOf(own, "at-sign"))).toMatchObject({ name: MASKED, stack: `${MASKED}:7:8` });
     expect(traps.count).toBe(0);
     expect(state.reads).toBe(0);
   });

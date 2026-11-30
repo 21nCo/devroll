@@ -291,8 +291,8 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   getter, `toJSON`, conversion or proxy trap of it or its prototype chain
   runs, nor an error's own `name`, `message` or `stack` accessor), and tells
   an error from any other value with `Error.isError`. A DOMException, which
-  Firefox's `Error.isError` also accepts, keeps no stack locations: its stack
-  is always `"[Masked]"`. An error event keeps its source
+  Firefox's `Error.isError` also accepts, keeps stack locations only from a
+  `stack` of its own; without one, its stack is `"[Masked]"`. An error event keeps its source
   (`error` or `unhandledrejection`) and time; its message, name, value and
   script URL become `"[Masked]"`, its `lineno` and `colno` are kept as
   numbers, and its stack keeps only each frame's numeric location, one

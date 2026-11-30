@@ -74,17 +74,19 @@ function platformRead(get: ((this: unknown) => unknown) | undefined, target: unk
 const isOrdinaryError = (error: object): boolean => DOM_EXCEPTION_CODE !== undefined && platformRead(DOM_EXCEPTION_CODE, error) === NOT_READ;
 
 /**
- * The stack text of `error`, an ordinary error (a DOMException's stack is always masked), read only on an engine that
- * writes at-sign stacks (`style`, the only stacks whose locations are kept) and only as the engine wrote it: an own
- * data property (Safari), or `Error.prototype`'s own accessor (Firefox) when the error has no `stack` of its own. A
+ * The stack text of `error`, read only on an engine that writes at-sign stacks (`style`, the only stacks whose locations
+ * are kept) and only as the engine wrote it: an own data property (Safari), or, when the error has no `stack` of its
+ * own and is an ordinary error, `Error.prototype`'s own accessor (Firefox); a DOMException without one keeps none. A
  * `stack` accessor the page defined is never called. At most {@link MAX_STACK_CHARS} of it are kept, cut after a whole
  * line.
  */
 function atSignStack(error: object, style: StackStyle | null): string {
-  if (style !== "at-sign" || !isOrdinaryError(error)) return MASKED;
+  if (style !== "at-sign") return MASKED;
   try {
     const own = Object.getOwnPropertyDescriptor(error, "stack");
-    const stack: unknown = own === undefined ? platformRead(ERROR_STACK, error) : ownField(own, "value");
+    let stack: unknown = MASKED;
+    if (own !== undefined) stack = ownField(own, "value");
+    else if (isOrdinaryError(error)) stack = platformRead(ERROR_STACK, error);
     if (typeof stack !== "string") return MASKED;
     return stack.length <= MAX_STACK_CHARS ? stack : stack.slice(0, Math.max(0, stack.lastIndexOf("\n", MAX_STACK_CHARS)));
   } catch {
