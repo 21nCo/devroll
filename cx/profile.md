@@ -1,6 +1,6 @@
 ---
-# Growth profile for Iterbar (iterbar.com). Read by the growth workflows
-# (Skillplane skills 21n/growth-instrumentation, 21n/growth-landing-iteration).
+# Cx profile for Iterbar (iterbar.com). Read by the Cx workflows
+# (Skillplane skills 21n/cx-instrumentation, 21n/cx-landing-iteration).
 # A workflow asks once for any field marked `ask`, then writes the answer here.
 # No secrets in this file: record only where a secret lives.
 profile_version: 1
@@ -124,14 +124,14 @@ autopublish:
 competitors: ask
 ledger:
   runs: Skillplane routine-run-logger
-  trials: the growth workflows' local ledger (GROWTH_LEDGER)
+  trials: the Cx workflows' local ledger (GROWTH_LEDGER)
 ---
 
-# Iterbar growth profile
+# Iterbar Cx profile
 
-This file tells the growth workflows what is specific to Iterbar. The workflows
-themselves (Skillplane skills `21n/growth-instrumentation` and
-`21n/growth-landing-iteration`) know nothing about the product.
+This file tells the Cx workflows what is specific to Iterbar. The workflows
+themselves (Skillplane skills `21n/cx-instrumentation` and
+`21n/cx-landing-iteration`) know nothing about the product.
 
 ## What activation means here
 
