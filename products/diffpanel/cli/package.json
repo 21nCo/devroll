@@ -28,7 +28,7 @@
     "clean": "rm -rf dist coverage",
     "dev": "tsx src/index.ts",
     "lint": "eslint src",
-    "test": "pnpm --filter @diffpanel/cli... build && vitest run",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

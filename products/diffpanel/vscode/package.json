@@ -192,7 +192,7 @@
     "dev": "node esbuild.mjs --watch",
     "lint": "eslint src scripts browser-tests esbuild.mjs playwright.config.mjs",
     "package": "pnpm --filter diffpanel-vscode... build && node scripts/package-extension.mjs",
-    "test": "pnpm --filter diffpanel-vscode... build && vitest run --passWithNoTests",
+    "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "test:browser": "pnpm --filter diffpanel-vscode... build && playwright test --config playwright.config.mjs"
   },
