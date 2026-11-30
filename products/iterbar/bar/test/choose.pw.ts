@@ -225,7 +225,7 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
 });
 
-test("the notice of a choice that may be stored stays through another slot, the chooser hiding and the next confirmation, until dismissed", async ({ page, openFixture, fixtureServer }) => {
+test("the notice of a choice that may be stored stays through another slot, a slot with one variant and the next confirmation, until dismissed", async ({ page, openFixture, fixtureServer }) => {
   const fake = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   await registerSlots(page, [PRICING]);
@@ -247,9 +247,11 @@ test("the notice of a choice that may be stored stays through another slot, the 
   await inBar(page, "[data-role=slot-select]").selectOption("hero");
   await expect(notice).toHaveText(text);
 
-  // Hero down to one variant hides the chooser; the notice comes back with it.
+  // Hero down to one variant has nothing to choose: the start button goes, the notice stays.
   await mountHero(page, ["a"]);
-  await expect(inBar(page, "[data-role=choose]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeHidden();
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveText(text);
   await mountHero(page, ["a", "b"]);
   await expect(inBar(page, "[data-role=choose-winner]")).toBeVisible();
   await expect(notice).toHaveText(text);
@@ -264,6 +266,80 @@ test("the notice of a choice that may be stored stays through another slot, the 
   await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
   await expect(inBar(page, "[data-role=choose-winner]")).toBeFocused();
   expect(fake.posts).toHaveLength(1);
+});
+
+test("the notice of a choice that may be stored stays when the page has no slot left to show", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await mountHero(page, ["a", "b"]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  fake.dropFeedbackAnswer = true;
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-send]").click();
+  const notice = inBar(page, "[data-role=choose-uncertain-text]");
+  await expect(notice).toHaveText(
+    "Your choice of a for hero may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.");
+
+  // The slot goes (its Variants unmounts): the panel shows no slot, and the notice stays without a start button.
+  await page.evaluate(() => (globalThis as unknown as { __heroDispose?: () => void }).__heroDispose?.());
+  await expect(inBar(page, "[data-role=variants]")).toBeHidden();
+  await expect(notice).toBeVisible();
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+
+  await inBar(page, "[data-role=choose-uncertain-dismiss]").click();
+  await expect(inBar(page, "[data-role=choose]")).toBeHidden();
+  expect(fake.posts).toHaveLength(1);
+});
+
+test("each choice that gets no clear answer keeps its own notice: dismissing or settling one leaves the others", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountHero(page, ["a", "b"]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  const items = inBar(page, "[data-role=choose-uncertain-item]");
+  const heroNotice = inBar(page, "[data-role=choose-uncertain-item][data-slot=hero]");
+  const pricingNotice = inBar(page, "[data-role=choose-uncertain-item][data-slot=pricing]");
+  async function sendFor(slot: string): Promise<void> {
+    await inBar(page, "[data-role=slot-select]").selectOption(slot);
+    await inBar(page, "[data-role=choose-winner]").click();
+    await inBar(page, "[data-role=choose-send]").click();
+  }
+
+  fake.dropFeedbackAnswer = true;
+  await sendFor("hero");
+  await sendFor("pricing");
+  await expect(items).toHaveCount(2);
+  await expect(heroNotice).toContainText("Your choice of a for hero may already be stored");
+  await expect(pricingNotice).toContainText("Your choice of v1 for pricing may already be stored");
+
+  // Dismissing hero's notice leaves pricing's, whose Dismiss takes the focus.
+  await heroNotice.getByRole("button", { name: "Dismiss the notice about a for hero" }).click();
+  await expect(items).toHaveCount(1);
+  await expect(pricingNotice).toBeVisible();
+  await expect(pricingNotice.locator("[data-role=choose-uncertain-dismiss]")).toBeFocused();
+
+  // Another unclear send for hero, then a sent choice for pricing: only pricing's notice goes.
+  await sendFor("hero");
+  await expect(items).toHaveCount(2);
+  fake.dropFeedbackAnswer = false;
+  await sendFor("pricing");
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v1 of pricing.");
+  await expect(items).toHaveCount(1);
+  await expect(heroNotice).toBeVisible();
+
+  await heroNotice.locator("[data-role=choose-uncertain-dismiss]").click();
+  await expect(items).toHaveCount(0);
+  await expect(inBar(page, "[data-role=choose-winner]")).toBeFocused();
+  expect(fake.posts.map((post) => post.draft)).toEqual([["hero", "a"], ["pricing", "v1"], ["hero", "a"], ["pricing", "v1"]]
+    .map(([slot, variant]) => expect.objectContaining({ kind: "choose_variant", choice: { slot, variant } })));
 });
 
 /** Registers `hero` with `variants`, as a mounted Variants component would, replacing any earlier registration this way. */
