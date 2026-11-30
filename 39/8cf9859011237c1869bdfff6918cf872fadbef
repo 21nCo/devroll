@@ -1,0 +1,25 @@
+products/iterbar/bar/README.md
+  s_91f188703c4fb4::t_03a11fee6bc5de 293-298
+products/iterbar/bar/src/evidence/errors.test.ts
+  s_91f188703c4fb4::t_e6798d6d003453 137-176
+products/iterbar/bar/src/evidence/errors.ts
+  s_91f188703c4fb4::t_7e919061b62eed 52-58,76-77,86-89,131-133,154-156
+products/iterbar/skills/iterbar/references/tools.md
+  s_91f188703c4fb4::t_f3bcf7696ed421 92-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "398cf9859011237c1869bdfff6918cf872fadbef",
+  "prompts": {},
+  "sessions": {
+    "s_91f188703c4fb4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6b8462d6-ff32-4f38-91a0-f7c2d309e3d8",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
