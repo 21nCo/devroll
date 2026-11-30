@@ -57,10 +57,10 @@ importers:
   products/diffpanel/cli:
     dependencies:
       '@diffpanel/git':
-        specifier: workspace:*
+        specifier: '>=0.0.1 <0.1.0'
         version: link:../git
       '@diffpanel/storage':
-        specifier: workspace:*
+        specifier: '>=0.0.1 <0.1.0'
         version: link:../storage
       commander:
         specifier: ^14.0.0

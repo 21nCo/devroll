@@ -1,0 +1,41 @@
+# @diffpanel/cli
+
+The Diffpanel command line. It captures immutable review snapshots of a Git repository, validates and publishes the
+review chapters a coding agent writes for them, and reads and maintains the local review library that Diffpanel's
+editor surfaces browse. Diffpanel is part of [Devroll](https://github.com/21nCo/devroll), 21n's developer tools, and
+is in preview.
+
+Run it with `npx diffpanel`: the [`diffpanel`](https://www.npmjs.com/package/diffpanel) package's command runs this
+package at exactly its own version. Or install it:
+
+```bash
+npm install --global @diffpanel/cli
+diffpanel doctor
+```
+
+Requires Node.js 22.13 or newer.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `diffpanel prep [range]` | Capture an immutable review snapshot and print its receipt path |
+| `diffpanel validate <review-file> --run <run-id>` | Validate generated chapters without publishing them |
+| `diffpanel publish <review-file> --run <run-id>` | Validate and persist generated chapters for a prepared run |
+| `diffpanel list` | List generated and prepared review runs |
+| `diffpanel show <run-id>` | Read a complete review run |
+| `diffpanel title <run-id> [title]` | Set (or, with `--clear`, clear) a review's display name |
+| `diffpanel archive <run-id>` / `unarchive <run-id>` | Hide a review from default listings, or restore it |
+| `diffpanel content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
+| `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
+| `diffpanel doctor` | Print the installation and storage configuration; `--verify` checks saved runs |
+
+`prep` captures the working tree (`--worktree`), staged changes (`--staged`), a ref range (`main...feature`) or a
+whole repository at a ref (`--repo [ref]`); with none of these it picks one automatically. Run
+`diffpanel <command> --help` for every option, and `diffpanel --version` for the version.
+
+The library lives in `~/Library/Application Support/Diffpanel` on macOS; set `DIFFPANEL_HOME` to use another folder.
+
+## License
+
+MIT

@@ -1,0 +1,248 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { binFile, findNpmCli, installedCli, npmRunArgs } from "./launcher.js";
+
+const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { version: string };
+
+let temporary: string;
+
+beforeEach(async () => {
+  // Resolved, as Node.js reports module paths (/var is a link to /private/var on macOS).
+  temporary = await realpath(await mkdtemp(join(tmpdir(), "diffpanel-launcher-")));
+});
+
+afterEach(async () => {
+  await rm(temporary, { recursive: true, force: true });
+});
+
+/** A stand-in @diffpanel/cli in `<folder>/node_modules`, whose command prints its file and arguments as JSON. */
+async function fakeCli(folder: string, cliVersion: string): Promise<string> {
+  const dir = join(folder, "node_modules", "@diffpanel", "cli");
+  await mkdir(join(dir, "dist"), { recursive: true });
+  await writeFile(join(dir, "package.json"), JSON.stringify({ name: "@diffpanel/cli", version: cliVersion, type: "module", bin: { diffpanel: "./dist/cli.js" }, exports: { "./package.json": "./package.json" } }));
+  await writeFile(join(dir, "dist", "cli.js"), "process.stdout.write(JSON.stringify({ file: process.argv[1], args: process.argv.slice(2) }));\n");
+  return join(dir, "dist", "cli.js");
+}
+
+/** A copy of this package (its manifest, bin and built dist) installed in `<folder>/node_modules/diffpanel`. */
+async function installCopy(folder: string): Promise<string> {
+  const target = join(folder, "node_modules", "diffpanel");
+  await mkdir(target, { recursive: true });
+  await cp(join(packageDir, "package.json"), join(target, "package.json"));
+  await cp(join(packageDir, "bin"), join(target, "bin"), { recursive: true });
+  await cp(join(packageDir, "dist"), join(target, "dist"), { recursive: true });
+  return join(target, "bin", "diffpanel.mjs");
+}
+
+/**
+ * A stand-in npm, a fixed script set up by its environment: it logs every call's arguments, folder, pid, launcher
+ * marker and launcher folder to FAKE_NPM_LOG. `exec` "runs" the CLI: it prints the arguments after the command as JSON
+ * and exits with FAKE_CLI_EXIT (0 by default); with FAKE_NPM_MODE "fail" it fails as npm does when it cannot fetch,
+ * and with "hang" it records the stop signal it gets (after setting its handlers, before logging its call).
+ */
+const FAKE_NPM = `const fs = require("node:fs");
+const log = process.env.FAKE_NPM_LOG;
+const mode = process.env.FAKE_NPM_MODE;
+if (mode === "hang") {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      fs.appendFileSync(log + ".signals", signal + "\\n");
+      process.exit(1);
+    });
+  }
+}
+fs.appendFileSync(log, JSON.stringify({
+  args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid,
+  launched: process.env.DIFFPANEL_LAUNCHER_VERSION ?? null, launcherCwd: process.env.DIFFPANEL_LAUNCHER_CWD ?? null,
+}) + "\\n");
+if (mode === "fail") {
+  process.stderr.write("npm error 404 Not Found\\n");
+  process.exit(1);
+} else if (mode === "hang") {
+  setInterval(() => {}, 1000);
+} else {
+  process.stdout.write(JSON.stringify({ via: "npm", args: process.argv.slice(process.argv.indexOf("--") + 2) }));
+  process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));
+}
+`;
+
+/** Sets the stand-in npm up; `env` is what a command needs to use it. */
+async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ env: NodeJS.ProcessEnv; log: string }> {
+  const npmDir = join(temporary, "npm", "bin");
+  await mkdir(npmDir, { recursive: true });
+  const log = join(temporary, "npm-args.json");
+  const npmCli = join(npmDir, "npm-cli.js");
+  await writeFile(npmCli, FAKE_NPM);
+  await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
+  return { env: { npm_execpath: npmCli, FAKE_NPM_LOG: log, FAKE_NPM_MODE: mode }, log };
+}
+
+/**
+ * The environment of a command run in a test: without NODE_PATH, which pnpm's command shims set to its store's shared
+ * node_modules (where a workspace package could be linked), so only what a test installs is found.
+ */
+function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result = { ...process.env, ...env };
+  delete result.NODE_PATH;
+  return result;
+}
+
+/** The fake npm's calls, in order. */
+type NpmCall = { args: string[]; cwd: string; pid: number; launched: string | null; launcherCwd: string | null };
+
+async function npmCalls(log: string): Promise<NpmCall[]> {
+  return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as NpmCall);
+}
+
+/** Runs a command in `cwd`, by default the test's own folder, so the workspace's @diffpanel/cli is not the caller's. */
+function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string = temporary) {
+  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd });
+}
+
+describe("binFile", () => {
+  it("returns the diffpanel command inside the package", () => {
+    expect(binFile("/p", { bin: { diffpanel: "./dist/cli.js" } })).toBe(resolve("/p/dist/cli.js"));
+    expect(binFile("/p", { bin: { diffpanel: "..x/cli.js" } })).toBe(resolve("/p/..x/cli.js"));
+  });
+
+  it("refuses a missing command or one outside the package", () => {
+    expect(binFile("/p", {})).toBeUndefined();
+    expect(binFile("/p", { bin: "./dist/cli.js" })).toBeUndefined();
+    expect(binFile("/p", { bin: { other: "./dist/cli.js" } })).toBeUndefined();
+    expect(binFile("/p", { bin: { diffpanel: "../cli.js" } })).toBeUndefined();
+    expect(binFile("/p", { bin: { diffpanel: "." } })).toBeUndefined();
+    expect(binFile("/p", { bin: { diffpanel: "/elsewhere/cli.js" } })).toBeUndefined();
+  });
+});
+
+describe("installedCli", () => {
+  it("finds the CLI installed next to the package at the same version only", async () => {
+    const file = await fakeCli(temporary, version);
+    const from = pathToFileURL(join(temporary, "node_modules", "diffpanel", "package.json"));
+    expect(installedCli(version, from)).toBe(file);
+    expect(installedCli("9.9.9", from)).toBeUndefined();
+  });
+
+  it("returns undefined when no CLI is installed", () => {
+    // In a child process without NODE_PATH (see testEnv), so the workspace's own CLI is not found.
+    const script = `const { installedCli } = await import(${JSON.stringify(pathToFileURL(join(packageDir, "dist", "launcher.js")).href)});`
+      + `process.stdout.write(String(installedCli(${JSON.stringify(version)}, ${JSON.stringify(pathToFileURL(join(temporary, "node_modules", "diffpanel", "package.json")).href)})));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], { encoding: "utf8", env: testEnv({}) });
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("undefined");
+  });
+});
+
+describe("findNpmCli", () => {
+  it("prefers the npm that started the command", () => {
+    const exists = (file: string) => file === "/npm/bin/npm-cli.js";
+    expect(findNpmCli({ env: { npm_execpath: "/npm/bin/npx-cli.js" }, platform: "linux", exists })).toBe("/npm/bin/npm-cli.js");
+    expect(findNpmCli({ env: { npm_execpath: "/pnpm/bin/pnpm.cjs" }, platform: "linux", exists })).toBeUndefined();
+    expect(findNpmCli({ env: {}, platform: "darwin", exists })).toBeUndefined();
+  });
+
+  it("finds npm-cli.js next to npm.cmd on Windows, else the one installed with Node.js", () => {
+    const present = new Set(["C:\\node\\npm.cmd", "C:\\node\\node_modules\\npm\\bin\\npm-cli.js"]);
+    expect(findNpmCli({ env: { PATH: "C:\\other;C:\\node" }, platform: "win32", exists: (file) => present.has(file) })).toBe("C:\\node\\node_modules\\npm\\bin\\npm-cli.js");
+    expect(findNpmCli({ env: { Path: "C:\\other" }, platform: "win32", execPath: "C:\\node\\node.exe", exists: (file) => file === "C:\\node\\node_modules\\npm\\bin\\npm-cli.js" }))
+      .toBe("C:\\node\\node_modules\\npm\\bin\\npm-cli.js");
+  });
+});
+
+describe("the diffpanel command", () => {
+  it("asks npm to run exactly this version of @diffpanel/cli, as npx would", () => {
+    expect(npmRunArgs(version, ["prep", "--repository", "/a b"])).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@diffpanel/cli@${version}`, "--", "diffpanel", "prep", "--repository", "/a b"]);
+  });
+
+  it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
+    const bin = await installCopy(temporary);
+    const file = await fakeCli(temporary, version);
+    const result = runBin(bin, ["list", "--repository", "/work/shop"], { npm_execpath: join(temporary, "missing", "npm-cli.js") });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ file, args: ["list", "--repository", "/work/shop"] });
+  });
+
+  it("runs the CLI the caller's project has installed, when this package is installed elsewhere", async () => {
+    const bin = await installCopy(join(temporary, "global"));
+    const project = join(temporary, "project");
+    const file = await fakeCli(project, version);
+    const result = runBin(bin, ["doctor"], { npm_execpath: join(temporary, "missing", "npm-cli.js") }, project);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ file, args: ["doctor"] });
+  });
+
+  it("runs this version through npm when no CLI is installed, or a different version is", async () => {
+    const bin = await installCopy(temporary);
+    await fakeCli(temporary, "0.0.1");
+    const { env: npmEnv, log } = await fakeNpm();
+    const result = runBin(bin, ["prep", "--staged", "--json"], npmEnv);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ via: "npm", args: ["prep", "--staged", "--json"] });
+    const calls = await npmCalls(log);
+    expect(calls.map((call) => call.args)).toEqual([npmRunArgs(version, ["prep", "--staged", "--json"])]);
+    // In the caller's folder, where the project's npm config applies as it does to npx, marked as launched.
+    expect(calls[0]!.cwd).toBe(temporary);
+    expect(calls[0]!.launched).toBe(version);
+    // The folder the CLI goes back to, where npm starts it in an npm workspace package's own folder.
+    expect(calls[0]!.launcherCwd).toBe(temporary);
+  });
+
+  it("exits as the CLI npm ran did", async () => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv } = await fakeNpm();
+    expect(runBin(bin, ["doctor"], { ...npmEnv, FAKE_CLI_EXIT: "3" }).status).toBe(3);
+  });
+
+  it("exits as npm did when npm cannot fetch the CLI, with npm's message", async () => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv } = await fakeNpm("fail");
+    const result = runBin(bin, ["--help"], npmEnv);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("npm error 404");
+  });
+
+  it("stops instead of starting npm again when npm ran it in place of the CLI", async () => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv, log } = await fakeNpm();
+    const result = runBin(bin, ["doctor"], { ...npmEnv, DIFFPANEL_LAUNCHER_VERSION: version });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`diffpanel: npm ran this command again instead of @diffpanel/cli@${version}`);
+    expect(result.stderr).toContain(`npm install --save-dev @diffpanel/cli@${version}`);
+    expect(existsSync(log)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32").each([["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["SIGHUP", "SIGTERM"]] as const)("passes %s to npm (as %s) and then ends by it", async (sent, received) => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv, log } = await fakeNpm("hang");
+    const launcher = spawn(process.execPath, [bin, "doctor"], { cwd: temporary, env: testEnv(npmEnv), stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const fetchCall = async () => (existsSync(log) ? (await npmCalls(log)).find((call) => call.args[0] === "exec") : undefined);
+    while ((await fetchCall()) === undefined) await new Promise((resolve) => setTimeout(resolve, 20));
+    const pid = (await fetchCall())!.pid;
+    const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("exit", (code, signal) => resolve([code, signal])));
+    launcher.kill(sent);
+    expect(await ended).toEqual([null, sent]);
+    expect((await readFile(`${log}.signals`, "utf8")).trim()).toBe(received);
+    expect(stderr).toBe("");
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let tries = 0; alive() && tries < 50; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(alive()).toBe(false);
+  });
+});

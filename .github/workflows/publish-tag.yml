@@ -9,6 +9,7 @@ on:
       - 'diffpanel-git-v*.*.*'
       - 'diffpanel-presentation-v*.*.*'
       - 'diffpanel-storage-v*.*.*'
+      - 'diffpanel-cli-v*.*.*'
       - 'iterbar-core-v*.*.*'
       - 'iterbar-cli-v*.*.*'
       - 'iterbar-variants-v*.*.*'
@@ -77,8 +78,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
 
-      - name: Require the Iterbar packages it depends on on npm at its version
-        if: steps.resolve.outputs.pkg_name == 'iterbar' || startsWith(steps.resolve.outputs.pkg_name, '@iterbar/')
+      - name: Require the workspace packages it depends on on npm at its version
+        if: steps.resolve.outputs.pkg_name == 'iterbar' || startsWith(steps.resolve.outputs.pkg_name, '@iterbar/') || steps.resolve.outputs.pkg_name == '@diffpanel/cli'
         shell: bash
         env:
           PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
@@ -87,6 +88,8 @@ jobs:
         # (iterbar also runs @iterbar/cli, its optional peer, at its own version). So each workspace package it depends
         # on, or names as a peer, must be at this version and already on npm: release them first, in the order
         # core, cli, variants, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
+        # @diffpanel/cli pins diffpanel the same way (diffpanel's command runs @diffpanel/cli at its own version), so
+        # diffpanel is released first at the same version, then @diffpanel/cli.
         run: |
           set -euo pipefail
           # A separate assignment, so set -e stops the step if node fails instead of iterating over nothing.
@@ -130,7 +133,7 @@ jobs:
         run: pnpm rebuild esbuild
 
       - name: Build storage native dependency
-        if: steps.resolve.outputs.pkg_name == '@diffpanel/storage'
+        if: steps.resolve.outputs.pkg_name == '@diffpanel/storage' || steps.resolve.outputs.pkg_name == '@diffpanel/cli'
         run: pnpm --filter @diffpanel/storage rebuild better-sqlite3
 
       - name: Build package
@@ -176,7 +179,7 @@ jobs:
           cd "${fixture_dir}"
           npm init --yes >/dev/null
           npm install --ignore-scripts --package-lock=false "${{ steps.pack.outputs.tarball }}"
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/storage" ]]; then
+          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/storage" || "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/cli" ]]; then
             npm rebuild better-sqlite3
           fi
           installed="node_modules/${{ steps.resolve.outputs.pkg_name }}/package.json"
@@ -198,6 +201,25 @@ jobs:
               fi
             done
             node node_modules/iterbar/bin/iterbar.mjs --help | grep -q 'Usage: iterbar <command>'
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@diffpanel/cli" ]]; then
+            # The Diffpanel CLI has no root export: run its command, then diffpanel's command (installed with it, as
+            # its dependency), which runs this copy.
+            version="${{ steps.resolve.outputs.pkg_version }}"
+            test "$(node node_modules/@diffpanel/cli/dist/index.js --version)" = "${version}"
+            node node_modules/@diffpanel/cli/dist/index.js --help | grep -q 'Usage: diffpanel'
+            DIFFPANEL_HOME="${fixture_dir}/diffpanel-home" node node_modules/@diffpanel/cli/dist/index.js doctor
+            test "$(node node_modules/diffpanel/bin/diffpanel.mjs --version)" = "${version}"
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "diffpanel" ]]; then
+            # The schemas import, without installing the CLI or its dependencies. Its command runs @diffpanel/cli at
+            # this version, which is released after it (the CLI pins diffpanel), so it is not run here.
+            node --input-type=module --eval 'const m = await import("diffpanel"); if (typeof m.validateGeneratedReview !== "function") throw new Error("diffpanel does not export validateGeneratedReview")'
+            for name in @diffpanel commander better-sqlite3; do
+              if [[ -e "node_modules/${name}" ]]; then
+                echo "Installing diffpanel must not install ${name}" >&2
+                exit 1
+              fi
+            done
+            test -x node_modules/diffpanel/bin/diffpanel.mjs
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/vite" ]]; then
             # npm installs the vite peer; the plugin factory returns the Vite plugin.
             node --input-type=module --eval 'const { iterbar } = await import("@iterbar/vite"); if (iterbar().name !== "iterbar") throw new Error("@iterbar/vite does not return its plugin")'

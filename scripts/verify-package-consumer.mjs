@@ -29,6 +29,7 @@ const packagePaths = [
   "products/diffpanel/git",
   "products/diffpanel/presentation",
   "products/diffpanel/storage",
+  "products/diffpanel/cli",
   "products/iterbar/core",
   "products/iterbar/cli",
   "products/iterbar/bare",
@@ -46,8 +47,8 @@ const frameworkPaths = [
   "products/iterbar/react",
   "products/iterbar/svelte",
 ];
-// Installed in consumers of their own below: the main consumer has no use for the Iterbar command or the dev bar.
-const separatelyInstalled = new Set(["products/iterbar/cli", "products/iterbar/bare", ...frameworkPaths]);
+// Installed in consumers of their own below: the main consumer has no use for the commands or the dev bar.
+const separatelyInstalled = new Set(["products/diffpanel/cli", "products/iterbar/cli", "products/iterbar/bare", ...frameworkPaths]);
 // A package with workspace references is packed with pnpm, as the publish workflow packs it: pnpm writes their
 // versions into the packed manifest, where npm pack would leave the workspace references.
 const hasWorkspaceReferences = (packagePath) => readFileSync(join(root, packagePath, "package.json"), "utf8").includes('"workspace:');
@@ -170,6 +171,47 @@ try {
     [join(root, "scripts", "verify-browser-imports.mjs"), consumerDirectory, "--probe-node-global"],
     { cwd: consumerDirectory, stdio: "pipe" },
   ), /Browser bundle contains a Node\.js-only global/);
+
+  const diffpanelTarball = (packagePath) => tarballs[packagePaths.indexOf(packagePath)];
+  const npmInstall = (directory, ...files) => execFileSync(npmCommand.executable, [...npmCommand.prefix, "install", "--package-lock=false", "--no-audit", "--no-fund", ...files], {
+    cwd: directory, stdio: "inherit",
+  });
+
+  // diffpanel, the front door, on its own: installing it installs the core and zod only (none of the CLI's packages),
+  // the schemas import, and its command is packed with the launcher it loads.
+  const diffpanelConsumer = join(temporaryRoot, "diffpanel-consumer");
+  await mkdir(diffpanelConsumer, { recursive: true });
+  await writeFile(join(diffpanelConsumer, "package.json"), JSON.stringify({ name: "diffpanel-consumer", private: true, type: "module" }, null, 2));
+  npmInstall(diffpanelConsumer, diffpanelTarball("products/diffpanel/core"));
+  const installedPackages = (await readdir(join(diffpanelConsumer, "node_modules"))).filter((name) => !name.startsWith("."));
+  assert.deepEqual(installedPackages.sort(), ["diffpanel", "zod"], "installing diffpanel must install only diffpanel and zod");
+  const diffpanelManifest = JSON.parse(await readFile(join(diffpanelConsumer, "node_modules", "diffpanel", "package.json"), "utf8"));
+  assert.deepEqual(diffpanelManifest.bin, { diffpanel: "./bin/diffpanel.mjs" });
+  assert(existsSync(join(diffpanelConsumer, "node_modules", "diffpanel", "dist", "launcher.js")), "diffpanel must pack its launcher");
+  execFileSync(process.execPath, ["--input-type=module", "--eval", String.raw`
+    import assert from "node:assert/strict";
+    import { validateGeneratedReview } from "diffpanel";
+    assert.equal(typeof validateGeneratedReview, "function");
+  `], { cwd: diffpanelConsumer, stdio: "inherit" });
+
+  // @diffpanel/cli on its own: it pulls in diffpanel at its own version (from its tarball here), runs its command, and
+  // diffpanel's command runs this copy at that version.
+  const diffpanelCliConsumer = join(temporaryRoot, "diffpanel-cli-consumer");
+  await mkdir(diffpanelCliConsumer, { recursive: true });
+  await writeFile(join(diffpanelCliConsumer, "package.json"), JSON.stringify({ name: "diffpanel-cli-consumer", private: true, type: "module" }, null, 2));
+  npmInstall(diffpanelCliConsumer, ...["core", "generation", "git", "storage", "cli"].map((name) => diffpanelTarball(`products/diffpanel/${name}`)));
+  const diffpanelCliManifest = JSON.parse(await readFile(join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "package.json"), "utf8"));
+  assert(!JSON.stringify(diffpanelCliManifest).includes("workspace:"), "@diffpanel/cli's packed manifest must not name a workspace package");
+  assert.equal(diffpanelCliManifest.version, diffpanelManifest.version, "diffpanel and @diffpanel/cli must share one version");
+  assert.equal(diffpanelCliManifest.dependencies.diffpanel, diffpanelManifest.version, "@diffpanel/cli must pin diffpanel to its version");
+  const diffpanelEnv = { ...process.env, NODE_PATH: "", npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js"), DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home") };
+  const diffpanelCommand = (file, ...args) => execFileSync(process.execPath, [file, ...args], { cwd: diffpanelCliConsumer, encoding: "utf8", env: diffpanelEnv });
+  const diffpanelCli = join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "dist", "index.js");
+  const diffpanelFrontDoor = join(diffpanelCliConsumer, "node_modules", "diffpanel", "bin", "diffpanel.mjs");
+  assert.equal(diffpanelCommand(diffpanelCli, "--version").trim(), diffpanelManifest.version);
+  assert.equal(diffpanelCommand(diffpanelFrontDoor, "--version").trim(), diffpanelManifest.version);
+  assert.match(diffpanelCommand(diffpanelFrontDoor, "--help"), /Usage: diffpanel/);
+  assert.equal(JSON.parse(diffpanelCommand(diffpanelFrontDoor, "doctor", "--json")).ok, true);
 
   // The Iterbar CLI installs on its own (its contracts are bundled, types included) in a project with nothing else,
   // runs, and carries its agent skill for `iterbar init`.

@@ -4,9 +4,9 @@ Diffpanel turns repository changes and snapshots into persistent, agent-generate
 
 ## Packages
 
-- `cli` prepares immutable review runs and publishes validated agent output.
+- `cli` publishes `@diffpanel/cli`, which prepares immutable review runs and publishes validated agent output. `npx diffpanel` runs it.
 - `vscode` lists generated reviews and opens their items in native diff editors.
-- `core` publishes `diffpanel`, the browser-safe schemas and coverage rules, plus Node-only helpers under `diffpanel/node`.
+- `core` publishes `diffpanel`, the front door: its `diffpanel` command runs `@diffpanel/cli` at the same version, and its root export is the browser-safe schemas and coverage rules, plus Node-only helpers under `diffpanel/node`.
 - `generation` publishes provider-neutral generation instructions and immutable-input formatting.
 - `git` captures worktree, staged, ref-range, and repository snapshots.
 - `presentation` provides framework-neutral chapter navigation, change grouping, and diagram policy.
@@ -82,7 +82,9 @@ Invoke `$diffpanel-chapters` from a supported coding agent. The skill prepares a
 
 ## Publishing packages
 
-Diffpanel packages are released with the repository's tag workflow (see [Publishing packages](../../README.md#publishing-packages)). Their tag prefixes are `diffpanel`, `diffpanel-generation`, `diffpanel-git`, `diffpanel-presentation`, and `diffpanel-storage`. Publish `diffpanel` first, then generation, git, and presentation; publish storage last because it depends on the core, generation, and Git packages.
+Diffpanel packages are released with the repository's tag workflow (see [Publishing packages](../../README.md#publishing-packages)). Their tag prefixes are `diffpanel`, `diffpanel-generation`, `diffpanel-git`, `diffpanel-presentation`, `diffpanel-storage`, and `diffpanel-cli`. Publish `diffpanel` first, then generation, git, and presentation, then storage because it depends on the core, generation, and Git packages; publish the CLI last.
+
+`diffpanel` and `@diffpanel/cli` release together at one version: the `diffpanel` command runs `@diffpanel/cli` at exactly its own version, and pnpm packs the CLI's `diffpanel` dependency as that exact version. Tag `diffpanel-v<version>` first, then `diffpanel-cli-v<version>` once the first run has published; the CLI's run checks that `diffpanel` is on npm at its version. Until the CLI is published, `npx diffpanel` at the new version cannot fetch it. `scripts/release-targets.test.mjs` fails when the two versions differ.
 
 The first split release starts with `diffpanel-v0.0.2`: the already-published
 `diffpanel@0.0.1` bundled Node crypto and did not expose the browser/Node entry

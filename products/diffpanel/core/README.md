@@ -6,11 +6,62 @@ chapters, covering every changed item exactly once; editor surfaces such as the 
 browse the chapters and open each change in a native diff editor (or, for a repository snapshot, the saved file). Diffpanel is part of
 [Devroll](https://github.com/21nCo/devroll), 21n's developer tools, and is in preview.
 
-`diffpanel` is the core: the browser-safe review schemas, the exact-coverage validation that every generated review
-must pass, and title helpers, plus Node-only hashing helpers under `diffpanel/node`. The other Diffpanel packages
-and surfaces build on it.
+`npx diffpanel` runs Diffpanel's command line, and `import ... from "diffpanel"` gives the core: the browser-safe
+review schemas, the exact-coverage validation that every generated review must pass, and title helpers, plus Node-only
+hashing helpers under `diffpanel/node`. The other Diffpanel packages and surfaces build on the core.
 
-## Install
+## Run the command line
+
+```bash
+npx diffpanel --help
+npx diffpanel doctor
+```
+
+The `diffpanel` command runs [`@diffpanel/cli`](https://www.npmjs.com/package/@diffpanel/cli) at exactly this
+package's version. It uses a copy installed next to this package or in your project, and otherwise has npm fetch that
+version on first run, so `npm install diffpanel` installs only the core and its one dependency, `zod`: none of the
+command line's packages. Requires Node.js 22.13 or newer.
+
+A review run starts with a snapshot, which a coding agent then reviews in chapters:
+
+```bash
+# Capture a snapshot of a branch's changes (or --worktree, --staged, or --repo [ref] for a whole repository).
+npx diffpanel prep main...feature --title "PR 568 DataFn foundations"
+
+# Check the agent's chapters against the snapshot, then save them to the local review library.
+npx diffpanel validate review.json --run <run-id>
+npx diffpanel publish review.json --run <run-id>
+
+# Browse and maintain the library.
+npx diffpanel list
+npx diffpanel show <run-id>
+npx diffpanel title <run-id> "A clearer name"
+npx diffpanel archive <run-id>
+npx diffpanel prune --older-than-days 90
+npx diffpanel doctor --verify
+```
+
+| Command | What it does |
+| --- | --- |
+| `prep [range]` | Capture an immutable review snapshot and print its receipt path (`--json` for the full receipt) |
+| `validate <review-file> --run <run-id>` | Validate generated chapters without publishing them |
+| `publish <review-file> --run <run-id>` | Validate and persist generated chapters for a prepared run |
+| `list` | List generated and prepared review runs (`--repository`, `--include-archived`, `--json`) |
+| `show <run-id>` | Read a complete review run as JSON |
+| `title <run-id> [title]` | Set a review's display name, or `--clear` it back to the Git scope's label |
+| `archive <run-id>`, `unarchive <run-id>` | Hide a review from default listings, or restore it |
+| `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
+| `prune` | Delete expired runs and collect unreferenced blobs |
+| `doctor` | Print the installation and storage configuration; `--verify` checks saved runs |
+
+Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
+
+### Configuration
+
+The review library lives in `~/Library/Application Support/Diffpanel` on macOS. Set `DIFFPANEL_HOME` to use another
+folder, for example an isolated one per project or for tests.
+
+## Install the library
 
 ```bash
 npm install diffpanel
@@ -96,23 +147,23 @@ const itemId = stableId("item", "src/app.ts", 12);
 
 ## Using Diffpanel
 
-Reviews are made and browsed with Diffpanel's command line, its `diffpanel-chapters` agent skill and its VS Code and
-Cursor extension, which are not on npm yet. To use them today, build them from the
+Reviews are written by Diffpanel's `diffpanel-chapters` agent skill, which runs the command line above to prepare a
+snapshot, generate exact-coverage chapters and publish them, and browsed in Diffpanel's VS Code and Cursor extension.
+The skill and the extension are not on npm yet; to use them today, install them from the
 [Devroll repository](https://github.com/21nCo/devroll/tree/main/products/diffpanel) as its README describes.
 
 ## Packages
 
-`diffpanel` is the core and, for now, the only Diffpanel package on npm. The scoped packages below are the rest of
-Diffpanel; they are built in the [Devroll repository](https://github.com/21nCo/devroll/tree/main/products/diffpanel)
-and are not published yet.
+`diffpanel` is the front door: the `diffpanel` command and the core. The scoped packages below are the rest of
+Diffpanel, for direct use:
 
 | Package | What it is |
 | --- | --- |
-| `diffpanel` | Review schemas, exact-coverage validation and title helpers; Node hashing helpers under `diffpanel/node` |
-| `@diffpanel/generation` | Provider-neutral generation instructions, generation-input formatting and output validation |
+| `@diffpanel/cli` | The command line that `npx diffpanel` runs |
 | `@diffpanel/git` | Bounded, cancellation-aware Git capture of worktree, staged, range and repository snapshots |
-| `@diffpanel/presentation` | Framework-neutral chapter navigation, change grouping and Mermaid diagram policy |
 | `@diffpanel/storage` | SQLite metadata and content-addressed storage for review runs |
+| `@diffpanel/generation` | Provider-neutral generation instructions, generation-input formatting and output validation |
+| `@diffpanel/presentation` | Framework-neutral chapter navigation, change grouping and Mermaid diagram policy (not on npm yet) |
 
 ## License
 
