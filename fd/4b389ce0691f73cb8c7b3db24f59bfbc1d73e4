@@ -1,0 +1,57 @@
+packages/front-door-launcher/package.json
+  s_9ab0673f2a8dbb::t_8b05586baaee70 1-33
+packages/front-door-launcher/src/index.ts
+  s_9ab0673f2a8dbb::t_c93cc1b838a74f 1-221
+packages/front-door-launcher/tsconfig.json
+  s_9ab0673f2a8dbb::t_7fed0fd43a501f 1-8
+products/diffpanel/core/src/launcher.ts
+  s_17e1814ee9050a::t_d7041cf7d6d8e9 1-6,12,14,17-18
+products/iterbar/bare/src/launcher.ts
+  s_17e1814ee9050a::t_28271092ceeae1 2-6,12,14,17-18
+packages/front-door-launcher/src/index.test.ts
+  s_bf0544926f22ca::t_8a8feea0ad2d36 1-258
+pnpm-lock.yaml
+  s_bf0544926f22ca::t_1922b72120e262 57-71,109-111,308-310
+products/diffpanel/core/package.json
+  s_bf0544926f22ca::t_f5b7586e2a9a1b 50
+products/diffpanel/core/src/launcher.test.ts
+  s_bf0544926f22ca::t_d52258ee79f152 1-2,4-6,8,10,12-15,18-23
+products/iterbar/bare/package.json
+  s_bf0544926f22ca::t_0b85bf3de7ffbb 63
+products/iterbar/bare/src/launcher.test.ts
+  s_bf0544926f22ca::t_4a637401cf7240 1-4,6,8-11,15-16
+scripts/verify-package-consumer.mjs
+  s_bf0544926f22ca::t_86b737e98fcf56 6,56-82,219-222,320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd4b389ce0691f73cb8c7b3db24f59bfbc1d73e4",
+  "prompts": {},
+  "sessions": {
+    "s_17e1814ee9050a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b1c-cebd-7802-9830-9b538b43488a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_9ab0673f2a8dbb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b1c-a7b8-74d0-a03b-37f8df92ac9a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
