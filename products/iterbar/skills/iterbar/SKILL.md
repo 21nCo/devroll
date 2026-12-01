@@ -151,54 +151,64 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
 `text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment.
 
-A winner chosen in a comment is a choice too, and every rule below applies to it, with its slot and variant read from
-its text and its element. If the comment does not name one slot and one variant without doubt, change no code: `reply`
-asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment.
+These terms mean the same everywhere in this section, and every rule below uses them as defined here:
 
-The user's latest reply in a comment choice's thread (read it with `get_feedback`) that names or corrects the slot or
-variant decides that choice's slot and variant, whether or not an agent reply has handled it, never the variant the
-comment first named; when that reply still leaves doubt, ask again as above. A `choose_variant` item always keeps its
-`choice`.
-
-A user reply decides a choice that waits in `needs-info` when no later agent reply (yours or another client's) has
-handled it, judged by what the replies say, not by their order or author, and it does one of these: it names or
-corrects the slot or variant of a comment choice, or it says yes without doubt to the agent's outstanding question
-about applying a winner already explicit in the choice or its thread (rule 3's question whether they want the chosen
-variant back, which rule 1 asks too, or any later question about that winner). The slot and variant carry forward
-unless that reply changes them. An agent reply handles a user reply when it applies the choice, asks the user
-something further about it or answers their no that the code stays as it is (then only a pending `set_status` `done`
-is left to finish); one that only answers another question in the user's reply or acknowledges it does not. A user may
-also reply after an agent read the thread and before its question or `needs-info` reply, which leaves that reply
-unhandled. None of these decides a choice: a bare acknowledgement that answers no outstanding question about the
-winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item `needs-info`, for
-example), even when it names a slot and variant; a no, or any answer that declines the pending winner action. When the
-user answered the agent's question more than once, only their latest answer counts: a later yes decides, and a later
-no takes back an earlier yes.
-
-A choice that the lookup of its own kind lists as `needs-info` waits for the user. Take it up again only when a reply
-decides it as above: `set_status` `working` on it so the rules below take it up (they take only `open` and `working`
-items). When the user's latest answer to the agent's question is a no, change no code: `reply` that the code stays as
-it is unless an agent reply already answered that no, then `set_status` `done`. One the user archived, resolved or
-deleted stays withdrawn. A choice's time is its `createdAt`, except that a choice decided by a reply (a comment
-choice's latest correction, or the yes that took it up again) takes that reply's `createdAt`; wherever these rules
-order choices (newest, newer, older, latest), they use this time. Wherever these rules look up the choices waiting
-with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor)
-and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and
-ordered with them by its time (on a tie with a `choose_variant` item, the `choose_variant` item counts as the newer
-one). An item's own status is always read from the lookup of its own kind: `kind: "comment"` for a comment choice,
-`kind: "choose_variant"` for the others.
+- **Choice**: a `choose_variant` item, or a comment that chooses a winner. A winner chosen in a comment is a choice
+  too, and every rule below applies to it, with its slot and variant read from its text and its element. If the
+  comment does not name one slot and one variant without doubt, change no code: `reply` asking which slot and variant
+  they mean, and `set_status` `needs-info`, as for any ambiguous comment. Wherever these rules look up the choices
+  waiting with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your
+  cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other
+  choices and ordered with them by its time. An item's own status is always read from the lookup of its own kind:
+  `kind: "comment"` for a comment choice, `kind: "choose_variant"` for the others.
+- **Winner**: a `choose_variant` item always keeps its `choice`. The user's latest reply in a comment choice's thread
+  (read it with `get_feedback`) that names or corrects the slot or variant decides that choice's slot and variant,
+  whether or not an agent reply has handled it, never the variant the comment first named; when that reply still
+  leaves doubt, ask again as above.
+- **Handled reply**: an agent reply (yours or another client's) handles a user reply when it applies the choice, asks
+  the user something further about it or answers their no that the code stays as it is (then only a pending
+  `set_status` `done` is left to finish); one that only answers another question in the user's reply or acknowledges
+  it does not. Judge this by what the replies say, not by their order or author. A user may also reply after an agent
+  read the thread and before its question or `needs-info` reply, which leaves that reply unhandled.
+- **Deciding reply**: a user reply no agent reply has handled that names or corrects the slot or variant of a comment
+  choice, or says yes without doubt to the agent's outstanding question about applying a winner already explicit in
+  the choice or its thread (rule 3's question whether they want the chosen variant back, which rule 1 asks too, or any
+  later question about that winner). The slot and variant carry forward unless that reply changes them. None of these
+  is a deciding reply: a bare acknowledgement that answers no outstanding question about the winner; a reply a later
+  agent reply already handled (one an agent applied before rule 3 set the item `needs-info`, for example), even when
+  it names a slot and variant; a no, or any answer that declines the pending winner action. When the user answered
+  the agent's question more than once, only their latest answer counts: a later yes decides, and a later no takes back
+  an earlier yes.
+- **Choice time**: a choice's `createdAt`, except that a choice with a deciding reply, or a comment choice whose
+  winner a later reply corrected, takes that reply's `createdAt`. Wherever these rules order choices (newest, newer,
+  older, latest), they use this time. On a tie, a `choose_variant` item counts as newer than a comment, and otherwise
+  the one `list_feedback` lists later (it lists oldest first) is the newer one.
+- **Withdrawn**: the latest lookup of its own kind no longer lists the choice, or shows it archived, resolved or
+  deleted. One the user archived, resolved or deleted stays withdrawn: change no code for it, and never `reply` on it
+  or set its status again.
+- **Declined**: a choice that is not withdrawn, where the user's latest answer to the agent's question about its
+  winner is a no. Unless it is already `done`, end it with no code change: `reply` that the code stays as it is unless
+  an agent reply already answered that no, then `set_status` `done`. It is never applied, and it replaces nothing.
+- **Actionable**: a choice that is neither withdrawn nor declined and whose status is `open` or `working`, or is
+  `needs-info` with a deciding reply. A `needs-info` choice without one waits for the user: change nothing for it. The
+  rules below act only on actionable choices, and only an actionable choice counts as newer, replaces another or keeps
+  its variant from deletion. The pre-edit check's claim takes a `needs-info` one up again as `working`.
+- **Applied**: a choice is applied once step 5 of applying a choice set it `done`, on any path below, or once rule 3's
+  last bullet found its variant already the one the code keeps and set it `done`. A withdrawn, declined or
+  `needs-info` choice is not applied. Older choices for a slot are resolved as replaced only after its newest is
+  applied (rule 2).
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
-confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
-first. Slot names are unique only within a page: a slot is the `Variants` element that renders on the item's `pageUrl`
-under the name `choice.slot`. `pageUrl` has no fragment (`#…`), so when more than one `Variants` element named
-`choice.slot` can render under it (on different hash routes or views, for example), a choice cannot be tied to one
-element: change no code, `reply` naming where each of those elements renders, and `set_status` `needs-info`. Never
+confirm may have been filed as well. Only the newest actionable choice for a slot counts, so choices are the exception
+to oldest first. Slot names are unique only within a page: a slot is the `Variants` element that renders on the item's
+`pageUrl` under the name `choice.slot`. `pageUrl` has no fragment (`#…`), so when more than one `Variants` element
+named `choice.slot` can render under it (on different hash routes or views, for example), a choice cannot be tied to
+one element: change no code, `reply` naming where each of those elements renders, and `set_status` `needs-info`. Never
 group or supersede such choices against each other. Before you collapse anything:
 
 1. Finish your own interrupted collapses first. Among the choices waiting (`list_feedback` with
-   `kind: "choose_variant"`, a lookup only; keep your cursor), take each of your own `working` items whose slot no
-   longer renders through `Variants`. Finish its collapse only when the variant the code keeps is this item's
+   `kind: "choose_variant"`, a lookup only; keep your cursor), take each of your own actionable `working` items whose
+   slot no longer renders through `Variants`. Finish its collapse only when the variant the code keeps is this item's
    `choice.variant`: you replaced the element and stopped before the cleanup. Run the pre-edit check below on it, then
    steps 3 and 4 of applying a choice, `npx iterbar check` included, then step 5's `reply` and `set_status` `done`.
    When the code keeps another variant (the slot was collapsed by hand to it), change no code and delete nothing:
@@ -207,16 +217,15 @@ group or supersede such choices against each other. Before you collapse anything
    brings it back. Never resolve such an item as replaced, even when a newer choice for its slot waits; the pre-edit
    check and the next rules handle that newer choice.
 2. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
-   cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
-   together, and also put choices from different URLs in one group when you find they render the same `Variants`
-   element. Choices for different elements are independent, even with the same slot name: apply each of them. For a
-   slot with more than one choice, apply only the newest: the latest time (its `createdAt`, or its deciding reply's,
-   as above, for either kind), and on a tie the one `list_feedback` lists later (it lists oldest first). Never apply
-   an older choice, even one that arrived or was listed first. Leave the older ones as they are until the newest has
-   passed the pre-edit check (it is claimed and still `working`) or has ended with no code change; then, on each
-   older one, `reply` that a later choice (name its variant) replaced it, then `set_status` `resolved`. If the newest
-   was withdrawn instead, group the slot's choices again from a new lookup. A `created` event that later brings one of
-   those older items is handled.
+   cursor), end each declined one as Declined says, and take the actionable ones. Group them by slot: by `pageUrl` and
+   `choice.slot` together, and also put choices from different URLs in one group when you find they render the same
+   `Variants` element. Choices for different elements are independent, even with the same slot name: apply each of
+   them. For a slot with more than one actionable choice, apply only the newest by choice time. Never apply an older
+   choice, even one that arrived or was listed first. Leave the older ones as they are until the newest is applied;
+   then look up the slot's choices again and, on each older one that is still actionable, `reply` that a later choice
+   (name its variant) replaced it, then `set_status` `resolved`. If the newest ends any other way (withdrawn, declined
+   or `needs-info`), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where
+   it no longer counts. A `created` event that later brings one of those older items is handled.
 3. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
    Take the first of these that applies:
    - The variant it keeps is not the chosen one. Unless a reply decides the item (as above) with a yes to bringing
@@ -228,36 +237,36 @@ group or supersede such choices against each other. Before you collapse anything
      to 5 with the kept variant as a discarded one. When its code is gone, change no code: `reply` that it was
      removed, then `set_status` `needs-info`.
    - A discarded variant's component, import, test or story remains: the slot was collapsed by hand and not finished,
-     so finish it. Run the pre-edit check below on the item (it claims an `open` item), then step 3 of applying a
+     so finish it. Run the pre-edit check below on the item (it claims an actionable item), then step 3 of applying a
      choice (delete those leftovers) and step 4's checks, `npx iterbar check` included, before step 5's `reply` and
      `set_status` `done`.
    - Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: `reply` with the
-     variant that is kept, then `set_status` `done`.
+     variant that is kept, then `set_status` `done`. The item is applied, so rule 2 resolves the slot's older choices.
 
 The pre-edit check comes before every edit or deletion for a choice, on every path: applying it, finishing your own
 interrupted collapse (rule 1) and finishing a hand collapse (rule 3). Never edit code for an item that has not passed
 it:
 
-1. Claim the item: `set_status` `working` only while the latest lookup of its own kind still lists it as `open` or
-   `working`. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it.
+1. Claim the item: `set_status` `working` only while it is actionable, judged from the latest lookup of its own kind
+   and, for a `needs-info` item, its thread read with `get_feedback`. If it is not, change no code and stop on it: end
+   a declined one as Declined says, and leave a withdrawn one, or one that waits for the user, as it is.
 2. Immediately before the first edit or deletion, look up the slot's choices again with `list_feedback` and
    `kind: "choose_variant"`, and `kind: "comment"` as well (lookups only; keep your cursor), then read this item again
    with `get_feedback`. If either read no longer lists it or shows it archived, resolved, deleted or no longer
    `working`, the choice was withdrawn: change no code, do not reply or set its status again, and stop on it. If a
    user reply since you last read the thread changes a comment choice's slot or variant, change no code and take it up
-   again from rule 2 with the choice it names now; if the user's latest answer to the agent's question is now a no,
-   change no code and end the item as above (`reply` that the code stays as it is, then `set_status` `done`); if it
-   leaves the choice in doubt, change no code and ask as above.
-3. In that lookup, only a newer choice for the slot whose status is `open` or `working` counts. A newer choice that
-   is archived, resolved or deleted replaces nothing: ignore it. While the slot still renders through `Variants`
-   (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no `reply`
-   and no status write yet), and apply the newest choice instead, from step 1 of applying a choice. This item is
-   resolved as replaced only as rule 2 says, once the newest has passed the pre-edit check or ended with no code
-   change. If the newest is withdrawn instead, group the slot's choices again from a new lookup. Once the slot no
-   longer renders through `Variants` (rules 1 and 3), a newer one that names this item's
-   variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, `reply` with the
-   variant the code keeps and that a newer choice for that variant waits, then `set_status` `needs-info`. Never
-   resolve this item as replaced; rule 3's first bullet then handles the newer choice.
+   again from rule 2 with the choice it names now; if the item is now declined, change no code and end it as Declined
+   says; if it leaves the choice in doubt, change no code and ask as above.
+3. In that lookup, only a newer actionable choice for the slot counts. A newer choice that is not actionable
+   (withdrawn, declined, or waiting for the user) replaces nothing: ignore it. While the slot still renders through
+   `Variants` (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no
+   `reply` and no status write yet), and apply the newest choice instead, from step 1 of applying a choice. This item
+   is resolved as replaced only as rule 2 says, once the newest is applied; if the newest ends any other way, group
+   the slot's choices again from a new lookup. Once the slot no longer renders through `Variants` (rules 1 and 3), a
+   newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup:
+   delete nothing, `reply` with the variant the code keeps and that a newer choice for that variant waits, then
+   `set_status` `needs-info`. Never resolve this item as replaced; rule 3's first bullet then handles the newer
+   choice.
 
 To apply the newest choice for a slot:
 
@@ -267,12 +276,14 @@ To apply the newest choice for a slot:
    working.
 3. Delete the other variants' components, and remove the slot's leftovers: imports, the Variants import if nothing
    else uses it, and test or story files written only for the discarded variants. Delete only code used nowhere else
-   in the app: a component that another file still imports stays. Never delete a variant that an `open` or `working`
-   choice for the slot names.
+   in the app: a component that another file still imports stays. Never delete a variant that an actionable choice
+   for the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is
+   applied).
 4. Check that the project still builds and its tests pass, and that nothing else referenced the deleted variants
    (search for their names). Run `npx iterbar check` in the app's folder: it lists every slot that still has more
    than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot
    must no longer be among them. Other slots it lists are the user's to choose; leave them.
-5. `reply` with the variant that was kept and what was removed, then `set_status` to `done`.
+5. `reply` with the variant that was kept and what was removed, then `set_status` to `done`. The choice is now
+   applied: resolve the slot's older choices as rule 2 says.
 
 Never collapse a slot without an explicit choice from the user.
