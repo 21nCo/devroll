@@ -79,15 +79,37 @@ describe("the shipped Iterbar skill", () => {
     expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly from its own code, and change no other file yet: every discarded variant's code stays as it is");
     // The cleanup check re-reads the item too: a withdrawal stops it silently, and a reply or another choice keeps the code.
     expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read the item again with get_feedback. If the item is withdrawn or no longer working, change and delete nothing more, and do not reply or set its status again. If its thread now has a user reply, or another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there (answering the user's reply as rule 3 says), then set_status needs-info");
-    expect(apply).toContain("Otherwise, if the chosen variant is not the original, move its code to where the original lived and give it the original's name");
+    // The winner takes the original's place and name only when nothing outside the collapsed slot uses the original;
+    // otherwise the original stays as it is, so another slot or page that renders it does not change.
+    expect(apply).toContain("Otherwise, if the chosen variant is not the original, look at what else uses the original. Only when nothing outside the collapsed slot uses it (no other file imports it and no other element renders it), move the chosen variant's code to where the original lived and give it the original's name; when anything else uses it, keep the original as it is and keep the chosen variant under its own name");
+    expect(apply).not.toContain("so imports elsewhere keep working");
     expect(apply).toContain("Delete only discarded code used nowhere else in the app");
     expect(apply).toContain("run npx iterbar check in the app's folder");
     expect(apply).toContain("Then reply with what was kept and removed, and set_status done");
-    const order = ["Claim it with set_status working", "Immediately before the first edit", "Replace the Variants element", "Immediately before changing or deleting", "move its code to where the original lived", "Delete only discarded code", "set_status done"];
+    const order = ["Claim it with set_status working", "Immediately before the first edit", "Replace the Variants element", "Immediately before changing or deleting", "look at what else uses the original", "move the chosen variant's code to where the original lived", "Delete only discarded code", "set_status done"];
     const at = order.map((step) => apply.indexOf(step));
     expect(at, order.join(" < ")).toEqual([...at].sort((a, b) => a - b));
     expect(at.every((index) => index > -1)).toBe(true);
     expect(choose).toContain("Never collapse a slot without an explicit choice from the user");
+  });
+
+  it("sends every choice to the collapse rules: the per-item loop and batches never claim, finish or reopen one", async () => {
+    const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replaceAll("**", "").replace(/\s+/g, " ");
+    const section = (heading: string, next: string) => {
+      const start = text.indexOf(heading);
+      expect(start, heading).toBeGreaterThan(-1);
+      return text.slice(start, text.indexOf(next, start));
+    };
+    const iterate = section("## Iterate on comments", "1. At the start of a session");
+    expect(iterate).toContain("An item that chooses a winner (a choose_variant item, or a comment that chooses a winner for a slot) is a choice: handle it only under \"Collapse to a chosen variant\" below");
+    expect(iterate).toContain("The steps here and under Batches never claim a choice, change code for it, set it done or resolved, or reopen it on a reply, and a later choice never replaces an earlier one");
+    // Batches set the choices aside before the batch-wide claim, and a supersededBy copy of a choice is a choice of its own.
+    const batches = section("### Batches", "When nothing new is left");
+    const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch";
+    expect(batches).toContain(aside);
+    expect(batches).toContain("A supersededBy link between choices changes nothing: every copy is a separate waiting choice under that section's rule 2");
+    expect(batches).toContain("Then set_status working on every other unfinished item of the batch");
+    expect(batches.indexOf(aside)).toBeLessThan(batches.indexOf("set_status working on every other unfinished item"));
   });
 
   it("no longer carries the multi-choice protocol deferred to ROLL-67", async () => {

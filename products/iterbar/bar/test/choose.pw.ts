@@ -254,13 +254,16 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   await expect(inBar(page, "[data-role=choose-winner]")).toHaveText("Choose v2 as the winner");
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" } })]);
 
-  // A later choice for the slot that is sent settles the question: the notice goes.
+  // A later choice for the slot that is sent does not replace the unclear one: if both were filed, the agent applies
+  // neither and asks for a fresh choice, so the notice stays and the message says so.
   fake.dropFeedbackAnswer = false;
   await inBar(page, "[data-role=choose-winner]").click();
   await expect(inBar(page, "[data-role=choose-uncertain-text]")).toBeVisible();
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v2 of pricing.");
-  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeEmpty();
+  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot("- status: \"Sent: your choice of v2 for pricing. "
+    + "An earlier choice for pricing may also be stored; if it is, your agent asks you to archive both and choose once more.\"");
+  await expect(inBar(page, "[data-role=choose-uncertain-text]")).toHaveText(
+    "Your choice of v1 for pricing may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.");
 });
 
 test("the notice of a choice that may be stored stays through another slot, a slot with one variant and the next confirmation, until dismissed", async ({ page, openFixture, fixtureServer }) => {
@@ -333,7 +336,7 @@ test("the notice of a choice that may be stored stays when the page has no slot 
   expect(fake.posts).toHaveLength(1);
 });
 
-test("each choice that gets no clear answer keeps its own notice: dismissing or settling one leaves the others", async ({ page, openFixture, fixtureServer }) => {
+test("each choice that gets no clear answer keeps its own notice: dismissing one leaves the others, and a later sent choice keeps them", async ({ page, openFixture, fixtureServer }) => {
   const fake = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   await registerSlots(page, [PRICING]);
@@ -364,16 +367,20 @@ test("each choice that gets no clear answer keeps its own notice: dismissing or 
   await expect(pricingNotice).toBeVisible();
   await expect(pricingNotice.locator("[data-role=choose-uncertain-dismiss]")).toBeFocused();
 
-  // Another unclear send for hero, then a sent choice for pricing: only pricing's notice goes.
+  // Another unclear send for hero, then a sent choice for pricing: both notices stay.
   await sendFor("hero");
   await expect(items).toHaveCount(2);
   fake.dropFeedbackAnswer = false;
   await sendFor("pricing");
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v1 of pricing.");
-  await expect(items).toHaveCount(1);
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your choice of v1 for pricing. "
+    + "An earlier choice for pricing may also be stored; if it is, your agent asks you to archive both and choose once more.");
+  await expect(items).toHaveCount(2);
   await expect(heroNotice).toBeVisible();
+  await expect(pricingNotice).toBeVisible();
 
   await heroNotice.locator("[data-role=choose-uncertain-dismiss]").click();
+  await expect(items).toHaveCount(1);
+  await pricingNotice.locator("[data-role=choose-uncertain-dismiss]").click();
   await expect(items).toHaveCount(0);
   await expect(inBar(page, "[data-role=choose-winner]")).toBeFocused();
   expect(fake.posts.map((post) => post.draft)).toEqual([["hero", "a"], ["pricing", "v1"], ["hero", "a"], ["pricing", "v1"]]

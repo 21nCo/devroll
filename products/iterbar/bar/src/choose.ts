@@ -54,7 +54,7 @@ interface Confirmation {
 /** A choice whose send got no clear answer, so the daemon may have filed it: what the bar warns about until dismissed. */
 interface Uncertain {
   readonly pageUrl: string | null;
-  /** The fragment the choice was confirmed on: only a later choice sent on the same page and fragment clears it. */
+  /** The fragment the choice was confirmed on. */
   readonly fragment: string;
   readonly slot: string;
   readonly winner: string;
@@ -72,13 +72,11 @@ interface Uncertain {
  * comes back to it, so any other send needs a confirmation of its own. A slot with a single variant has nothing to
  * choose, so the control is hidden.
  * A send that got no clear answer may have been filed: each such send keeps a notice of its own, listed whatever the
- * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it or a later choice
- * for that page (fragment included) and slot is sent. A later confirmed choice may clear it because the newest
- * choice for a slot supersedes every earlier one: the skill has the agent group the open `choose_variant` items by
- * page and slot, apply only the newest of each group (latest `createdAt`, a tie going to the one listed later),
- * resolve the older ones as replaced, and change no code for a choice whose slot is already collapsed, so an earlier
- * send the daemon did file never undoes the user's final winner. The filed page has no fragment, so the skill asks
- * instead when more than one element of the slot's name can render under it.
+ * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it. A later choice
+ * sent for that page and slot keeps it too: the skill applies a choice only when it is the one waiting for its slot,
+ * so if the unclear send was filed, the agent changes no code and asks the user to archive both and choose once more,
+ * and the message of that later send says so. The filed page has no fragment, so the skill also asks when more than
+ * one element of the slot's name can render under it.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -213,10 +211,12 @@ export class ChooseWinner {
     let keepOpen = false;
     try {
       await this.#options.send(open.choice, this.#note.value, open.pageUrl);
-      message = `Sent: your agent keeps ${variant} of ${slot}.`;
-      // A later choice for the page (fragment included) and slot that was filed replaces whatever the unclear ones did.
-      this.#removeUncertain((entry) => entry.slot === slot && entry.pageUrl === open.pageUrl
-        && entry.fragment === open.fragment);
+      // An unclear send for the slot may be stored too: the agent then sees two choices and applies neither, so the
+      // notice stays and the message says what the agent may ask.
+      message = this.#uncertain.some((entry) => entry.slot === slot && entry.pageUrl === open.pageUrl)
+        ? `Sent: your choice of ${variant} for ${slot}. An earlier choice for ${slot} may also be stored; if it is, `
+          + "your agent asks you to archive both and choose once more."
+        : `Sent: your agent keeps ${variant} of ${slot}.`;
     } catch (error) {
       if (error instanceof DaemonRequestError && error.mayBeStored) {
         // No clear answer: the daemon may have filed it, and a second one would be a second instruction.
