@@ -163,6 +163,42 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
 }
 
+/**
+ * How many imports, re-exports and `import()`s of `name` in `program` load it at runtime: those left once types are
+ * erased (`import type`, `export type`, or only `{ type … }` specifiers are not). A later transform can drop such a
+ * load (an unused import), never legitimately add one.
+ */
+export function runtimeLoads(program: unknown, name: string): number {
+  let loads = 0;
+  const pending = [program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (typeof node !== "object" || node === null) continue;
+    if (Array.isArray(node)) {
+      pending.push(...node as unknown[]);
+      continue;
+    }
+    pending.push(...Object.values(node));
+    if (!isNode(node) || literalString(node.source as Node | null) !== name) continue;
+    const specifiers = Array.isArray(node.specifiers) ? node.specifiers as Node[] : [];
+    const kind = node.type === "ImportDeclaration" ? "importKind" : "exportKind";
+    const erased = node[kind] === "type" || (specifiers.length > 0 && specifiers.every((specifier) => specifier[kind] === "type"));
+    const loading = ["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"].includes(node.type);
+    if (loading && !erased) loads += 1;
+  }
+  return loads;
+}
+
+/** {@link runtimeLoads} of `@iterbar/svelte` in a script module's code as written, or null when it does not parse. */
+export function svelteScriptLoads(parser: SvelteParser, code: string, filename: string, typescript: boolean): number | null {
+  try {
+    const ast = parser.parse(`<script module${typescript ? ' lang="ts"' : ""}>${code}</script>`, { filename, modern: true });
+    return runtimeLoads(ast.module?.content ?? null, SVELTE_PACKAGE);
+  } catch {
+    return null;
+  }
+}
+
 /** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
 function typeOnly(declaration: Node, specifier: Node | null): boolean {
   return declaration.exportKind === "type" || specifier?.exportKind === "type";

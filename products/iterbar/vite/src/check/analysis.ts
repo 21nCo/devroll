@@ -6,7 +6,7 @@ import type { ReactBabelOptions } from "../source/index.js";
 import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
-import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
+import { runtimeLoads, SVELTE_PACKAGE, svelteScriptLoads, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
 import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
@@ -328,6 +328,8 @@ export class VariantsAnalysis {
   readonly #pending = new Map<string, string>();
   /** React modules left out of the Babel pass, which would not parse them, with why; a runtime import of the package there fails closed. */
   readonly #unparsed = new Map<string, string>();
+  /** Script modules read ahead of other transforms, with how many runtime loads of `@iterbar/svelte` their code had then. */
+  readonly #scriptLoads = new Map<string, number>();
   /** For one {@link finish}: each path's {@link #classify} result. */
   readonly #targets = new Map<string, Target>();
   /** For one {@link finish}: real package directories, each with the subpath selected, whose entries and dependencies, followed to the end, load neither package. */
@@ -399,14 +401,19 @@ export class VariantsAnalysis {
    * either package fails closed at the end of the build.
    */
   transform(code: string, id: string, root: SourceRoot, svelte: () => SvelteParser | null): void {
-    for (const state of [this.#usages, this.#read, this.#pending, this.#unparsed]) state.delete(id);
+    for (const state of [this.#usages, this.#read, this.#pending, this.#unparsed, this.#scriptLoads]) state.delete(id);
     const file = analysisPath(root, id);
     if (file === null || NOT_CODE_QUERY.test(id) || !(SCRIPT.test(id) || SCRIPT.test(id.split("?")[0]!))) return;
     if (code.includes(REACT_PACKAGE)) this.#pending.set(id, file);
     if (!code.includes(SVELTE_PACKAGE)) return;
     const parser = svelte();
-    const found = parser ? svelteScriptVariants(parser, code, id, /\.[cm]?tsx?$/.test(id.split("?")[0]!)) : null;
-    if (found) this.#record(id, svelteUsages(found, code, file), SVELTE_PACKAGE);
+    const typescript = /\.[cm]?tsx?$/.test(id.split("?")[0]!);
+    const found = parser ? svelteScriptVariants(parser, code, id, typescript) : null;
+    if (!parser || !found) return;
+    this.#record(id, svelteUsages(found, code, file), SVELTE_PACKAGE);
+    // What was read here covers only the loads in this code: one a later transform adds fails closed ({@link #unread}).
+    const loads = svelteScriptLoads(parser, code, id, typescript);
+    if (loads !== null) this.#scriptLoads.set(id, loads);
   }
 
   /**
@@ -467,7 +474,8 @@ export class VariantsAnalysis {
    */
   async #unread(id: string, name: string, graph: ModuleGraph): Promise<string | null> {
     let named = false;
-    for (const source of importSources(graph.astOf(id))) {
+    const ast = graph.astOf(id);
+    for (const source of importSources(ast)) {
       if (source === REACT_PACKAGE || source === SVELTE_PACKAGE) {
         named ||= source === name;
         continue;
@@ -476,6 +484,10 @@ export class VariantsAnalysis {
       if (resolved !== null && this.packageOf(resolved) === name) {
         return `the module imports ${name} under another name (${JSON.stringify(source)}), so its Variants cannot be checked`;
       }
+    }
+    const loads = name === SVELTE_PACKAGE ? this.#scriptLoads.get(id) : undefined;
+    if (named && loads !== undefined && runtimeLoads(ast, name) > loads) {
+      return `the module imports ${name}, but a transform after the analysis added a load of it that the analysis did not read, so its Variants cannot be checked`;
     }
     if (named && this.#read.get(id)?.has(name)) return null;
     const unparsed = name === REACT_PACKAGE ? this.#unparsed.get(id) : undefined;

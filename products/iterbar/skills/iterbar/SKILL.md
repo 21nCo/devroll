@@ -153,11 +153,14 @@ The user picks a winner with a `choose_variant` feedback item (`choice: { slot, 
 
 A winner chosen in a comment is a choice too, and every rule below applies to it, with its slot and variant read from
 its text and its element. If the comment does not name one slot and one variant without doubt, change no code: `reply`
-asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. Wherever these
-rules look up the choices waiting with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a
-lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped
-with the slot's other choices and ordered with them by `createdAt` (on a tie with a `choose_variant` item, the
-`choose_variant` item counts as the newer one). An item's own status is always read from the lookup of its own kind:
+asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. The user's latest
+reply in the comment's thread (read it with `get_feedback`) that names or corrects the slot or variant decides the
+comment's choice, never the variant the comment first named; when that reply still leaves doubt, ask again as above.
+Wherever these rules look up the choices waiting with `list_feedback` and `kind: "choose_variant"`, also look up
+`kind: "comment"` (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its
+slot: it is grouped with the slot's other choices and ordered with them by `createdAt`, or by the `createdAt` of the
+user reply that decided it when there is one (on a tie with a `choose_variant` item, the `choose_variant` item counts as
+the newer one). An item's own status is always read from the lookup of its own kind:
 `kind: "comment"` for a comment choice, `kind: "choose_variant"` for the others.
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not

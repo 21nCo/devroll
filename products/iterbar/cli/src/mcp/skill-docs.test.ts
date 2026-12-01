@@ -83,6 +83,11 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("A winner chosen in a comment is a choice too, and every rule below applies to it");
     expect(choose).toContain("If the comment does not name one slot and one variant without doubt, change no code: reply asking which slot and variant they mean, and set_status needs-info");
     expect(choose).toContain("Wherever these rules look up the choices waiting with list_feedback and kind: \"choose_variant\", also look up kind: \"comment\" (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by createdAt");
+    // A later user reply in the comment's thread names or corrects the winner: it decides the choice and its order, so
+    // the agent never collapses to the variant the comment first named.
+    expect(choose).toContain("The user's latest reply in the comment's thread (read it with get_feedback) that names or corrects the slot or variant decides the comment's choice, never the variant the comment first named");
+    expect(choose).toContain("or by the createdAt of the user reply that decided it when there is one");
+    expect(choose.indexOf("The user's latest reply in the comment's thread")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");
     expect(choose.indexOf("A winner chosen in a comment")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     // Only a newer actionable choice counts. After the element was replaced, one naming another variant stops the

@@ -924,6 +924,29 @@ describe("iterbar check: Svelte", () => {
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
   });
 
+  it("fails closed on a script module when a later transform adds a load of @iterbar/svelte the analysis did not read", async () => {
+    // The analysis reads src/ui.ts before other transforms: only a type import, so nothing to report. A later plugin
+    // then re-exports Variants at runtime, and App.svelte renders it under another name with two variants.
+    const inject: PluginOption = {
+      name: "inject-reexport",
+      transform: (code, id) => (id.endsWith("/src/ui.ts") ? `${code}export { Variants as V } from "@iterbar/svelte";\n` : null),
+    };
+    await write({
+      ...SVELTE_PARTS,
+      "src/ui.ts": 'import type { Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',
+      ...svelteApp('<script lang="ts">\n  import { V, ready } from "./ui";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+        + '{#if ready}<V slot="pricing" default="a" variants={{ a: A, b: B }} />{/if}\n'),
+    });
+    const reason = "the module imports @iterbar/svelte, but a transform after the analysis added a load of it that the analysis did not read, so its Variants cannot be checked";
+    const result = await check("svelte", [iterbar(), inject]);
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(found(result)).toEqual([{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }]);
+    expect(await plainBuildWarnings([svelte(), iterbar(), inject])).toContain(`src/ui.ts:1:1 (slot not a literal): ${reason}`);
+    // Without the injected load the same module passes: its only use of the package is a type.
+    await writeFile(join(root, "src/App.svelte"), '<script lang="ts">\n  import { ready } from "./ui";\n</script>\n\n{#if ready}<p>Ready</p>{/if}\n');
+    expect(await check("svelte")).toMatchObject({ passed: true, error: null });
+  });
+
   it("fails closed on a script module whose code spells </script>", async () => {
     // Read inside a component's module script, the first `</script>` would end it there and the `<script>` after would
     // balance the closing tag, so the re-export on line 2 would be markup text and the module would seem to use nothing.

@@ -81,6 +81,26 @@ test("choosing the shown variant as the winner creates a choose_variant record t
   await expect(inBar(page, `[data-feedback-id="${stored.id}"] .thread-text`)).toHaveText("Chose pricing: v3. The cards read best");
 });
 
+test("the chooser's empty status regions stay in the accessibility tree, so what is written into them is announced", async ({ page, openFixture, fixtureServer }) => {
+  await registerOrigin(fixtureServer.origin);
+  await openFixture("/shop");
+  await registerSlots(page, [PRICING]);
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 10_000 });
+  await openPanel(page, "variants");
+
+  // Nothing sent yet: both live regions are empty, take no space, and are still exposed as status regions.
+  for (const role of ["choose-status", "choose-uncertain"]) {
+    const region = inBar(page, `[data-role=${role}]`);
+    await expect(region).toBeEmpty();
+    await expect(region).toMatchAriaSnapshot("- status");
+    expect((await region.boundingBox())?.height).toBeLessThanOrEqual(1);
+  }
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-send]").click();
+  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot("- status: \"Sent: your agent keeps v1 of pricing.\"");
+});
+
 test("cancelling sends nothing, and a slot with one variant offers no choice", async ({ page, openFixture, fixtureServer }) => {
   await registerOrigin(fixtureServer.origin);
   await openFixture();
@@ -240,7 +260,7 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   await expect(inBar(page, "[data-role=choose-uncertain-text]")).toBeVisible();
   await inBar(page, "[data-role=choose-send]").click();
   await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v2 of pricing.");
-  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeEmpty();
 });
 
 test("the notice of a choice that may be stored stays through another slot, a slot with one variant and the next confirmation, until dismissed", async ({ page, openFixture, fixtureServer }) => {
@@ -281,7 +301,7 @@ test("the notice of a choice that may be stored stays through another slot, a sl
   await expect(notice).toHaveText(text);
 
   await inBar(page, "[data-role=choose-uncertain-dismiss]").click();
-  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-uncertain]")).toBeEmpty();
   await expect(inBar(page, "[data-role=choose-winner]")).toBeFocused();
   expect(fake.posts).toHaveLength(1);
 });
