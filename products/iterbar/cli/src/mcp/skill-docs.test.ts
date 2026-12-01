@@ -78,10 +78,14 @@ describe("the shipped Iterbar skill", () => {
     // with no code change and keeps the status the user gave it.
     expect(choose).toContain("Claim the item: set_status working only while the latest lookup still lists it as open or working. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
     expect(choose).toContain("Immediately before the first edit or deletion, look up the slot's choices again with list_feedback and kind: \"choose_variant\" (a lookup only; keep your cursor), and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
-    // Only a newer actionable choice counts. Before any edit it replaces this item; after the element was replaced, one
-    // naming another variant stops the cleanup and asks, and this item is never resolved as replaced.
+    // Only a newer actionable choice counts. After the element was replaced, one naming another variant stops the
+    // cleanup and asks, and this item is never resolved as replaced.
     expect(choose).toContain("only a newer choice for the slot whose status is open or working counts. A newer choice that is archived, resolved or deleted replaces nothing: ignore it");
-    expect(choose).toContain("While the slot still renders through Variants (nothing edited yet), a newer one replaces this item: reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
+    // Before any edit a newer one takes this item's place, but the item is left as it is: it is resolved as replaced
+    // only by rule 2's order, so a newest choice withdrawn during its own check leaves it waiting.
+    expect(choose).toContain("While the slot still renders through Variants (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no reply and no status write yet), and apply the newest choice instead, from step 1 of applying a choice");
+    expect(choose).toContain("This item is resolved as replaced only as rule 2 says, once the newest has passed the pre-edit check or ended with no code change. If the newest is withdrawn instead, group the slot's choices again from a new lookup");
+    expect(choose).not.toContain("a newer one replaces this item");
     expect(choose).toContain("a newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, reply with the variant the code keeps and that a newer choice for that variant waits, then set_status needs-info. Never resolve this item as replaced");
     // Older choices are resolved as replaced only once the newest has passed the check or ended without an edit.
     expect(choose).toContain("Leave the older ones as they are until the newest has passed the pre-edit check (it is claimed and still working) or has ended with no code change; then, on each older one, reply that a later choice (name its variant) replaced it, then set_status resolved");

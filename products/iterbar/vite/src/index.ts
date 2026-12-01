@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
+import { reactParse } from "./check/babel.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -190,11 +191,12 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
 
     api: {
       /**
-       * `@vitejs/plugin-react` calls this for each module it compiles with Babel, in dev only since the plugin applies
-       * to dev only: it adds the Babel plugin that stamps JSX host elements with their source location.
+       * `@vitejs/plugin-react` calls this for each module it compiles with Babel. In dev it adds the Babel plugin that
+       * stamps JSX host elements with their source location; in a build, the analysis for a module that names
+       * `@iterbar/react` and that the plugin's Babel parser accepts.
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
-        if (building(config)) return analysis.reactBabel(babel, context.id);
+        if (building(config)) return analysis.reactBabel(babel, context.id, reactParse(config.root));
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },

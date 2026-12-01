@@ -238,6 +238,34 @@ describe("iterbar check: React", () => {
     expect(result.leftovers).toEqual([expect.objectContaining({ file: "src/main.js", reason: expect.stringContaining("did not compile it") })]);
   });
 
+  it("leaves a module Babel cannot parse to the build: a decorated store with a type import passes, a decorated slot fails closed", async () => {
+    const decorator = "function logged<T>(value: T, _context: ClassMethodDecoratorContext): T {\n  return value;\n}\n";
+    await write({
+      ...reactApp(`${REACT_HEADER}import { Store } from "./store";\n`
+        + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const store = new Store();\n"),
+      "src/store.ts": `import type { Variants } from "@iterbar/react";\n${decorator}export class Store {\n  @logged\n  load(): number {\n    return 1;\n  }\n}\n`
+        + "export type Slot = typeof Variants;\n",
+    });
+    // esbuild compiles the decorators; @vitejs/plugin-react's Babel parser, without the decorators syntax, would throw.
+    expect(await plainBuildWarnings([react(), iterbar()])).not.toContain("Variants");
+    let result = await check("react");
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 5, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(result.passed).toBe(true);
+
+    await write(reactApp(`${REACT_HEADER}${decorator}class Panel {\n  @logged\n  render() {\n    return <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n  }\n}\n`
+      + "export const App = () => new Panel().render();\n"));
+    const reason = "the module imports @iterbar/react, but @vitejs/plugin-react's Babel pass cannot parse it, so its Variants cannot be checked";
+    expect(await plainBuildWarnings([react(), iterbar()])).toContain(`src/App.tsx:1:1 (slot not a literal): ${reason}`);
+    result = await check("react");
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 1, slot: null, variants: null, reason }]);
+    expect(result.passed).toBe(false);
+
+    // With the decorators syntax in the app's own Babel options, the analysis reads the module.
+    const decorators = react({ babel: { parserOpts: { plugins: ["decorators"] } } });
+    result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [decorators, iterbar()], build: BUILD } });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 10, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
   it("reads repeated props as React does, and fails closed on destructured, exported and runtime-loaded variants", async () => {
     await write(reactApp(`${REACT_HEADER}const { variants } = { variants: { a: A, b: B } };\nexport const shared = { a: A };\n`
       + "export const App = () => <>\n"
@@ -528,6 +556,27 @@ describe("iterbar check: React", () => {
     const result = await check("react", [iterbar()], EXTERNAL_DS);
     expect(result.passed).toBe(false);
     expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+  });
+
+  it("fails closed on an external package whose legacy main leaves node_modules for a workspace file, itself or as a dependency", async () => {
+    await write({
+      ...reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+        + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"),
+      "packages/design/index.js": "export { Variants } from \"@iterbar/react\";\n",
+    });
+    // Node resolves `main` from the package's directory with no check that it stays inside it.
+    await installed({ ds: { main: "../../packages/design/index.js" } });
+    const result = await check("react", [iterbar()], EXTERNAL_DS);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which the build leaves external outside node_modules");
+
+    await installed({ ds: { dependencies: { "ds-core": "^1.0.0" } }, "ds-core": { main: "../../packages/design/index.js" } });
+    expect(found(await check("react", [iterbar()], EXTERNAL_DS))).toEqual([
       { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
     ]);
   });

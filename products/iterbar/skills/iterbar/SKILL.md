@@ -202,9 +202,11 @@ it:
    change no code, do not set its status again, and stop on it.
 3. In that lookup, only a newer choice for the slot whose status is `open` or `working` counts. A newer choice that
    is archived, resolved or deleted replaces nothing: ignore it. While the slot still renders through `Variants`
-   (nothing edited yet), a newer one replaces this item: `reply` on this item that the later choice (name its
-   variant) replaced it, then `set_status` `resolved`, and apply the newest choice instead, from step 1 of applying a
-   choice. Once the slot no longer renders through `Variants` (rules 1 and 3), a newer one that names this item's
+   (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no `reply`
+   and no status write yet), and apply the newest choice instead, from step 1 of applying a choice. This item is
+   resolved as replaced only as rule 2 says, once the newest has passed the pre-edit check or ended with no code
+   change. If the newest is withdrawn instead, group the slot's choices again from a new lookup. Once the slot no
+   longer renders through `Variants` (rules 1 and 3), a newer one that names this item's
    variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, `reply` with the
    variant the code keeps and that a newer choice for that variant waits, then `set_status` `needs-info`. Never
    resolve this item as replaced; rule 3's first bullet then handles the newer choice.

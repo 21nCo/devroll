@@ -3,6 +3,7 @@ import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
 import type { ReactBabelOptions } from "../source/index.js";
+import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
@@ -78,14 +79,16 @@ const EXTERNAL_DEPENDENCY = "\0external-dependency";
 /** The fields of a `package.json` the analysis reads. */
 interface Manifest {
   readonly name?: unknown;
+  readonly main?: unknown;
   readonly dependencies?: unknown;
   readonly peerDependencies?: unknown;
   readonly optionalDependencies?: unknown;
   readonly peerDependenciesMeta?: unknown;
 }
 
-/** An installed package: its real directory (a pnpm link resolved) and its manifest. */
+/** An installed package: its directory as found, its real directory (a pnpm link resolved) and its manifest. */
 interface Installed {
+  readonly path: string;
   readonly directory: string;
   readonly manifest: Manifest;
 }
@@ -102,7 +105,7 @@ function readManifest(directory: string): Installed | null | typeof UNREADABLE {
   try {
     const manifest: unknown = JSON.parse(text);
     return typeof manifest === "object" && manifest !== null && !Array.isArray(manifest)
-      ? { directory: realpathSync(directory), manifest } : UNREADABLE;
+      ? { path: directory, directory: realpathSync(directory), manifest } : UNREADABLE;
   } catch {
     return UNREADABLE;
   }
@@ -222,8 +225,10 @@ export class VariantsAnalysis {
   readonly #usages = new Map<string, VariantsUsage[]>();
   /** The modules an analysis read, with the packages whose imports it read there by their own name. */
   readonly #read = new Map<string, Set<string>>();
-  /** React-capable modules that name `@iterbar/react`, by module id, with their path, until the Babel pass reads them. */
-  readonly #pending = new Map<string, string>();
+  /** React-capable modules that name `@iterbar/react`, by module id, with their path and code, until the Babel pass reads them. */
+  readonly #pending = new Map<string, { readonly file: string; readonly code: string }>();
+  /** React modules left out of the Babel pass, which would not parse them, with why; a runtime import of the package there fails closed. */
+  readonly #unparsed = new Map<string, string>();
   /** For one {@link finish}: each path's {@link #classify} result. */
   readonly #targets = new Map<string, Target>();
   /** For one {@link finish}: real package directories whose dependencies, followed to the end, load neither package. */
@@ -301,10 +306,10 @@ export class VariantsAnalysis {
    * either package fails closed at the end of the build.
    */
   transform(code: string, id: string, root: SourceRoot, svelte: () => SvelteParser | null): void {
-    for (const state of [this.#usages, this.#read, this.#pending]) state.delete(id);
+    for (const state of [this.#usages, this.#read, this.#pending, this.#unparsed]) state.delete(id);
     const file = analysisPath(root, id);
     if (file === null || NOT_CODE_QUERY.test(id) || !(SCRIPT.test(id) || SCRIPT.test(id.split("?")[0]!))) return;
-    if (code.includes(REACT_PACKAGE)) this.#pending.set(id, file);
+    if (code.includes(REACT_PACKAGE)) this.#pending.set(id, { file, code });
     if (!code.includes(SVELTE_PACKAGE)) return;
     const parser = svelte();
     const found = parser ? svelteScriptVariants(parser, code, id, /\.[cm]?tsx?$/.test(id.split("?")[0]!)) : null;
@@ -323,10 +328,21 @@ export class VariantsAnalysis {
     if (found) this.#record(id, svelteUsages(found, code, file), SVELTE_PACKAGE);
   }
 
-  /** `api.reactBabel`: adds the analysis to `@vitejs/plugin-react`'s Babel pass of a module that names `@iterbar/react`. */
-  reactBabel(babel: ReactBabelOptions, id: string): void {
-    const file = this.#pending.get(id);
-    if (file === undefined) return;
+  /**
+   * `api.reactBabel`: adds the analysis to `@vitejs/plugin-react`'s Babel pass of a module that names `@iterbar/react`.
+   * The pass, which the plugin skips in a build without Babel plugins, would throw on a module its parser does not
+   * accept (decorators, which esbuild compiles), so such a module is left out: the build goes on as without the
+   * analysis, and the module fails closed where it imports the package at runtime ({@link #unread}).
+   */
+  reactBabel(babel: ReactBabelOptions, id: string, parse: ReactParse | null): void {
+    const pending = this.#pending.get(id);
+    if (pending === undefined) return;
+    const { file, code } = pending;
+    if (parse === null || !parse(code, id, babel)) {
+      this.#pending.delete(id);
+      this.#unparsed.set(id, parse === null ? "the analysis cannot load @vitejs/plugin-react's Babel" : "@vitejs/plugin-react's Babel pass cannot parse it");
+      return;
+    }
     const plugin: BabelPlugin = reactVariantsPlugin(file, (usage) => this.#record(id, [usage], null), () => {
       this.#pending.delete(id);
       this.#record(id, [], REACT_PACKAGE);
@@ -352,6 +368,8 @@ export class VariantsAnalysis {
       }
     }
     if (named && this.#read.get(id)?.has(name)) return null;
+    const unparsed = name === REACT_PACKAGE ? this.#unparsed.get(id) : undefined;
+    if (unparsed !== undefined) return `the module imports ${name}, but ${unparsed}, so its Variants cannot be checked`;
     return `the module imports ${name}, but ${name === REACT_PACKAGE ? "@vitejs/plugin-react's Babel pass" : "vite-plugin-svelte"} `
       + "did not compile it with the analysis, so its Variants cannot be checked";
   }
@@ -361,7 +379,9 @@ export class VariantsAnalysis {
    * of its manifest followed to the end (each resolved from the real directory of the package that lists it): an
    * Iterbar package, {@link UNREADABLE} when a manifest on the way cannot be read or a dependency it requires is not
    * installed, or null. A peer or optional dependency that is not installed loads nothing. A package on the way whose
-   * real directory is outside `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a dependency {@link EXTERNAL_DEPENDENCY}.
+   * real directory, or the file its legacy `main` names (resolved from the directory as found, as Node does), is outside
+   * `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a dependency {@link EXTERNAL_DEPENDENCY}.
+   * A `main` in another package follows that package too. `exports` targets cannot leave their package.
    */
   #packageLoad(start: Installed): string | null {
     const visited = new Set<string>();
@@ -371,9 +391,13 @@ export class VariantsAnalysis {
       if (visited.has(directory) || this.#clean.has(directory)) continue;
       visited.add(directory);
       if (typeof manifest.name === "string" && PACKAGES.includes(manifest.name)) return manifest.name;
-      const target = this.#classify(directory);
-      if (target === UNREADABLE) return UNREADABLE;
-      if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;
+      const { main } = manifest;
+      for (const path of typeof main === "string" ? [directory, join(current.path, main)] : [directory]) {
+        const target = this.#classify(path);
+        if (target === UNREADABLE) return UNREADABLE;
+        if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;
+        if (target.installed.directory !== directory) pending.push(target.installed);
+      }
       const required = new Set(dependencyNames(manifest.dependencies));
       const names = new Set([...required, ...dependencyNames(manifest.peerDependencies), ...dependencyNames(manifest.optionalDependencies)]);
       for (const name of names) {
@@ -460,7 +484,7 @@ export class VariantsAnalysis {
    * its last build.
    */
   async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = ""): Promise<void> {
-    for (const [id, file] of this.#pending) {
+    for (const [id, { file }] of this.#pending) {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
     this.#pending.clear();
