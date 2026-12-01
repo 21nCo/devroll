@@ -177,16 +177,16 @@ no takes back an earlier yes.
 
 A choice that the lookup of its own kind lists as `needs-info` waits for the user. Take it up again only when a reply
 decides it as above: `set_status` `working` on it so the rules below take it up (they take only `open` and `working`
-items). When the user's latest unhandled answer to the agent's question is a no, change no code: `reply` that the code
-stays as it is, then `set_status` `done`. One the user archived, resolved or deleted stays withdrawn. A choice's time
-is its `createdAt`, except that a choice decided by a reply (a comment choice's latest correction, or the yes that
-took it up again) takes that reply's `createdAt`; wherever these rules order choices (newest, newer, older, latest),
-they use this time. Wherever these rules look up the choices waiting with `list_feedback` and
-`kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor) and count each comment that
-chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by its
-time (on a tie with a `choose_variant` item, the `choose_variant` item counts as the newer one). An item's own status
-is always read from the lookup of its own kind: `kind: "comment"` for a comment choice, `kind: "choose_variant"` for
-the others.
+items). When the user's latest answer to the agent's question is a no, change no code: `reply` that the code stays as
+it is unless an agent reply already answered that no, then `set_status` `done`. One the user archived, resolved or
+deleted stays withdrawn. A choice's time is its `createdAt`, except that a choice decided by a reply (a comment
+choice's latest correction, or the yes that took it up again) takes that reply's `createdAt`; wherever these rules
+order choices (newest, newer, older, latest), they use this time. Wherever these rules look up the choices waiting
+with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor)
+and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and
+ordered with them by its time (on a tie with a `choose_variant` item, the `choose_variant` item counts as the newer
+one). An item's own status is always read from the lookup of its own kind: `kind: "comment"` for a comment choice,
+`kind: "choose_variant"` for the others.
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest

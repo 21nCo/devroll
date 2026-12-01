@@ -101,7 +101,7 @@ describe("the shipped Iterbar skill", () => {
     // A bare acknowledgement, a decision another client already handled (no replay after rule 3's needs-info) and a no
     // to any pending winner question never reopen the item; only the latest answer counts, and a no ends it unchanged.
     expect(choose).toContain("None of these decides a choice: a bare acknowledgement that answers no outstanding question about the winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item needs-info, for example), even when it names a slot and variant; a no, or any answer that declines the pending winner action. When the user answered the agent's question more than once, only their latest answer counts: a later yes decides, and a later no takes back an earlier yes");
-    expect(choose).toContain("When the user's latest unhandled answer to the agent's question is a no, change no code: reply that the code stays as it is, then set_status done");
+    expect(choose).toContain("When the user's latest answer to the agent's question is a no, change no code: reply that the code stays as it is unless an agent reply already answered that no, then set_status done");
     // set_status cannot set open, so a decided needs-info choice is taken up as working, unless withdrawn.
     expect(choose).toContain("A choice that the lookup of its own kind lists as needs-info waits for the user. Take it up again only when a reply decides it as above: set_status working on it so the rules below take it up (they take only open and working items)");
     expect(choose).not.toContain("later reply of yours");
