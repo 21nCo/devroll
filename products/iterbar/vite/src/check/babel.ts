@@ -59,16 +59,22 @@ export interface ReactCompiles {
   readonly watch: (plugins: readonly { readonly name: string; transform?: unknown }[]) => void;
   /** The code the React plugin's transform received for module `id`, while that transform calls its hooks; otherwise null. */
   readonly codeOf: (id: string) => string | null;
+  /** Records, from a hook, that the analysis joined the Babel pass of module `id` that the React plugin is running. */
+  readonly join: (id: string) => void;
 }
 
 /**
  * The code `@vitejs/plugin-react` compiles, which its `api.reactBabel` hooks do not receive: its transform, after every
  * transform before it, is wrapped to hold the code while it runs up to its first `await`, which is where it calls the
  * hooks. The analysis parses that code, so it never asks for a Babel pass on code the pass cannot parse.
+ *
+ * Hooks after Iterbar's can still change the options (a parser plugin added or removed), so the pass decides: when one
+ * that the analysis joined fails, `failed` is told (and leaves the analysis out of the module), and the transform runs
+ * again. Its hooks then run without the analysis, so the plugin skips Babel, or fails, as it would without Iterbar.
  */
-export function reactCompiles(): ReactCompiles {
+export function reactCompiles(failed: (id: string) => void): ReactCompiles {
   const wrappers = new WeakSet<Transform>();
-  let current: { readonly id: string; readonly code: string } | null = null;
+  let current: { readonly id: string; readonly code: string; joined: boolean } | null = null;
   return {
     watch(plugins) {
       for (const plugin of plugins) {
@@ -77,13 +83,23 @@ export function reactCompiles(): ReactCompiles {
         const original = typeof hook === "function" ? hook : hook?.handler;
         if (typeof original !== "function" || wrappers.has(original)) continue;
         const wrapper: Transform = function (code, id, ...rest) {
-          const outer = current;
-          current = { id, code };
-          try {
-            return original.call(this, code, id, ...rest);
-          } finally {
-            current = outer;
-          }
+          const run = (): { readonly joined: boolean; readonly result: unknown } => {
+            const outer = current;
+            const call = { id, code, joined: false };
+            current = call;
+            try {
+              const result = original.call(this, code, id, ...rest);
+              return { joined: call.joined, result };
+            } finally {
+              current = outer;
+            }
+          };
+          const first = run();
+          if (!first.joined) return first.result;
+          return Promise.resolve(first.result).catch(() => {
+            failed(id);
+            return run().result;
+          });
         };
         wrappers.add(wrapper);
         if (typeof hook === "function") plugin.transform = wrapper;
@@ -91,5 +107,8 @@ export function reactCompiles(): ReactCompiles {
       }
     },
     codeOf: (id) => (current !== null && current.id === id ? current.code : null),
+    join(id) {
+      if (current !== null && current.id === id) current.joined = true;
+    },
   };
 }

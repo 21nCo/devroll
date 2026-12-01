@@ -156,7 +156,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
   const analysis = new VariantsAnalysis();
   /** The code `@vitejs/plugin-react` compiles, which the analysis parses before it joins the plugin's Babel pass. */
-  const reactCode = reactCompiles();
+  const reactCode = reactCompiles((id) => analysis.reactFailed(id));
   const building = (config: ResolvedConfig): boolean => config.command === "build";
   /**
    * Makes the analysis read each Svelte component a build compiles in the code `vite-plugin-svelte` passes to the Svelte
@@ -196,10 +196,14 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       /**
        * `@vitejs/plugin-react` calls this for each module it compiles with Babel. In dev it adds the Babel plugin that
        * stamps JSX host elements with their source location; in a build, the analysis for a module that names
-       * `@iterbar/react` and whose code, as the plugin compiles it, the plugin's Babel parser accepts.
+       * `@iterbar/react` and whose code, as the plugin compiles it, the plugin's Babel parser accepts. A pass it joined
+       * that fails anyway (a later hook changed the parser options) runs again without it (`reactCompiles`).
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
-        if (building(config)) return analysis.reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root));
+        if (building(config)) {
+          if (analysis.reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root))) reactCode.join(context.id);
+          return;
+        }
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },

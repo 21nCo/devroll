@@ -100,7 +100,8 @@ one that reaches another installation of it, or a module
 that imports either package but that the analysis did not read, such as one
 `@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it, or one
 that plugin's Babel options cannot parse as the plugin receives it (after
-every earlier transform), such as decorators that only esbuild compiles; the
+every earlier transform, with the options every `api.reactBabel` hook
+leaves), such as decorators that only esbuild compiles; the
 build itself still succeeds) counts as more than one, and so does a build that never ran the plugin. Uses
 that are only types (`import type`, `export type { Variants }`) are ignored.
 A dependency the build bundles is followed through its imports. One it leaves

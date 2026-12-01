@@ -289,6 +289,52 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("decides with the final Babel options: a later reactBabel hook that breaks the parse leaves the module unread", async () => {
+    // A plugin after Iterbar whose `api.reactBabel` hook changes the parser options once Iterbar's hook has run.
+    // It changes a copy: @vitejs/plugin-react shares the app's own `parserOpts` between modules.
+    const later = (change: (plugins: unknown[]) => unknown[]): PluginOption => ({
+      name: "later-react-babel",
+      api: {
+        reactBabel: (babel: { parserOpts: { plugins: unknown[] } }) => {
+          babel.parserOpts = { ...babel.parserOpts, plugins: change([...babel.parserOpts.plugins]) };
+        },
+      },
+    });
+    const reason = "the module imports @iterbar/react, but @vitejs/plugin-react's Babel pass fails on it, so its Variants cannot be checked";
+    const unread = [{ file: "src/App.tsx", line: 1, slot: null, variants: null, reason }];
+    const cases: { app: string; reactPlugin: () => PluginOption; change: (plugins: unknown[]) => unknown[] }[] = [
+      // (a) Flow on valid TSX: Babel refuses flow with typescript.
+      {
+        app: `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
+        reactPlugin: () => react(), change: (plugins) => [...plugins, "flow"],
+      },
+      // (b) Decorators removed from a decorated module that the earlier options parse.
+      {
+        app: `${REACT_HEADER}function logged<T>(value: T, _context: ClassMethodDecoratorContext): T {\n  return value;\n}\n`
+          + "class Panel {\n  @logged\n  render() {\n    return <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n  }\n}\n"
+          + "export const App = () => new Panel().render();\n",
+        reactPlugin: () => react({ babel: { parserOpts: { plugins: ["decorators"] } } }),
+        change: (plugins) => plugins.filter((plugin) => plugin !== "decorators"),
+      },
+    ];
+    for (const { app, reactPlugin, change } of cases) {
+      await write(reactApp(app));
+      // Without Iterbar, @vitejs/plugin-react skips Babel and the app builds.
+      await build({ root, configFile: false, logLevel: "silent", plugins: [reactPlugin(), later(change)], build: BUILD });
+      expect(await plainBuildWarnings([iterbar(), reactPlugin(), later(change)])).toContain(`src/App.tsx:1:1 (slot not a literal): ${reason}`);
+      const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [iterbar(), reactPlugin(), later(change)], build: BUILD } });
+      expect(found(result)).toEqual(unread);
+      expect(result.passed).toBe(false);
+    }
+
+    // (c) A later hook that changes nothing the parse needs: the analysis reads the module.
+    await write(reactApp(cases[0]!.app));
+    const harmless = later((plugins) => [...plugins, "explicitResourceManagement"]);
+    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [iterbar(), react(), harmless], build: BUILD } });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+    expect(result.passed).toBe(false);
+  });
+
   it("reads repeated props as React does, and fails closed on destructured, exported and runtime-loaded variants", async () => {
     await write(reactApp(`${REACT_HEADER}const { variants } = { variants: { a: A, b: B } };\nexport const shared = { a: A };\n`
       + "export const App = () => <>\n"

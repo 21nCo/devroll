@@ -427,23 +427,36 @@ export class VariantsAnalysis {
    * the plugin skips in a build without Babel plugins, would throw on code its parser does not accept (decorators,
    * which esbuild compiles), so a module whose code does not parse, or cannot be read, is left out: the build goes on
    * as without the analysis, and the module fails closed where it imports the package at runtime ({@link #unread}).
+   * Whether the analysis joined the pass; a later hook can still change the options, so a joined pass that fails is
+   * reported to {@link reactFailed}.
    */
-  reactBabel(babel: ReactBabelOptions, id: string, code: string | null, parse: ReactParse | null): void {
+  reactBabel(babel: ReactBabelOptions, id: string, code: string | null, parse: ReactParse | null): boolean {
     const file = this.#pending.get(id);
-    if (file === undefined) return;
+    if (file === undefined) return false;
     const unparsed = code === null ? "the analysis cannot read the code @vitejs/plugin-react compiles"
       : parse === null ? "the analysis cannot load @vitejs/plugin-react's Babel"
         : parse(code, id, babel) ? null : "@vitejs/plugin-react's Babel pass cannot parse it";
     if (unparsed !== null) {
       this.#pending.delete(id);
       this.#unparsed.set(id, unparsed);
-      return;
+      return false;
     }
     const plugin: BabelPlugin = reactVariantsPlugin(file, (usage) => this.#record(id, [usage], null), () => {
       this.#pending.delete(id);
       this.#record(id, [], REACT_PACKAGE);
     });
     babel.plugins.push(plugin);
+    return true;
+  }
+
+  /**
+   * The Babel pass of module `id` that the analysis joined failed, with the options every `api.reactBabel` hook left
+   * (one after Iterbar's can add or remove parser plugins). The module is left out, with what it read forgotten, so the
+   * pass runs again without the analysis, and the module fails closed where it imports the package ({@link #unread}).
+   */
+  reactFailed(id: string): void {
+    for (const state of [this.#usages, this.#read, this.#pending]) state.delete(id);
+    this.#unparsed.set(id, "@vitejs/plugin-react's Babel pass fails on it");
   }
 
   /**
