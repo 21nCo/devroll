@@ -41,7 +41,7 @@ describe("the shipped Iterbar skill", () => {
     const choose = text.slice(start, end === -1 ? undefined : end);
     // Several open choices for one slot: the newest wins and the older ones are resolved as replaced, never applied.
     expect(choose).toContain("list_feedback and kind: \"choose_variant\"");
-    expect(choose).toContain("apply only the newest: the latest time (its createdAt, or a comment choice's deciding reply, as above), and on a tie the one list_feedback lists later");
+    expect(choose).toContain("apply only the newest: the latest time (its createdAt, or its deciding reply's, as above, for either kind), and on a tie the one list_feedback lists later");
     // A slot is a page's Variants element: the same slot name on another page is a different slot, applied on its own.
     expect(choose).toContain("Group them by slot: by pageUrl and choice.slot together");
     expect(choose).toContain("render the same Variants element");
@@ -98,7 +98,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("A user may also reply after an agent read the thread and before its question or needs-info reply, which leaves that reply unhandled");
     // A bare acknowledgement, a decision another client already handled (no replay after rule 3's needs-info) and a no
     // never reopen the item; a no ends it with the kept variant.
-    expect(choose).toContain("None of these decides a choice: a bare acknowledgement that answers no outstanding question about the winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item needs-info, for example), even when it names a slot and variant; a \"no\" to rule 3's question");
+    expect(choose).toContain("None of these decides a choice: a bare acknowledgement that answers no outstanding question about the winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item needs-info, for example), even when it names a slot and variant; a \"no\" to rule 3's question, which also takes back an earlier yes");
     expect(choose).toContain("An unhandled \"no\" to rule 3's question changes no code: reply that the kept variant stays, then set_status done");
     // set_status cannot set open, so a decided needs-info choice is taken up as working, unless withdrawn.
     expect(choose).toContain("A choice that the lookup of its own kind lists as needs-info waits for the user. Take it up again only when a reply decides it as above: set_status working on it so the rules below take it up (they take only open and working items)");
@@ -108,7 +108,10 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).not.toContain("that names or corrects the slot or variant decides the comment's choice");
     expect(choose).toContain("One the user archived, resolved or deleted stays withdrawn");
     // A reply that changes a claimed comment choice just before the edit stops it: the agent applies what it names now.
-    expect(choose).toContain("For a comment choice, also read its thread again with get_feedback: if a user reply since you last read it changes its slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the reply leaves it in doubt, change no code and ask as above");
+    // Just before the edit, the thread of either kind is read again: a later no takes back the user's yes to rule 3's
+    // restore question, so nothing is restored or deleted.
+    expect(choose).toContain("For either kind, also read its thread again with get_feedback: if a user reply since you last read it changes a comment choice's slot or variant, change no code and take it up again from rule 2 with the choice it names now; if it is a \"no\" to rule 3's question, change no code and end the item as above (the kept variant stays: reply, then set_status done); if it leaves the choice in doubt, change no code and ask as above");
+    expect(choose).not.toContain("For a comment choice, also read its thread again");
     expect(choose).toContain("A choice's time is its createdAt, except that a choice decided by a reply takes that reply's createdAt; wherever these rules order choices (newest, newer, older, latest), they use this time");
     expect(choose.indexOf("A user reply in a choice's thread")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");

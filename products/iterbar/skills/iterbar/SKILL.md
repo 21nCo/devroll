@@ -167,7 +167,7 @@ further about it; one that only answers another question in the user's reply or 
 also reply after an agent read the thread and before its question or `needs-info` reply, which leaves that reply
 unhandled. None of these decides a choice: a bare acknowledgement that answers no outstanding question about the
 winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item `needs-info`, for
-example), even when it names a slot and variant; a "no" to rule 3's question.
+example), even when it names a slot and variant; a "no" to rule 3's question, which also takes back an earlier yes.
 
 A choice that the lookup of its own kind lists as `needs-info` waits for the user. Take it up again only when a reply
 decides it as above: `set_status` `working` on it so the rules below take it up (they take only `open` and `working`
@@ -203,9 +203,9 @@ group or supersede such choices against each other. Before you collapse anything
    cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
    together, and also put choices from different URLs in one group when you find they render the same `Variants`
    element. Choices for different elements are independent, even with the same slot name: apply each of them. For a
-   slot with more than one choice, apply only the newest: the latest time (its `createdAt`, or a comment choice's
-   deciding reply, as above), and on a tie the one `list_feedback` lists later (it lists oldest first). Never apply an
-   older choice, even one that arrived or was listed first. Leave the older ones as they are until the newest has
+   slot with more than one choice, apply only the newest: the latest time (its `createdAt`, or its deciding reply's,
+   as above, for either kind), and on a tie the one `list_feedback` lists later (it lists oldest first). Never apply
+   an older choice, even one that arrived or was listed first. Leave the older ones as they are until the newest has
    passed the pre-edit check (it is claimed and still `working`) or has ended with no code change; then, on each
    older one, `reply` that a later choice (name its variant) replaced it, then `set_status` `resolved`. If the newest
    was withdrawn instead, group the slot's choices again from a new lookup. A `created` event that later brings one of
@@ -237,9 +237,10 @@ it:
    `kind: "choose_variant"`, and `kind: "comment"` as well (lookups only; keep your cursor), and read this item's
    status in the lookup of its own kind. If this item is no longer listed or is no longer `working` (the user
    archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop
-   on it. For a comment choice, also read its thread again with `get_feedback`: if a user reply since you last read it
-   changes its slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the
-   reply leaves it in doubt, change no code and ask as above.
+   on it. For either kind, also read its thread again with `get_feedback`: if a user reply since you last read it
+   changes a comment choice's slot or variant, change no code and take it up again from rule 2 with the choice it
+   names now; if it is a "no" to rule 3's question, change no code and end the item as above (the kept variant stays:
+   `reply`, then `set_status` `done`); if it leaves the choice in doubt, change no code and ask as above.
 3. In that lookup, only a newer choice for the slot whose status is `open` or `working` counts. A newer choice that
    is archived, resolved or deleted replaces nothing: ignore it. While the slot still renders through `Variants`
    (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no `reply`
