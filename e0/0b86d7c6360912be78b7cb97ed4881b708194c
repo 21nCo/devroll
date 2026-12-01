@@ -1,0 +1,25 @@
+.github/blacksmith-trials/commands.txt
+  s_bf0544926f22ca::t_6dbc342edc0cc7 1-7
+.github/blacksmith-trials/flake-hunt.json
+  s_bf0544926f22ca::t_c64c46871d13a8 1
+.github/blacksmith-trials/vitest-junit.mjs.txt
+  s_bf0544926f22ca::t_091e7d6fca7c9a 1-171
+.github/workflows/blacksmith-flake-hunt.yml
+  s_bf0544926f22ca::t_6a301f2e208a6d 1-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e00b86d7c6360912be78b7cb97ed4881b708194c",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
