@@ -1,0 +1,23 @@
+products/iterbar/vite/README.md
+  s_19bdaa5d739961::t_0bed52f4f5284b 104-110
+products/iterbar/vite/src/check/analysis.ts
+  s_19bdaa5d739961::t_4fde881fd918d6 75,77-78,128-140,144-145,147-149,152-159,178-179,181-182,185-187,221-222,236,241-242,245-246,248,252-254,256-257,259-271,274,276-279,357-358,368-370,386-388,394-395,412-413,421,429,461,478,480
+products/iterbar/vite/src/check/check.test.ts
+  s_19bdaa5d739961::t_4b6e98019dc4b4 107-133,511-562,779-790
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f268e6def526c532b2900468486f545af1a4a23",
+  "prompts": {},
+  "sessions": {
+    "s_19bdaa5d739961": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b0ffc1cd-2975-4f63-ad86-e496120a6893",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
