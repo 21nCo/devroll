@@ -227,11 +227,12 @@ group or supersede such choices against each other. Before you collapse anything
    them. For a slot with more than one actionable choice, apply only the newest by choice time. Never apply an older
    choice, even one that arrived or was listed first. Leave the older ones as they are until the newest is applied: as
    step 5 of applying it (or rule 3's last bullet) finishes it, after its `reply` and before its `set_status` `done`,
-   look up the slot's choices again and, on each older one that is still actionable, `reply` that a later choice (name
-   its variant) replaced it, unless an agent reply there already says so, then `set_status` `resolved`. If the newest
-   ends any other way (withdrawn, declined or `needs-info`), it replaced nothing: never reply so, and group the slot's
-   choices again from a new lookup, where it no longer counts. A `created` event that later brings one of those older
-   items is handled.
+   look up the slot's choices again and, on each one that is still actionable and older than the newest by the choice
+   time it had when it was claimed (a correction to the newest that came later does not count), `reply` that a later
+   choice (name its variant) replaced it, unless an agent reply there already says so, then `set_status` `resolved`.
+   If the newest ends any other way (withdrawn, declined or `needs-info`), it replaced nothing: never reply so, and
+   group the slot's choices again from a new lookup, where it no longer counts. A `created` event that later brings
+   one of those older items is handled.
 3. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
    Take the first of these that applies:
    - The variant it keeps is not the chosen one. Unless a reply decides the item (as above) with a yes to bringing
@@ -246,8 +247,9 @@ group or supersede such choices against each other. Before you collapse anything
      so finish it. Run the pre-edit check below on the item (it claims an actionable item), then step 3 of applying a
      choice (delete those leftovers) and step 4's checks, `npx iterbar check` included, before step 5's `reply` and
      `set_status` `done`.
-- Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: `reply` with the variant
-     that is kept, resolve the slot's older choices as rule 2 says, then `set_status` `done`: the item is applied.
+   - Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: claim the item as step
+     1 of the pre-edit check says (stop on it if that fails), `reply` with the variant that is kept, resolve the
+     slot's older choices as rule 2 says, then `set_status` `done`: the item is applied.
 
 The pre-edit check comes before every edit or deletion for a choice, on every path: applying it, finishing your own
 interrupted collapse (rule 1) and finishing a hand collapse (rule 3). Never edit code for an item that has not passed

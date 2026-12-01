@@ -130,7 +130,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("a newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, reply with the variant the code keeps and that a newer choice for that variant waits, then set_status needs-info. Never resolve this item as replaced");
     // Older choices are resolved as replaced only once the newest is applied; a newest that ends any other way
     // replaced nothing, and the slot is grouped again.
-    expect(choose).toContain("Leave the older ones as they are until the newest is applied: as step 5 of applying it (or rule 3's last bullet) finishes it, after its reply and before its set_status done, look up the slot's choices again and, on each older one that is still actionable, reply that a later choice (name its variant) replaced it, unless an agent reply there already says so, then set_status resolved. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
+    expect(choose).toContain("Leave the older ones as they are until the newest is applied: as step 5 of applying it (or rule 3's last bullet) finishes it, after its reply and before its set_status done, look up the slot's choices again and, on each one that is still actionable and older than the newest by the choice time it had when it was claimed (a correction to the newest that came later does not count), reply that a later choice (name its variant) replaced it, unless an agent reply there already says so, then set_status resolved. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
     // Cleanup deletes only code nothing else in the app still uses, and never a variant a waiting choice names.
     expect(choose).toContain("Delete only code used nowhere else in the app");
     expect(choose).toContain("Never delete a variant that an actionable choice for the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is applied)");
@@ -171,7 +171,13 @@ describe("the shipped Iterbar skill", () => {
     // a needs-info end; those regroup from a new lookup without a "replaced" reply.
     expect(choose).toContain("Applied: a choice is applied when step 5 of applying a choice finishes it, on any path below, or when rule 3's last bullet finds its variant already the one the code keeps. A withdrawn, declined or needs-info choice is not applied. Older choices for a slot are resolved as replaced only as its newest is applied, before the newest is set done (rule 2), so a session that stops in between leaves the newest working and resumes it");
     expect(choose).toContain("5. reply with the variant that was kept and what was removed, then resolve the slot's older choices as rule 2 says, and only then set_status to done: the choice is applied");
-    expect(choose).toContain("Change no code: reply with the variant that is kept, resolve the slot's older choices as rule 2 says, then set_status done: the item is applied");
+    // An already-collapsed choice is claimed before its reply, so a confirmed needs-info item is never stranded.
+    expect(choose).toContain("Change no code: claim the item as step 1 of the pre-edit check says (stop on it if that fails), reply with the variant that is kept, resolve the slot's older choices as rule 2 says, then set_status done: the item is applied");
+    // Rule 3's three cases stay one nested list.
+    const raw = await readFile(skill("SKILL.md"), "utf8");
+    for (const bullet of ["The variant it keeps is not the chosen one", "A discarded variant's component", "Otherwise it is already collapsed"]) {
+      expect(raw, bullet).toContain(`\n   - ${bullet}`);
+    }
     expect(choose).toContain("If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup");
     // A restart before the newest is set done resumes the newest, and an older item it replaces is never asked about;
     // no done item, which may be a declined one, ever resolves another choice.
