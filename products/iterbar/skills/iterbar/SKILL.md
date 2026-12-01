@@ -166,10 +166,11 @@ These terms mean the same everywhere in this section, and every rule below uses 
   whether or not an agent reply has handled it, never the variant the comment first named; when that reply still
   leaves doubt, ask again as above.
 - **Handled reply**: an agent reply (yours or another client's) handles a user reply when it applies the choice, asks
-  the user something further about it or answers their no that the code stays as it is (then only a pending
-  `set_status` `done` is left to finish); one that only answers another question in the user's reply or acknowledges
-  it does not. Judge this by what the replies say, not by their order or author. A user may also reply after an agent
-  read the thread and before its question or `needs-info` reply, which leaves that reply unhandled.
+  the user something further about it, tells them the chosen variant's code was removed (rule 3) or answers their no
+  that the code stays as it is (then only a pending `set_status` `done` is left to finish); one that only answers
+  another question in the user's reply or acknowledges it does not. Judge this by what the replies say, not by their
+  order or author. A user may also reply after an agent read the thread and before its question or `needs-info` reply,
+  which leaves that reply unhandled.
 - **Deciding reply**: a user reply no agent reply has handled that names or corrects the slot or variant of a comment
   choice, or says yes without doubt to the agent's outstanding question about applying a winner already explicit in
   the choice or its thread (rule 3's question whether they want the chosen variant back, which rule 1 asks too, or any
@@ -179,10 +180,11 @@ These terms mean the same everywhere in this section, and every rule below uses 
   it names a slot and variant; a no, or any answer that declines the pending winner action. When the user answered
   the agent's question more than once, only their latest answer counts: a later yes decides, and a later no takes back
   an earlier yes.
-- **Choice time**: a choice's `createdAt`, except that a choice with a deciding reply, or a comment choice whose
-  winner a later reply corrected, takes that reply's `createdAt`. Wherever these rules order choices (newest, newer,
-  older, latest), they use this time. On a tie, a `choose_variant` item counts as newer than a comment, and otherwise
-  the one `list_feedback` lists later (it lists oldest first) is the newer one.
+- **Choice time**: a choice's `createdAt`, except that a choice a user reply decided takes that reply's `createdAt`:
+  its deciding reply, or, once an agent handled it, the latest yes or correction the choice was taken up or applied on
+  (a comment choice's latest correction always counts). Wherever these rules order choices (newest, newer, older,
+  latest), they use this time. On a tie, a `choose_variant` item counts as newer than a comment, and otherwise the one
+  `list_feedback` lists later (it lists oldest first) is the newer one.
 - **Withdrawn**: the latest lookup of its own kind no longer lists the choice, or shows it archived, resolved or
   deleted. One the user archived, resolved or deleted stays withdrawn: change no code for it, and never `reply` on it
   or set its status again.
@@ -223,9 +225,12 @@ group or supersede such choices against each other. Before you collapse anything
    them. For a slot with more than one actionable choice, apply only the newest by choice time. Never apply an older
    choice, even one that arrived or was listed first. Leave the older ones as they are until the newest is applied;
    then look up the slot's choices again and, on each older one that is still actionable, `reply` that a later choice
-   (name its variant) replaced it, then `set_status` `resolved`. If the newest ends any other way (withdrawn, declined
-   or `needs-info`), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where
-   it no longer counts. A `created` event that later brings one of those older items is handled.
+   (name its variant) replaced it, unless an agent reply there already says so, then `set_status` `resolved`. When the
+   same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before
+   that step: resolve those actionable ones as replaced by it in the same way, and apply none of them. If the newest
+   ends any other way (withdrawn, declined or `needs-info`), it replaced nothing: never reply so, and group the slot's
+   choices again from a new lookup, where it no longer counts. A `created` event that later brings one of those older
+   items is handled.
 3. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
    Take the first of these that applies:
    - The variant it keeps is not the chosen one. Unless a reply decides the item (as above) with a yes to bringing
@@ -276,9 +281,10 @@ To apply the newest choice for a slot:
    working.
 3. Delete the other variants' components, and remove the slot's leftovers: imports, the Variants import if nothing
    else uses it, and test or story files written only for the discarded variants. Delete only code used nowhere else
-   in the app: a component that another file still imports stays. Never delete a variant that an actionable choice
-   for the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is
-   applied).
+   in the app: a component that another file still imports stays. Never delete a variant that an actionable choice for
+   the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is
+   applied), nor one that a newer choice waiting for the user names (`needs-info`, neither withdrawn nor declined,
+   such as rule 3's question whether they want it back).
 4. Check that the project still builds and its tests pass, and that nothing else referenced the deleted variants
    (search for their names). Run `npx iterbar check` in the app's folder: it lists every slot that still has more
    than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot

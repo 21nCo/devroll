@@ -46,7 +46,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("Group them by slot: by pageUrl and choice.slot together");
     expect(choose).toContain("render the same Variants element");
     expect(choose).toContain("Choices for different elements are independent, even with the same slot name: apply each of them");
-    expect(choose).toContain("replaced it, then set_status resolved");
+    expect(choose).toContain("replaced it, unless an agent reply there already says so, then set_status resolved");
     expect(choose).toContain("Never apply an older choice");
     // A slot that no longer renders through Variants: one kept other than the chosen variant changes no code and asks.
     expect(choose).toContain("If the slot no longer renders through Variants");
@@ -96,7 +96,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("Winner: a choose_variant item always keeps its choice");
     // What counts is the winner decision itself: an answer to a side question leaves it pending.
     // A reply that closes a no handles it, so a restart only finishes the status write and never replies twice.
-    expect(choose).toContain("Handled reply: an agent reply (yours or another client's) handles a user reply when it applies the choice, asks the user something further about it or answers their no that the code stays as it is (then only a pending set_status done is left to finish); one that only answers another question in the user's reply or acknowledges it does not. Judge this by what the replies say, not by their order or author");
+    expect(choose).toContain("Handled reply: an agent reply (yours or another client's) handles a user reply when it applies the choice, asks the user something further about it, tells them the chosen variant's code was removed (rule 3) or answers their no that the code stays as it is (then only a pending set_status done is left to finish); one that only answers another question in the user's reply or acknowledges it does not. Judge this by what the replies say, not by their order or author");
     expect(choose).toContain("A user may also reply after an agent read the thread and before its question or needs-info reply, which leaves that reply unhandled");
     // A bare acknowledgement, a decision another client already handled (no replay after rule 3's needs-info) and a no
     // to any pending winner question never reopen the item; only the latest answer counts, and a no ends it unchanged.
@@ -115,7 +115,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("then read this item again with get_feedback. If either read no longer lists it or shows it archived, resolved, deleted or no longer working, the choice was withdrawn: change no code, do not reply or set its status again, and stop on it. If a user reply since you last read the thread changes a comment choice's slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the item is now declined, change no code and end it as Declined says; if it leaves the choice in doubt, change no code and ask as above");
     expect(choose).not.toContain("For a comment choice, also read its thread again");
     expect(choose).not.toContain("For either kind, also read its thread again");
-    expect(choose).toContain("Choice time: a choice's createdAt, except that a choice with a deciding reply, or a comment choice whose winner a later reply corrected, takes that reply's createdAt. Wherever these rules order choices (newest, newer, older, latest), they use this time. On a tie, a choose_variant item counts as newer than a comment, and otherwise the one list_feedback lists later (it lists oldest first) is the newer one");
+    expect(choose).toContain("Choice time: a choice's createdAt, except that a choice a user reply decided takes that reply's createdAt: its deciding reply, or, once an agent handled it, the latest yes or correction the choice was taken up or applied on (a comment choice's latest correction always counts). Wherever these rules order choices (newest, newer, older, latest), they use this time. On a tie, a choose_variant item counts as newer than a comment, and otherwise the one list_feedback lists later (it lists oldest first) is the newer one");
     expect(choose.indexOf("The user's latest reply in a comment choice's thread")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");
     expect(choose.indexOf("A winner chosen in a comment")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
@@ -130,7 +130,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("a newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, reply with the variant the code keeps and that a newer choice for that variant waits, then set_status needs-info. Never resolve this item as replaced");
     // Older choices are resolved as replaced only once the newest is applied; a newest that ends any other way
     // replaced nothing, and the slot is grouped again.
-    expect(choose).toContain("Leave the older ones as they are until the newest is applied; then look up the slot's choices again and, on each older one that is still actionable, reply that a later choice (name its variant) replaced it, then set_status resolved. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
+    expect(choose).toContain("Leave the older ones as they are until the newest is applied; then look up the slot's choices again and, on each older one that is still actionable, reply that a later choice (name its variant) replaced it, unless an agent reply there already says so, then set_status resolved. When the same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before that step: resolve those actionable ones as replaced by it in the same way, and apply none of them. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
     // Cleanup deletes only code nothing else in the app still uses, and never a variant a waiting choice names.
     expect(choose).toContain("Delete only code used nowhere else in the app");
     expect(choose).toContain("Never delete a variant that an actionable choice for the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is applied)");
@@ -173,6 +173,14 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("5. reply with the variant that was kept and what was removed, then set_status to done. The choice is now applied: resolve the slot's older choices as rule 2 says");
     expect(choose).toContain("set_status done. The item is applied, so rule 2 resolves the slot's older choices");
     expect(choose).toContain("If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup");
+    // A restart after the newest was applied still resolves the older ones, once, and never applies them.
+    expect(choose).toContain("When the same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before that step: resolve those actionable ones as replaced by it in the same way, and apply none of them");
+    // An applied choice keeps the time of the yes or correction it was applied on, so older ones stay older after it.
+    expect(choose).toContain("once an agent handled it, the latest yes or correction the choice was taken up or applied on");
+    // A regroup never deletes the variant a newer restore question waits on, and the reply that its code was removed
+    // handles the yes, so the same needs-info branch does not repeat.
+    expect(choose).toContain("nor one that a newer choice waiting for the user names (needs-info, neither withdrawn nor declined, such as rule 3's question whether they want it back)");
+    expect(choose).toContain("tells them the chosen variant's code was removed (rule 3)");
     expect(choose).not.toContain("passed the pre-edit check (it is claimed and still working) or has ended with no code change");
     expect(choose).not.toContain("once the newest has passed the pre-edit check or ended with no code change");
   });
