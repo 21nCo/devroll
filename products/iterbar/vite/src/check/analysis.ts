@@ -80,6 +80,7 @@ const EXTERNAL_DEPENDENCY = "\0external-dependency";
 interface Manifest {
   readonly name?: unknown;
   readonly main?: unknown;
+  readonly exports?: unknown;
   readonly dependencies?: unknown;
   readonly peerDependencies?: unknown;
   readonly optionalDependencies?: unknown;
@@ -183,6 +184,104 @@ function dependencyNames(field: unknown): string[] {
   return typeof field === "object" && field !== null && !Array.isArray(field) ? Object.keys(field) : [];
 }
 
+/** The extensions Node's legacy resolution tries after a path. */
+const LEGACY_EXTENSIONS = [".js", ".json", ".node"];
+
+/**
+ * The first of `candidates` that is a file (a link to one too), as Node's legacy resolution tries them: null when none
+ * is, {@link UNREADABLE} when one cannot be inspected (anything but a missing path).
+ */
+function firstFile(candidates: readonly string[]): string | null | typeof UNREADABLE {
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return UNREADABLE;
+    }
+  }
+  return null;
+}
+
+/**
+ * The file Node's legacy resolution loads for directory `directory` whose `package.json` has `main`: `main` as
+ * written, with `.js`, `.json` or `.node`, then its `index` with one, then the directory's `index` with one (an
+ * absolute `main` is itself). Null when none is there: nothing runs from the directory.
+ */
+function legacyEntry(directory: string, main: unknown): string | null | typeof UNREADABLE {
+  const index = (path: string) => LEGACY_EXTENSIONS.map((extension) => join(path, `index${extension}`));
+  const path = typeof main === "string" && main !== "" ? resolve(directory, main) : null;
+  const candidates = path === null ? [] : [path, ...LEGACY_EXTENSIONS.map((extension) => path + extension), ...index(path)];
+  return firstFile([...candidates, ...index(directory)]);
+}
+
+/** The legacy file Node loads for `path`, a subpath request of a package without `exports`: the file, with an extension, or the directory's entry. */
+function legacySubpath(path: string): string | null | typeof UNREADABLE {
+  const file = firstFile([path, ...LEGACY_EXTENSIONS.map((extension) => path + extension)]);
+  if (file !== null) return file;
+  const found = readManifest(path);
+  return found === UNREADABLE ? UNREADABLE : legacyEntry(path, found?.manifest.main);
+}
+
+/**
+ * The relative targets `exports` maps `subpath` (`.` or `./button`) to, every string under the matched key across
+ * conditions and fallback arrays, a `*` pattern's targets expanded for the subpath; none when no key matches.
+ * {@link UNREADABLE} when Node rejects the field or the analysis cannot expand the match: keys mixing subpaths and
+ * conditions, a target not starting with `./`, or a removed folder mapping (a key ending in `/`).
+ */
+function exportTargets(exports: unknown, subpath: string): string[] | typeof UNREADABLE {
+  const keys = typeof exports === "object" && exports !== null && !Array.isArray(exports) ? Object.keys(exports) : [];
+  const subpaths = keys.filter((key) => key.startsWith("."));
+  if (subpaths.length > 0 && subpaths.length < keys.length) return UNREADABLE;
+  const map = (subpaths.length > 0 ? exports : { ".": exports }) as Record<string, unknown>;
+  let key = Object.hasOwn(map, subpath) && !subpath.includes("*") ? subpath : null;
+  let matched: string | null = null;
+  if (key === null) {
+    for (const candidate of Object.keys(map)) {
+      const star = candidate.indexOf("*");
+      if (star === -1) {
+        if (candidate.endsWith("/") && subpath.startsWith(candidate)) return UNREADABLE;
+        continue;
+      }
+      const prefix = candidate.slice(0, star);
+      const suffix = candidate.slice(star + 1);
+      if (suffix.includes("*") || subpath.length < candidate.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+      // Node's pattern order: the longest prefix, then the longest key.
+      if (key === null || star > key.indexOf("*") || (star === key.indexOf("*") && candidate.length > key.length)) {
+        key = candidate;
+        matched = subpath.slice(prefix.length, subpath.length - suffix.length);
+      }
+    }
+  }
+  const targets: string[] = [];
+  const collect = (target: unknown): boolean => {
+    if (typeof target === "string") {
+      if (!target.startsWith("./")) return false;
+      targets.push(matched === null ? target : target.replaceAll("*", matched));
+      return true;
+    }
+    if (Array.isArray(target)) return target.every(collect);
+    if (typeof target === "object" && target !== null) return Object.values(target).every(collect);
+    return true;
+  };
+  return key === null || collect(map[key]) ? targets : UNREADABLE;
+}
+
+/**
+ * The files Node may load for `subpath` (`.` or `./button`) of installed package `found`, as the runtime selects
+ * them: with `exports`, each target {@link exportTargets} gives (`main` unused); without, the legacy entry
+ * ({@link legacyEntry}, {@link legacySubpath}). None when nothing is there to run; {@link UNREADABLE} when the
+ * selection cannot be made.
+ */
+function entryFiles(found: Installed, subpath: string): string[] | typeof UNREADABLE {
+  const { exports, main } = found.manifest;
+  if (exports !== undefined && exports !== null) {
+    const targets = exportTargets(exports, subpath);
+    return targets === UNREADABLE ? UNREADABLE : targets.map((target) => resolve(found.path, target));
+  }
+  const file = subpath === "." ? legacyEntry(found.path, main) : legacySubpath(resolve(found.path, subpath));
+  return file === UNREADABLE ? UNREADABLE : file === null ? [] : [file];
+}
+
 /**
  * The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE},
  * {@link EXTERNAL_FILE}: is such a file, or {@link EXTERNAL_DEPENDENCY}: loads one).
@@ -231,7 +330,7 @@ export class VariantsAnalysis {
   readonly #unparsed = new Map<string, string>();
   /** For one {@link finish}: each path's {@link #classify} result. */
   readonly #targets = new Map<string, Target>();
-  /** For one {@link finish}: real package directories whose dependencies, followed to the end, load neither package. */
+  /** For one {@link finish}: real package directories, each with the subpath selected, whose entries and dependencies, followed to the end, load neither package. */
   readonly #clean = new Set<string>();
   /** Per build environment, the leftover locations its last build warned about. */
   readonly #warned = new Map<string, Set<string>>();
@@ -378,26 +477,30 @@ export class VariantsAnalysis {
    * What an installed package loads at runtime, through the dependencies, peer dependencies and optional dependencies
    * of its manifest followed to the end (each resolved from the real directory of the package that lists it): an
    * Iterbar package, {@link UNREADABLE} when a manifest on the way cannot be read or a dependency it requires is not
-   * installed, or null. A peer or optional dependency that is not installed loads nothing. A package on the way whose
-   * real directory, or the file its legacy `main` names (resolved from the directory as found, an absolute `main` as
-   * itself, as Node does), is outside `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a
-   * dependency {@link EXTERNAL_DEPENDENCY}.
-   * A `main` in another package follows that package too. `exports` targets cannot leave their package.
+   * installed, or null. A peer or optional dependency that is not installed loads nothing. Each package on the way is
+   * judged by the real path of its directory and of every file the runtime selects for it ({@link entryFiles}): the
+   * `subpath` imported of `start` (null when the file it loads was already judged), the root of a dependency. One that
+   * is outside `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a dependency
+   * {@link EXTERNAL_DEPENDENCY}. A selected file in another package follows that package too; a selection that cannot
+   * be made is {@link UNREADABLE}.
    */
-  #packageLoad(start: Installed): string | null {
+  #packageLoad(start: Installed, subpath: string | null): string | null {
     const visited = new Set<string>();
-    const pending = [start];
-    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    const pending: { readonly found: Installed; readonly subpath: string | null }[] = [{ found: start, subpath }];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const { found: current } = next;
       const { directory, manifest } = current;
-      if (visited.has(directory) || this.#clean.has(directory)) continue;
-      visited.add(directory);
+      const key = `${directory}\0${next.subpath ?? ""}`;
+      if (visited.has(key) || this.#clean.has(key)) continue;
+      visited.add(key);
       if (typeof manifest.name === "string" && PACKAGES.includes(manifest.name)) return manifest.name;
-      const { main } = manifest;
-      for (const path of typeof main === "string" ? [directory, resolve(current.path, main)] : [directory]) {
+      const entries = next.subpath === null ? [] : entryFiles(current, next.subpath);
+      if (entries === UNREADABLE) return UNREADABLE;
+      for (const path of [directory, ...entries]) {
         const target = this.#classify(path);
         if (target === UNREADABLE) return UNREADABLE;
         if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;
-        if (target.installed.directory !== directory) pending.push(target.installed);
+        if (target.installed.directory !== directory) pending.push({ found: target.installed, subpath: null });
       }
       const required = new Set(dependencyNames(manifest.dependencies));
       const names = new Set([...required, ...dependencyNames(manifest.peerDependencies), ...dependencyNames(manifest.optionalDependencies)]);
@@ -405,10 +508,10 @@ export class VariantsAnalysis {
         if (PACKAGES.includes(name)) return name;
         const found = installed(name, directory);
         if (found === UNREADABLE || (found === null && required.has(name))) return UNREADABLE;
-        if (found !== null) pending.push(found);
+        if (found !== null) pending.push({ found, subpath: "." });
       }
     }
-    for (const directory of visited) this.#clean.add(directory);
+    for (const key of visited) this.#clean.add(key);
     return null;
   }
 
@@ -422,12 +525,12 @@ export class VariantsAnalysis {
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
       const target = this.#classify(path);
-      return target === UNREADABLE ? UNREADABLE : target.kind === "source" ? EXTERNAL_FILE : this.#packageLoad(target.installed);
+      return target === UNREADABLE ? UNREADABLE : target.kind === "source" ? EXTERNAL_FILE : this.#packageLoad(target.installed, null);
     }
     const name = specifierPackage(path);
     const from = modulePath(importer);
     const found = name === null ? null : installed(name, isAbsolute(from) ? dirname(from) : root.path);
-    return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
+    return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found, `.${path.slice((name ?? "").length)}`);
   }
 
   /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise (or a runtime builtin) null. */

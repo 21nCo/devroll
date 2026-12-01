@@ -104,10 +104,13 @@ compiles; the build itself still succeeds) counts as more than one, and so does 
 that are only types (`import type`, `export type { Variants }`) are ignored.
 A dependency the build bundles is followed through its imports. One it leaves
 external is judged by its real path (links resolved): a package in
-`node_modules` by its installed `package.json`, followed through its
+`node_modules` by its installed `package.json` and the files Node selects for
+the subpath imported (its `exports` targets, or without `exports` its legacy
+`main`, `main` with an extension, `index` file), followed through its
 dependencies, peer and optional dependencies; code outside `node_modules` (a
-linked workspace package too, or the file a package's `main` points to
-outside `node_modules`) fails closed. An external package that imports
+linked workspace package too, or a selected file that is a link to code
+outside `node_modules`) fails closed, and so does an `exports` field the
+check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
 The check always builds once, even when the app's config sets

@@ -151,6 +151,15 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
 `text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment.
 
+A winner chosen in a comment is a choice too, and every rule below applies to it, with its slot and variant read from
+its text and its element. If the comment does not name one slot and one variant without doubt, change no code: `reply`
+asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. Wherever these
+rules look up the choices waiting with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a
+lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped
+with the slot's other choices and ordered with them by `createdAt` (on a tie with a `choose_variant` item, the
+`choose_variant` item counts as the newer one). An item's own status is always read from the lookup of its own kind:
+`kind: "comment"` for a comment choice, `kind: "choose_variant"` for the others.
+
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
 first. Slot names are unique only within a page: a slot is the `Variants` element that renders on the item's `pageUrl`
@@ -194,10 +203,11 @@ The pre-edit check comes before every edit or deletion for a choice, on every pa
 interrupted collapse (rule 1) and finishing a hand collapse (rule 3). Never edit code for an item that has not passed
 it:
 
-1. Claim the item: `set_status` `working` only while the latest lookup still lists it as `open` or `working`. If it no
-   longer does (the user archived, resolved or deleted it), change no code and stop on it.
+1. Claim the item: `set_status` `working` only while the latest lookup of its own kind still lists it as `open` or
+   `working`. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it.
 2. Immediately before the first edit or deletion, look up the slot's choices again with `list_feedback` and
-   `kind: "choose_variant"` (a lookup only; keep your cursor), and read this item's status there. If this item is no
+   `kind: "choose_variant"`, and `kind: "comment"` as well (lookups only; keep your cursor), and read this item's
+   status in the lookup of its own kind. If this item is no
    longer listed or is no longer `working` (the user archived, resolved or deleted it), the choice was withdrawn:
    change no code, do not set its status again, and stop on it.
 3. In that lookup, only a newer choice for the slot whose status is `open` or `working` counts. A newer choice that

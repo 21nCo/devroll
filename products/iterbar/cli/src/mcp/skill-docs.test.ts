@@ -76,8 +76,15 @@ describe("the shipped Iterbar skill", () => {
     expect(check).toBeLessThan(choose.indexOf("Replace the Variants element"));
     // The check claims only an actionable item, then looks again just before the first edit: a withdrawn choice stops
     // with no code change and keeps the status the user gave it.
-    expect(choose).toContain("Claim the item: set_status working only while the latest lookup still lists it as open or working. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
-    expect(choose).toContain("Immediately before the first edit or deletion, look up the slot's choices again with list_feedback and kind: \"choose_variant\" (a lookup only; keep your cursor), and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
+    expect(choose).toContain("Claim the item: set_status working only while the latest lookup of its own kind still lists it as open or working. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
+    expect(choose).toContain("Immediately before the first edit or deletion, look up the slot's choices again with list_feedback and kind: \"choose_variant\", and kind: \"comment\" as well (lookups only; keep your cursor), and read this item's status in the lookup of its own kind. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
+    // A winner chosen in a comment goes through the same rules: a kind: "choose_variant" lookup never lists it, so its
+    // status comes from a lookup of its own kind, and it is grouped and ordered with the slot's other choices.
+    expect(choose).toContain("A winner chosen in a comment is a choice too, and every rule below applies to it");
+    expect(choose).toContain("If the comment does not name one slot and one variant without doubt, change no code: reply asking which slot and variant they mean, and set_status needs-info");
+    expect(choose).toContain("Wherever these rules look up the choices waiting with list_feedback and kind: \"choose_variant\", also look up kind: \"comment\" (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by createdAt");
+    expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");
+    expect(choose.indexOf("A winner chosen in a comment")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     // Only a newer actionable choice counts. After the element was replaced, one naming another variant stops the
     // cleanup and asks, and this item is never resolved as replaced.
     expect(choose).toContain("only a newer choice for the slot whose status is open or working counts. A newer choice that is archived, resolved or deleted replaces nothing: ignore it");

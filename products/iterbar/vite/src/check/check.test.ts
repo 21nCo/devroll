@@ -567,7 +567,7 @@ describe("iterbar check: React", () => {
       "packages/design/index.js": "export { Variants } from \"@iterbar/react\";\n",
     });
     // Node resolves `main` from the package's directory with no check that it stays inside it.
-    await installed({ ds: { main: "../../packages/design/index.js" } });
+    await installed({ ds: { main: "../../../packages/design/index.js" } });
     const result = await check("react", [iterbar()], EXTERNAL_DS);
     expect(result.passed).toBe(false);
     expect(found(result)).toEqual([
@@ -575,7 +575,7 @@ describe("iterbar check: React", () => {
     ]);
     expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which the build leaves external outside node_modules");
 
-    await installed({ ds: { dependencies: { "ds-core": "^1.0.0" } }, "ds-core": { main: "../../packages/design/index.js" } });
+    await installed({ ds: { dependencies: { "ds-core": "^1.0.0" } }, "ds-core": { main: "../../../packages/design/index.js" } });
     expect(found(await check("react", [iterbar()], EXTERNAL_DS))).toEqual([
       { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
     ]);
@@ -588,6 +588,67 @@ describe("iterbar check: React", () => {
       { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which the build leaves external outside node_modules, so its Variants cannot be checked" },
     ]);
     expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which the build leaves external outside node_modules");
+  });
+
+  it("judges the file the runtime selects for an external package by its real path, not the main its manifest spells", async () => {
+    const twoVariants = reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n");
+    const reexport = "export { Variants } from \"@iterbar/react\";\n";
+    await write({ ...twoVariants, "packages/design/index.js": reexport, "packages/design/lib/index.js": reexport });
+    const external = { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which the build leaves external outside node_modules, so its Variants cannot be checked" };
+    const warning = "src/App.tsx:1:1 (slot not a literal): the module imports ds, which the build leaves external outside node_modules";
+    /** Replaces `ds` with a fresh install with `fields`, then links each of its `links` (a path in it) to a path in the app. */
+    const install = async (fields: Record<string, unknown>, links: Record<string, string>, name = "ds") => {
+      await rm(join(root, "src/node_modules", name), { recursive: true, force: true });
+      await installed({ [name]: fields });
+      for (const [path, target] of Object.entries(links)) {
+        await rm(join(root, "src/node_modules", name, path), { force: true });
+        await mkdir(dirname(join(root, "src/node_modules", name, path)), { recursive: true });
+        await symlink(join(root, target), join(root, "src/node_modules", name, path));
+      }
+    };
+
+    // A: Node tries `main` with `.js`, and `entry.js` links to the workspace file.
+    // B: `main` reaches `lib/index.js` through a linked directory.
+    // C: without `main`, Node loads `index.js`, a link.
+    // An `exports` target that links outside node_modules.
+    for (const [fields, links] of [
+      [{ main: "entry" }, { "entry.js": "packages/design/index.js" }],
+      [{ main: "lib/index" }, { lib: "packages/design/lib" }],
+      [{ main: undefined }, { "index.js": "packages/design/index.js" }],
+      [{ exports: { ".": { import: "./dist/index.js" } } }, { "dist/index.js": "packages/design/index.js" }],
+    ] as const) {
+      await install(fields, links);
+      const result = await check("react", [iterbar()], EXTERNAL_DS);
+      expect(result.passed, JSON.stringify(fields)).toBe(false);
+      expect(found(result)).toEqual([external]);
+      expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).toContain(warning);
+    }
+
+    // A subpath import selects its own target: `./*` expands to `./lib/button.js`, in the linked directory.
+    await install({ exports: { ".": "./index.js", "./*": "./lib/*.js" } }, { lib: "packages/design/lib" });
+    await write({ ...reactApp(twoVariants["src/App.tsx"]!.replace('from "ds"', 'from "ds/button"')), "packages/design/lib/button.js": reexport });
+    const subpath: InlineConfig = { build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /^ds(\/|$)/] } } };
+    expect(found(await check("react", [iterbar()], subpath))).toEqual([
+      { ...external, reason: "the module imports ds/button, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+    await write(twoVariants);
+
+    // The same linked directory in a dependency of ds.
+    await install({ dependencies: { "ds-core": "^1.0.0" } }, {});
+    await install({ main: "lib/index" }, { lib: "packages/design/lib" }, "ds-core");
+    expect(found(await check("react", [iterbar()], EXTERNAL_DS))).toEqual([
+      { ...external, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+
+    // With `exports`, Node never reads `main`, so one left pointing at the workspace file loads nothing.
+    await rm(join(root, "src/node_modules/ds-core"), { recursive: true, force: true });
+    await install({ exports: "./index.js", main: join(root, "packages/design/index.js") }, {});
+    await write(reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\n"));
+    const single = await check("react", [iterbar()], EXTERNAL_DS);
+    expect(single.passed).toBe(true);
+    expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).not.toContain("Variants");
   });
 
   it("fails closed on an external file spelled under node_modules whose real path is a linked workspace package", async () => {
