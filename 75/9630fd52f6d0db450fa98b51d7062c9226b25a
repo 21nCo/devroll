@@ -1,0 +1,29 @@
+products/iterbar/vite/src/check/check.test.ts
+  s_c1f8d6e413dd13::t_1b60c93d1e2f98 87-89,91,96-99,455,457,460-472,475,477-481,682-695,697
+products/iterbar/vite/src/check/analysis.ts
+  s_af6900ed53213b::t_08190c974c472d 75-80,165-175,178,386-388,394,479,481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "759630fd52f6d0db450fa98b51d7062c9226b25a",
+  "prompts": {},
+  "sessions": {
+    "s_af6900ed53213b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0e5770e8-903d-4e34-a0e5-a2ccf5e67af0",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c1f8d6e413dd13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16e3bfc6-0820-4f7f-af3f-ffefa53adb43",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
