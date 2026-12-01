@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
 import type { ReactBabelOptions } from "../source/index.js";
 import type { ReactParse } from "./babel.js";
@@ -379,8 +379,9 @@ export class VariantsAnalysis {
    * of its manifest followed to the end (each resolved from the real directory of the package that lists it): an
    * Iterbar package, {@link UNREADABLE} when a manifest on the way cannot be read or a dependency it requires is not
    * installed, or null. A peer or optional dependency that is not installed loads nothing. A package on the way whose
-   * real directory, or the file its legacy `main` names (resolved from the directory as found, as Node does), is outside
-   * `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a dependency {@link EXTERNAL_DEPENDENCY}.
+   * real directory, or the file its legacy `main` names (resolved from the directory as found, an absolute `main` as
+   * itself, as Node does), is outside `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a
+   * dependency {@link EXTERNAL_DEPENDENCY}.
    * A `main` in another package follows that package too. `exports` targets cannot leave their package.
    */
   #packageLoad(start: Installed): string | null {
@@ -392,7 +393,7 @@ export class VariantsAnalysis {
       visited.add(directory);
       if (typeof manifest.name === "string" && PACKAGES.includes(manifest.name)) return manifest.name;
       const { main } = manifest;
-      for (const path of typeof main === "string" ? [directory, join(current.path, main)] : [directory]) {
+      for (const path of typeof main === "string" ? [directory, resolve(current.path, main)] : [directory]) {
         const target = this.#classify(path);
         if (target === UNREADABLE) return UNREADABLE;
         if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;

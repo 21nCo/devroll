@@ -579,6 +579,15 @@ describe("iterbar check: React", () => {
     expect(found(await check("react", [iterbar()], EXTERNAL_DS))).toEqual([
       { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
     ]);
+
+    // Node honours an absolute `main` (CJS resolves it with path.resolve, ESM with new URL(main, package.json)).
+    await installed({ ds: { main: join(root, "packages/design/index.js") } });
+    const absolute = await check("react", [iterbar()], EXTERNAL_DS);
+    expect(absolute.passed).toBe(false);
+    expect(found(absolute)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DS)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports ds, which the build leaves external outside node_modules");
   });
 
   it("fails closed on an external file spelled under node_modules whose real path is a linked workspace package", async () => {
