@@ -262,6 +262,13 @@ git tag "iterbar-v$V" "iterbar-cli-v$V^{commit}" && git push origin "iterbar-v$V
 The `iterbar` package page on npm now shows the updated README. Delete the clone and the tarballs:
 `rm -rf ~/iterbar-first-publish`.
 
+## 6. Record the release in the Cx profiles
+
+Only after all eight are on npm at `V` (step 5 checks the last one), update the Cx profiles in thyaravind/nos through
+a nos PR. In `sites/devroll/cx/profile.md`, move the five to `published`, clear `activation_blockers` and update the other
+lines that say they aren't published (its notes and next steps). In `sites/iterbar/cx/profile.md`, update the lines
+that say the framework packages aren't published yet.
+
 ## The iterbar README in the same release
 
 `iterbar`'s README (`products/iterbar/bare/README.md`) is its npm page, and it reaches npm only with an `iterbar`
@@ -277,7 +284,6 @@ now being on npm:
   replacing the HTTP test comment. Test it from npm in a new folder after the release.
 - In **Packages**, list all eight as released together at one version, and drop the sentence that says the framework
   packages aren't on npm.
-- In `cx/profile.md`, move the five to `published` and clear `activation_blockers`.
 
 ## Every later release: OIDC only
 
