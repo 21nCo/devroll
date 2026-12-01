@@ -33,7 +33,7 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
-  it("finishes its own interrupted collapse first, applies only the newest choice of a page's slot, stops on a withdrawn one and changes no code for a finished one", async () => {
+  it("finishes its own interrupted collapse first, applies only the newest choice of a page's slot, puts every edit behind one pre-edit check and changes no code for a finished one", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");
     expect(start).toBeGreaterThan(-1);
@@ -51,6 +51,9 @@ describe("the shipped Iterbar skill", () => {
     // A slot that no longer renders through Variants: one kept other than the chosen variant changes no code and asks.
     expect(choose).toContain("If the slot no longer renders through Variants");
     expect(choose).toContain("The variant it keeps is not the chosen one: change no code. reply with the variant that is kept, then set_status needs-info");
+    // A hash-free pageUrl cannot tell two Variants elements of one name apart: such a choice asks, never supersedes.
+    expect(choose).toContain("pageUrl has no fragment (#…), so when more than one Variants element named choice.slot can render under it");
+    expect(choose).toContain("a choice cannot be tied to one element: change no code, reply naming where each of those elements renders, and set_status needs-info. Never group or supersede such choices against each other");
     // The agent's own interrupted collapse is finished before any grouping, so a newer choice never resolves it as replaced.
     const interrupted = choose.indexOf("Finish your own interrupted collapses first");
     expect(interrupted).toBeGreaterThan(-1);
@@ -58,29 +61,37 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("take each of your own working items whose slot no longer renders through Variants");
     // It finishes only toward this item's own choice; a slot hand-collapsed to another variant goes to needs-info untouched.
     expect(choose).toContain("Finish its collapse only when the variant the code keeps is this item's choice.variant");
-    expect(choose).toContain("Run steps 4 and 5 below, npx iterbar check included, then step 6's reply and set_status done");
     expect(choose).toContain("When the code keeps another variant (the slot was collapsed by hand to it), change no code and delete nothing: reply with the variant that is kept, then set_status needs-info");
     expect(choose.indexOf("When the code keeps another variant")).toBeLessThan(choose.indexOf("Look up every choice still waiting"));
     expect(choose).toContain("Never resolve such an item as replaced, even when a newer choice for its slot waits");
-    // A hand collapse that left a discarded variant's leftovers is finished, not marked done.
+    // Every path that edits or deletes code goes through one named pre-edit check: applying, rule 1's resumed cleanup
+    // and rule 3's hand collapse.
+    const check = choose.indexOf("The pre-edit check comes before every edit or deletion for a choice, on every path");
+    expect(check).toBeGreaterThan(-1);
+    expect(choose).toContain("Never edit code for an item that has not passed it");
+    expect(choose).toContain("Run the pre-edit check below on it, then steps 3 and 4 of applying a choice, npx iterbar check included, then step 5's reply and set_status done");
     expect(choose).toContain("A discarded variant's component, import, test or story remains: the slot was collapsed by hand and not finished, so finish it");
-    expect(choose).toContain("Resume at step 4 below (delete those leftovers), then run step 5's checks, npx iterbar check included, before step 6's reply and set_status done");
-    // Cleanup deletes only code nothing else in the app still uses.
+    expect(choose).toContain("Run the pre-edit check below on the item (it claims an open item), then step 3 of applying a choice (delete those leftovers) and step 4's checks, npx iterbar check included, before step 5's reply and set_status done");
+    expect(choose).toContain("1. Run the pre-edit check on the item: it claims the item and looks up the slot's choices again just before you edit. 2. Replace the Variants element");
+    expect(check).toBeLessThan(choose.indexOf("Replace the Variants element"));
+    // The check claims only an actionable item, then looks again just before the first edit: a withdrawn choice stops
+    // with no code change and keeps the status the user gave it.
+    expect(choose).toContain("Claim the item: set_status working only while the latest lookup still lists it as open or working. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
+    expect(choose).toContain("Immediately before the first edit or deletion, look up the slot's choices again with list_feedback and kind: \"choose_variant\" (a lookup only; keep your cursor), and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
+    // Only a newer actionable choice counts. Before any edit it replaces this item; after the element was replaced, one
+    // naming another variant stops the cleanup and asks, and this item is never resolved as replaced.
+    expect(choose).toContain("only a newer choice for the slot whose status is open or working counts. A newer choice that is archived, resolved or deleted replaces nothing: ignore it");
+    expect(choose).toContain("While the slot still renders through Variants (nothing edited yet), a newer one replaces this item: reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
+    expect(choose).toContain("a newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, reply with the variant the code keeps and that a newer choice for that variant waits, then set_status needs-info. Never resolve this item as replaced");
+    // Older choices are resolved as replaced only once the newest has passed the check or ended without an edit.
+    expect(choose).toContain("Leave the older ones as they are until the newest has passed the pre-edit check (it is claimed and still working) or has ended with no code change; then, on each older one, reply that a later choice (name its variant) replaced it, then set_status resolved");
+    expect(choose).toContain("If the newest was withdrawn instead, group the slot's choices again from a new lookup");
+    // Cleanup deletes only code nothing else in the app still uses, and never a variant a waiting choice names.
     expect(choose).toContain("Delete only code used nowhere else in the app");
+    expect(choose).toContain("Never delete a variant that an open or working choice for the slot names");
     expect(choose).toContain("Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code");
     // The rules come before the collapse steps, so the agent groups choices before deleting any variant.
     expect(choose.indexOf("apply only the newest")).toBeLessThan(choose.indexOf("Delete the other variants"));
-    // A choice that arrives while the agent works supersedes it: the slot's choices are looked up again just before the edit.
-    const recheck = choose.indexOf("Immediately before you edit any code, look up the slot's choices again with list_feedback and kind: \"choose_variant\"");
-    expect(recheck).toBeGreaterThan(choose.indexOf("set_status to working on the item"));
-    expect(recheck).toBeLessThan(choose.indexOf("Replace the Variants element"));
-    // Only a newer actionable choice replaces this item; an archived, resolved or deleted one is ignored.
-    expect(choose).toContain("If a newer choice for the slot whose status is open or working arrived since, reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
-    expect(choose).toContain("A newer choice that is archived, resolved or deleted replaces nothing: ignore it");
-    expect(choose).toContain("set_status to working on the item, only while the latest lookup still lists it as open or working; if it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
-    // A choice the user withdrew before the edit changes no code and keeps the status the user gave it.
-    expect(choose).toContain("and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
-    expect(choose.indexOf("the choice was withdrawn")).toBeLessThan(choose.indexOf("Replace the Variants element"));
   });
 
   it("requires the startup check over every status, the reopening of a resolved thread and attachment-free detail reads", () => {

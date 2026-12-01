@@ -196,6 +196,24 @@ test("navigating to another page withdraws an open confirmation, so no choice is
   ]);
 });
 
+test("a hash route change withdraws an open confirmation: the filed page drops the fragment, so it may be another element", async ({ page, openFixture, fixtureServer }) => {
+  const fake = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountBar(page, { daemonUrl: fake.url, token: fake.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await openPanel(page, "variants");
+
+  await page.evaluate(() => { location.hash = "#/a"; });
+  await inBar(page, "[data-role=choose-winner]").click();
+  await inBar(page, "[data-role=choose-note]").fill("For route a");
+  // Route b renders a slot of the same name and variants, filed under the same fragment-free page.
+  await page.evaluate(() => { location.hash = "#/b"; });
+  await expect(inBar(page, "[data-role=choose-confirm]")).toBeHidden();
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("The page changed since you chose v1 for pricing; nothing was sent. Choose again.");
+  expect(fake.posts).toEqual([]);
+});
+
 test("a choice that gets no clear answer may be stored: the bar says so and asks for a fresh confirmation", async ({ page, openFixture, fixtureServer }) => {
   const fake = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();

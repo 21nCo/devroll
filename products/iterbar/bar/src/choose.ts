@@ -40,6 +40,11 @@ export interface ChooseWinnerOptions {
 interface Confirmation {
   readonly choice: ActiveVariant;
   readonly pageUrl: string | null;
+  /**
+   * The page's fragment (`location.hash`) when it opened. `pageUrl` drops it, so on another hash route the same slot
+   * name can be another `Variants` element: a change of the fragment withdraws the confirmation like another page.
+   */
+  readonly fragment: string;
   /** The slot's variants, in order, as the question counted them: the agent deletes all of them but the choice. */
   readonly variants: readonly string[];
   /** Whether the panel has shown another page, slot or set of variants since it opened. */
@@ -49,6 +54,8 @@ interface Confirmation {
 /** A choice whose send got no clear answer, so the daemon may have filed it: what the bar warns about until dismissed. */
 interface Uncertain {
   readonly pageUrl: string | null;
+  /** The fragment the choice was confirmed on: only a later choice sent on the same page and fragment clears it. */
+  readonly fragment: string;
   readonly slot: string;
   readonly winner: string;
   /** Its notice in the list, with a Dismiss of its own. */
@@ -60,16 +67,18 @@ interface Uncertain {
  * "Choose as winner" under a slot's variants: marks the variant shown now as the one to keep. A first press asks for
  * confirmation, with an optional note, since the agent then deletes the other variants; sending posts a
  * `choose_variant` feedback item. The confirmation names, and sends, the page, slot and variant shown when it opened,
- * against the slot's variants then; showing another page or slot, or the slot with other variants (a hot update or an
- * agent's edit), withdraws it (once a send in progress settles), even when the panel comes back to it, so any other
- * send needs a confirmation of its own. A slot with a single variant has nothing to choose, so the control is hidden.
+ * against the slot's variants then; showing another page (its fragment included) or slot, or the slot with other
+ * variants (a hot update or an agent's edit), withdraws it (once a send in progress settles), even when the panel
+ * comes back to it, so any other send needs a confirmation of its own. A slot with a single variant has nothing to
+ * choose, so the control is hidden.
  * A send that got no clear answer may have been filed: each such send keeps a notice of its own, listed whatever the
  * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it or a later choice
- * for that page and slot is sent. A later confirmed choice may clear it because the newest choice for a slot
- * supersedes every earlier one: the skill has the agent group the open `choose_variant` items by page and slot (the
- * same key this notice is cleared by), apply only the newest of each group (latest `createdAt`, a tie going to the one
- * listed later), resolve the older ones as replaced, and change no code for a choice whose slot is already collapsed,
- * so an earlier send the daemon did file never undoes the user's final winner.
+ * for that page (fragment included) and slot is sent. A later confirmed choice may clear it because the newest
+ * choice for a slot supersedes every earlier one: the skill has the agent group the open `choose_variant` items by
+ * page and slot, apply only the newest of each group (latest `createdAt`, a tie going to the one listed later),
+ * resolve the older ones as replaced, and change no code for a choice whose slot is already collapsed, so an earlier
+ * send the daemon did file never undoes the user's final winner. The filed page has no fragment, so the skill asks
+ * instead when more than one element of the slot's name can render under it.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -139,10 +148,14 @@ export class ChooseWinner {
     this.update(this.#slot);
   }
 
-  /** Whether the panel still shows the confirmation's page and slot, with the same variants in the same order. */
+  /**
+   * Whether the panel still shows the confirmation's page (its fragment included) and slot, with the same variants in
+   * the same order.
+   */
   #stillShown(open: Confirmation): boolean {
     const shown = this.#slot;
-    return this.#options.pageUrl() === open.pageUrl && shown?.slot === open.choice.slot
+    return this.#options.pageUrl() === open.pageUrl && location.hash === open.fragment
+      && shown?.slot === open.choice.slot
       && shown.variants.length === open.variants.length
       && shown.variants.every((variant, index) => variant === open.variants[index]);
   }
@@ -150,7 +163,10 @@ export class ChooseWinner {
   #ask(): void {
     if (!this.#slot || this.#sending) return;
     const { slot, activeVariant, variants } = this.#slot;
-    this.#open = { choice: { slot, variant: activeVariant }, pageUrl: this.#options.pageUrl(), variants: [...variants], stale: false };
+    this.#open = {
+      choice: { slot, variant: activeVariant }, pageUrl: this.#options.pageUrl(), fragment: location.hash,
+      variants: [...variants], stale: false,
+    };
     const others = variants.length - 1;
     this.#question.textContent = `Keep ${activeVariant} of ${slot}? Your agent deletes the other ${others} `
       + `${others === 1 ? "variant" : "variants"}.`;
@@ -198,13 +214,14 @@ export class ChooseWinner {
     try {
       await this.#options.send(open.choice, this.#note.value, open.pageUrl);
       message = `Sent: your agent keeps ${variant} of ${slot}.`;
-      // A later choice for the page and slot that was filed replaces whatever the unclear ones did.
-      this.#removeUncertain((entry) => entry.slot === slot && entry.pageUrl === open.pageUrl);
+      // A later choice for the page (fragment included) and slot that was filed replaces whatever the unclear ones did.
+      this.#removeUncertain((entry) => entry.slot === slot && entry.pageUrl === open.pageUrl
+        && entry.fragment === open.fragment);
     } catch (error) {
       if (error instanceof DaemonRequestError && error.mayBeStored) {
         // No clear answer: the daemon may have filed it, and a second one would be a second instruction.
         message = "";
-        this.#addUncertain(open.pageUrl, slot, variant);
+        this.#addUncertain(open.pageUrl, open.fragment, slot, variant);
       } else {
         message = `Your choice of ${variant} for ${slot} was not sent: ${(error as Error).message}`;
         keepOpen = true;
@@ -220,7 +237,7 @@ export class ChooseWinner {
   }
 
   /** Lists the notice of a choice that may already be stored, after any earlier ones. */
-  #addUncertain(pageUrl: string | null, slot: string, winner: string): void {
+  #addUncertain(pageUrl: string | null, fragment: string, slot: string, winner: string): void {
     const dismiss = h("button", {
       type: "button", "data-role": "choose-uncertain-dismiss", "aria-label": `Dismiss the notice about ${winner} for ${slot}`,
     }, "Dismiss");
@@ -228,7 +245,7 @@ export class ChooseWinner {
       h("p", { class: "choose-question", "data-role": "choose-uncertain-text" }, `Your choice of ${winner} for ${slot} may `
         + "already be stored: the daemon gave no clear answer. Check the inbox before choosing again."),
       dismiss);
-    const entry: Uncertain = { pageUrl, slot, winner, element, dismiss };
+    const entry: Uncertain = { pageUrl, fragment, slot, winner, element, dismiss };
     dismiss.addEventListener("click", () => this.#removeUncertain((other) => other === entry, entry));
     this.#uncertain.push(entry);
     this.#uncertainRegion.append(element);
