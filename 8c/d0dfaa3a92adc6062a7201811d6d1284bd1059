@@ -1,0 +1,25 @@
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_69a23ab373fae7::t_e9d387f4e914a6 36,54-62,64-65,74-76
+products/iterbar/skills/iterbar/SKILL.md
+  s_69a23ab373fae7::t_1ef3a4085ab055 159-165,173,176-180,188-190,197-198
+products/iterbar/vite/src/check/check.test.ts
+  s_69a23ab373fae7::t_e459a742ad24cd 716-733
+products/iterbar/vite/src/check/svelte.ts
+  s_69a23ab373fae7::t_288ff9e6609d9a 155-156,159-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8cd0dfaa3a92adc6062a7201811d6d1284bd1059",
+  "prompts": {},
+  "sessions": {
+    "s_69a23ab373fae7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9f118543-370c-4275-aa7b-410894ad53ae",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
