@@ -22,7 +22,7 @@ products/iterbar/bar/src/evidence/recorder.test.ts
   s_39a868e1585a27::t_caa81df487e1e4 126-142
   s_1eb217f2cbe12c::t_648abdca51dfc6 98-116
 products/iterbar/bar/src/evidence/redact.ts
-  s_39a868e1585a27::t_f5916d1f67f8d4 8,11-13,16-22,24-28,32-66,68-75,78,86,102
+  s_39a868e1585a27::t_f5916d1f67f8d4 8,11-13,16-22,24-28,24-27,32-66,68-75,78,86,102
   s_1eb217f2cbe12c::t_aced9d9e4c4c61 110-175
   s_1eb217f2cbe12c::t_b5c7f2d8e0c382 1-7,9-10,14-15,23,29-31,67,76-77,79-85,87-101,103-106
   s_1eb217f2cbe12c::t_afe3985564ea70 107-109
