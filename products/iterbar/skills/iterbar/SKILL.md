@@ -153,24 +153,27 @@ The user picks a winner with a `choose_variant` feedback item (`choice: { slot, 
 a choice only when it is the one unambiguous choice for its slot; in every other case change no code and ask the user.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
-unique only within a page. These rules decide, before any edit, whether a choice can be applied:
+unique only within a page. A slot's choices are the ones recorded on its page, and also those recorded on any other URL
+that you find renders the same `Variants` element (a query string the app ignores, for example). These rules decide,
+before any edit, whether a choice can be applied:
 
 1. A choice is a `choose_variant` item, or a comment whose own text and element name exactly one slot and one variant
    without doubt. For any other comment that chooses a winner, change no code: `reply` asking which slot and variant
    the user means, then `set_status` `needs-info`.
 2. Act only on a choice that is `open`, or your own `working` one while its slot still renders through `Variants`
-   (nothing edited yet), and that is the only `open`, `working` or `needs-info` choice, of either kind, for its slot on
-   its page. To find them, look up both `kind: "choose_variant"` and `kind: "comment"` with `list_feedback`, as lookups
-   only, keeping your cursor, and count every comment that chooses a winner for that slot. When there is more than
-   one, change no code for any of them. On each, `reply` that several choices wait for this slot and ask the user to
-   resolve or archive the ones they don't want and choose again from the bar (unless an agent reply there already
-   says so), then `set_status` `needs-info`.
+   (nothing edited yet), whose thread has no user reply (rule 3), and that is the only `open`, `working` or
+   `needs-info` choice, of either kind, for its slot. To find them, look up both `kind: "choose_variant"` and
+   `kind: "comment"` with `list_feedback`, as lookups only, keeping your cursor, and count every comment that chooses a
+   winner for that slot. When there is more than one, change no code for any of them. On each, `reply` that several
+   choices wait for this slot and ask the user to archive every one of them, the one they want included, and then
+   choose once more from the bar (unless an agent reply there already says so), then `set_status` `needs-info`.
 3. Never act on a `needs-info` choice or on replies in a choice's thread. Such a choice waits until the user withdraws
-   it or sends a new choice. A user reply in a choice's thread, whatever its status, never makes it a choice again or
-   reopens it as `working` (an exception to reopening a thread on a reply, above): answer it without changing code,
-   saying that to choose they withdraw this one and send a new choice from the bar. When a user reply no agent reply
-   answers is in the thread of a choice you have not applied yet, change no code for it: answer it that way, then
-   `set_status` `needs-info`.
+   it or sends a new choice. A choice whose thread has any user reply is never applied, even after an agent reply
+   answered it. A user reply never makes a choice again or reopens it as `working`, whatever its status (an exception
+   to reopening a thread on a reply, above): change no code for it, and answer a reply no agent reply answers by saying
+   that to choose they archive this choice and send a new one from the bar. Then, only if the choice is `open` or
+   `working`, `set_status` `needs-info`; leave a withdrawn (archived, resolved, done or deleted) choice's status as it
+   is.
 4. If the slot no longer renders through `Variants` (collapsed by hand, or by an earlier session that stopped), change
    no code and delete nothing. This includes your own `working` item. `reply` naming the variant the code keeps and any
    discarded variant's code that remains, then `set_status` `needs-info`.
@@ -181,8 +184,8 @@ unique only within a page. These rules decide, before any edit, whether a choice
    - Claim it with `set_status` `working`.
    - Immediately before the first edit, read the item again with `get_feedback` and look up the slot's choices again.
      If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer `working`, change
-     no code and stop: do not reply or set its status again. If its thread now has a user reply no agent reply
-     answers, change no code and handle it as rule 3 says. If another choice for the slot now waits, change no code,
+     no code and stop: do not reply or set its status again. If its thread now has a user reply, change no code
+     and handle it as rule 3 says. If another choice for the slot now waits, change no code,
      then `reply` and `set_status` `needs-info` as in rule 2.
    - Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
      original, move its code to where the original lived and give it the original's name, so imports elsewhere keep

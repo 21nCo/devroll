@@ -48,15 +48,21 @@ describe("the shipped Iterbar skill", () => {
     // Rule 1: a comment is a choice only when it names one slot and one variant without doubt; any other asks.
     expect(rule(1)).toContain("A choice is a choose_variant item, or a comment whose own text and element name exactly one slot and one variant without doubt. For any other comment that chooses a winner, change no code: reply asking which slot and variant the user means, then set_status needs-info");
     // Rule 2: only the sole waiting choice of either kind for a page's slot is applied; several choices all ask.
-    expect(rule(2)).toContain("Act only on a choice that is open, or your own working one while its slot still renders through Variants (nothing edited yet), and that is the only open, working or needs-info choice, of either kind, for its slot on its page");
+    expect(rule(2)).toContain("Act only on a choice that is open, or your own working one while its slot still renders through Variants (nothing edited yet), whose thread has no user reply (rule 3), and that is the only open, working or needs-info choice, of either kind, for its slot");
     expect(rule(2)).toContain("look up both kind: \"choose_variant\" and kind: \"comment\" with list_feedback, as lookups only, keeping your cursor");
-    expect(rule(2)).toContain("When there is more than one, change no code for any of them. On each, reply that several choices wait for this slot and ask the user to resolve or archive the ones they don't want and choose again from the bar");
+    // The user archives every waiting choice, the wanted one too, so the old copy never blocks the fresh choice.
+    expect(rule(2)).toContain("When there is more than one, change no code for any of them. On each, reply that several choices wait for this slot and ask the user to archive every one of them, the one they want included, and then choose once more from the bar");
     expect(rule(2)).toContain("then set_status needs-info");
     expect(choose).toContain("A slot is the Variants element that renders on the item's pageUrl under the name choice.slot");
+    // Choices recorded on other URLs that render the same element count for the slot too.
+    expect(choose).toContain("A slot's choices are the ones recorded on its page, and also those recorded on any other URL that you find renders the same Variants element");
     // Rule 3: a needs-info choice and replies in a choice's thread never lead to an edit, and a reply never reopens it.
     expect(rule(3)).toContain("Never act on a needs-info choice or on replies in a choice's thread. Such a choice waits until the user withdraws it or sends a new choice");
-    expect(rule(3)).toContain("never makes it a choice again or reopens it as working (an exception to reopening a thread on a reply, above): answer it without changing code");
-    expect(rule(3)).toContain("When a user reply no agent reply answers is in the thread of a choice you have not applied yet, change no code for it: answer it that way, then set_status needs-info");
+    // Any user reply keeps a choice from being applied, answered or not, so a stop between the answer and the status
+    // write never lets a restart apply it; a withdrawn choice keeps its status.
+    expect(rule(3)).toContain("A choice whose thread has any user reply is never applied, even after an agent reply answered it");
+    expect(rule(3)).toContain("A user reply never makes a choice again or reopens it as working, whatever its status (an exception to reopening a thread on a reply, above): change no code for it");
+    expect(rule(3)).toContain("Then, only if the choice is open or working, set_status needs-info; leave a withdrawn (archived, resolved, done or deleted) choice's status as it is");
     // Rule 4: a slot that no longer renders through Variants is never finished or restored, even for your own item.
     expect(rule(4)).toContain("If the slot no longer renders through Variants (collapsed by hand, or by an earlier session that stopped), change no code and delete nothing. This includes your own working item. reply naming the variant the code keeps and any discarded variant's code that remains, then set_status needs-info");
     // Rule 5: a hash-free pageUrl that can render two Variants elements of the slot's name asks.
@@ -66,7 +72,7 @@ describe("the shipped Iterbar skill", () => {
     const apply = rule(6);
     expect(apply).toContain("Claim it with set_status working");
     expect(apply).toContain("Immediately before the first edit, read the item again with get_feedback and look up the slot's choices again. If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer working, change no code and stop: do not reply or set its status again");
-    expect(apply).toContain("If its thread now has a user reply no agent reply answers, change no code and handle it as rule 3 says");
+    expect(apply).toContain("If its thread now has a user reply, change no code and handle it as rule 3 says");
     expect(apply).toContain("If another choice for the slot now waits, change no code, then reply and set_status needs-info as in rule 2");
     expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly");
     expect(apply).toContain("Immediately before deleting any discarded variant's code, look up the slot's choices again. If another choice for the slot now waits, delete nothing: reply with the variant the code now renders and that the discarded variants' code is still there, then set_status needs-info");
