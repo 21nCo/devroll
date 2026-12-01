@@ -77,7 +77,8 @@ describe("the shipped Iterbar skill", () => {
     expect(apply).toContain("If another choice for the slot now waits, change no code, then reply and set_status needs-info as in rule 2");
     // The winner is rendered from its own code first; the original is overwritten only after the cleanup lookup.
     expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly from its own code, and change no other file yet: every discarded variant's code stays as it is");
-    expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again. If another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there, then set_status needs-info");
+    // The cleanup check re-reads the item too: a withdrawal stops it silently, and a reply or another choice keeps the code.
+    expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read the item again with get_feedback. If the item is withdrawn or no longer working, change and delete nothing more, and do not reply or set its status again. If its thread now has a user reply, or another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there (answering the user's reply as rule 3 says), then set_status needs-info");
     expect(apply).toContain("Otherwise, if the chosen variant is not the original, move its code to where the original lived and give it the original's name");
     expect(apply).toContain("Delete only discarded code used nowhere else in the app");
     expect(apply).toContain("run npx iterbar check in the app's folder");
