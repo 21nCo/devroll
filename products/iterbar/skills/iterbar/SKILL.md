@@ -158,10 +158,12 @@ under the name `choice.slot`. Before you collapse anything:
 
 1. Finish your own interrupted collapses first. Among the choices waiting (`list_feedback` with
    `kind: "choose_variant"`, a lookup only; keep your cursor), take each of your own `working` items whose slot no
-   longer renders through `Variants`: you replaced the element and stopped before the cleanup. Finish that collapse for
-   the variant the code keeps: run steps 4 and 5 below, `npx iterbar check` included, then step 6's `reply` and
-   `set_status` `done`. Never resolve such an item as replaced, even when a newer choice for its slot waits; that newer
-   choice is handled by the next rules.
+   longer renders through `Variants`. Finish its collapse only when the variant the code keeps is this item's
+   `choice.variant`: you replaced the element and stopped before the cleanup. Run steps 4 and 5 below, `npx iterbar
+   check` included, then step 6's `reply` and `set_status` `done`. When the code keeps another variant (the slot was
+   collapsed by hand to it), change no code and delete nothing: `reply` with the variant that is kept, then
+   `set_status` `needs-info`, as in rule 3's first bullet. Never resolve such an item as replaced, even when a newer
+   choice for its slot waits; that newer choice is handled by the next rules.
 2. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
    cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
    together, and also put choices from different URLs in one group when you find they render the same `Variants`
@@ -183,13 +185,15 @@ under the name `choice.slot`. Before you collapse anything:
 
 To apply the newest choice for a slot:
 
-1. `set_status` to `working` on the item.
+1. `set_status` to `working` on the item, only while the latest lookup still lists it as `open` or `working`; if it
+   no longer does (the user archived, resolved or deleted it), change no code and stop on it.
 2. Immediately before you edit any code, look up the slot's choices again with `list_feedback` and
    `kind: "choose_variant"` (a lookup only; keep your cursor), and read this item's status there. If this item is no
    longer listed or is no longer `working` (the user archived, resolved or deleted it), the choice was withdrawn:
-   change no code, do not set its status again, and stop on it. If a newer choice for the slot arrived since, `reply`
-   on this item that the later choice (name its variant) replaced it, then `set_status` `resolved`, and apply the
-   newest choice instead, from step 1.
+   change no code, do not set its status again, and stop on it. If a newer choice for the slot whose status is `open`
+   or `working` arrived since, `reply` on this item that the later choice (name its variant) replaced it, then
+   `set_status` `resolved`, and apply the newest choice instead, from step 1. A newer choice that is archived, resolved
+   or deleted replaces nothing: ignore it.
 3. Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
    original, move its code to where the original lived and give it the original's name, so imports elsewhere keep
    working.

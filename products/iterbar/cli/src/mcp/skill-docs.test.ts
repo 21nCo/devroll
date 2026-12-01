@@ -56,7 +56,11 @@ describe("the shipped Iterbar skill", () => {
     expect(interrupted).toBeGreaterThan(-1);
     expect(interrupted).toBeLessThan(choose.indexOf("Look up every choice still waiting"));
     expect(choose).toContain("take each of your own working items whose slot no longer renders through Variants");
-    expect(choose).toContain("Finish that collapse for the variant the code keeps: run steps 4 and 5 below, npx iterbar check included, then step 6's reply and set_status done");
+    // It finishes only toward this item's own choice; a slot hand-collapsed to another variant goes to needs-info untouched.
+    expect(choose).toContain("Finish its collapse only when the variant the code keeps is this item's choice.variant");
+    expect(choose).toContain("Run steps 4 and 5 below, npx iterbar check included, then step 6's reply and set_status done");
+    expect(choose).toContain("When the code keeps another variant (the slot was collapsed by hand to it), change no code and delete nothing: reply with the variant that is kept, then set_status needs-info");
+    expect(choose.indexOf("When the code keeps another variant")).toBeLessThan(choose.indexOf("Look up every choice still waiting"));
     expect(choose).toContain("Never resolve such an item as replaced, even when a newer choice for its slot waits");
     // A hand collapse that left a discarded variant's leftovers is finished, not marked done.
     expect(choose).toContain("A discarded variant's component, import, test or story remains: the slot was collapsed by hand and not finished, so finish it");
@@ -70,7 +74,10 @@ describe("the shipped Iterbar skill", () => {
     const recheck = choose.indexOf("Immediately before you edit any code, look up the slot's choices again with list_feedback and kind: \"choose_variant\"");
     expect(recheck).toBeGreaterThan(choose.indexOf("set_status to working on the item"));
     expect(recheck).toBeLessThan(choose.indexOf("Replace the Variants element"));
-    expect(choose).toContain("If a newer choice for the slot arrived since, reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
+    // Only a newer actionable choice replaces this item; an archived, resolved or deleted one is ignored.
+    expect(choose).toContain("If a newer choice for the slot whose status is open or working arrived since, reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
+    expect(choose).toContain("A newer choice that is archived, resolved or deleted replaces nothing: ignore it");
+    expect(choose).toContain("set_status to working on the item, only while the latest lookup still lists it as open or working; if it no longer does (the user archived, resolved or deleted it), change no code and stop on it");
     // A choice the user withdrew before the edit changes no code and keeps the status the user gave it.
     expect(choose).toContain("and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
     expect(choose.indexOf("the choice was withdrawn")).toBeLessThan(choose.indexOf("Replace the Variants element"));
