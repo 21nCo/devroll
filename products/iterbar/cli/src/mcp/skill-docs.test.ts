@@ -74,7 +74,9 @@ describe("the shipped Iterbar skill", () => {
     expect(apply).toContain("run npx iterbar check in the app's folder");
     expect(apply).toContain("Then reply with what was kept and removed, and set_status done");
     const order = ["Claim it with set_status working", "Immediately before the first edit", "Replace the Variants element", "Immediately before deleting", "Otherwise delete only", "set_status done"];
-    for (let i = 1; i < order.length; i++) expect(apply.indexOf(order[i - 1]), order[i]).toBeLessThan(apply.indexOf(order[i]));
+    const at = order.map((step) => apply.indexOf(step));
+    expect(at, order.join(" < ")).toEqual([...at].sort((a, b) => a - b));
+    expect(at.every((index) => index > -1)).toBe(true);
     expect(choose).toContain("Never collapse a slot without an explicit choice from the user");
   });
 
