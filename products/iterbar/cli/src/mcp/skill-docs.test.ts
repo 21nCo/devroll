@@ -90,8 +90,10 @@ describe("the shipped Iterbar skill", () => {
     // set_status cannot set open, so a clarified needs-info comment choice is taken up as working, unless withdrawn.
     // Only an unanswered reply reopens it, judged by content: one sent between the agent's read and its reply counts, and
     // one already answered or acted on never replays after rule 3's needs-info.
-    expect(choose).toContain("Take it up again only when a user reply in its thread that no later reply of yours answers or acts on decides it, judged by what the replies say, not by their order: a user may reply after you read the thread and before your question or needs-info reply, which then leaves that reply unanswered. Then set_status working on it so the rules below take it up");
-    expect(choose).toContain("with that reply's createdAt as its time. A reply a later reply of yours already answered or acted on (one you applied before rule 3 set the item needs-info, for example) leaves it waiting, even when it names a slot and variant");
+    expect(choose).toContain("Take it up again only when a user reply in its thread that no later agent reply (yours or another client's) answers or acts on decides it, judged by what the replies say, not by their order or author: a user may reply after an agent read the thread and before its question or needs-info reply, which then leaves that reply unanswered. Then set_status working on it so the rules below take it up");
+    // Another client's answer counts too, so a handoff between clients never replays an answered reply.
+    expect(choose).toContain("with that reply's createdAt as its time. A reply a later agent reply already answered or acted on (one an agent applied before rule 3 set the item needs-info, for example) leaves it waiting, even when it names a slot and variant");
+    expect(choose).not.toContain("later reply of yours");
     expect(choose).not.toContain("sent after your latest reply");
     expect(choose).not.toContain("When such a reply decides a comment choice");
     expect(choose).toContain("one the user archived, resolved or deleted stays withdrawn");
