@@ -101,6 +101,13 @@ that imports either package but that the analysis did not read, such as one
 `@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it)
 counts as more than one, and so does a build that never ran the plugin. Uses
 that are only types (`import type`, `export type { Variants }`) are ignored.
+A dependency the build bundles is followed through its imports. One it leaves
+external is judged by its real path (links resolved): a package in
+`node_modules` by its installed `package.json`, followed through its
+dependencies, peer and optional dependencies; code outside `node_modules` (a
+linked workspace package too) fails closed. An external package that imports
+`@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
+
 The check always builds once, even when the app's config sets
 `build.watch`. `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite

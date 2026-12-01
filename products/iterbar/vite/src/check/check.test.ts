@@ -104,6 +104,33 @@ async function workspaceFolder(fields: Record<string, unknown>, appFields: Recor
   };
 }
 
+/**
+ * A workspace package `name` in `packages/<name>`, linked into `src/node_modules` as package managers link one, whose
+ * manifest lists no Iterbar package but whose `dist/bridge.js` re-exports `Variants` from `iterbarPackage` undeclared.
+ */
+async function linkedWorkspacePackage(name: string, iterbarPackage: string): Promise<void> {
+  await write({
+    [`packages/${name}/package.json`]: JSON.stringify({ name, version: "1.0.0", type: "module", main: "dist/index.js" }),
+    [`packages/${name}/dist/index.js`]: "export { Variants } from \"./bridge.js\";\nexport const tone = \"warm\";\n",
+    [`packages/${name}/dist/bridge.js`]: `export { Variants } from "${iterbarPackage}";\n`,
+  });
+  await mkdir(join(root, "src/node_modules"), { recursive: true });
+  await symlink(join(root, "packages", name), join(root, "src/node_modules", name), "dir");
+}
+
+/** A build that leaves `design` to the runtime by its name. */
+const EXTERNAL_DESIGN: InlineConfig = { build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, "design"] } } };
+
+/** `@prisma/client` in `src/node_modules`, whose entry re-exports from the generated `.prisma/client` (with `manifest`). */
+async function generatedClient(manifest: boolean): Promise<void> {
+  await write({
+    "src/node_modules/@prisma/client/package.json": JSON.stringify({ name: "@prisma/client", version: "1.0.0", type: "module", main: "index.js" }),
+    "src/node_modules/@prisma/client/index.js": "export { tone } from \"../../.prisma/client/index-browser.js\";\n",
+    "src/node_modules/.prisma/client/index-browser.js": "export const tone = \"warm\";\n",
+    ...(manifest ? { "src/node_modules/.prisma/client/package.json": JSON.stringify({ name: ".prisma/client", main: "index.js" }) } : {}),
+  });
+}
+
 /** What a plain `vite build` of the fixture warns. */
 async function plainBuildWarnings(plugins: PluginOption[], config: InlineConfig = {}): Promise<string> {
   const warnings: string[] = [];
@@ -481,6 +508,58 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("fails closed on a linked workspace package that the build leaves external by name, whatever its manifest lists", async () => {
+    await write(reactApp('import { Variants } from "design";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    await linkedWorkspacePackage("design", "@iterbar/react");
+    const result = await check("react", [iterbar()], EXTERNAL_DESIGN);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports design, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([react(), iterbar()], EXTERNAL_DESIGN)).toContain("src/App.tsx:1:1 (slot not a literal): the module imports design, which the build leaves external outside node_modules");
+  });
+
+  it("fails closed on an external dependency whose dependency is a linked workspace package", async () => {
+    await write(reactApp('import { Variants } from "ds";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    await installed({ ds: { dependencies: { "ds-core": "^1.0.0" } } });
+    await linkedWorkspacePackage("ds-core", "@iterbar/react");
+    const result = await check("react", [iterbar()], EXTERNAL_DS);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports ds, which loads a module the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+  });
+
+  it("fails closed on an external file spelled under node_modules whose real path is a linked workspace package", async () => {
+    await write(reactApp('import { Variants } from "design";\nconst A = () => <p>A</p>;\nconst B = () => <p>B</p>;\n'
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A, b: B }} />;\n"));
+    await linkedWorkspacePackage("design", "@iterbar/react");
+    // A plugin that leaves `design` external by its path through the link, as a resolver that keeps symlinks would.
+    const spelled: PluginOption = { name: "spelled", enforce: "pre", resolveId: (source) => source === "design" ? { id: join(root, "src/node_modules/design/dist/index.js"), external: true } : null };
+    const result = await check("react", [iterbar(), spelled]);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports packages/design/dist/index.js, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+  });
+
+  it("passes a single-variant slot next to a bundled generated dot-directory package, and fails closed when it has no named manifest", async () => {
+    await write(reactApp(`${REACT_HEADER}import { tone } from "@prisma/client";\n`
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
+    await generatedClient(true);
+    const result = await check("react");
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 5, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(result.passed).toBe(true);
+
+    await rm(join(root, "src/node_modules/.prisma/client/package.json"));
+    expect(found(await check("react"))).toEqual([
+      { file: "src/App.tsx", line: 1, slot: null, variants: null, reason: "the module imports @prisma/client, whose package.json cannot be read, so its Variants cannot be checked" },
+      { file: "src/App.tsx", line: 5, slot: "pricing", variants: ["a"], reason: null },
+    ]);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
@@ -695,6 +774,18 @@ describe("iterbar check: Svelte", () => {
       { file: "src/App.svelte", line: 1, slot: null, variants: null, reason: "the module imports packages/design/dist/index.js, which the build leaves external outside node_modules, so its Variants cannot be checked" },
     ]);
     expect(await plainBuildWarnings([svelte(), iterbar()], config)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports packages/design/dist/index.js, which the build leaves external outside node_modules");
+  });
+
+  it("fails closed on a linked workspace package that the build leaves external by name, whatever its manifest lists", async () => {
+    await write({ ...SVELTE_PARTS, ...svelteApp('<script>\n  import { Variants } from "design";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+      + '<Variants slot="pricing" default="a" variants={{ a: A, b: B }} />\n') });
+    await linkedWorkspacePackage("design", "@iterbar/svelte");
+    const result = await check("svelte", [iterbar()], EXTERNAL_DESIGN);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/App.svelte", line: 1, slot: null, variants: null, reason: "the module imports design, which the build leaves external outside node_modules, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([svelte(), iterbar()], EXTERNAL_DESIGN)).toContain("src/App.svelte:1:1 (slot not a literal): the module imports design, which the build leaves external outside node_modules");
   });
 
   it("reads a variants constant only where the markup sees it: not through another binding of its name", async () => {

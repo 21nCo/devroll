@@ -72,11 +72,10 @@ function inNodeModules(id: string): boolean {
 /** What a dependency loads when its manifests cannot be found or read: unknown, so it fails closed. */
 const UNREADABLE = "";
 
-/**
- * What an external file outside `node_modules` loads: unknown, so it fails closed. Node follows its relative imports
- * and resolves its undeclared ones from every ancestor `node_modules`, so no manifest says what it loads.
- */
+/** What external code outside `node_modules` loads: unknown, as no manifest says what Node resolves for it, so it fails closed. */
 const EXTERNAL_FILE = "\0external-file";
+/** What a dependency loads when a package it loads is such code (a linked workspace package): unknown too. */
+const EXTERNAL_DEPENDENCY = "\0external-dependency";
 
 /** The fields of a `package.json` the analysis reads. */
 interface Manifest {
@@ -126,25 +125,38 @@ function installed(name: string, directory: string): Installed | null | typeof U
   }
 }
 
-/** The package a module file belongs to, with the name a reason gives it (its manifest's, or its directory's). */
-interface Owner {
-  readonly name: string;
-  readonly installed: Installed;
+/** A load target by its real path ({@link VariantsAnalysis.#classify}): code outside `node_modules`, a package in it, or unreadable. */
+type Target =
+  | { readonly kind: "source"; readonly path: string; readonly name: string | null }
+  | { readonly kind: "package"; readonly name: string; readonly installed: Installed }
+  | typeof UNREADABLE;
+
+/** The real path of `path` (links resolved); `path` itself when nothing is there (a virtual module), null on any other error. */
+function realPath(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    return ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ? path : null;
+  }
 }
 
 /**
- * The package directory that holds a file inside a `node_modules` directory: the one the segments after the last
- * `node_modules` segment name (`ds`, or `@scope/ds`), with that name. Null for a file in no `node_modules` directory,
- * {@link UNREADABLE} for one whose path names no package directory there.
+ * The package holding real path `segments` in the `node_modules` directory at segment `at`: the directory after it (`ds`,
+ * `@scope/ds`), or in a generated dot-directory (`.prisma`) the nearest one below it whose `package.json` has a name.
  */
-function nodeModulesPackage(path: string): { readonly directory: string; readonly name: string } | null | typeof UNREADABLE {
-  const segments = path.split(/[\\/]/);
-  const at = segments.lastIndexOf("node_modules");
-  if (at === -1) return null;
-  const length = segments[at + 1]?.startsWith("@") ? 2 : 1;
+function packageIn(segments: readonly string[], at: number): Target {
+  const first = segments[at + 1] ?? "";
+  const length = first.startsWith("@") ? 2 : 1;
   const parts = segments.slice(at + 1, at + 1 + length);
   if (parts.length < length || parts.includes("")) return UNREADABLE;
-  return { directory: segments.slice(0, at + 1 + length).join("/"), name: parts.join("/") };
+  for (let below = segments.length; first.startsWith(".") && below > at + 1; below -= 1) {
+    const found = readManifest(segments.slice(0, below).join("/"));
+    if (found === UNREADABLE) return UNREADABLE;
+    if (found !== null && typeof found.manifest.name === "string") return { kind: "package", name: found.manifest.name, installed: found };
+  }
+  const found = first.startsWith(".") ? null : readManifest(segments.slice(0, at + 1 + length).join("/"));
+  if (found === null || found === UNREADABLE) return UNREADABLE;
+  return { kind: "package", name: typeof found.manifest.name === "string" ? found.manifest.name : parts.join("/"), installed: found };
 }
 
 /** The path of module `id` without its query and virtual-module prefix. */
@@ -163,16 +175,16 @@ function dependencyNames(field: unknown): string[] {
 }
 
 /**
- * The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE}, or
- * {@link EXTERNAL_FILE}: is such a file when `direct`, otherwise loads one).
+ * The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE},
+ * {@link EXTERNAL_FILE}: is such a file, or {@link EXTERNAL_DEPENDENCY}: loads one).
  */
-function dependencyUsage(file: string, dependency: string, load: string, direct: boolean): VariantsUsage {
-  const unknown = load === UNREADABLE || load === EXTERNAL_FILE;
+function dependencyUsage(file: string, dependency: string, load: string): VariantsUsage {
+  const unknown = load === UNREADABLE || load === EXTERNAL_FILE || load === EXTERNAL_DEPENDENCY;
   const svelte = load === SVELTE_PACKAGE || (unknown && file.endsWith(".svelte"));
   const what = load === UNREADABLE ? "whose package.json cannot be read"
-    : load !== EXTERNAL_FILE ? `which loads ${load}`
-    : direct ? "which the build leaves external outside node_modules"
-    : "which loads a module the build leaves external outside node_modules";
+    : load === EXTERNAL_FILE ? "which the build leaves external outside node_modules"
+    : load === EXTERNAL_DEPENDENCY ? "which loads a module the build leaves external outside node_modules"
+    : `which loads ${load}`;
   return {
     file, line: 1, column: 1, framework: svelte ? "svelte" : "react", slot: null, variants: null,
     reason: `the module imports ${dependency}, ${what}, so its Variants cannot be checked`,
@@ -206,8 +218,8 @@ export class VariantsAnalysis {
   readonly #read = new Map<string, Set<string>>();
   /** React-capable modules that name `@iterbar/react`, by module id, with their path, until the Babel pass reads them. */
   readonly #pending = new Map<string, string>();
-  /** For one {@link finish}: the package each directory belongs to, per {@link #owner}. */
-  readonly #owners = new Map<string, Owner | null | typeof UNREADABLE>();
+  /** For one {@link finish}: each path's {@link #classify} result. */
+  readonly #targets = new Map<string, Target>();
   /** For one {@link finish}: real package directories whose dependencies, followed to the end, load neither package. */
   readonly #clean = new Set<string>();
   /** Per build environment, the leftover locations its last build warned about. */
@@ -221,65 +233,50 @@ export class VariantsAnalysis {
 
   /**
    * The package (`@iterbar/react` or `@iterbar/svelte`) a resolved module id belongs to, from any installation: a file
-   * whose package ({@link #owner}) is named so, or an external import left by its name. Null for any other module.
+   * whose {@link #classify} target is named so, or an external import left by its name. Null for any other module.
    */
   packageOf(id: string): string | null {
     const bare = PACKAGES.find((name) => id === name || id.startsWith(`${name}/`));
     if (bare !== undefined) return bare;
-    const owner = this.#ownerOf(id);
-    return owner !== null && owner !== UNREADABLE && PACKAGES.includes(owner.name) ? owner.name : null;
+    const target = this.#classifyId(id);
+    return target !== null && target !== UNREADABLE && target.name !== null && PACKAGES.includes(target.name) ? target.name : null;
   }
 
-  /** The package module `id` belongs to, per {@link #owner}; null for a module that is not a file (a bare or virtual id). */
-  #ownerOf(id: string): Owner | null | typeof UNREADABLE {
+  /** The {@link #classify} target of module `id`; null for a module that is not a file (a bare or virtual id). */
+  #classifyId(id: string): Target | null {
     const path = modulePath(id);
-    return isAbsolute(path) ? this.#owner(path) : null;
+    return isAbsolute(path) ? this.#classify(path) : null;
   }
 
   /**
-   * The package a file belongs to, by one rule for every module the analysis classifies: inside a `node_modules`
-   * directory, the package directory after the last `node_modules` segment, whose manifest is read directly (a nested
-   * `package.json`, such as a `dist/package.json` that only sets the module type, is not the package's); elsewhere the
-   * nearest `package.json` with a name. Null outside `node_modules` when no manifest names a package,
-   * {@link UNREADABLE} when the owning manifest cannot be found or read.
+   * The one rule for every load target, a file or package directory, by its real path: in no `node_modules` it is
+   * `source` (named by its nearest named `package.json` only to recognise the Iterbar workspace packages), inside one a
+   * `package` ({@link packageIn}); {@link UNREADABLE} when that cannot be read. Cached for one {@link finish}.
    */
-  #owner(path: string): Owner | null | typeof UNREADABLE {
-    const inPackage = nodeModulesPackage(path);
-    if (inPackage === null) return this.#namedOwner(dirname(path));
-    if (inPackage === UNREADABLE) return UNREADABLE;
-    const known = this.#owners.get(inPackage.directory);
+  #classify(path: string): Target {
+    const known = this.#targets.get(path);
     if (known !== undefined) return known;
-    const found = readManifest(inPackage.directory);
-    const owner = found === null || found === UNREADABLE ? UNREADABLE
-      : { name: typeof found.manifest.name === "string" ? found.manifest.name : inPackage.name, installed: found };
-    this.#owners.set(inPackage.directory, owner);
-    return owner;
+    const real = realPath(path);
+    const segments = real?.split(/[\\/]/) ?? [];
+    const at = segments.lastIndexOf("node_modules");
+    let target: Target = UNREADABLE;
+    if (real !== null && at !== -1) target = packageIn(segments, at);
+    else if (real !== null) {
+      const found = readManifest(real);
+      const named = found !== null && found !== UNREADABLE && typeof found.manifest.name === "string" ? found.manifest.name : null;
+      const above = named !== null || dirname(real) === real ? null : this.#classify(dirname(real));
+      target = { kind: "source", path: real, name: named ?? (above !== null && above !== UNREADABLE ? above.name : null) };
+    }
+    this.#targets.set(path, target);
+    return target;
   }
 
-  /** The package of a directory outside `node_modules`: its nearest `package.json` with a name, per {@link #owner}. */
-  #namedOwner(directory: string): Owner | null | typeof UNREADABLE {
-    const known = this.#owners.get(directory);
-    if (known !== undefined) return known;
-    const found = readManifest(directory);
-    const parent = dirname(directory);
-    const owner = found === UNREADABLE ? UNREADABLE
-      : found !== null && typeof found.manifest.name === "string" ? { name: found.manifest.name, installed: found }
-        : parent === directory ? null : this.#namedOwner(parent);
-    this.#owners.set(directory, owner);
-    return owner;
-  }
-
-  /**
-   * How a reason names an imported module: a file outside `node_modules` by its path ({@link analysisPath}), since the
-   * package it belongs to may be the app's own; any other by the package it belongs to, or its id.
-   */
+  /** How a reason names an imported module: code outside `node_modules` by its path ({@link analysisPath}), a package by its name. */
   #label(id: string, root: SourceRoot): string {
-    const path = modulePath(id);
-    if (isAbsolute(path) && nodeModulesPackage(path) === null) return analysisPath(root, id) ?? id;
-    const owner = this.#ownerOf(id);
-    if (owner !== null && owner !== UNREADABLE) return owner.name;
-    const inPackage = nodeModulesPackage(modulePath(id));
-    return inPackage !== null && inPackage !== UNREADABLE ? inPackage.name : id;
+    const target = this.#classifyId(id);
+    if (target === null) return id;
+    if (target !== UNREADABLE) return target.kind === "package" ? target.name : analysisPath(root, target.path) ?? id;
+    return specifierPackage(modulePath(id).split(/[\\/]node_modules[\\/]/).at(-1) ?? "") ?? id;
   }
 
   #record(id: string, usages: readonly VariantsUsage[], read: string | null): void {
@@ -357,7 +354,8 @@ export class VariantsAnalysis {
    * What an installed package loads at runtime, through the dependencies, peer dependencies and optional dependencies
    * of its manifest followed to the end (each resolved from the real directory of the package that lists it): an
    * Iterbar package, {@link UNREADABLE} when a manifest on the way cannot be read or a dependency it requires is not
-   * installed, or null. A peer or optional dependency that is not installed loads nothing.
+   * installed, or null. A peer or optional dependency that is not installed loads nothing. A package on the way whose
+   * real directory is outside `node_modules` ({@link #classify}): `start` loads {@link EXTERNAL_FILE}, a dependency {@link EXTERNAL_DEPENDENCY}.
    */
   #packageLoad(start: Installed): string | null {
     const visited = new Set<string>();
@@ -367,6 +365,9 @@ export class VariantsAnalysis {
       if (visited.has(directory) || this.#clean.has(directory)) continue;
       visited.add(directory);
       if (typeof manifest.name === "string" && PACKAGES.includes(manifest.name)) return manifest.name;
+      const target = this.#classify(directory);
+      if (target === UNREADABLE) return UNREADABLE;
+      if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;
       const required = new Set(dependencyNames(manifest.dependencies));
       const names = new Set([...required, ...dependencyNames(manifest.peerDependencies), ...dependencyNames(manifest.optionalDependencies)]);
       for (const name of names) {
@@ -382,18 +383,16 @@ export class VariantsAnalysis {
 
   /**
    * What an external import (one the build leaves to the runtime) of module `importer` loads, per
-   * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or for an external
-   * file inside `node_modules`, the package it belongs to ({@link #owner}). {@link EXTERNAL_FILE} for an external file
-   * outside `node_modules`, which no manifest describes; {@link UNREADABLE} for an import that names no installed
-   * package (a URL, a relative path); null for a Node builtin.
+   * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or the package an
+   * external file belongs to ({@link #classify}). {@link EXTERNAL_FILE} for code outside `node_modules`;
+   * {@link UNREADABLE} for an import that names no installed package (a URL, a relative path); null for a builtin.
    */
   #externalLoad(imported: string, importer: string, root: SourceRoot): string | null {
     if (isBuiltin(imported)) return null;
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
-      if (nodeModulesPackage(path) === null) return EXTERNAL_FILE;
-      const owner = this.#owner(path);
-      return owner === null || owner === UNREADABLE ? UNREADABLE : this.#packageLoad(owner.installed);
+      const target = this.#classify(path);
+      return target === UNREADABLE ? UNREADABLE : target.kind === "source" ? EXTERNAL_FILE : this.#packageLoad(target.installed);
     }
     const name = specifierPackage(path);
     const from = modulePath(importer);
@@ -410,8 +409,8 @@ export class VariantsAnalysis {
    * The third-party modules of the graph (in a `node_modules` directory, not an Iterbar package) that load an Iterbar
    * package, themselves, through an external dependency or through other third-party modules, with what they load: a
    * dependency that re-exports `Variants` hides its uses from the analysis, which does not read `node_modules`. A
-   * module whose package's manifest cannot be read ({@link #owner}) may be either package, so it loads
-   * {@link UNREADABLE}.
+   * module whose package's manifest cannot be read ({@link #classify}) may be either package, so it loads
+   * {@link UNREADABLE}; one that imports an external file outside `node_modules` loads {@link EXTERNAL_DEPENDENCY}.
    */
   #thirdPartyLoads(ids: readonly string[], root: SourceRoot, graph: ModuleGraph): Map<string, string> {
     const loads = new Map<string, string>();
@@ -419,7 +418,7 @@ export class VariantsAnalysis {
     const pending: string[] = [];
     for (const id of ids) {
       if (graph.isExternal(id) || this.packageOf(id) !== null) continue;
-      if (this.#ownerOf(id) === UNREADABLE) {
+      if (this.#classifyId(id) === UNREADABLE) {
         loads.set(id, UNREADABLE);
         pending.push(id);
       }
@@ -427,7 +426,7 @@ export class VariantsAnalysis {
       for (const imported of graph.importsOf(id)) {
         const name = this.packageOf(imported) ?? this.#dependencyLoad(imported, id, root, graph);
         if (name !== null && !loads.has(id)) {
-          loads.set(id, name);
+          loads.set(id, name === EXTERNAL_FILE ? EXTERNAL_DEPENDENCY : name);
           pending.push(id);
         }
         const known = importers.get(imported);
@@ -459,7 +458,7 @@ export class VariantsAnalysis {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
     this.#pending.clear();
-    this.#owners.clear();
+    this.#targets.clear();
     this.#clean.clear();
     const ids = [...graph.ids];
     const thirdParty = this.#thirdPartyLoads(ids, root, graph);
@@ -476,9 +475,9 @@ export class VariantsAnalysis {
       }
       for (const imported of graph.importsOf(id)) {
         const external = this.#dependencyLoad(imported, id, root, graph);
-        if (external !== null) add(dependencyUsage(file, this.#label(imported, root), external, true));
+        if (external !== null) add(dependencyUsage(file, this.#label(imported, root), external));
         const bundled = thirdParty.get(imported);
-        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled, false));
+        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
     const collector = activeCollector();
