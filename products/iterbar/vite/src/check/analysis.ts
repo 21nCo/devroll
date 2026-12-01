@@ -6,7 +6,7 @@ import type { ReactBabelOptions } from "../source/index.js";
 import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
-import { SVELTE_PACKAGE, svelteBuiltScriptUsesVariants, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
+import { SVELTE_PACKAGE, builtScriptVariants, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
 import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
@@ -330,8 +330,8 @@ export class VariantsAnalysis {
   readonly #pending = new Map<string, string>();
   /** React modules left out of the Babel pass, which would not parse them, with why; a runtime import of the package there fails closed. */
   readonly #unparsed = new Map<string, string>();
-  /** Script modules read ahead of other transforms that used no Variants then, with how to read them again at the end. */
-  readonly #cleanScripts = new Map<string, { readonly parser: SvelteParser; readonly typescript: boolean }>();
+  /** Script modules read ahead of other transforms that used no Variants then: they are read again as the build left them. */
+  readonly #cleanScripts = new Set<string>();
   /** For one {@link finish}: each path's {@link #classify} result. */
   readonly #targets = new Map<string, Target>();
   /** For one {@link finish}: real package directories, each with the subpath selected, whose entries and dependencies, followed to the end, load neither package. */
@@ -414,7 +414,7 @@ export class VariantsAnalysis {
     if (!parser || !found) return;
     this.#record(id, svelteUsages(found, code, file), SVELTE_PACKAGE);
     // What was read here covers only this code: its final code is read again at the end of the build ({@link #unread}).
-    if (found.length === 0) this.#cleanScripts.set(id, { parser, typescript });
+    if (found.length === 0) this.#cleanScripts.add(id);
   }
 
   /**
@@ -486,10 +486,9 @@ export class VariantsAnalysis {
       }
     }
     // A script module read with no use of Variants is read again as the build left it: a use a later transform made fails closed.
-    const script = named && name === SVELTE_PACKAGE ? this.#cleanScripts.get(id) : undefined;
-    if (script !== undefined) {
+    if (named && name === SVELTE_PACKAGE && this.#cleanScripts.has(id)) {
       const code = graph.codeOf(id);
-      if (code === null || svelteBuiltScriptUsesVariants(script.parser, code, id, script.typescript)) {
+      if (code === null || builtScriptVariants(graph.astOf(id), code)?.length !== 0) {
         return `the module imports ${name}, but a transform after the analysis uses Variants in code the analysis did not read, so its Variants cannot be checked`;
       }
     }

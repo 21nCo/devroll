@@ -164,13 +164,13 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
 }
 
 /**
- * Whether a script module's code as the build left it uses `Variants` in a way {@link svelteScriptVariants} reports, or
- * does not parse. That code is JavaScript, where `</script` can only sit in a string, template, regular expression or
- * comment, and `<\/script` means the same there; anywhere else the escape does not parse, so the module fails closed.
+ * The `Variants` uses of a script module as the build left it, read with {@link svelteVariants}'s rules from the build's
+ * own parse of its code (Rollup's ESTree program), so nothing parses that code again. Null when there is no program.
  */
-export function svelteBuiltScriptUsesVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): boolean {
-  const found = svelteScriptVariants(parser, code.replaceAll(/<\/(script)/gi, "<\\/$1"), filename, typescript);
-  return found === null || found.length > 0;
+export function builtScriptVariants(program: unknown, code: string): Found[] | null {
+  if (!isNode(program) || program.type !== "Program") return null;
+  const module = { type: "Script", context: "module", content: program, attributes: [], start: 0, end: code.length };
+  return variantsIn({ module, instance: null, fragment: { type: "Fragment", nodes: [] } } as unknown as AST.Root, code);
 }
 
 /** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
@@ -192,6 +192,11 @@ export function svelteVariants(parser: SvelteParser, code: string, filename: str
   } catch {
     return null;
   }
+  return variantsIn(ast, code);
+}
+
+/** {@link svelteVariants} of a parsed component (or of a script module as its module script) and its code. */
+function variantsIn(ast: AST.Root, code: string): Found[] {
   const found: Found[] = [];
   const named = new Set<string>();
   const namespaces = new Set<string>();
