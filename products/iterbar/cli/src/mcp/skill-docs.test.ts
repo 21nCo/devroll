@@ -71,15 +71,18 @@ describe("the shipped Iterbar skill", () => {
     // Rule 6: claim, re-read just before the first edit, replace, re-check before deleting, then clean up and check.
     const apply = rule(6);
     expect(apply).toContain("Claim it with set_status working");
-    expect(apply).toContain("Immediately before the first edit, read the item again with get_feedback and look up the slot's choices again. If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer working, change no code and stop: do not reply or set its status again");
+    // The item is read after both lookups, so a reply or withdrawal that lands during them still stops the edit.
+    expect(apply).toContain("Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read the item again with get_feedback. If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer working, change no code and stop: do not reply or set its status again");
     expect(apply).toContain("If its thread now has a user reply, change no code and handle it as rule 3 says");
     expect(apply).toContain("If another choice for the slot now waits, change no code, then reply and set_status needs-info as in rule 2");
-    expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly");
-    expect(apply).toContain("Immediately before deleting any discarded variant's code, look up the slot's choices again. If another choice for the slot now waits, delete nothing: reply with the variant the code now renders and that the discarded variants' code is still there, then set_status needs-info");
-    expect(apply).toContain("Otherwise delete only discarded code used nowhere else in the app");
+    // The winner is rendered from its own code first; the original is overwritten only after the cleanup lookup.
+    expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly from its own code, and change no other file yet: every discarded variant's code stays as it is");
+    expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again. If another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there, then set_status needs-info");
+    expect(apply).toContain("Otherwise, if the chosen variant is not the original, move its code to where the original lived and give it the original's name");
+    expect(apply).toContain("Delete only discarded code used nowhere else in the app");
     expect(apply).toContain("run npx iterbar check in the app's folder");
     expect(apply).toContain("Then reply with what was kept and removed, and set_status done");
-    const order = ["Claim it with set_status working", "Immediately before the first edit", "Replace the Variants element", "Immediately before deleting", "Otherwise delete only", "set_status done"];
+    const order = ["Claim it with set_status working", "Immediately before the first edit", "Replace the Variants element", "Immediately before changing or deleting", "move its code to where the original lived", "Delete only discarded code", "set_status done"];
     const at = order.map((step) => apply.indexOf(step));
     expect(at, order.join(" < ")).toEqual([...at].sort((a, b) => a - b));
     expect(at.every((index) => index > -1)).toBe(true);

@@ -182,23 +182,23 @@ before any edit, whether a choice can be applied:
    `set_status` `needs-info`.
 6. To apply a choice:
    - Claim it with `set_status` `working`.
-   - Immediately before the first edit, read the item again with `get_feedback` and look up the slot's choices again.
-     If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer `working`, change
-     no code and stop: do not reply or set its status again. If its thread now has a user reply, change no code
-     and handle it as rule 3 says. If another choice for the slot now waits, change no code,
-     then `reply` and `set_status` `needs-info` as in rule 2.
-   - Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
-     original, move its code to where the original lived and give it the original's name, so imports elsewhere keep
-     working.
-   - Immediately before deleting any discarded variant's code, look up the slot's choices again. If another choice for
-     the slot now waits, delete nothing: `reply` with the variant the code now renders and that the discarded variants'
-     code is still there, then `set_status` `needs-info`.
-   - Otherwise delete only discarded code used nowhere else in the app: the other variants' components, their imports,
-     the `Variants` import if nothing else uses it, and test or story files written only for them. A component another
-     file still imports stays. Run the build and the tests, search for the deleted variants' names, and run
-     `npx iterbar check` in the app's folder: it lists every slot that still has more than one variant (a `variants`
-     object it cannot read statically counts as more than one), and the collapsed slot must no longer be among them.
-     Other slots it lists are the user's to choose; leave them. Then `reply` with what was kept and removed, and
-     `set_status` `done`.
+   - Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read
+     the item again with `get_feedback`. If the item is withdrawn (no longer listed, or archived, resolved, done or
+     deleted) or no longer `working`, change no code and stop: do not reply or set its status again. If its thread now
+     has a user reply, change no code and handle it as rule 3 says. If another choice for the slot now waits, change no
+     code, then `reply` and `set_status` `needs-info` as in rule 2.
+   - Replace the `Variants` element with the chosen variant rendered directly from its own code, and change no other
+     file yet: every discarded variant's code stays as it is.
+   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again. If another
+     choice for the slot now waits, change and delete nothing more: `reply` with the variant the code now renders and
+     that the discarded variants' code is still there, then `set_status` `needs-info`.
+   - Otherwise, if the chosen variant is not the original, move its code to where the original lived and give it the
+     original's name, so imports elsewhere keep working. Delete only discarded code used nowhere else in the app: the
+     other variants' components, their imports, the `Variants` import if nothing else uses it, and test or story files
+     written only for them. A component another file still imports stays. Run the build and the tests, search for the
+     deleted variants' names, and run `npx iterbar check` in the app's folder: it lists every slot that still has more
+     than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot
+     must no longer be among them. Other slots it lists are the user's to choose; leave them. Then `reply` with what
+     was kept and removed, and `set_status` `done`.
 
 Never collapse a slot without an explicit choice from the user.
