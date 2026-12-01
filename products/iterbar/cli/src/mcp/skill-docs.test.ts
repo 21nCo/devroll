@@ -111,7 +111,10 @@ describe("the shipped Iterbar skill", () => {
     const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch";
     expect(batches).toContain(aside);
     // A retry link from an ordinary comment to a choice never makes the batch act on that choice.
-    expect(batches).toContain("This holds over get_batch's general description, and for supersededBy links too: a link never leads the batch to act on a choice. When an entry's supersededBy names a choice, handle that choice under that section only; if the entry itself is not a choice, reply on it that it was sent again and set it resolved");
+    expect(batches).toContain("This holds over get_batch's general description, and for supersededBy links too: a link never leads the batch to act on a choice. When an entry's supersededBy names a choice, handle that choice under that section only");
+    // Only a still-unfinished ordinary predecessor, read again first, is resolved; a withdrawn or finished one keeps its status.
+    expect(batches).toContain("If the entry itself is an open or working comment that is not a choice, read it again with get_feedback and, only if it still is, reply on it that it was sent again and set it resolved; leave any other entry (archived, resolved, done or deleted) and its thread as they are");
+    expect(batches).not.toContain("if the entry itself is not a choice, reply on it");
     expect(batches).toContain("A link between two choices changes nothing: every copy is a separate waiting choice under that section's rule 2");
     expect(batches).toContain("Then set_status working on every other unfinished item of the batch");
     expect(batches.indexOf(aside)).toBeLessThan(batches.indexOf("set_status working on every other unfinished item"));

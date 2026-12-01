@@ -63,10 +63,10 @@ interface Uncertain {
   readonly dismiss: HTMLButtonElement;
 }
 
-/** What a stored choice says: it is recorded, and applied only if no other choice waits for the slot. */
+/** What a stored choice says: it is recorded, and not applied while another choice for the slot waits or is applied. */
 function sentMessage(slot: string, variant: string): string {
-  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} waits, your agent applies none `
-    + "of them and asks you to archive every waiting one, then choose once more.";
+  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} is waiting or being applied, `
+    + "your agent does not apply this one and asks you what to do.";
 }
 
 /**
@@ -80,8 +80,8 @@ function sentMessage(slot: string, variant: string): string {
  * A send that got no clear answer may have been filed: each such send keeps a notice of its own, listed whatever the
  * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it. A later choice
  * sent for that page and slot keeps it too: the skill applies a choice only when it is the one waiting for its slot,
- * so if another choice waits, filed or unclear, the agent changes no code and asks the user to archive every waiting
- * one and choose once more; every sent message says so. The filed page has no fragment, so the skill also asks when
+ * so if another choice waits or is being applied, filed or unclear, the agent does not apply the later one and asks
+ * the user what to do; every sent message says so. The filed page has no fragment, so the skill also asks when
  * more than one element of the slot's name can render under it.
  */
 export class ChooseWinner {

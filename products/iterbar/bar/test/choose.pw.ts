@@ -444,8 +444,8 @@ test("a variant added during a send withdraws the confirmation once the refusal 
   expect(fake.requests.filter((request) => request.method === "POST" && request.path === "/feedback")).toHaveLength(1);
 });
 
-/** The status of a stored choice: recorded, and applied only if no other choice waits for the slot. */
+/** The status of a stored choice: recorded, and not applied while another choice for the slot waits or is applied. */
 function sent(slot: string, variant: string): string {
-  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} waits, your agent applies none `
-    + "of them and asks you to archive every waiting one, then choose once more.";
+  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} is waiting or being applied, `
+    + "your agent does not apply this one and asks you what to do.";
 }

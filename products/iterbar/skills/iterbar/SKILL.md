@@ -117,9 +117,10 @@ that thread only: handle it like any reply, without reopening the rest of the ba
    below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that
    section after the batch. This holds over `get_batch`'s general description, and for `supersededBy` links too: a
    link never leads the batch to act on a choice. When an entry's `supersededBy` names a choice, handle that choice
-   under that section only; if the entry itself is not a choice, reply on it that it was sent again and set it
-   `resolved`. A link between two choices changes nothing: every copy is a separate waiting choice under that
-   section's rule 2. Then
+   under that section only. If the entry itself is an `open` or `working` comment that is not a choice, read it again
+   with `get_feedback` and, only if it still is, reply on it that it was sent again and set it `resolved`; leave any
+   other entry (archived, resolved, done or deleted) and its thread as they are. A link between two choices changes
+   nothing: every copy is a separate waiting choice under that section's rule 2. Then
    `set_status` `working` on every other unfinished item of the batch (leave items already done alone). An entry with
    `supersededBy` is an earlier copy of a comment the user sent again (perhaps edited): act on the copy it names, and
    on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
