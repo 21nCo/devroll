@@ -156,7 +156,13 @@ confirm may have been filed as well. Only the newest choice for a slot counts, s
 first. Slot names are unique only within a page: a slot is the `Variants` element that renders on the item's `pageUrl`
 under the name `choice.slot`. Before you collapse anything:
 
-1. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
+1. Finish your own interrupted collapses first. Among the choices waiting (`list_feedback` with
+   `kind: "choose_variant"`, a lookup only; keep your cursor), take each of your own `working` items whose slot no
+   longer renders through `Variants`: you replaced the element and stopped before the cleanup. Finish that collapse for
+   the variant the code keeps: run steps 4 and 5 below, `npx iterbar check` included, then step 6's `reply` and
+   `set_status` `done`. Never resolve such an item as replaced, even when a newer choice for its slot waits; that newer
+   choice is handled by the next rules.
+2. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
    cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
    together, and also put choices from different URLs in one group when you find they render the same `Variants`
    element. Choices for different elements are independent, even with the same slot name: apply each of them. For a
@@ -164,13 +170,14 @@ under the name `choice.slot`. Before you collapse anything:
    lists later (it lists oldest first). On each older one `reply` that a later choice (name its variant) replaced it,
    then `set_status` `resolved`. Never apply an older choice, even one that arrived or was listed first. A `created`
    event that later brings one of those older items is handled.
-2. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
+3. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
    Take the first of these that applies:
    - The variant it keeps is not the chosen one: change no code. `reply` with the variant that is kept, then
-     `set_status` `needs-info` (ask whether they want the chosen variant back).
-   - The item is your own `working` item, or a discarded variant's component, import, test or story remains: the
-     collapse was interrupted, so finish it. Resume at step 4 below (delete those leftovers), then run step 5's checks,
-     `npx iterbar check` included, before step 6's `reply` and `set_status` `done`.
+     `set_status` `needs-info` (ask whether they want the chosen variant back). A newer choice for a slot whose
+     interrupted collapse you just finished, naming another variant, lands here.
+   - A discarded variant's component, import, test or story remains: the slot was collapsed by hand and not finished,
+     so finish it. Resume at step 4 below (delete those leftovers), then run step 5's checks, `npx iterbar check`
+     included, before step 6's `reply` and `set_status` `done`.
    - Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: `reply` with the
      variant that is kept, then `set_status` `done`.
 
@@ -178,14 +185,17 @@ To apply the newest choice for a slot:
 
 1. `set_status` to `working` on the item.
 2. Immediately before you edit any code, look up the slot's choices again with `list_feedback` and
-   `kind: "choose_variant"` (a lookup only; keep your cursor). If a newer choice for the slot arrived since, `reply`
+   `kind: "choose_variant"` (a lookup only; keep your cursor), and read this item's status there. If this item is no
+   longer listed or is no longer `working` (the user archived, resolved or deleted it), the choice was withdrawn:
+   change no code, do not set its status again, and stop on it. If a newer choice for the slot arrived since, `reply`
    on this item that the later choice (name its variant) replaced it, then `set_status` `resolved`, and apply the
    newest choice instead, from step 1.
 3. Replace the `Variants` element with the chosen variant rendered directly. If the chosen variant is not the
    original, move its code to where the original lived and give it the original's name, so imports elsewhere keep
    working.
 4. Delete the other variants' components, and remove the slot's leftovers: imports, the Variants import if nothing
-   else uses it, and test or story files written only for the discarded variants.
+   else uses it, and test or story files written only for the discarded variants. Delete only code used nowhere else
+   in the app: a component that another file still imports stays.
 5. Check that the project still builds and its tests pass, and that nothing else referenced the deleted variants
    (search for their names). Run `npx iterbar check` in the app's folder: it lists every slot that still has more
    than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot

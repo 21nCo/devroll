@@ -713,6 +713,24 @@ describe("iterbar check: Svelte", () => {
       + 'if (ready) mount(App, { target: document.getElementById("app") });\n');
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
   });
+
+  it("fails closed on a script module whose code spells </script>", async () => {
+    // Read inside a component's module script, the first `</script>` would end it there and the `<script>` after would
+    // balance the closing tag, so the re-export on line 2 would be markup text and the module would seem to use nothing.
+    await write({
+      ...SVELTE_PARTS,
+      "src/lib/slot.svelte.ts": 'import { Variants } from "@iterbar/svelte"; // </script>\nexport const Slot = Variants;\n// <script>\n',
+      ...svelteApp('<script lang="ts">\n  import { Slot } from "./lib/slot.svelte.ts";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+        + '<Slot slot="pricing" default="a" variants={{ a: A, b: B }} />\n'),
+    });
+    const result = await check("svelte");
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([
+      { file: "src/lib/slot.svelte.ts", line: 1, slot: null, variants: null, reason: "the module's code contains </script>, so its Variants cannot be checked" },
+    ]);
+    expect(await plainBuildWarnings([svelte(), iterbar()])).toContain("src/lib/slot.svelte.ts:1:48 (slot not a literal): the module's code contains </script>");
+  });
+
   it("fails closed on a runtime import through an alias next to a type import by the package's name", async () => {
     await write({ ...SVELTE_PARTS, ...svelteApp('<script lang="ts">\n  import type { VariantContent } from "@iterbar/svelte";\n  import { Variants } from "ui";\n'
       + '  import A from "./A.svelte";\n  export const parts: VariantContent[] = [];\n</script>\n\n<Variants slot="pricing" default="a" variants={{ a: A, b: A }} />\n') });

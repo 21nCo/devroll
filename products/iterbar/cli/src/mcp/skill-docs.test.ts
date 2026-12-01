@@ -33,7 +33,7 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
-  it("applies only the newest choice of a page's slot, rechecked before the edit, and finishes an interrupted collapse but changes no code for a finished one", async () => {
+  it("finishes its own interrupted collapse first, applies only the newest choice of a page's slot, stops on a withdrawn one and changes no code for a finished one", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");
     expect(start).toBeGreaterThan(-1);
@@ -51,9 +51,18 @@ describe("the shipped Iterbar skill", () => {
     // A slot that no longer renders through Variants: one kept other than the chosen variant changes no code and asks.
     expect(choose).toContain("If the slot no longer renders through Variants");
     expect(choose).toContain("The variant it keeps is not the chosen one: change no code. reply with the variant that is kept, then set_status needs-info");
-    // An interrupted collapse (the agent's own working item, or a discarded variant's leftovers) is finished, not marked done.
-    expect(choose).toContain("The item is your own working item, or a discarded variant's component, import, test or story remains: the collapse was interrupted, so finish it");
+    // The agent's own interrupted collapse is finished before any grouping, so a newer choice never resolves it as replaced.
+    const interrupted = choose.indexOf("Finish your own interrupted collapses first");
+    expect(interrupted).toBeGreaterThan(-1);
+    expect(interrupted).toBeLessThan(choose.indexOf("Look up every choice still waiting"));
+    expect(choose).toContain("take each of your own working items whose slot no longer renders through Variants");
+    expect(choose).toContain("Finish that collapse for the variant the code keeps: run steps 4 and 5 below, npx iterbar check included, then step 6's reply and set_status done");
+    expect(choose).toContain("Never resolve such an item as replaced, even when a newer choice for its slot waits");
+    // A hand collapse that left a discarded variant's leftovers is finished, not marked done.
+    expect(choose).toContain("A discarded variant's component, import, test or story remains: the slot was collapsed by hand and not finished, so finish it");
     expect(choose).toContain("Resume at step 4 below (delete those leftovers), then run step 5's checks, npx iterbar check included, before step 6's reply and set_status done");
+    // Cleanup deletes only code nothing else in the app still uses.
+    expect(choose).toContain("Delete only code used nowhere else in the app");
     expect(choose).toContain("Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code");
     // The rules come before the collapse steps, so the agent groups choices before deleting any variant.
     expect(choose.indexOf("apply only the newest")).toBeLessThan(choose.indexOf("Delete the other variants"));
@@ -62,6 +71,9 @@ describe("the shipped Iterbar skill", () => {
     expect(recheck).toBeGreaterThan(choose.indexOf("set_status to working on the item"));
     expect(recheck).toBeLessThan(choose.indexOf("Replace the Variants element"));
     expect(choose).toContain("If a newer choice for the slot arrived since, reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
+    // A choice the user withdrew before the edit changes no code and keeps the status the user gave it.
+    expect(choose).toContain("and read this item's status there. If this item is no longer listed or is no longer working (the user archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop on it");
+    expect(choose.indexOf("the choice was withdrawn")).toBeLessThan(choose.indexOf("Replace the Variants element"));
   });
 
   it("requires the startup check over every status, the reopening of a resolved thread and attachment-free detail reads", () => {

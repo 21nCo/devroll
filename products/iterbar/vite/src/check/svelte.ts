@@ -152,9 +152,12 @@ function attributeValue(attribute: AST.Attribute): Node | "text" | null {
 
 /**
  * The `Variants` uses of a script module (`.js`, `.ts`, `.svelte.ts`) that names `@iterbar/svelte`, read as the module
- * script of a component, with offsets in the module's own code. Null when it does not parse.
+ * script of a component, with offsets in the module's own code. Null when it does not parse. Code that spells
+ * `</script` would end that script early and hide what follows, so it is one usage that fails closed.
  */
 export function svelteScriptVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): Found[] | null {
+  const close = code.search(/<\/script/i);
+  if (close >= 0) return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
   const open = `<script module${typescript ? ' lang="ts"' : ""}>`;
   const found = svelteVariants(parser, `${open}${code}</script>`, filename);
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
