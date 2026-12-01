@@ -87,7 +87,11 @@ describe("the shipped Iterbar skill", () => {
     // the agent never collapses to the variant the comment first named.
     expect(choose).toContain("The user's latest reply in the comment's thread (read it with get_feedback) that names or corrects the slot or variant decides the comment's choice, never the variant the comment first named");
     // A reply that decides a needs-info comment choice puts it back in play, and its time orders every rule's newest.
-    expect(choose).toContain("When such a reply decides a comment choice that is needs-info, set_status open on it so the rules below take it up");
+    // set_status cannot set open, so a clarified needs-info comment choice is taken up as working, unless withdrawn.
+    expect(choose).toContain("When such a reply decides a comment choice that the latest kind: \"comment\" lookup still lists as needs-info, set_status working on it so the rules below take it up");
+    expect(choose).toContain("one the user archived, resolved or deleted stays withdrawn");
+    // A reply that changes a claimed comment choice just before the edit stops it: the agent applies what it names now.
+    expect(choose).toContain("For a comment choice, also read its thread again with get_feedback: if a user reply since you last read it changes its slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the reply leaves it in doubt, change no code and ask as above");
     expect(choose).toContain("A choice's time is its createdAt, except that a comment choice decided by a reply takes that reply's createdAt; wherever these rules order choices (newest, newer, older, latest), they use this time");
     expect(choose.indexOf("The user's latest reply in the comment's thread")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");

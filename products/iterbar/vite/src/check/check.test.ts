@@ -925,27 +925,36 @@ describe("iterbar check: Svelte", () => {
   });
 
   it("fails closed on a script module when a later transform adds a load of @iterbar/svelte the analysis did not read", async () => {
-    // The analysis reads src/ui.ts before other transforms: only a type import, so nothing to report. A later plugin
-    // then re-exports Variants at runtime, and App.svelte renders it under another name with two variants.
-    const inject: PluginOption = {
-      name: "inject-reexport",
-      transform: (code, id) => (id.endsWith("/src/ui.ts") ? `${code}export { Variants as V } from "@iterbar/svelte";\n` : null),
-    };
+    // The analysis reads src/ui.ts before other transforms. A later plugin then changes its loads of the package, and
+    // App.svelte renders what it re-exports under another name, with two variants.
+    const inject = (load: string): PluginOption => ({
+      name: "inject-load",
+      transform: (code, id) => (id.endsWith("/src/ui.ts") ? `${code.replace(/^import \{ Variants as Unused \}.*\n/m, "")}${load}\n` : null),
+    });
+    const reexport = inject('export { Variants as V } from "@iterbar/svelte";');
+    const typeOnly = 'import type { Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n';
     await write({
       ...SVELTE_PARTS,
-      "src/ui.ts": 'import type { Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',
+      "src/ui.ts": typeOnly,
       ...svelteApp('<script lang="ts">\n  import { V, ready } from "./ui";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
         + '{#if ready}<V slot="pricing" default="a" variants={{ a: A, b: B }} />{/if}\n'),
     });
     const reason = "the module imports @iterbar/svelte, but a transform after the analysis added a load of it that the analysis did not read, so its Variants cannot be checked";
-    const result = await check("svelte", [iterbar(), inject]);
+    const unread = [{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }];
+    const result = await check("svelte", [iterbar(), reexport]);
     expect(result).toMatchObject({ passed: false, error: null });
-    expect(found(result)).toEqual([{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }]);
-    expect(await plainBuildWarnings([svelte(), iterbar(), inject])).toContain(`src/ui.ts:1:1 (slot not a literal): ${reason}`);
-    // Without the injected load the same module passes: its only use of the package is a type. So does the empty import
-    // that verbatimModuleSyntax keeps for an inline type specifier: it binds nothing.
-    await writeFile(join(root, "src/App.svelte"), '<script lang="ts">\n  import { ready } from "./ui";\n</script>\n\n{#if ready}<p>Ready</p>{/if}\n');
+    expect(found(result)).toEqual(unread);
+    expect(await plainBuildWarnings([svelte(), iterbar(), reexport])).toContain(`src/ui.ts:1:1 (slot not a literal): ${reason}`);
+    // The re-export replaces an unused import of Variants the analysis read: as many loads, but not the same ones.
+    await write({ "src/ui.ts": 'import { Variants as Unused } from "@iterbar/svelte";\nexport const ready = true;\n' });
+    expect(found(await check("svelte", [iterbar(), reexport]))).toEqual(unread);
+
+    // Without the injected load the module passes: its only use of the package is a type. So it does when a later
+    // plugin re-exports another of the package's exports, and with the empty import that verbatimModuleSyntax keeps for
+    // an inline type specifier, which binds nothing.
+    await write({ "src/ui.ts": typeOnly, "src/App.svelte": '<script lang="ts">\n  import { ready } from "./ui";\n</script>\n\n{#if ready}<p>Ready</p>{/if}\n' });
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
+    expect(await check("svelte", [iterbar(), inject('export { VariantsProvider as Provider } from "@iterbar/svelte";')])).toMatchObject({ passed: true, error: null, usages: [] });
     await write({
       "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
       "src/ui.ts": 'import { type Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',

@@ -156,15 +156,16 @@ its text and its element. If the comment does not name one slot and one variant 
 asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. The user's latest
 reply in the comment's thread (read it with `get_feedback`) that names or corrects the slot or variant decides the
 comment's choice, never the variant the comment first named; when that reply still leaves doubt, ask again as above.
-When such a reply decides a comment choice that is `needs-info`, `set_status` `open` on it so the rules below take it up
-(they take only `open` and `working` items; the user archiving, resolving or deleting it still withdraws it). A choice's
-time is its `createdAt`, except that a comment choice decided by a reply takes that reply's `createdAt`; wherever these
-rules order choices (newest, newer, older, latest), they use this time. Wherever these rules look up the choices
-waiting with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your
-cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other
-choices and ordered with them by its time (on a tie with a `choose_variant` item, the `choose_variant` item counts as
-the newer one). An item's own status is always read from the lookup of its own kind: `kind: "comment"` for a comment
-choice, `kind: "choose_variant"` for the others.
+When such a reply decides a comment choice that the latest `kind: "comment"` lookup still lists as `needs-info`,
+`set_status` `working` on it so the rules below take it up (they take only `open` and `working` items); one the user
+archived, resolved or deleted stays withdrawn. A choice's time is its `createdAt`, except that a comment choice
+decided by a reply takes that reply's `createdAt`; wherever these rules order choices (newest, newer, older, latest),
+they use this time. Wherever these rules look up the choices waiting with `list_feedback` and
+`kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor) and count each comment that
+chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by its
+time (on a tie with a `choose_variant` item, the `choose_variant` item counts as the newer one). An item's own status
+is always read from the lookup of its own kind: `kind: "comment"` for a comment choice, `kind: "choose_variant"` for
+the others.
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
@@ -214,9 +215,11 @@ it:
    `working`. If it no longer does (the user archived, resolved or deleted it), change no code and stop on it.
 2. Immediately before the first edit or deletion, look up the slot's choices again with `list_feedback` and
    `kind: "choose_variant"`, and `kind: "comment"` as well (lookups only; keep your cursor), and read this item's
-   status in the lookup of its own kind. If this item is no
-   longer listed or is no longer `working` (the user archived, resolved or deleted it), the choice was withdrawn:
-   change no code, do not set its status again, and stop on it.
+   status in the lookup of its own kind. If this item is no longer listed or is no longer `working` (the user
+   archived, resolved or deleted it), the choice was withdrawn: change no code, do not set its status again, and stop
+   on it. For a comment choice, also read its thread again with `get_feedback`: if a user reply since you last read it
+   changes its slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the
+   reply leaves it in doubt, change no code and ask as above.
 3. In that lookup, only a newer choice for the slot whose status is `open` or `working` counts. A newer choice that
    is archived, resolved or deleted replaces nothing: ignore it. While the slot still renders through `Variants`
    (nothing edited yet), a newer one takes this item's place: change no code, leave this item as it is (no `reply`
