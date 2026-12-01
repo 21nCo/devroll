@@ -115,8 +115,11 @@ that thread only: handle it like any reply, without reopening the rest of the ba
    consistent style), and one edit may answer several.
 2. First set aside every choice in the batch (see "Collapse to a chosen variant"), before any `set_status`: the steps
    below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that
-   section after the batch. A `supersededBy` link between choices changes nothing: every copy is a separate waiting
-   choice under that section's rule 2. Then
+   section after the batch. This holds over `get_batch`'s general description, and for `supersededBy` links too: a
+   link never leads the batch to act on a choice. When an entry's `supersededBy` names a choice, handle that choice
+   under that section only; if the entry itself is not a choice, reply on it that it was sent again and set it
+   `resolved`. A link between two choices changes nothing: every copy is a separate waiting choice under that
+   section's rule 2. Then
    `set_status` `working` on every other unfinished item of the batch (leave items already done alone). An entry with
    `supersededBy` is an earlier copy of a comment the user sent again (perhaps edited): act on the copy it names, and
    on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
@@ -202,12 +205,11 @@ before any edit, whether a choice can be applied:
      more, and do not reply or set its status again. If its thread now has a user reply, or another choice for the slot
      now waits, change and delete nothing more: `reply` with the variant the code now renders and that the discarded
      variants' code is still there (answering the user's reply as rule 3 says), then `set_status` `needs-info`.
-   - Otherwise, if the chosen variant is not the original, look at what else uses the original. Only when nothing
-     outside the collapsed slot uses it (no other file imports it and no other element renders it), move the chosen
-     variant's code to where the original lived and give it the original's name; when anything else uses it, keep the
-     original as it is and keep the chosen variant under its own name. Delete only discarded code used nowhere else
-     in the app: the other variants' components, their imports, the `Variants` import if nothing else uses it, and
-     test or story files written only for them. A component another file still imports stays. Run the build and the
+   - Otherwise, keep the chosen variant's code at its own path and under its own name; never move or rename it, or
+     move it over the original, since other code may find either by path or name. Delete only discarded code used
+     nowhere else in the app: the other variants' components (the original included), their imports, the `Variants`
+     import if nothing else uses it, and test or story files written only for them. A component another file still
+     uses stays, whether it imports it or finds it by path (a glob, for example). Run the build and the
      tests, search for the deleted variants' names, and run `npx iterbar check` in the app's folder: it lists every
      slot that still has more than one variant (a `variants` object it cannot read statically counts as more than
      one), and the collapsed slot must no longer be among them. Other slots it lists are the user's to choose; leave

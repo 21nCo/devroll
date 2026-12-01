@@ -56,7 +56,7 @@ test("choosing the shown variant as the winner creates a choose_variant record t
   await expect(inBar(page, "[data-role=choose-note]")).toBeFocused();
   await inBar(page, "[data-role=choose-note]").fill("The cards read best");
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v3 of pricing.");
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(sent("pricing", "v3"));
   await expect(choose).toBeFocused();
 
   const items = await listFeedback();
@@ -98,7 +98,7 @@ test("the chooser's empty status regions stay in the accessibility tree, so what
   }
   await inBar(page, "[data-role=choose-winner]").click();
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot("- status: \"Sent: your agent keeps v1 of pricing.\"");
+  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot(`- status: "${sent("pricing", "v1")}"`);
 });
 
 test("cancelling sends nothing, and a slot with one variant offers no choice", async ({ page, openFixture, fixtureServer }) => {
@@ -161,7 +161,7 @@ test("showing another slot during a send withdraws the confirmation: a refusal d
   await expect(inBar(page, "[data-role=choose-question]")).toHaveText("Keep a of hero? Your agent deletes the other 1 variant.");
   await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps a of hero.");
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(sent("hero", "a"));
   expect(fake.requests.filter((request) => request.method === "POST" && request.path === "/feedback")).toHaveLength(2);
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "hero", variant: "a" }, text: "" })]);
 });
@@ -210,7 +210,7 @@ test("navigating to another page withdraws an open confirmation, so no choice is
   await inBar(page, "[data-role=choose-winner]").click();
   await expect(inBar(page, "[data-role=choose-note]")).toHaveValue("");
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your agent keeps v1 of pricing.");
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(sent("pricing", "v1"));
   expect(fake.posts.map((post) => post.draft)).toEqual([
     expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" }, pageUrl: expect.stringMatching(/\/another-route$/) }),
   ]);
@@ -255,13 +255,12 @@ test("a choice that gets no clear answer may be stored: the bar says so and asks
   expect(fake.posts.map((post) => post.draft)).toEqual([expect.objectContaining({ kind: "choose_variant", choice: { slot: "pricing", variant: "v1" } })]);
 
   // A later choice for the slot that is sent does not replace the unclear one: if both were filed, the agent applies
-  // neither and asks for a fresh choice, so the notice stays and the message says so.
+  // neither and asks for a fresh choice, so the notice stays and the message promises nothing.
   fake.dropFeedbackAnswer = false;
   await inBar(page, "[data-role=choose-winner]").click();
   await expect(inBar(page, "[data-role=choose-uncertain-text]")).toBeVisible();
   await inBar(page, "[data-role=choose-send]").click();
-  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot("- status: \"Sent: your choice of v2 for pricing. "
-    + "An earlier choice for pricing may also be stored; if it is, your agent asks you to archive both and choose once more.\"");
+  await expect(inBar(page, "[data-role=choose-status]")).toMatchAriaSnapshot(`- status: "${sent("pricing", "v2")}"`);
   await expect(inBar(page, "[data-role=choose-uncertain-text]")).toHaveText(
     "Your choice of v1 for pricing may already be stored: the daemon gave no clear answer. Check the inbox before choosing again.");
 });
@@ -372,8 +371,7 @@ test("each choice that gets no clear answer keeps its own notice: dismissing one
   await expect(items).toHaveCount(2);
   fake.dropFeedbackAnswer = false;
   await sendFor("pricing");
-  await expect(inBar(page, "[data-role=choose-status]")).toHaveText("Sent: your choice of v1 for pricing. "
-    + "An earlier choice for pricing may also be stored; if it is, your agent asks you to archive both and choose once more.");
+  await expect(inBar(page, "[data-role=choose-status]")).toHaveText(sent("pricing", "v1"));
   await expect(items).toHaveCount(2);
   await expect(heroNotice).toBeVisible();
   await expect(pricingNotice).toBeVisible();
@@ -445,3 +443,9 @@ test("a variant added during a send withdraws the confirmation once the refusal 
   expect(fake.posts).toEqual([]);
   expect(fake.requests.filter((request) => request.method === "POST" && request.path === "/feedback")).toHaveLength(1);
 });
+
+/** The status of a stored choice: recorded, and applied only if no other choice waits for the slot. */
+function sent(slot: string, variant: string): string {
+  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} waits, your agent applies none `
+    + "of them and asks you to archive every waiting one, then choose once more.";
+}

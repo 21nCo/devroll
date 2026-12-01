@@ -63,6 +63,12 @@ interface Uncertain {
   readonly dismiss: HTMLButtonElement;
 }
 
+/** What a stored choice says: it is recorded, and applied only if no other choice waits for the slot. */
+function sentMessage(slot: string, variant: string): string {
+  return `Sent: your choice of ${variant} for ${slot}. If another choice for ${slot} waits, your agent applies none `
+    + "of them and asks you to archive every waiting one, then choose once more.";
+}
+
 /**
  * "Choose as winner" under a slot's variants: marks the variant shown now as the one to keep. A first press asks for
  * confirmation, with an optional note, since the agent then deletes the other variants; sending posts a
@@ -74,9 +80,9 @@ interface Uncertain {
  * A send that got no clear answer may have been filed: each such send keeps a notice of its own, listed whatever the
  * panel shows (no slot, a slot with one variant, another slot or page), until the user dismisses it. A later choice
  * sent for that page and slot keeps it too: the skill applies a choice only when it is the one waiting for its slot,
- * so if the unclear send was filed, the agent changes no code and asks the user to archive both and choose once more,
- * and the message of that later send says so. The filed page has no fragment, so the skill also asks when more than
- * one element of the slot's name can render under it.
+ * so if another choice waits, filed or unclear, the agent changes no code and asks the user to archive every waiting
+ * one and choose once more; every sent message says so. The filed page has no fragment, so the skill also asks when
+ * more than one element of the slot's name can render under it.
  */
 export class ChooseWinner {
   readonly element: HTMLElement;
@@ -211,12 +217,9 @@ export class ChooseWinner {
     let keepOpen = false;
     try {
       await this.#options.send(open.choice, this.#note.value, open.pageUrl);
-      // An unclear send for the slot may be stored too: the agent then sees two choices and applies neither, so the
-      // notice stays and the message says what the agent may ask.
-      message = this.#uncertain.some((entry) => entry.slot === slot && entry.pageUrl === open.pageUrl)
-        ? `Sent: your choice of ${variant} for ${slot}. An earlier choice for ${slot} may also be stored; if it is, `
-          + "your agent asks you to archive both and choose once more."
-        : `Sent: your agent keeps ${variant} of ${slot}.`;
+      // The agent applies a choice only while no other one waits for the slot, which the bar cannot know (an earlier
+      // send, stored or unclear, may still wait), so the message promises nothing and every notice stays.
+      message = sentMessage(slot, variant);
     } catch (error) {
       if (error instanceof DaemonRequestError && error.mayBeStored) {
         // No clear answer: the daemon may have filed it, and a second one would be a second instruction.
