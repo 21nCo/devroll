@@ -445,7 +445,8 @@ export class VariantsAnalysis {
       this.#pending.delete(id);
       this.#record(id, [], REACT_PACKAGE);
     });
-    babel.plugins.push(plugin);
+    // The module gets its own array: @vitejs/plugin-react shares the app's `babel.plugins` between modules.
+    babel.plugins = [...babel.plugins, plugin];
     return true;
   }
 

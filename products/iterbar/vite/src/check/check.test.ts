@@ -335,6 +335,28 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(false);
   });
 
+  it("reports each module's usages only at that module when the app gives @vitejs/plugin-react Babel plugins", async () => {
+    // The app's own `babel.plugins` (the React Compiler setup): @vitejs/plugin-react shares that array between modules.
+    const appPlugin = () => ({ name: "app-noop", visitor: {} });
+    await write({
+      ...reactApp(`${REACT_HEADER}import { Other } from "./Other";\nexport const App = () => <><Variants slot="hero" default="a" variants={{ a: A, b: B }} /><Other /></>;\n`),
+      "src/Other.tsx": `${REACT_HEADER}\n\nexport const Other = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
+    });
+    const expected = [
+      { file: "src/App.tsx", line: 5, slot: "hero", variants: ["a", "b"], reason: null },
+      { file: "src/Other.tsx", line: 6, slot: "pricing", variants: ["a", "b"], reason: null },
+    ];
+    for (const reactPlugin of [() => react(), () => react({ babel: { plugins: [appPlugin] } })]) {
+      const warnings = await plainBuildWarnings([reactPlugin(), iterbar()]);
+      expect(warnings).toContain("src/App.tsx:5:");
+      expect(warnings).toContain("src/Other.tsx:6:");
+      expect(warnings).not.toContain("src/App.tsx:6:");
+      const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [reactPlugin(), iterbar()], build: BUILD } });
+      expect(found(result)).toEqual(expected);
+      expect(result.passed).toBe(false);
+    }
+  });
+
   it("reads repeated props as React does, and fails closed on destructured, exported and runtime-loaded variants", async () => {
     await write(reactApp(`${REACT_HEADER}const { variants } = { variants: { a: A, b: B } };\nexport const shared = { a: A };\n`
       + "export const App = () => <>\n"
