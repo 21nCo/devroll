@@ -266,6 +266,29 @@ describe("iterbar check: React", () => {
     expect(found(result)).toEqual([{ file: "src/App.tsx", line: 10, slot: "pricing", variants: ["a", "b"], reason: null }]);
   });
 
+  it("parses the code @vitejs/plugin-react compiles: a later pre transform that adds a decorated class leaves the module unread", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    // Runs after Iterbar's own pre transform and before @vitejs/plugin-react, whose Babel parser lacks the decorators syntax.
+    const injector = (): PluginOption => ({
+      name: "decorated-class-injector",
+      enforce: "pre",
+      transform: {
+        order: "pre",
+        handler: (code, id) => (id.endsWith("/src/App.tsx")
+          ? `${code}function logged<T>(value: T, _context: ClassMethodDecoratorContext): T {\n  return value;\n}\n`
+            + "export class Store {\n  @logged\n  load(): number {\n    return 1;\n  }\n}\n"
+          : null),
+      },
+    });
+    const reason = "the module imports @iterbar/react, but @vitejs/plugin-react's Babel pass cannot parse it, so its Variants cannot be checked";
+    // The same app builds with [injector, react()] alone: esbuild compiles the decorators.
+    await build({ root, configFile: false, logLevel: "silent", plugins: [injector(), react()], build: BUILD });
+    expect(await plainBuildWarnings([iterbar(), injector(), react()])).toContain(`src/App.tsx:1:1 (slot not a literal): ${reason}`);
+    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [iterbar(), injector(), react()], build: BUILD } });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 1, slot: null, variants: null, reason }]);
+    expect(result.passed).toBe(false);
+  });
+
   it("reads repeated props as React does, and fails closed on destructured, exported and runtime-loaded variants", async () => {
     await write(reactApp(`${REACT_HEADER}const { variants } = { variants: { a: A, b: B } };\nexport const shared = { a: A };\n`
       + "export const App = () => <>\n"
@@ -1046,6 +1069,54 @@ describe("iterbar check without the analysis", () => {
     await write(reactApp("export const App = () => <p>;\n"));
     const result = await check("react");
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("the build failed") });
+  });
+});
+
+describe("iterbar check next to other builds in the process", () => {
+  /** A check of an app without iterbar() that waits in its build until `other` (a build of the same app) has ended. */
+  async function checkAround(other: () => Promise<string>): Promise<{ result: CheckResult; warnings: string }> {
+    let started!: () => void;
+    const paused = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    const pause: PluginOption = {
+      name: "pause",
+      async buildStart() {
+        started();
+        await resumed;
+      },
+    };
+    const checking = runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), pause], build: BUILD } });
+    await paused;
+    const warnings = await other().finally(release);
+    return { result: await checking, warnings };
+  }
+
+  it("fails a check whose build has no iterbar() while another build with iterbar() runs", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const { result, warnings } = await checkAround(() => plainBuildWarnings([react(), iterbar()]));
+    expect(warnings).not.toContain("Variants");
+    expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
+  it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const secondary: PluginOption = {
+      name: "secondary-build",
+      async closeBundle() {
+        await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD });
+      },
+    };
+    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
+  it("leaves another build's usages to that build, which still warns about them", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const { result, warnings } = await checkAround(() => plainBuildWarnings([react(), iterbar()]));
+    expect(warnings).toContain("src/App.tsx:4:26 pricing: a, b");
+    expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 });
 

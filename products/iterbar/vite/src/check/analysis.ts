@@ -7,7 +7,7 @@ import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
-import { activeCollector, describeUsage, isLeftover, literalString, usageKey, type Node, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
 
@@ -324,8 +324,8 @@ export class VariantsAnalysis {
   readonly #usages = new Map<string, VariantsUsage[]>();
   /** The modules an analysis read, with the packages whose imports it read there by their own name. */
   readonly #read = new Map<string, Set<string>>();
-  /** React-capable modules that name `@iterbar/react`, by module id, with their path and code, until the Babel pass reads them. */
-  readonly #pending = new Map<string, { readonly file: string; readonly code: string }>();
+  /** React-capable modules that name `@iterbar/react`, by module id, with their path, until the Babel pass reads them. */
+  readonly #pending = new Map<string, string>();
   /** React modules left out of the Babel pass, which would not parse them, with why; a runtime import of the package there fails closed. */
   readonly #unparsed = new Map<string, string>();
   /** For one {@link finish}: each path's {@link #classify} result. */
@@ -335,9 +335,8 @@ export class VariantsAnalysis {
   /** Per build environment, the leftover locations its last build warned about. */
   readonly #warned = new Map<string, Set<string>>();
 
-  /** A build that uses the plugin started: `iterbar check` counts it, to know the analysis ran. */
-  start(): void {
-    const collector = activeCollector();
+  /** A build that uses the plugin started: the `iterbar check` that requested it (its `collector`) counts it, to know the analysis ran. */
+  start(collector: CheckCollector | null): void {
     if (collector) collector.builds += 1;
   }
 
@@ -408,7 +407,7 @@ export class VariantsAnalysis {
     for (const state of [this.#usages, this.#read, this.#pending, this.#unparsed]) state.delete(id);
     const file = analysisPath(root, id);
     if (file === null || NOT_CODE_QUERY.test(id) || !(SCRIPT.test(id) || SCRIPT.test(id.split("?")[0]!))) return;
-    if (code.includes(REACT_PACKAGE)) this.#pending.set(id, { file, code });
+    if (code.includes(REACT_PACKAGE)) this.#pending.set(id, file);
     if (!code.includes(SVELTE_PACKAGE)) return;
     const parser = svelte();
     const found = parser ? svelteScriptVariants(parser, code, id, /\.[cm]?tsx?$/.test(id.split("?")[0]!)) : null;
@@ -429,17 +428,20 @@ export class VariantsAnalysis {
 
   /**
    * `api.reactBabel`: adds the analysis to `@vitejs/plugin-react`'s Babel pass of a module that names `@iterbar/react`.
-   * The pass, which the plugin skips in a build without Babel plugins, would throw on a module its parser does not
-   * accept (decorators, which esbuild compiles), so such a module is left out: the build goes on as without the
-   * analysis, and the module fails closed where it imports the package at runtime ({@link #unread}).
+   * `code` is the code the plugin compiles, after every transform before it (`reactCompiles` in `babel.ts`). The pass, which
+   * the plugin skips in a build without Babel plugins, would throw on code its parser does not accept (decorators,
+   * which esbuild compiles), so a module whose code does not parse, or cannot be read, is left out: the build goes on
+   * as without the analysis, and the module fails closed where it imports the package at runtime ({@link #unread}).
    */
-  reactBabel(babel: ReactBabelOptions, id: string, parse: ReactParse | null): void {
-    const pending = this.#pending.get(id);
-    if (pending === undefined) return;
-    const { file, code } = pending;
-    if (parse === null || !parse(code, id, babel)) {
+  reactBabel(babel: ReactBabelOptions, id: string, code: string | null, parse: ReactParse | null): void {
+    const file = this.#pending.get(id);
+    if (file === undefined) return;
+    const unparsed = code === null ? "the analysis cannot read the code @vitejs/plugin-react compiles"
+      : parse === null ? "the analysis cannot load @vitejs/plugin-react's Babel"
+        : parse(code, id, babel) ? null : "@vitejs/plugin-react's Babel pass cannot parse it";
+    if (unparsed !== null) {
       this.#pending.delete(id);
-      this.#unparsed.set(id, parse === null ? "the analysis cannot load @vitejs/plugin-react's Babel" : "@vitejs/plugin-react's Babel pass cannot parse it");
+      this.#unparsed.set(id, unparsed);
       return;
     }
     const plugin: BabelPlugin = reactVariantsPlugin(file, (usage) => this.#record(id, [usage], null), () => {
@@ -583,12 +585,11 @@ export class VariantsAnalysis {
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
    * closed, and so does one that imports a third-party module or an external dependency loading either package, or one
    * whose manifests cannot be read. The packages' own modules (in a workspace, outside `node_modules`) are not the
-   * project's. `iterbar check`
-   * then collects the usages of the graph's modules; a plain build warns about each leftover it did not warn about in
-   * its last build.
+   * project's. The `iterbar check` that requested the build (its `collector`) then collects the usages of the graph's
+   * modules; any other build warns about each leftover it did not warn about in its last build.
    */
-  async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = ""): Promise<void> {
-    for (const [id, { file }] of this.#pending) {
+  async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "", collector: CheckCollector | null = null): Promise<void> {
+    for (const [id, file] of this.#pending) {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
     this.#pending.clear();
@@ -614,7 +615,6 @@ export class VariantsAnalysis {
         if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
-    const collector = activeCollector();
     if (collector) {
       for (const usage of usages.values()) collector.usages.set(usageKey(usage), merge(collector.usages.get(usageKey(usage)), usage));
       return;

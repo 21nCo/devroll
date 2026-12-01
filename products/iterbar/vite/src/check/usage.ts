@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
   /** Project-relative path with `/` separators. */
@@ -31,33 +33,48 @@ export function describeUsage(usage: VariantsUsage): string {
 }
 
 /**
- * Where `iterbar check` collects the usages of a build: process-wide, so every copy of the plugin a build loads (the
- * app's Vite config bundles its own import) reports to the check that started it.
+ * Where one `iterbar check` collects the usages of the builds it requested. Only the plugin copies of those builds
+ * find it ({@link checkCollectorOf}); any other build in the process has none, and warns as usual.
  */
 export interface CheckCollector {
-  /** How many builds used the plugin in analysis mode. */
+  /** How many of the check's builds used the plugin in analysis mode. */
   builds: number;
   readonly usages: Map<string, VariantsUsage>;
 }
 
-const COLLECTOR = Symbol.for("@iterbar/vite/check");
+/** The `api` field of the check's own plugin that holds its {@link CheckCollector}. */
+export const CHECK_API = "iterbarCheck";
 
-export function activeCollector(): CheckCollector | null {
-  return (globalThis as { [COLLECTOR]?: CheckCollector })[COLLECTOR] ?? null;
+/** The async scope of each running check, process-wide so every plugin copy (the app's Vite config bundles its own) shares it. */
+const CHECKS = Symbol.for("@iterbar/vite/check-scope");
+
+function checks(): AsyncLocalStorage<CheckCollector> {
+  const holder = globalThis as { [CHECKS]?: AsyncLocalStorage<CheckCollector> };
+  return (holder[CHECKS] ??= new AsyncLocalStorage<CheckCollector>());
 }
 
-/** Installs a collector for one check; the returned function removes it. Only one check runs in a process at a time. */
-export function installCollector(): { collector: CheckCollector; remove: () => void } {
-  if (activeCollector()) throw new Error("Another iterbar check is already running in this process");
-  const collector: CheckCollector = { builds: 0, usages: new Map() };
-  (globalThis as { [COLLECTOR]?: CheckCollector })[COLLECTOR] = collector;
-  return {
-    collector,
-    remove: () => {
-      const holder = globalThis as { [COLLECTOR]?: CheckCollector };
-      if (holder[COLLECTOR] === collector) delete holder[COLLECTOR];
-    },
-  };
+/** Runs `build` (the check's builds) in the check's scope, which a build that one of its plugins starts inherits. */
+export function inCheck<T>(collector: CheckCollector, build: () => Promise<T>): Promise<T> {
+  return checks().run(collector, build);
+}
+
+function isCollector(value: unknown): value is CheckCollector {
+  const candidate = value as Partial<CheckCollector> | null;
+  return typeof candidate === "object" && candidate !== null && typeof candidate.builds === "number" && candidate.usages instanceof Map;
+}
+
+/**
+ * The collector of the check that requested the build whose resolved plugins are `plugins`, or null for any other build:
+ * the check's own plugin among them carries it in its `api`, and a build that a plugin of the check's build starts
+ * with its own config (SvelteKit's client build) runs in the check's scope ({@link inCheck}).
+ */
+export function checkCollectorOf(plugins: readonly { readonly api?: unknown }[]): CheckCollector | null {
+  for (const plugin of plugins) {
+    const collector = (plugin.api as Record<string, unknown> | undefined)?.[CHECK_API];
+    if (isCollector(collector)) return collector;
+  }
+  const scoped = checks().getStore();
+  return isCollector(scoped) ? scoped : null;
 }
 
 /** An AST node as both Babel and ESTree (Svelte's parser) shape it, read only by `type` and named fields. */

@@ -99,8 +99,9 @@ under another name, such as a `resolve.alias` or a tsconfig path, including
 one that reaches another installation of it, or a module
 that imports either package but that the analysis did not read, such as one
 `@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it, or one
-that plugin's Babel options cannot parse, such as decorators that only esbuild
-compiles; the build itself still succeeds) counts as more than one, and so does a build that never ran the plugin. Uses
+that plugin's Babel options cannot parse as the plugin receives it (after
+every earlier transform), such as decorators that only esbuild compiles; the
+build itself still succeeds) counts as more than one, and so does a build that never ran the plugin. Uses
 that are only types (`import type`, `export type { Variants }`) are ignored.
 A dependency the build bundles is followed through its imports. One it leaves
 external is judged by its real path (links resolved): a package in
@@ -114,7 +115,10 @@ check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
 The check always builds once, even when the app's config sets
-`build.watch`. `--root` (the app's directory, where Vite finds its config,
+`build.watch`. It counts only the build it starts, and builds that plugins of
+that build start (SvelteKit's client build): another Vite build in the same
+process (one that `runCheck` from `@iterbar/vite/check` runs next to) neither
+adds to the check's result nor loses its own warnings. `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
 each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.

@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
-import { reactParse } from "./check/babel.js";
+import { reactCompiles, reactParse } from "./check/babel.js";
+import { checkCollectorOf } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -154,6 +155,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   const about = (): IterbarAbout => (aboutCache ??= readAbout(PLUGIN_FILE));
   /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
   const analysis = new VariantsAnalysis();
+  /** The code `@vitejs/plugin-react` compiles, which the analysis parses before it joins the plugin's Babel pass. */
+  const reactCode = reactCompiles();
   const building = (config: ResolvedConfig): boolean => config.command === "build";
   /**
    * Makes the analysis read each Svelte component a build compiles in the code `vite-plugin-svelte` passes to the Svelte
@@ -193,10 +196,10 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       /**
        * `@vitejs/plugin-react` calls this for each module it compiles with Babel. In dev it adds the Babel plugin that
        * stamps JSX host elements with their source location; in a build, the analysis for a module that names
-       * `@iterbar/react` and that the plugin's Babel parser accepts.
+       * `@iterbar/react` and whose code, as the plugin compiles it, the plugin's Babel parser accepts.
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
-        if (building(config)) return analysis.reactBabel(babel, context.id, reactParse(config.root));
+        if (building(config)) return analysis.reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root));
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
@@ -213,7 +216,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      analysis.start();
+      // Only the `iterbar check` that requested this build finds its collector here; any other build warns.
+      analysis.start(checkCollectorOf(resolved.plugins));
+      reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
 
@@ -348,7 +353,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
         builtins: this.environment.config.resolve.builtins,
       };
-      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name);
+      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

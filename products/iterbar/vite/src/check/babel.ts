@@ -47,3 +47,49 @@ export function reactParse(appRoot: string): ReactParse | null {
     }
   };
 }
+
+/** The `@vitejs/plugin-react` plugin whose transform runs the Babel pass and calls each `api.reactBabel` hook. */
+const REACT_BABEL_PLUGIN = "vite:react-babel";
+
+type Transform = (this: unknown, code: string, id: string, ...rest: unknown[]) => unknown;
+
+/** The code `@vitejs/plugin-react` compiles, read where its `api.reactBabel` hooks run; see {@link reactCompiles}. */
+export interface ReactCompiles {
+  /** Makes the code that the React plugin among `plugins` receives readable from its hooks. */
+  readonly watch: (plugins: readonly { readonly name: string; transform?: unknown }[]) => void;
+  /** The code the React plugin's transform received for module `id`, while that transform calls its hooks; otherwise null. */
+  readonly codeOf: (id: string) => string | null;
+}
+
+/**
+ * The code `@vitejs/plugin-react` compiles, which its `api.reactBabel` hooks do not receive: its transform, after every
+ * transform before it, is wrapped to hold the code while it runs up to its first `await`, which is where it calls the
+ * hooks. The analysis parses that code, so it never asks for a Babel pass on code the pass cannot parse.
+ */
+export function reactCompiles(): ReactCompiles {
+  const wrappers = new WeakSet<Transform>();
+  let current: { readonly id: string; readonly code: string } | null = null;
+  return {
+    watch(plugins) {
+      for (const plugin of plugins) {
+        if (plugin.name !== REACT_BABEL_PLUGIN) continue;
+        const hook = plugin.transform as Transform | { handler?: Transform } | undefined;
+        const original = typeof hook === "function" ? hook : hook?.handler;
+        if (typeof original !== "function" || wrappers.has(original)) continue;
+        const wrapper: Transform = function (code, id, ...rest) {
+          const outer = current;
+          current = { id, code };
+          try {
+            return original.call(this, code, id, ...rest);
+          } finally {
+            current = outer;
+          }
+        };
+        wrappers.add(wrapper);
+        if (typeof hook === "function") plugin.transform = wrapper;
+        else hook!.handler = wrapper;
+      }
+    },
+    codeOf: (id) => (current !== null && current.id === id ? current.code : null),
+  };
+}
