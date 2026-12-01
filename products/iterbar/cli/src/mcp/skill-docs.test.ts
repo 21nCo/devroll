@@ -95,7 +95,8 @@ describe("the shipped Iterbar skill", () => {
     // A correction keeps deciding a comment choice's winner after an agent handled it, so a resumed item keeps it.
     expect(choose).toContain("The user's latest reply in a comment choice's thread (read it with get_feedback) that names or corrects the slot or variant decides that choice's slot and variant, whether or not an agent reply has handled it, never the variant the comment first named; when that reply still leaves doubt, ask again as above. A choose_variant item always keeps its choice");
     // What counts is the winner decision itself: an answer to a side question leaves it pending.
-    expect(choose).toContain("An agent reply handles a user reply when it applies the choice or asks the user something further about it; one that only answers another question in the user's reply or acknowledges it does not");
+    // A reply that closes a no handles it, so a restart only finishes the status write and never replies twice.
+    expect(choose).toContain("An agent reply handles a user reply when it applies the choice, asks the user something further about it or answers their no that the code stays as it is (then only a pending set_status done is left to finish); one that only answers another question in the user's reply or acknowledges it does not");
     expect(choose).toContain("A user may also reply after an agent read the thread and before its question or needs-info reply, which leaves that reply unhandled");
     // A bare acknowledgement, a decision another client already handled (no replay after rule 3's needs-info) and a no
     // to any pending winner question never reopen the item; only the latest answer counts, and a no ends it unchanged.

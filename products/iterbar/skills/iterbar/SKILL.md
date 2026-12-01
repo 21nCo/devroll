@@ -165,10 +165,11 @@ handled it, judged by what the replies say, not by their order or author, and it
 corrects the slot or variant of a comment choice, or it says yes without doubt to the agent's outstanding question
 about applying a winner already explicit in the choice or its thread (rule 3's question whether they want the chosen
 variant back, which rule 1 asks too, or any later question about that winner). The slot and variant carry forward
-unless that reply changes them. An agent reply handles a user reply when it applies the choice or asks the user
-something further about it; one that only answers another question in the user's reply or acknowledges it does not. A
-user may also reply after an agent read the thread and before its question or `needs-info` reply, which leaves that
-reply unhandled. None of these decides a choice: a bare acknowledgement that answers no outstanding question about the
+unless that reply changes them. An agent reply handles a user reply when it applies the choice, asks the user
+something further about it or answers their no that the code stays as it is (then only a pending `set_status` `done`
+is left to finish); one that only answers another question in the user's reply or acknowledges it does not. A user may
+also reply after an agent read the thread and before its question or `needs-info` reply, which leaves that reply
+unhandled. None of these decides a choice: a bare acknowledgement that answers no outstanding question about the
 winner; a reply a later agent reply already handled (one an agent applied before rule 3 set the item `needs-info`, for
 example), even when it names a slot and variant; a no, or any answer that declines the pending winner action. When the
 user answered the agent's question more than once, only their latest answer counts: a later yes decides, and a later
