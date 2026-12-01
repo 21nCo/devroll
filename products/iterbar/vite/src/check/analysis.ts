@@ -72,6 +72,12 @@ function inNodeModules(id: string): boolean {
 /** What a dependency loads when its manifests cannot be found or read: unknown, so it fails closed. */
 const UNREADABLE = "";
 
+/**
+ * What an external file outside `node_modules` loads: unknown, so it fails closed. Node follows its relative imports
+ * and resolves its undeclared ones from every ancestor `node_modules`, so no manifest says what it loads.
+ */
+const EXTERNAL_FILE = "\0external-file";
+
 /** The fields of a `package.json` the analysis reads. */
 interface Manifest {
   readonly name?: unknown;
@@ -156,14 +162,20 @@ function dependencyNames(field: unknown): string[] {
   return typeof field === "object" && field !== null && !Array.isArray(field) ? Object.keys(field) : [];
 }
 
-/** The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE}). */
-function dependencyUsage(file: string, dependency: string, load: string): VariantsUsage {
-  const svelte = load === SVELTE_PACKAGE || (load === UNREADABLE && file.endsWith(".svelte"));
+/**
+ * The fail-closed usage of a project module that imports `dependency`, which loads `load` (or {@link UNREADABLE}, or
+ * {@link EXTERNAL_FILE}: is such a file when `direct`, otherwise loads one).
+ */
+function dependencyUsage(file: string, dependency: string, load: string, direct: boolean): VariantsUsage {
+  const unknown = load === UNREADABLE || load === EXTERNAL_FILE;
+  const svelte = load === SVELTE_PACKAGE || (unknown && file.endsWith(".svelte"));
+  const what = load === UNREADABLE ? "whose package.json cannot be read"
+    : load !== EXTERNAL_FILE ? `which loads ${load}`
+    : direct ? "which the build leaves external outside node_modules"
+    : "which loads a module the build leaves external outside node_modules";
   return {
     file, line: 1, column: 1, framework: svelte ? "svelte" : "react", slot: null, variants: null,
-    reason: load === UNREADABLE
-      ? `the module imports ${dependency}, whose package.json cannot be read, so its Variants cannot be checked`
-      : `the module imports ${dependency}, which loads ${load}, so its Variants cannot be checked`,
+    reason: `the module imports ${dependency}, ${what}, so its Variants cannot be checked`,
   };
 }
 
@@ -371,15 +383,15 @@ export class VariantsAnalysis {
   /**
    * What an external import (one the build leaves to the runtime) of module `importer` loads, per
    * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or for an external
-   * file, the package it belongs to ({@link #owner}) inside `node_modules` and every manifest up to its package
-   * elsewhere ({@link #manifestsLoad}). {@link UNREADABLE} for an import that names no installed package (a URL, a
-   * relative path, a file in no named package), null for a Node builtin.
+   * file inside `node_modules`, the package it belongs to ({@link #owner}). {@link EXTERNAL_FILE} for an external file
+   * outside `node_modules`, which no manifest describes; {@link UNREADABLE} for an import that names no installed
+   * package (a URL, a relative path); null for a Node builtin.
    */
   #externalLoad(imported: string, importer: string, root: SourceRoot): string | null {
     if (isBuiltin(imported)) return null;
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
-      if (nodeModulesPackage(path) === null) return this.#manifestsLoad(dirname(path));
+      if (nodeModulesPackage(path) === null) return EXTERNAL_FILE;
       const owner = this.#owner(path);
       return owner === null || owner === UNREADABLE ? UNREADABLE : this.#packageLoad(owner.installed);
     }
@@ -387,25 +399,6 @@ export class VariantsAnalysis {
     const from = modulePath(importer);
     const found = name === null ? null : installed(name, isAbsolute(from) ? dirname(from) : root.path);
     return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
-  }
-
-  /**
-   * What a file outside `node_modules` in `directory` loads, per {@link #packageLoad}: through every `package.json`
-   * from its directory up to and including the nearest one with a name (its package, {@link #owner}), each manifest's
-   * dependencies resolved from its own directory, since a nameless manifest on the way (a workspace folder's) may list
-   * dependencies of its own. A manifest that only sets the module type adds nothing. {@link UNREADABLE} when a manifest
-   * on the way cannot be read or none has a name.
-   */
-  #manifestsLoad(directory: string): string | null {
-    for (let current = directory; ; current = dirname(current)) {
-      const found = readManifest(current);
-      if (found === UNREADABLE) return UNREADABLE;
-      if (found !== null) {
-        const load = this.#packageLoad(found);
-        if (load !== null || typeof found.manifest.name === "string") return load;
-      }
-      if (dirname(current) === current) return UNREADABLE;
-    }
   }
 
   /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise null. */
@@ -483,9 +476,9 @@ export class VariantsAnalysis {
       }
       for (const imported of graph.importsOf(id)) {
         const external = this.#dependencyLoad(imported, id, root, graph);
-        if (external !== null) add(dependencyUsage(file, this.#label(imported, root), external));
+        if (external !== null) add(dependencyUsage(file, this.#label(imported, root), external, true));
         const bundled = thirdParty.get(imported);
-        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
+        if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled, false));
       }
     }
     const collector = activeCollector();
