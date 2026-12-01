@@ -46,7 +46,9 @@ describe("the shipped Iterbar skill", () => {
       return choose.slice(at, next === -1 ? choose.indexOf("Never collapse a slot") : next);
     };
     // Rule 1: a comment is a choice only when it names one slot and one variant without doubt; any other asks.
-    expect(rule(1)).toContain("A choice is a choose_variant item, or a comment whose own text and element name exactly one slot and one variant without doubt. For any other comment that chooses a winner, change no code: reply asking which slot and variant the user means, then set_status needs-info");
+    expect(rule(1)).toContain("A choice is a choose_variant item, or a comment whose own text and element name exactly one slot and one variant without doubt. For any other comment that chooses a winner, change no code; if it is open or working, reply asking which slot and variant the user means, then set_status needs-info");
+    // A withdrawn comment, an archived batch item for example, is never reopened as needs-info by the question.
+    expect(rule(1)).toContain("A withdrawn (archived, resolved, done or deleted) comment keeps its status, and you reply on it only to answer a user reply as rule 3 says");
     // Rule 2: only the sole waiting choice of either kind for a page's slot is applied; several choices all ask.
     expect(rule(2)).toContain("Act only on a choice that is open, or your own working one while its slot still renders through Variants (nothing edited yet), whose thread has no user reply (rule 3), and that is the only open, working or needs-info choice, of either kind, for its slot");
     expect(rule(2)).toContain("look up both kind: \"choose_variant\" and kind: \"comment\" with list_feedback, as lookups only, keeping your cursor");
@@ -108,7 +110,7 @@ describe("the shipped Iterbar skill", () => {
     expect(iterate).toContain("The steps here and under Batches never claim a choice, change code for it, set it done or resolved, or reopen it on a reply, and a later choice never replaces an earlier one");
     // Batches set the choices aside before the batch-wide claim, and a supersededBy copy of a choice is a choice of its own.
     const batches = section("### Batches", "When nothing new is left");
-    const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch";
+    const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch (rules 1 and 3 never change a withdrawn or finished choice's status)";
     expect(batches).toContain(aside);
     // A retry link from an ordinary comment to a choice never makes the batch act on that choice.
     expect(batches).toContain("This holds over get_batch's general description, and for supersededBy links too: a link never leads the batch to act on a choice. When an entry's supersededBy names a choice, handle that choice under that section only");

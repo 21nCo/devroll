@@ -115,12 +115,13 @@ that thread only: handle it like any reply, without reopening the rest of the ba
    consistent style), and one edit may answer several.
 2. First set aside every choice in the batch (see "Collapse to a chosen variant"), before any `set_status`: the steps
    below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that
-   section after the batch. This holds over `get_batch`'s general description, and for `supersededBy` links too: a
-   link never leads the batch to act on a choice. When an entry's `supersededBy` names a choice, handle that choice
-   under that section only. If the entry itself is an `open` or `working` comment that is not a choice, read it again
-   with `get_feedback` and, only if it still is, reply on it that it was sent again and set it `resolved`; leave any
-   other entry (archived, resolved, done or deleted) and its thread as they are. A link between two choices changes
-   nothing: every copy is a separate waiting choice under that section's rule 2. Then
+   section after the batch (rules 1 and 3 never change a withdrawn or finished choice's status). This holds over
+   `get_batch`'s general description, and for `supersededBy` links too: a link never leads the batch to act on a
+   choice. When an entry's `supersededBy` names a choice, handle that choice under that section only. If the entry
+   itself is an `open` or `working` comment that is not a choice, read it again with `get_feedback` and, only if it
+   still is, reply on it that it was sent again and set it `resolved`; leave any other entry (archived, resolved,
+   done or deleted) and its thread as they are. A link between two choices changes nothing: every copy is a
+   separate waiting choice under that section's rule 2. Then
    `set_status` `working` on every other unfinished item of the batch (leave items already done alone). An entry with
    `supersededBy` is an earlier copy of a comment the user sent again (perhaps edited): act on the copy it names, and
    on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
@@ -170,8 +171,9 @@ that you find renders the same `Variants` element (a query string the app ignore
 before any edit, whether a choice can be applied:
 
 1. A choice is a `choose_variant` item, or a comment whose own text and element name exactly one slot and one variant
-   without doubt. For any other comment that chooses a winner, change no code: `reply` asking which slot and variant
-   the user means, then `set_status` `needs-info`.
+   without doubt. For any other comment that chooses a winner, change no code; if it is `open` or `working`, `reply`
+   asking which slot and variant the user means, then `set_status` `needs-info`. A withdrawn (archived, resolved,
+   done or deleted) comment keeps its status, and you reply on it only to answer a user reply as rule 3 says.
 2. Act only on a choice that is `open`, or your own `working` one while its slot still renders through `Variants`
    (nothing edited yet), whose thread has no user reply (rule 3), and that is the only `open`, `working` or
    `needs-info` choice, of either kind, for its slot. To find them, look up both `kind: "choose_variant"` and
