@@ -954,7 +954,9 @@ describe("iterbar check: Svelte", () => {
     // an inline type specifier, which binds nothing.
     await write({ "src/ui.ts": typeOnly, "src/App.svelte": '<script lang="ts">\n  import { ready } from "./ui";\n</script>\n\n{#if ready}<p>Ready</p>{/if}\n' });
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
-    expect(await check("svelte", [iterbar(), inject('export { VariantsProvider as Provider } from "@iterbar/svelte";')])).toMatchObject({ passed: true, error: null, usages: [] });
+    // The code as the build left it is read as JavaScript: a `</script>` in a string there hides and invents nothing.
+    const provider = inject('export { VariantsProvider as Provider } from "@iterbar/svelte";\nexport const html = "</script>";');
+    expect(await check("svelte", [iterbar(), provider])).toMatchObject({ passed: true, error: null, usages: [] });
     await write({
       "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
       "src/ui.ts": 'import { type Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',

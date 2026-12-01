@@ -6,7 +6,7 @@ import type { ReactBabelOptions } from "../source/index.js";
 import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
-import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
+import { SVELTE_PACKAGE, svelteBuiltScriptUsesVariants, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
 import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
@@ -489,7 +489,7 @@ export class VariantsAnalysis {
     const script = named && name === SVELTE_PACKAGE ? this.#cleanScripts.get(id) : undefined;
     if (script !== undefined) {
       const code = graph.codeOf(id);
-      if (code === null || svelteScriptVariants(script.parser, code, id, script.typescript)?.length !== 0) {
+      if (code === null || svelteBuiltScriptUsesVariants(script.parser, code, id, script.typescript)) {
         return `the module imports ${name}, but a transform after the analysis uses Variants in code the analysis did not read, so its Variants cannot be checked`;
       }
     }

@@ -163,6 +163,16 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
 }
 
+/**
+ * Whether a script module's code as the build left it uses `Variants` in a way {@link svelteScriptVariants} reports, or
+ * does not parse. That code is JavaScript, where `</script` can only sit in a string, template, regular expression or
+ * comment, and `<\/script` means the same there; anywhere else the escape does not parse, so the module fails closed.
+ */
+export function svelteBuiltScriptUsesVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): boolean {
+  const found = svelteScriptVariants(parser, code.replaceAll(/<\/(script)/gi, "<\\/$1"), filename, typescript);
+  return found === null || found.length > 0;
+}
+
 /** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
 function typeOnly(declaration: Node, specifier: Node | null): boolean {
   return declaration.exportKind === "type" || specifier?.exportKind === "type";

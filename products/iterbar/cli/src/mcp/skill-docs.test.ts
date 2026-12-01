@@ -88,9 +88,11 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("The user's latest reply in the comment's thread (read it with get_feedback) that names or corrects the slot or variant decides the comment's choice, never the variant the comment first named");
     // A reply that decides a needs-info comment choice puts it back in play, and its time orders every rule's newest.
     // set_status cannot set open, so a clarified needs-info comment choice is taken up as working, unless withdrawn.
-    expect(choose).toContain("Take it up again only when a user reply sent after your latest reply in its thread (your question, or why you set needs-info) answers or replaces it and decides it: then set_status working on it so the rules below take it up");
-    // Only a reply newer than the agent's latest one reopens it: an answered reply never replays after rule 3's needs-info.
-    expect(choose).toContain("A reply your latest reply already answered or acted on leaves it waiting, even when it names a slot and variant");
+    // Only an unanswered reply reopens it, judged by content: one sent between the agent's read and its reply counts, and
+    // one already answered or acted on never replays after rule 3's needs-info.
+    expect(choose).toContain("Take it up again only when a user reply in its thread that no later reply of yours answers or acts on decides it, judged by what the replies say, not by their order: a user may reply after you read the thread and before your question or needs-info reply, which then leaves that reply unanswered. Then set_status working on it so the rules below take it up");
+    expect(choose).toContain("with that reply's createdAt as its time. A reply a later reply of yours already answered or acted on (one you applied before rule 3 set the item needs-info, for example) leaves it waiting, even when it names a slot and variant");
+    expect(choose).not.toContain("sent after your latest reply");
     expect(choose).not.toContain("When such a reply decides a comment choice");
     expect(choose).toContain("one the user archived, resolved or deleted stays withdrawn");
     // A reply that changes a claimed comment choice just before the edit stops it: the agent applies what it names now.

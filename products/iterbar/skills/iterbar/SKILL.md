@@ -157,10 +157,12 @@ asking which slot and variant they mean, and `set_status` `needs-info`, as for a
 reply in the comment's thread (read it with `get_feedback`) that names or corrects the slot or variant decides the
 comment's choice, never the variant the comment first named; when that reply still leaves doubt, ask again as above.
 A comment choice that the latest `kind: "comment"` lookup lists as `needs-info` waits for the user. Take it up again
-only when a user reply sent after your latest reply in its thread (your question, or why you set `needs-info`)
-answers or replaces it and decides it: then `set_status` `working` on it so the rules below take it up (they take only
-`open` and `working` items). A reply your latest reply already answered or acted on leaves it waiting, even when it
-names a slot and variant; one the user archived, resolved or deleted stays withdrawn. A choice's time is its `createdAt`, except that a comment choice
+only when a user reply in its thread that no later reply of yours answers or acts on decides it, judged by what the
+replies say, not by their order: a user may reply after you read the thread and before your question or `needs-info`
+reply, which then leaves that reply unanswered. Then `set_status` `working` on it so the rules below take it up (they
+take only `open` and `working` items), with that reply's `createdAt` as its time. A reply a later reply of yours
+already answered or acted on (one you applied before rule 3 set the item `needs-info`, for example) leaves it
+waiting, even when it names a slot and variant; one the user archived, resolved or deleted stays withdrawn. A choice's time is its `createdAt`, except that a comment choice
 decided by a reply takes that reply's `createdAt`; wherever these rules order choices (newest, newer, older, latest),
 they use this time. Wherever these rules look up the choices waiting with `list_feedback` and
 `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor) and count each comment that
