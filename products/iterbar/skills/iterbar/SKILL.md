@@ -156,9 +156,11 @@ its text and its element. If the comment does not name one slot and one variant 
 asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. The user's latest
 reply in the comment's thread (read it with `get_feedback`) that names or corrects the slot or variant decides the
 comment's choice, never the variant the comment first named; when that reply still leaves doubt, ask again as above.
-When such a reply decides a comment choice that the latest `kind: "comment"` lookup still lists as `needs-info`,
-`set_status` `working` on it so the rules below take it up (they take only `open` and `working` items); one the user
-archived, resolved or deleted stays withdrawn. A choice's time is its `createdAt`, except that a comment choice
+A comment choice that the latest `kind: "comment"` lookup lists as `needs-info` waits for the user. Take it up again
+only when a user reply sent after your latest reply in its thread (your question, or why you set `needs-info`)
+answers or replaces it and decides it: then `set_status` `working` on it so the rules below take it up (they take only
+`open` and `working` items). A reply your latest reply already answered or acted on leaves it waiting, even when it
+names a slot and variant; one the user archived, resolved or deleted stays withdrawn. A choice's time is its `createdAt`, except that a comment choice
 decided by a reply takes that reply's `createdAt`; wherever these rules order choices (newest, newer, older, latest),
 they use this time. Wherever these rules look up the choices waiting with `list_feedback` and
 `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your cursor) and count each comment that

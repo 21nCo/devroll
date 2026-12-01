@@ -88,7 +88,10 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("The user's latest reply in the comment's thread (read it with get_feedback) that names or corrects the slot or variant decides the comment's choice, never the variant the comment first named");
     // A reply that decides a needs-info comment choice puts it back in play, and its time orders every rule's newest.
     // set_status cannot set open, so a clarified needs-info comment choice is taken up as working, unless withdrawn.
-    expect(choose).toContain("When such a reply decides a comment choice that the latest kind: \"comment\" lookup still lists as needs-info, set_status working on it so the rules below take it up");
+    expect(choose).toContain("Take it up again only when a user reply sent after your latest reply in its thread (your question, or why you set needs-info) answers or replaces it and decides it: then set_status working on it so the rules below take it up");
+    // Only a reply newer than the agent's latest one reopens it: an answered reply never replays after rule 3's needs-info.
+    expect(choose).toContain("A reply your latest reply already answered or acted on leaves it waiting, even when it names a slot and variant");
+    expect(choose).not.toContain("When such a reply decides a comment choice");
     expect(choose).toContain("one the user archived, resolved or deleted stays withdrawn");
     // A reply that changes a claimed comment choice just before the edit stops it: the agent applies what it names now.
     expect(choose).toContain("For a comment choice, also read its thread again with get_feedback: if a user reply since you last read it changes its slot or variant, change no code and take it up again from rule 2 with the choice it names now; if the reply leaves it in doubt, change no code and ask as above");

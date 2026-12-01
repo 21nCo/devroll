@@ -163,54 +163,6 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
 }
 
-/** The name a specifier imports or re-exports from its source (`Variants` in `{ Variants as V }`). */
-function specifierSource(specifier: Node): string | null {
-  const name = (specifier.type === "ImportSpecifier" ? specifier.imported : specifier.local) as Node | undefined;
-  return name ? String(name.name ?? name.value) : null;
-}
-
-/**
- * The loads of `name` in `program` that can hand its `Variants` to code at runtime, counted by kind: an import or a
- * re-export of `Variants` itself, a namespace import, an `export *` and an `import()`. Specifiers erased as types, and
- * those of the package's other exports (`VariantsProvider`), do not count, nor does an import that binds nothing. A
- * later transform can drop such a load (an unused import), never legitimately add one.
- */
-export function variantsLoads(program: unknown, name: string): Map<string, number> {
-  const loads = new Map<string, number>();
-  const add = (kind: string) => loads.set(kind, (loads.get(kind) ?? 0) + 1);
-  const pending = [program];
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (typeof node !== "object" || node === null) continue;
-    if (Array.isArray(node)) {
-      pending.push(...node as unknown[]);
-      continue;
-    }
-    pending.push(...Object.values(node));
-    if (!isNode(node) || literalString(node.source as Node | null) !== name) continue;
-    if (node.type === "ImportExpression") add("import()");
-    if (node.type === "ExportAllDeclaration" && node.exportKind !== "type") add("export *");
-    const kind = node.type === "ImportDeclaration" ? "importKind" : "exportKind";
-    if ((node.type !== "ImportDeclaration" && node.type !== "ExportNamedDeclaration") || node[kind] === "type") continue;
-    for (const specifier of Array.isArray(node.specifiers) ? node.specifiers as Node[] : []) {
-      if (specifier[kind] === "type") continue;
-      if (specifier.type === "ImportNamespaceSpecifier") add("import *");
-      else if (specifierSource(specifier) === "Variants") add(node.type === "ImportDeclaration" ? "import Variants" : "export Variants");
-    }
-  }
-  return loads;
-}
-
-/** {@link variantsLoads} of `@iterbar/svelte` in a script module's code as written, or null when it does not parse. */
-export function svelteScriptLoads(parser: SvelteParser, code: string, filename: string, typescript: boolean): Map<string, number> | null {
-  try {
-    const ast = parser.parse(`<script module${typescript ? ' lang="ts"' : ""}>${code}</script>`, { filename, modern: true });
-    return variantsLoads(ast.module?.content ?? null, SVELTE_PACKAGE);
-  } catch {
-    return null;
-  }
-}
-
 /** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
 function typeOnly(declaration: Node, specifier: Node | null): boolean {
   return declaration.exportKind === "type" || specifier?.exportKind === "type";

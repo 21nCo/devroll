@@ -939,7 +939,7 @@ describe("iterbar check: Svelte", () => {
       ...svelteApp('<script lang="ts">\n  import { V, ready } from "./ui";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
         + '{#if ready}<V slot="pricing" default="a" variants={{ a: A, b: B }} />{/if}\n'),
     });
-    const reason = "the module imports @iterbar/svelte, but a transform after the analysis added a load of it that the analysis did not read, so its Variants cannot be checked";
+    const reason = "the module imports @iterbar/svelte, but a transform after the analysis uses Variants in code the analysis did not read, so its Variants cannot be checked";
     const unread = [{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }];
     const result = await check("svelte", [iterbar(), reexport]);
     expect(result).toMatchObject({ passed: false, error: null });
@@ -960,6 +960,33 @@ describe("iterbar check: Svelte", () => {
       "src/ui.ts": 'import { type Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',
     });
     expect(await check("svelte")).toMatchObject({ passed: true, error: null, usages: [] });
+  });
+
+  it("fails closed on a script module when a later transform uses a Variants load the analysis read", async () => {
+    // src/ui.ts imports Variants without using it, which the analysis reads as clean. A plugin after it (before esbuild
+    // drops the unused import) then puts that import to use, keeping every load of the package: App.svelte renders
+    // what it exports, with two variants.
+    const rewrite = (change: (code: string) => string): PluginOption => ({
+      name: "rewrite-ui",
+      enforce: "pre",
+      transform: (code, id) => (id.endsWith("/src/ui.ts") ? change(code) : null),
+    });
+    const localExport = rewrite((code) => `${code}export { Variants as V };\n`);
+    const swap = rewrite((code) => code.replace("{ Variants }", "{ Variants as Injected }") + "export { Injected as V };\n");
+    await write({
+      ...SVELTE_PARTS,
+      "src/ui.ts": 'import { Variants } from "@iterbar/svelte";\nexport const ready = true;\n',
+      ...svelteApp('<script lang="ts">\n  import { V, ready } from "./ui";\n  import A from "./A.svelte";\n  import B from "./B.svelte";\n</script>\n\n'
+        + '{#if ready}<V slot="pricing" default="a" variants={{ a: A, b: B }} />{/if}\n'),
+    });
+    const reason = "the module imports @iterbar/svelte, but a transform after the analysis uses Variants in code the analysis did not read, so its Variants cannot be checked";
+    const unread = [{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }];
+    for (const plugin of [localExport, swap]) {
+      const result = await check("svelte", [iterbar(), plugin]);
+      expect(result).toMatchObject({ passed: false, error: null });
+      expect(found(result)).toEqual(unread);
+      expect(await plainBuildWarnings([svelte(), iterbar(), plugin])).toContain(`src/ui.ts:1:1 (slot not a literal): ${reason}`);
+    }
   });
 
   it("fails closed on a script module whose code spells </script>", async () => {
@@ -1304,7 +1331,7 @@ describe("iterbar() in a plain vite build", () => {
         analysis.transform(component(variants), file, source, () => parser);
         analysis.svelteComponent(component(variants), file, source, parser);
       }
-      const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, isExternal: () => false, resolve: async () => null, builtins: [] };
+      const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, codeOf: () => null, isExternal: () => false, resolve: async () => null, builtins: [] };
       await analysis.finish(source, graph, (message) => warnings.push(message));
       counts.push(warnings.length);
     };
@@ -1318,7 +1345,7 @@ describe("iterbar() in a plain vite build", () => {
     const analysis = new VariantsAnalysis();
     const source = { path: root, real: root };
     const file = join(root, "src/App.tsx");
-    const graph = { ids: [file], importsOf: () => ["ds"], astOf: () => null, isExternal: (id: string) => id === "ds", resolve: async () => null, builtins: [] };
+    const graph = { ids: [file], importsOf: () => ["ds"], astOf: () => null, codeOf: () => null, isExternal: (id: string) => id === "ds", resolve: async () => null, builtins: [] };
     const rebuild = async () => {
       const warnings: string[] = [];
       await analysis.finish(source, graph, (message) => warnings.push(message));

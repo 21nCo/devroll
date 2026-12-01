@@ -354,6 +354,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
           return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
         },
         astOf: (id) => this.getModuleInfo(id)?.ast ?? null,
+        codeOf: (id) => this.getModuleInfo(id)?.code ?? null,
         isExternal: (id) => this.getModuleInfo(id)?.isExternal ?? false,
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
         builtins: this.environment.config.resolve.builtins,
