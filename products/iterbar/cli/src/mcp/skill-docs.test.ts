@@ -33,7 +33,7 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
-  it("applies only the newest choice of a page's slot, ties going to the later listed one, and changes no code for a slot already collapsed", async () => {
+  it("applies only the newest choice of a page's slot, rechecked before the edit, and finishes an interrupted collapse but changes no code for a finished one", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");
     expect(start).toBeGreaterThan(-1);
@@ -48,12 +48,20 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("Choices for different elements are independent, even with the same slot name: apply each of them");
     expect(choose).toContain("replaced it, then set_status resolved");
     expect(choose).toContain("Never apply an older choice");
-    // A choice for a slot that no longer renders through Variants deletes nothing.
+    // A slot that no longer renders through Variants: one kept other than the chosen variant changes no code and asks.
     expect(choose).toContain("If the slot no longer renders through Variants");
-    expect(choose).toContain("change no code");
-    expect(choose).toContain("set_status done when it is the chosen variant, or needs-info when it is not");
+    expect(choose).toContain("The variant it keeps is not the chosen one: change no code. reply with the variant that is kept, then set_status needs-info");
+    // An interrupted collapse (the agent's own working item, or a discarded variant's leftovers) is finished, not marked done.
+    expect(choose).toContain("The item is your own working item, or a discarded variant's component, import, test or story remains: the collapse was interrupted, so finish it");
+    expect(choose).toContain("Resume at step 4 below (delete those leftovers), then run step 5's checks, npx iterbar check included, before step 6's reply and set_status done");
+    expect(choose).toContain("Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code");
     // The rules come before the collapse steps, so the agent groups choices before deleting any variant.
     expect(choose.indexOf("apply only the newest")).toBeLessThan(choose.indexOf("Delete the other variants"));
+    // A choice that arrives while the agent works supersedes it: the slot's choices are looked up again just before the edit.
+    const recheck = choose.indexOf("Immediately before you edit any code, look up the slot's choices again with list_feedback and kind: \"choose_variant\"");
+    expect(recheck).toBeGreaterThan(choose.indexOf("set_status to working on the item"));
+    expect(recheck).toBeLessThan(choose.indexOf("Replace the Variants element"));
+    expect(choose).toContain("If a newer choice for the slot arrived since, reply on this item that the later choice (name its variant) replaced it, then set_status resolved, and apply the newest choice instead");
   });
 
   it("requires the startup check over every status, the reopening of a resolved thread and attachment-free detail reads", () => {

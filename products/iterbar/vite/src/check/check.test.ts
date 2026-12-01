@@ -570,6 +570,24 @@ describe("iterbar check: React", () => {
     expect(result.passed).toBe(true);
   });
 
+  it("passes a single-variant slot next to external runtime builtins: a cloudflare: module and an environment builtin", async () => {
+    await write(reactApp(`${REACT_HEADER}import { env } from "cloudflare:workers";\nimport { kv } from "edge:kv";\n`
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const bindings = [env, kv];\n"));
+    const config = { resolve: { builtins: [/^edge:/] }, build: { ...BUILD, rollupOptions: { external: [/^@iterbar\//, /^(?:cloudflare|edge):/] } } };
+    const result = await check("react", [iterbar()], config);
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 6, slot: "pricing", variants: ["a"], reason: null }]);
+    expect(result.passed).toBe(true);
+    expect(await plainBuildWarnings([react(), iterbar()], config)).not.toContain("Variants");
+  });
+
+  it("fails closed on an external URL import", async () => {
+    await write(reactApp(`${REACT_HEADER}import { tone } from "https://example.com/ds.js";\n`
+      + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
+    const result = await check("react");
+    expect(result.passed).toBe(false);
+    expect(found(result)).toContainEqual(expect.objectContaining({ file: "src/App.tsx", line: 1, slot: null, variants: null }));
+  });
+
   it("builds the root the Vite config names when no root is given", async () => {
     await write({ ...Object.fromEntries(Object.entries(reactApp(
       `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`,
@@ -922,7 +940,7 @@ describe("iterbar() in a plain vite build", () => {
         analysis.transform(component(variants), file, source, () => parser);
         analysis.svelteComponent(component(variants), file, source, parser);
       }
-      const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, isExternal: () => false, resolve: async () => null };
+      const graph = { ids: variants === null ? [] : [file], importsOf: () => [], astOf: () => null, isExternal: () => false, resolve: async () => null, builtins: [] };
       await analysis.finish(source, graph, (message) => warnings.push(message));
       counts.push(warnings.length);
     };
@@ -936,7 +954,7 @@ describe("iterbar() in a plain vite build", () => {
     const analysis = new VariantsAnalysis();
     const source = { path: root, real: root };
     const file = join(root, "src/App.tsx");
-    const graph = { ids: [file], importsOf: () => ["ds"], astOf: () => null, isExternal: (id: string) => id === "ds", resolve: async () => null };
+    const graph = { ids: [file], importsOf: () => ["ds"], astOf: () => null, isExternal: (id: string) => id === "ds", resolve: async () => null, builtins: [] };
     const rebuild = async () => {
       const warnings: string[] = [];
       await analysis.finish(source, graph, (message) => warnings.push(message));

@@ -2,17 +2,13 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
+import type { ReactBabelOptions } from "../source/index.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
 import { activeCollector, describeUsage, isLeftover, literalString, usageKey, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
-
-/** A Babel options object as `@vitejs/plugin-react` passes it to `api.reactBabel`. */
-interface BabelOptions {
-  plugins: unknown[];
-}
 
 /** The module graph as a build's `buildEnd` reads it. */
 export interface ModuleGraph {
@@ -25,6 +21,8 @@ export interface ModuleGraph {
   readonly isExternal: (id: string) => boolean;
   /** What `source` imported from `importer` resolves to, or null. */
   readonly resolve: (source: string, importer: string) => Promise<string | null>;
+  /** The modules the build environment's runtime provides (Vite's `resolve.builtins`), which load no package. */
+  readonly builtins: readonly (string | RegExp)[];
 }
 
 /** The specifiers the compiled code of a module imports, re-exports from or loads with a literal `import()`. */
@@ -167,6 +165,14 @@ function modulePath(id: string): string {
 /** The package a bare specifier names (`ds`, `@scope/ds/button` is `@scope/ds`), or null for any other specifier. */
 function specifierPackage(specifier: string): string | null {
   return /^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/|$)/.exec(specifier)?.[1] ?? null;
+}
+
+/** Runtime modules of Cloudflare Workers and Bun, which their Vite integrations leave external. */
+const RUNTIME_SCHEME = /^(?:cloudflare|bun):/;
+
+/** Whether external module `id` is one the runtime provides: a Node builtin, a runtime scheme or one of the environment's `builtins`. */
+function runtimeBuiltin(id: string, builtins: readonly (string | RegExp)[]): boolean {
+  return isBuiltin(id) || RUNTIME_SCHEME.test(id) || builtins.some((builtin) => typeof builtin === "string" ? builtin === id : builtin.test(id));
 }
 
 /** The names a manifest's dependency field lists. */
@@ -318,7 +324,7 @@ export class VariantsAnalysis {
   }
 
   /** `api.reactBabel`: adds the analysis to `@vitejs/plugin-react`'s Babel pass of a module that names `@iterbar/react`. */
-  reactBabel(babel: BabelOptions, id: string): void {
+  reactBabel(babel: ReactBabelOptions, id: string): void {
     const file = this.#pending.get(id);
     if (file === undefined) return;
     const plugin: BabelPlugin = reactVariantsPlugin(file, (usage) => this.#record(id, [usage], null), () => {
@@ -385,10 +391,9 @@ export class VariantsAnalysis {
    * What an external import (one the build leaves to the runtime) of module `importer` loads, per
    * {@link #packageLoad}: a bare specifier's package installed where the importer looks it up, or the package an
    * external file belongs to ({@link #classify}). {@link EXTERNAL_FILE} for code outside `node_modules`;
-   * {@link UNREADABLE} for an import that names no installed package (a URL, a relative path); null for a builtin.
+   * {@link UNREADABLE} for an import that names no installed package (a URL, a relative path).
    */
   #externalLoad(imported: string, importer: string, root: SourceRoot): string | null {
-    if (isBuiltin(imported)) return null;
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
       const target = this.#classify(path);
@@ -400,9 +405,10 @@ export class VariantsAnalysis {
     return found === null || found === UNREADABLE ? UNREADABLE : this.#packageLoad(found);
   }
 
-  /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise null. */
+  /** What module `imported`, an import of `importer`, loads when the analysis does not read it: an external one per {@link #externalLoad}, otherwise (or a runtime builtin) null. */
   #dependencyLoad(imported: string, importer: string, root: SourceRoot, graph: ModuleGraph): string | null {
-    return graph.isExternal(imported) && this.packageOf(imported) === null ? this.#externalLoad(imported, importer, root) : null;
+    return graph.isExternal(imported) && this.packageOf(imported) === null && !runtimeBuiltin(imported, graph.builtins)
+      ? this.#externalLoad(imported, importer, root) : null;
   }
 
   /**
