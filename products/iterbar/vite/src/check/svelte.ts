@@ -164,9 +164,10 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
 }
 
 /**
- * How many imports, re-exports and `import()`s of `name` in `program` load it at runtime: those left once types are
- * erased (`import type`, `export type`, or only `{ type … }` specifiers are not). A later transform can drop such a
- * load (an unused import), never legitimately add one.
+ * How many imports, re-exports and `import()`s of `name` in `program` can hand its exports to code at runtime: an
+ * `import()`, an `export *`, and an import or re-export with a specifier that is not erased as a type. An empty import
+ * (`import {} from …`, which `verbatimModuleSyntax` keeps for `import { type … }`) binds nothing. A later transform can
+ * drop such a load (an unused import), never legitimately add one.
  */
 export function runtimeLoads(program: unknown, name: string): number {
   let loads = 0;
@@ -180,11 +181,11 @@ export function runtimeLoads(program: unknown, name: string): number {
     }
     pending.push(...Object.values(node));
     if (!isNode(node) || literalString(node.source as Node | null) !== name) continue;
-    const specifiers = Array.isArray(node.specifiers) ? node.specifiers as Node[] : [];
     const kind = node.type === "ImportDeclaration" ? "importKind" : "exportKind";
-    const erased = node[kind] === "type" || (specifiers.length > 0 && specifiers.every((specifier) => specifier[kind] === "type"));
-    const loading = ["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"].includes(node.type);
-    if (loading && !erased) loads += 1;
+    const binds = node.type === "ImportExpression" || node.type === "ExportAllDeclaration"
+      || ((node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration") && Array.isArray(node.specifiers)
+        && (node.specifiers as Node[]).some((specifier) => specifier[kind] !== "type"));
+    if (binds && node[kind] !== "type") loads += 1;
   }
   return loads;
 }

@@ -41,7 +41,7 @@ describe("the shipped Iterbar skill", () => {
     const choose = text.slice(start, end === -1 ? undefined : end);
     // Several open choices for one slot: the newest wins and the older ones are resolved as replaced, never applied.
     expect(choose).toContain("list_feedback and kind: \"choose_variant\"");
-    expect(choose).toContain("apply only the newest: the latest createdAt, and on a tie the one list_feedback lists later");
+    expect(choose).toContain("apply only the newest: the latest time (its createdAt, or a comment choice's deciding reply, as above), and on a tie the one list_feedback lists later");
     // A slot is a page's Variants element: the same slot name on another page is a different slot, applied on its own.
     expect(choose).toContain("Group them by slot: by pageUrl and choice.slot together");
     expect(choose).toContain("render the same Variants element");
@@ -82,11 +82,13 @@ describe("the shipped Iterbar skill", () => {
     // status comes from a lookup of its own kind, and it is grouped and ordered with the slot's other choices.
     expect(choose).toContain("A winner chosen in a comment is a choice too, and every rule below applies to it");
     expect(choose).toContain("If the comment does not name one slot and one variant without doubt, change no code: reply asking which slot and variant they mean, and set_status needs-info");
-    expect(choose).toContain("Wherever these rules look up the choices waiting with list_feedback and kind: \"choose_variant\", also look up kind: \"comment\" (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by createdAt");
+    expect(choose).toContain("Wherever these rules look up the choices waiting with list_feedback and kind: \"choose_variant\", also look up kind: \"comment\" (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other choices and ordered with them by its time");
     // A later user reply in the comment's thread names or corrects the winner: it decides the choice and its order, so
     // the agent never collapses to the variant the comment first named.
     expect(choose).toContain("The user's latest reply in the comment's thread (read it with get_feedback) that names or corrects the slot or variant decides the comment's choice, never the variant the comment first named");
-    expect(choose).toContain("or by the createdAt of the user reply that decided it when there is one");
+    // A reply that decides a needs-info comment choice puts it back in play, and its time orders every rule's newest.
+    expect(choose).toContain("When such a reply decides a comment choice that is needs-info, set_status open on it so the rules below take it up");
+    expect(choose).toContain("A choice's time is its createdAt, except that a comment choice decided by a reply takes that reply's createdAt; wherever these rules order choices (newest, newer, older, latest), they use this time");
     expect(choose.indexOf("The user's latest reply in the comment's thread")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));
     expect(choose).toContain("An item's own status is always read from the lookup of its own kind: kind: \"comment\" for a comment choice, kind: \"choose_variant\" for the others");
     expect(choose.indexOf("A winner chosen in a comment")).toBeLessThan(choose.indexOf("Finish your own interrupted collapses first"));

@@ -942,9 +942,15 @@ describe("iterbar check: Svelte", () => {
     expect(result).toMatchObject({ passed: false, error: null });
     expect(found(result)).toEqual([{ file: "src/ui.ts", line: 1, slot: null, variants: null, reason }]);
     expect(await plainBuildWarnings([svelte(), iterbar(), inject])).toContain(`src/ui.ts:1:1 (slot not a literal): ${reason}`);
-    // Without the injected load the same module passes: its only use of the package is a type.
+    // Without the injected load the same module passes: its only use of the package is a type. So does the empty import
+    // that verbatimModuleSyntax keeps for an inline type specifier: it binds nothing.
     await writeFile(join(root, "src/App.svelte"), '<script lang="ts">\n  import { ready } from "./ui";\n</script>\n\n{#if ready}<p>Ready</p>{/if}\n');
     expect(await check("svelte")).toMatchObject({ passed: true, error: null });
+    await write({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
+      "src/ui.ts": 'import { type Variants as T } from "@iterbar/svelte";\nexport type Slot = typeof T;\nexport const ready = true;\n',
+    });
+    expect(await check("svelte")).toMatchObject({ passed: true, error: null, usages: [] });
   });
 
   it("fails closed on a script module whose code spells </script>", async () => {

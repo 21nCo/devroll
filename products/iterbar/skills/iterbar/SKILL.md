@@ -156,12 +156,15 @@ its text and its element. If the comment does not name one slot and one variant 
 asking which slot and variant they mean, and `set_status` `needs-info`, as for any ambiguous comment. The user's latest
 reply in the comment's thread (read it with `get_feedback`) that names or corrects the slot or variant decides the
 comment's choice, never the variant the comment first named; when that reply still leaves doubt, ask again as above.
-Wherever these rules look up the choices waiting with `list_feedback` and `kind: "choose_variant"`, also look up
-`kind: "comment"` (a lookup only; keep your cursor) and count each comment that chooses a winner as a choice for its
-slot: it is grouped with the slot's other choices and ordered with them by `createdAt`, or by the `createdAt` of the
-user reply that decided it when there is one (on a tie with a `choose_variant` item, the `choose_variant` item counts as
-the newer one). An item's own status is always read from the lookup of its own kind:
-`kind: "comment"` for a comment choice, `kind: "choose_variant"` for the others.
+When such a reply decides a comment choice that is `needs-info`, `set_status` `open` on it so the rules below take it up
+(they take only `open` and `working` items; the user archiving, resolving or deleting it still withdraws it). A choice's
+time is its `createdAt`, except that a comment choice decided by a reply takes that reply's `createdAt`; wherever these
+rules order choices (newest, newer, older, latest), they use this time. Wherever these rules look up the choices
+waiting with `list_feedback` and `kind: "choose_variant"`, also look up `kind: "comment"` (a lookup only; keep your
+cursor) and count each comment that chooses a winner as a choice for its slot: it is grouped with the slot's other
+choices and ordered with them by its time (on a tie with a `choose_variant` item, the `choose_variant` item counts as
+the newer one). An item's own status is always read from the lookup of its own kind: `kind: "comment"` for a comment
+choice, `kind: "choose_variant"` for the others.
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest choice for a slot counts, so choices are the exception to oldest
@@ -184,12 +187,13 @@ group or supersede such choices against each other. Before you collapse anything
    cursor), and take the items whose status is `open` or `working`. Group them by slot: by `pageUrl` and `choice.slot`
    together, and also put choices from different URLs in one group when you find they render the same `Variants`
    element. Choices for different elements are independent, even with the same slot name: apply each of them. For a
-   slot with more than one choice, apply only the newest: the latest `createdAt`, and on a tie the one `list_feedback`
-   lists later (it lists oldest first). Never apply an older choice, even one that arrived or was listed first. Leave
-   the older ones as they are until the newest has passed the pre-edit check (it is claimed and still `working`) or
-   has ended with no code change; then, on each older one, `reply` that a later choice (name its variant) replaced it,
-   then `set_status` `resolved`. If the newest was withdrawn instead, group the slot's choices again from a new
-   lookup. A `created` event that later brings one of those older items is handled.
+   slot with more than one choice, apply only the newest: the latest time (its `createdAt`, or a comment choice's
+   deciding reply, as above), and on a tie the one `list_feedback` lists later (it lists oldest first). Never apply an
+   older choice, even one that arrived or was listed first. Leave the older ones as they are until the newest has
+   passed the pre-edit check (it is claimed and still `working`) or has ended with no code change; then, on each
+   older one, `reply` that a later choice (name its variant) replaced it, then `set_status` `resolved`. If the newest
+   was withdrawn instead, group the slot's choices again from a new lookup. A `created` event that later brings one of
+   those older items is handled.
 3. If the slot no longer renders through `Variants` (it was collapsed, by you or by hand), never put `Variants` back.
    Take the first of these that applies:
    - The variant it keeps is not the chosen one: change no code. `reply` with the variant that is kept, then
