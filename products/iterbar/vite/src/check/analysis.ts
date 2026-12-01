@@ -335,11 +335,6 @@ export class VariantsAnalysis {
   /** Per build environment, the leftover locations its last build warned about. */
   readonly #warned = new Map<string, Set<string>>();
 
-  /** A build that uses the plugin started: the `iterbar check` that requested it (its `collector`) counts it, to know the analysis ran. */
-  start(collector: CheckCollector | null): void {
-    if (collector) collector.builds += 1;
-  }
-
   /**
    * The package (`@iterbar/react` or `@iterbar/svelte`) a resolved module id belongs to, from any installation: a file
    * whose {@link #classify} target is named so, or an external import left by its name. Null for any other module.
@@ -617,6 +612,8 @@ export class VariantsAnalysis {
     }
     if (collector) {
       for (const usage of usages.values()) collector.usages.set(usageKey(usage), merge(collector.usages.get(usageKey(usage)), usage));
+      // Counted only now that its analysis finished, so a plugin that never analyses a build cannot pass the check.
+      collector.builds += 1;
       return;
     }
     const leftovers = [...usages.values()].filter(isLeftover);

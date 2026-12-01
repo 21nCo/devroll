@@ -1065,6 +1065,12 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  it("fails when the Iterbar plugin applies to none of the built environments", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const result = await check("react", [{ ...iterbar(), applyToEnvironment: () => false }]);
+    expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
   it("fails when the build fails", async () => {
     await write(reactApp("export const App = () => <p>;\n"));
     const result = await check("react");
@@ -1108,6 +1114,50 @@ describe("iterbar check next to other builds in the process", () => {
       },
     };
     const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
+  it("waits for a build that a plugin of the check's build starts with build.watch, which builds once", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const outputs: unknown[] = [];
+    const secondary: PluginOption = {
+      name: "secondary-watch-build",
+      async closeBundle() {
+        outputs.push(await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: { ...BUILD, watch: {} } }));
+      },
+    };
+    try {
+      const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+      expect(result).toMatchObject({ passed: false, error: null });
+      expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+      // A watching build returns a watcher (with `close`) before it compiles; a build that ran once returns its output.
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]).not.toHaveProperty("close");
+    } finally {
+      for (const output of outputs) await (output as { close?: () => Promise<void> }).close?.();
+    }
+  });
+
+  it("leaves a build that a plugin's callback starts after the check returned to that build, which still warns", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    let returned!: () => void;
+    const checkReturned = new Promise<void>((resolve) => { returned = resolve; });
+    let later: Promise<string> | undefined;
+    const schedule: PluginOption = {
+      name: "build-later",
+      closeBundle() {
+        // Scheduled in the check's scope, run once the check has returned.
+        later = checkReturned.then(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).then(() => plainBuildWarnings([react(), iterbar()]));
+      },
+    };
+    const result = await check("react", [iterbar(), schedule]);
+    const before = structuredClone(result);
+    returned();
+    expect(later).toBeDefined();
+    const warnings = await later!;
+    expect(warnings).toContain("src/App.tsx:4:26 pricing: a, b");
+    expect(result).toEqual(before);
     expect(result).toMatchObject({ passed: false, error: null });
     expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
   });

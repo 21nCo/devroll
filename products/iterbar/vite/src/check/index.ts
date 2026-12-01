@@ -80,7 +80,7 @@ function checkPlugin(collector: CheckCollector): Plugin {
  * ran the Iterbar plugin: the check fails closed.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const collector: CheckCollector = { builds: 0, usages: new Map() };
+  const collector: CheckCollector = { builds: 0, usages: new Map(), closed: false };
   let error: string | null = null;
   try {
     await inCheck(collector, async () => {
@@ -105,6 +105,9 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
     });
   } catch (cause) {
     error = `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+  } finally {
+    // A build that ends after this, such as one a plugin's callback starts later in the check's scope, is not the check's.
+    collector.closed = true;
   }
   const usages = [...collector.usages.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);

@@ -115,9 +115,13 @@ check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
 The check always builds once, even when the app's config sets
-`build.watch`. It counts only the build it starts, and builds that plugins of
-that build start (SvelteKit's client build): another Vite build in the same
-process (one that `runCheck` from `@iterbar/vite/check` runs next to) neither
+`build.watch`, and so does each build that a plugin of its build starts
+(SvelteKit's client build), which would otherwise return a watcher before it
+compiles. It counts only those builds,
+each once the Iterbar analysis has finished in it (a plugin that applies to no
+built environment counts for none), and only until it returns: another Vite
+build in the same process (one that `runCheck` from `@iterbar/vite/check` runs
+next to, or one a plugin's callback starts after the check returned) neither
 adds to the check's result nor loses its own warnings. `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again

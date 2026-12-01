@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "v
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { checkCollectorOf } from "./check/usage.js";
+import { buildOnce, checkCollectorOf } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -216,8 +216,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      // Only the `iterbar check` that requested this build finds its collector here; any other build warns.
-      analysis.start(checkCollectorOf(resolved.plugins));
+      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
+      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
+      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
