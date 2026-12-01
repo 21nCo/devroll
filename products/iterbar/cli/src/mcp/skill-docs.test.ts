@@ -46,9 +46,11 @@ describe("the shipped Iterbar skill", () => {
       return choose.slice(at, next === -1 ? choose.indexOf("Never collapse a slot") : next);
     };
     // Rule 1: a comment is a choice only when it names one slot and one variant without doubt; any other asks.
-    expect(rule(1)).toContain("A choice is a choose_variant item, or a comment whose own text and element name exactly one slot and one variant without doubt. For any other comment that chooses a winner, change no code; if it is open or working, reply asking which slot and variant the user means, then set_status needs-info");
+    expect(rule(1)).toContain("A choice is a choose_variant item, or a comment whose own text and element name exactly one slot and one variant without doubt. For any other comment that chooses a winner, change no code. Read it again with get_feedback; only if it is still open or working, reply asking which slot and variant the user means, then set_status needs-info");
     // A withdrawn comment, an archived batch item for example, is never reopened as needs-info by the question.
     expect(rule(1)).toContain("A withdrawn (archived, resolved, done or deleted) comment keeps its status, and you reply on it only to answer a user reply as rule 3 says");
+    // An earlier choice that the user resent as an ordinary comment is never applied, and a withdrawn one keeps its status.
+    expect(rule(3)).toContain("A choice whose supersededBy (from get_batch) names a copy that is not a choice is never applied either: read it again with get_feedback and, only if it is still open or working, reply that it was sent again without the choice, so you will not apply it, and that to choose they send a new choice from the bar, then set_status needs-info");
     // Rule 2: only the sole waiting choice of either kind for a page's slot is applied; several choices all ask.
     expect(rule(2)).toContain("Act only on a choice that is open, or your own working one while its slot still renders through Variants (nothing edited yet), whose thread has no user reply (rule 3), and that is the only open, working or needs-info choice, of either kind, for its slot");
     expect(rule(2)).toContain("look up both kind: \"choose_variant\" and kind: \"comment\" with list_feedback, as lookups only, keeping your cursor");
@@ -112,12 +114,15 @@ describe("the shipped Iterbar skill", () => {
     const batches = section("### Batches", "When nothing new is left");
     const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch (rules 1 and 3 never change a withdrawn or finished choice's status)";
     expect(batches).toContain(aside);
-    // A retry link from an ordinary comment to a choice never makes the batch act on that choice.
-    expect(batches).toContain("This holds over get_batch's general description, and for supersededBy links too: a link never leads the batch to act on a choice. When an entry's supersededBy names a choice, handle that choice under that section only");
-    // Only a still-unfinished ordinary predecessor, read again first, is resolved; a withdrawn or finished one keeps its status.
-    expect(batches).toContain("If the entry itself is an open or working comment that is not a choice, read it again with get_feedback and, only if it still is, reply on it that it was sent again and set it resolved; leave any other entry (archived, resolved, done or deleted) and its thread as they are");
-    expect(batches).not.toContain("if the entry itself is not a choice, reply on it");
-    expect(batches).toContain("A link between two choices changes nothing: every copy is a separate waiting choice under that section's rule 2");
+    // Each retry link that touches a choice has one route: a choice is never acted on through the link, an earlier
+    // choice the user resent without the choice is never applied, and only a still-unfinished ordinary entry is resolved.
+    expect(batches).toContain("When an entry or the copy its link names is a choice, the link has only this route");
+    expect(batches).toContain("Both are choices: the link changes nothing; each is a separate waiting choice under that section's rule 2");
+    expect(batches).toContain("Only the entry is a choice: the user sent it again without the choice, so it is never applied (rule 3)");
+    expect(batches).toContain("Only the copy named is a choice: handle that choice under that section only. Read the entry again with get_feedback; only if it is still open or working, reply on it that it was sent again and set it resolved. Leave a withdrawn (archived, resolved, done or deleted) entry and its thread as they are");
+    // The ordinary retry rule no longer covers a link that touches a choice.
+    expect(batches).toContain("An entry whose link joins two comments that are not choices is an earlier copy: act on the copy it names");
+    expect(batches).not.toContain("An entry with supersededBy is an earlier copy");
     expect(batches).toContain("Then set_status working on every other unfinished item of the batch");
     expect(batches.indexOf(aside)).toBeLessThan(batches.indexOf("set_status working on every other unfinished item"));
   });
