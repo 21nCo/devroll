@@ -195,10 +195,10 @@ These terms mean the same everywhere in this section, and every rule below uses 
   `needs-info` with a deciding reply. A `needs-info` choice without one waits for the user: change nothing for it. The
   rules below act only on actionable choices, and only an actionable choice counts as newer, replaces another or keeps
   its variant from deletion. The pre-edit check's claim takes a `needs-info` one up again as `working`.
-- **Applied**: a choice is applied once step 5 of applying a choice set it `done`, on any path below, or once rule 3's
-  last bullet found its variant already the one the code keeps and set it `done`. A withdrawn, declined or
-  `needs-info` choice is not applied. Older choices for a slot are resolved as replaced only after its newest is
-  applied (rule 2).
+- **Applied**: a choice is applied when step 5 of applying a choice finishes it, on any path below, or when rule 3's
+  last bullet finds its variant already the one the code keeps. A withdrawn, declined or `needs-info` choice is not
+  applied. Older choices for a slot are resolved as replaced only as its newest is applied, before the newest is set
+  `done` (rule 2), so a session that stops in between leaves the newest `working` and resumes it.
 
 A slot can have more than one choice waiting: the user may choose again before you act, and a send the bar could not
 confirm may have been filed as well. Only the newest actionable choice for a slot counts, so choices are the exception
@@ -208,26 +208,27 @@ named `choice.slot` can render under it (on different hash routes or views, for 
 one element: change no code, `reply` naming where each of those elements renders, and `set_status` `needs-info`. Never
 group or supersede such choices against each other. Before you collapse anything:
 
-1. Finish your own interrupted collapses first. Among the choices waiting (`list_feedback` with
-   `kind: "choose_variant"`, a lookup only; keep your cursor), take each of your own actionable `working` items whose
-   slot no longer renders through `Variants`. Finish its collapse only when the variant the code keeps is this item's
+1. Finish your own interrupted collapses first. Among the choices waiting (`list_feedback` with `kind:
+   "choose_variant"`, a lookup only; keep your cursor), take each of your own actionable `working` items whose slot no
+   longer renders through `Variants`. Finish its collapse only when the variant the code keeps is this item's
    `choice.variant`: you replaced the element and stopped before the cleanup. Run the pre-edit check below on it, then
    steps 3 and 4 of applying a choice, `npx iterbar check` included, then step 5's `reply` and `set_status` `done`.
-   When the code keeps another variant (the slot was collapsed by hand to it), change no code and delete nothing:
-   `reply` with the variant that is kept, then `set_status` `needs-info`, as in rule 3's first bullet. Once a reply
-   decides the item (as above) with a yes to bringing its variant back, leave it to rule 3's first bullet, which
-   brings it back. Never resolve such an item as replaced, even when a newer choice for its slot waits; the pre-edit
-   check and the next rules handle that newer choice.
+   When the code keeps the variant of a newer actionable choice for the slot, you were applying that one: change
+   nothing on this item and finish that one (its step 5 resolves this item as replaced). When the code keeps another
+   variant (the slot was collapsed by hand to it), change no code and delete nothing: `reply` with the variant that is
+   kept, then `set_status` `needs-info`, as in rule 3's first bullet. Once a reply decides the item (as above) with a
+   yes to bringing its variant back, leave it to rule 3's first bullet, which brings it back. Never resolve such an
+   item as replaced, even when a newer choice for its slot waits; the pre-edit check and the next rules handle that
+   newer choice.
 2. Look up every choice still waiting with `list_feedback` and `kind: "choose_variant"` (a lookup only; keep your
    cursor), end each declined one as Declined says, and take the actionable ones. Group them by slot: by `pageUrl` and
    `choice.slot` together, and also put choices from different URLs in one group when you find they render the same
    `Variants` element. Choices for different elements are independent, even with the same slot name: apply each of
    them. For a slot with more than one actionable choice, apply only the newest by choice time. Never apply an older
-   choice, even one that arrived or was listed first. Leave the older ones as they are until the newest is applied;
-   then look up the slot's choices again and, on each older one that is still actionable, `reply` that a later choice
-   (name its variant) replaced it, unless an agent reply there already says so, then `set_status` `resolved`. When the
-   same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before
-   that step: resolve those actionable ones as replaced by it in the same way, and apply none of them. If the newest
+   choice, even one that arrived or was listed first. Leave the older ones as they are until the newest is applied: as
+   step 5 of applying it (or rule 3's last bullet) finishes it, after its `reply` and before its `set_status` `done`,
+   look up the slot's choices again and, on each older one that is still actionable, `reply` that a later choice (name
+   its variant) replaced it, unless an agent reply there already says so, then `set_status` `resolved`. If the newest
    ends any other way (withdrawn, declined or `needs-info`), it replaced nothing: never reply so, and group the slot's
    choices again from a new lookup, where it no longer counts. A `created` event that later brings one of those older
    items is handled.
@@ -245,8 +246,8 @@ group or supersede such choices against each other. Before you collapse anything
      so finish it. Run the pre-edit check below on the item (it claims an actionable item), then step 3 of applying a
      choice (delete those leftovers) and step 4's checks, `npx iterbar check` included, before step 5's `reply` and
      `set_status` `done`.
-   - Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: `reply` with the
-     variant that is kept, then `set_status` `done`. The item is applied, so rule 2 resolves the slot's older choices.
+- Otherwise it is already collapsed: nothing of a discarded variant remains. Change no code: `reply` with the variant
+     that is kept, resolve the slot's older choices as rule 2 says, then `set_status` `done`: the item is applied.
 
 The pre-edit check comes before every edit or deletion for a choice, on every path: applying it, finishing your own
 interrupted collapse (rule 1) and finishing a hand collapse (rule 3). Never edit code for an item that has not passed
@@ -289,7 +290,7 @@ To apply the newest choice for a slot:
    (search for their names). Run `npx iterbar check` in the app's folder: it lists every slot that still has more
    than one variant (a `variants` object it cannot read statically counts as more than one), and the collapsed slot
    must no longer be among them. Other slots it lists are the user's to choose; leave them.
-5. `reply` with the variant that was kept and what was removed, then `set_status` to `done`. The choice is now
-   applied: resolve the slot's older choices as rule 2 says.
+5. `reply` with the variant that was kept and what was removed, then resolve the slot's older choices as rule 2 says,
+   and only then `set_status` to `done`: the choice is applied.
 
 Never collapse a slot without an explicit choice from the user.

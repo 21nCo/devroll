@@ -130,7 +130,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("a newer one that names this item's variant changes nothing: go on. One that names another variant stops the cleanup: delete nothing, reply with the variant the code keeps and that a newer choice for that variant waits, then set_status needs-info. Never resolve this item as replaced");
     // Older choices are resolved as replaced only once the newest is applied; a newest that ends any other way
     // replaced nothing, and the slot is grouped again.
-    expect(choose).toContain("Leave the older ones as they are until the newest is applied; then look up the slot's choices again and, on each older one that is still actionable, reply that a later choice (name its variant) replaced it, unless an agent reply there already says so, then set_status resolved. When the same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before that step: resolve those actionable ones as replaced by it in the same way, and apply none of them. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
+    expect(choose).toContain("Leave the older ones as they are until the newest is applied: as step 5 of applying it (or rule 3's last bullet) finishes it, after its reply and before its set_status done, look up the slot's choices again and, on each older one that is still actionable, reply that a later choice (name its variant) replaced it, unless an agent reply there already says so, then set_status resolved. If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup, where it no longer counts");
     // Cleanup deletes only code nothing else in the app still uses, and never a variant a waiting choice names.
     expect(choose).toContain("Delete only code used nowhere else in the app");
     expect(choose).toContain("Never delete a variant that an actionable choice for the slot names, unless that choice is older than this one (rule 2 resolves it as replaced once this one is applied)");
@@ -169,12 +169,14 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).not.toContain("it claims an open item");
     // Older choices are resolved as replaced only after the newest is applied, never after a decline, a withdrawal or
     // a needs-info end; those regroup from a new lookup without a "replaced" reply.
-    expect(choose).toContain("Applied: a choice is applied once step 5 of applying a choice set it done, on any path below, or once rule 3's last bullet found its variant already the one the code keeps and set it done. A withdrawn, declined or needs-info choice is not applied. Older choices for a slot are resolved as replaced only after its newest is applied (rule 2)");
-    expect(choose).toContain("5. reply with the variant that was kept and what was removed, then set_status to done. The choice is now applied: resolve the slot's older choices as rule 2 says");
-    expect(choose).toContain("set_status done. The item is applied, so rule 2 resolves the slot's older choices");
+    expect(choose).toContain("Applied: a choice is applied when step 5 of applying a choice finishes it, on any path below, or when rule 3's last bullet finds its variant already the one the code keeps. A withdrawn, declined or needs-info choice is not applied. Older choices for a slot are resolved as replaced only as its newest is applied, before the newest is set done (rule 2), so a session that stops in between leaves the newest working and resumes it");
+    expect(choose).toContain("5. reply with the variant that was kept and what was removed, then resolve the slot's older choices as rule 2 says, and only then set_status to done: the choice is applied");
+    expect(choose).toContain("Change no code: reply with the variant that is kept, resolve the slot's older choices as rule 2 says, then set_status done: the item is applied");
     expect(choose).toContain("If the newest ends any other way (withdrawn, declined or needs-info), it replaced nothing: never reply so, and group the slot's choices again from a new lookup");
-    // A restart after the newest was applied still resolves the older ones, once, and never applies them.
-    expect(choose).toContain("When the same lookup lists an applied choice for the slot that is newer than every actionable one, a session stopped before that step: resolve those actionable ones as replaced by it in the same way, and apply none of them");
+    // A restart before the newest is set done resumes the newest, and an older item it replaces is never asked about;
+    // no done item, which may be a declined one, ever resolves another choice.
+    expect(choose).toContain("When the code keeps the variant of a newer actionable choice for the slot, you were applying that one: change nothing on this item and finish that one (its step 5 resolves this item as replaced)");
+    expect(choose).not.toContain("lists an applied choice for the slot that is newer than every actionable one");
     // An applied choice keeps the time of the yes or correction it was applied on, so older ones stay older after it.
     expect(choose).toContain("once an agent handled it, the latest yes or correction the choice was taken up or applied on");
     // A regroup never deletes the variant a newer restore question waits on, and the reply that its code was removed
