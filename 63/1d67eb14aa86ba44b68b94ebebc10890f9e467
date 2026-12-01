@@ -14,10 +14,10 @@ products/iterbar/vite/src/check/babel.ts
 products/iterbar/vite/README.md
   s_8b577b5e6fd019::t_e05c9dd9161e42 102-104,118-121
 products/iterbar/vite/src/check/check.test.ts
-  s_8b577b5e6fd019::t_defb559c258127 269-291,1073-1120
+  s_8b577b5e6fd019::t_defb559c258127 269-291,1073-1120,1073-1101,1115-1120
 products/iterbar/vite/src/check/usage.ts
   s_39afba83b19ba5::t_ef7de3a074ebc8 64-65
-  s_8b577b5e6fd019::t_3353754003c089 36-37,40,45-49,51-53,56-63,66-77
+  s_8b577b5e6fd019::t_3353754003c089 36-37,40,45-49,46,51-53,56-63,61-63,66-77,71-75
   s_8b577b5e6fd019::t_6658ae7011b097 1-2
 ---
 {
