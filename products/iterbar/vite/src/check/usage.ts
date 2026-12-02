@@ -143,7 +143,12 @@ function checkEnvironment(collector: CheckCollector, environment: BuildEnvironme
 }
 
 export function requestBuild(collector: CheckCollector, environment: BuildEnvironment): void {
-  if (activeCheck() === collector) checkEnvironment(collector, environment).requested += 1;
+  if (activeCheck() !== collector) return;
+  trackEnvironment(collector, environment);
+  checkEnvironment(collector, environment).requested += 1;
+  const build = environment.config.build;
+  if (build.watch) build.watch = null;
+  if (build.watch) throw new Error(`build.watch is enabled for the "${environment.name}" environment; iterbar check builds once`);
 }
 
 /**
@@ -155,15 +160,22 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   if (!collector || config.isWorker || collector.configs.has(config)) return;
   collector.configs.add(config);
   // Custom environments can seal a plugin list copied from the resolved config.
-  config.plugins.unshift(trackBuild);
+  Object.assign(config, { plugins: [trackBuild, ...config.plugins] });
 
   const build = config.build;
-  const create = build.createEnvironment;
-  build.createEnvironment = async function (this: typeof build, name, resolved) {
+  const wrap = (create: typeof build.createEnvironment): typeof create => async function (this: typeof build, name, resolved) {
     const environment = await create.call(this, name, resolved);
     trackEnvironment(collector, environment);
     return environment;
   };
+  let factory = wrap(build.createEnvironment);
+  // Later configResolved hooks can replace or decorate the factory before Vite calls it.
+  Object.defineProperty(build, "createEnvironment", {
+    configurable: true,
+    enumerable: true,
+    get: () => factory,
+    set: (value: typeof factory) => { factory = wrap(value); },
+  });
 }
 
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
@@ -239,14 +251,17 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
 }
 
 /** The framework APIs called inside these transforms do not receive the Rollup context. */
-function scopeCompilerTransform(plugin: Plugin, collector: CheckCollector): Plugin {
-  const transform = plugin.transform;
-  if (!transform || (plugin.name !== "vite:react-babel" && plugin.name !== "vite-plugin-svelte:compile")) return plugin;
+function scopeCompilerTransforms(option: Rollup.InputPluginOption, collector: CheckCollector): Rollup.InputPluginOption {
+  if (!option) return option;
+  if (Array.isArray(option)) return option.map((plugin) => scopeCompilerTransforms(plugin, collector));
+  if ("then" in option) return option.then((plugins) => scopeCompilerTransforms(plugins, collector));
+  const transform = option.transform;
+  if (!transform || (option.name !== "vite:react-babel" && option.name !== "vite-plugin-svelte:compile")) return option;
   const original = typeof transform === "function" ? transform : transform.handler;
   const handler: typeof original = function (...args) {
     return collector.compilerGraph.run(this.getModuleInfo, () => original.apply(this, args));
   };
-  return { ...plugin, transform: typeof transform === "function" ? handler : { ...transform, handler } };
+  return { ...option, transform: typeof transform === "function" ? handler : { ...transform, handler } };
 }
 
 function isBuildTracker(plugin: Plugin): boolean {
@@ -261,11 +276,8 @@ const trackBuild: Plugin = {
       const collector = activeCheck();
       if (!collector || this.environment.mode !== "build") return;
       checkEnvironment(collector, this.environment).started += 1;
-      // Vite passes a flat plugin list to Rollup. Scope framework transforms from the actual input,
-      // even when a custom environment holds its plugin list in an immutable property.
-      if (Array.isArray(options.plugins)) {
-        return { ...options, plugins: (options.plugins as Plugin[]).map((plugin) => scopeCompilerTransform(plugin, collector)) };
-      }
+      // Earlier Rollup options hooks can extend the resolved list with nested or conditional plugins.
+      return { ...options, plugins: scopeCompilerTransforms(options.plugins, collector) };
     },
   },
   buildStart() {

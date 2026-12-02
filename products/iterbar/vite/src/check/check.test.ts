@@ -1315,7 +1315,11 @@ describe("iterbar check without the analysis", () => {
 
   it("preserves the factory receiver and an environment's own plugin list", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
-    const result = await check("react", [iterbar()], {
+    const frozenPlugins: Plugin = {
+      name: "freeze-config-plugins",
+      configResolved: { order: "pre", handler(config) { Object.freeze(config.plugins); } },
+    };
+    const result = await check("react", [frozenPlugins, iterbar()], {
       build: {
         ...BUILD,
         outDir: "custom-output",
@@ -1353,7 +1357,16 @@ describe("iterbar check without the analysis", () => {
       "src/main.ts": 'import Worker from "./worker?worker"; new Worker();\n',
       "src/worker.ts": "self.postMessage('ready');\n",
     });
-    const result = await check("react");
+    const workerOptions: Plugin = {
+      name: "conditional-worker-plugins",
+      options: {
+        order: "pre",
+        handler(options) {
+          return { ...options, plugins: [options.plugins, null, Promise.resolve([false])] };
+        },
+      },
+    };
+    const result = await check("react", [iterbar()], { worker: { plugins: () => [workerOptions] } });
     expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
   });
 
@@ -1473,16 +1486,22 @@ describe("iterbar check next to other builds in the process", () => {
     await writeChildSlot();
     class WatchEnvironment extends BuildEnvironment {
       override async init() {
-        await super.init();
         this.config.build = { ...this.config.build, watch: {} };
       }
     }
+    const replaceFactory: Plugin = {
+      name: "replace-resolved-factory",
+      async configResolved(config) {
+        await Promise.resolve();
+        config.build.createEnvironment = (name, resolved) => new WatchEnvironment(name, resolved);
+      },
+    };
     const secondary: PluginOption = {
       name: "child-with-custom-environment",
       async closeBundle() {
         const output = await build({
-          root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
-          build: { ...BUILD, createEnvironment: (name, config) => new WatchEnvironment(name, config) },
+          root, configFile: false, logLevel: "silent", plugins: [react(), iterbar(), replaceFactory],
+          build: BUILD,
         });
         if ("close" in output) {
           await output.close();
