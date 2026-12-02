@@ -181,10 +181,12 @@ replace an earlier decision only under this section, after application.
    winner and action named in the agent's outstanding question, including a request to restore a variant.
    An answer that only permits or declines takeover leaves the winner decision and its deciding reply ID
    and time unchanged. Use that answer for ownership only. An explicit change of winner is a new decision.
-   A no to applying or restoring a named winner declines the winner decision on that item. Finish
-   that decision under rule 3 and keep any earlier replacement record as historical evidence.
-   A no about takeover never closes the winner choice. If a no only rejects a guess and the intended
-   winner is still unclear, ask which variant they meant and keep the item awaiting clarification. If the user answers more than once,
+   When the intended winner is unclear, ask about the slot or variant before asking permission to
+   apply it. If the user says no to a guessed winner or to a question that mixes clarification with
+   permission, ask which variant they meant and keep the item awaiting clarification, unless the user
+   explicitly declines the choice. A no to a question solely about applying or restoring an already
+   unambiguous winner declines that decision. Finish it under rule 3 and keep any earlier replacement
+   record as historical evidence. A no about takeover never closes the winner choice. If the user answers more than once,
    use the latest answer. Acknowledgements and unrelated remarks leave the decision as it was.
    An ambiguous answer requires a new question.
    A reply already handled cannot start another application. Judge handling by what the agent reply
