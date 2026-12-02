@@ -48,8 +48,9 @@ describe("the shipped Iterbar skill", () => {
       expect(rules).toContain("If the user answers more than once, use the latest answer");
       expect(rules).toContain("Use the deciding reply's createdAt as the decision time");
       expect(rules).toContain("For equal timestamps, compare the store sequence encoded in the deciding reply ID");
+      expect(rules).toContain("rank IDs with a store sequence ahead of those without one");
       expect(rules).toContain("Read the record's actual winner and decision time. Later replies are separate pending feedback until applied");
-      expect(rules).toContain("Never resolve an item with a newer or unanswered correction as replaced");
+      expect(rules).toContain("Never resolve an item with a changed decision or a correction that still needs clarification");
     });
 
     it("answers live questions and keeps corrections sent during replacement actionable", async () => {
@@ -57,14 +58,18 @@ describe("the shipped Iterbar skill", () => {
       expect(rules).toContain("A replacement record on a resolved item ends only the recorded decision");
       expect(rules).toContain("A newer unhandled correction stays eligible under rule 2, even when it arrived before the status write");
       expect(rules).toContain("Answer unanswered user questions on live, done and agent-replaced threads");
+      expect(rules).toContain("The replacement reply may answer the exact unambiguous correction you compared");
       expect(rules).toContain("Reply with a replacement record naming the older decision time and deciding reply ID");
     });
 
     it("writes resumable ownership before claiming and keeps the winner at its original path", async () => {
       const rules = await choiceRules();
       expect(rules).toContain("Save the token and reply ID in your session notes before attempting the status write");
-      expect(rules).toContain("write and read back the claim record from rule 4 before setting the selected item working");
-      expect(rules).toContain("use the same claim token and resume the status write only after a fresh recheck");
+      expect(rules).toContain("A claim record does not itself handle its deciding reply");
+      expect(rules).toContain("write and read back the claim record from rule 4. Recheck again under rule 5 after reading it back, before setting the selected item working");
+      expect(rules).toContain("use the same claim token and resume the status write only after the same fresh recheck");
+      expect(rules).toContain("confirm both the intended winner and that the earlier work has stopped");
+      expect(rules).toContain("If it is still current and no applied replacement exists, use rule 6 to record a new claim that names the earlier claim it replaces");
       expect(rules).toContain("Keep the chosen variant at its own path and under its existing name. Never move it over the original");
       expect(rules).toContain("Search for references to the discarded names and paths after cleanup");
     });

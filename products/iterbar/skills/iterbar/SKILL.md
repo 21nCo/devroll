@@ -183,11 +183,14 @@ earlier decision only under this section, after application.
    and unrelated remarks leave the decision as it was. An ambiguous answer requires a new question.
    A reply already handled cannot start another application. Judge handling by what the agent reply
    actually answers, and cite the user reply ID when asking a follow-up or recording an outcome.
+   A claim record does not itself handle its deciding reply. That decision stays eligible under
+   rule 2 until an outcome, withdrawal, or newer answer ends it.
    Use the deciding reply's `createdAt` as the decision time, or the item's `createdAt` for an
    uncorrected choice without a deciding reply. For equal timestamps, compare the store sequence
-   encoded in the deciding reply ID or, for an uncorrected choice, the feedback ID. Compare the
-   fixed-width sequence after the last underscore, skipping the ID prefix. For legacy IDs without
-   a store sequence, use feedback ID as a stable tiebreaker.
+   encoded in the deciding reply ID or, for an uncorrected choice, the feedback ID. At the same
+   timestamp, rank IDs with a store sequence ahead of those without one. Within the first group,
+   compare the fixed-width sequence after the last underscore, highest first. Break any remaining
+   tie by feedback ID, highest first.
 
 2. **Find the newest actionable choice.** Look up both `kind: "choose_variant"` and `kind: "comment"`
    with `list_feedback`, keeping your cursor and including every status. Read the threads of the relevant
@@ -206,9 +209,13 @@ earlier decision only under this section, after application.
    Save a unique claim token in those notes before posting the claim. Save the token and reply ID
    in your session notes before attempting the status write. If interrupted before saving the reply ID,
    find the claim by the saved token. Shared MCP client names prove no ownership.
-   When ownership is uncertain, leave the code and status alone. Tell the user what currently renders
-   and ask them to confirm the intended winner and whether the earlier work has stopped. When a choice is declined, withdrawn,
-   or left waiting for an answer, read both kinds again and regroup. That choice replaces nothing.
+   When ownership is uncertain, leave the code and status alone. Tell the user what currently
+   renders and ask them to confirm both the intended winner and that the earlier work has stopped.
+   Only after the user explicitly confirms both, recheck the decision and claimed work (rules 4
+   and 5). If it is still current and no applied replacement exists, use rule 6 to record a new claim
+   that names the earlier claim it replaces. An agent whose claim was replaced must stop editing.
+   When a choice is declined, withdrawn, or left waiting for an answer, read both kinds again and
+   regroup. That choice replaces nothing.
 
 3. **Handle terminal items and resends.** A withdrawn choice is archived, deleted, missing from a fresh
    lookup of its own kind or batch, or `resolved` without an agent replacement record. Leave its
@@ -263,15 +270,17 @@ earlier decision only under this section, after application.
 5. **Recheck before each change.** For the slot, look up both kinds again, using the same actionable
    definition as rule 2. Then read the item itself last, with `get_feedback` and
    `includeAttachments: false`, or a single attachment-free `get_batch` read for a batched choice.
-   Before claiming, editing, restoring, recording an application, or deleting code, verify the
-   item's status, its decision and reply ID, and any resend link against the work you intend to do.
+   Before claiming, setting `working`, editing, restoring, recording an application, or deleting
+   code, verify the item's status, its decision and reply ID, and any resend link against the work
+   you intend to do. If you claimed it, also confirm the current claim is still yours.
    Stop silently if withdrawn. If its decision changed or a newer actionable choice now leads,
    stop editing and regroup from fresh reads. During an interruption, keep the current render and
    all candidate code intact until a current decision authorizes further work.
 
-6. **Apply and finish.** After rule 5, write and read back the claim record from rule 4 before
-   setting the selected item `working`. If interrupted after the claim reply, use the same claim
-   token and resume the status write only after a fresh recheck. Recheck before replacing the element.
+6. **Apply and finish.** After rule 5, write and read back the claim record from rule 4.
+   Recheck again under rule 5 after reading it back, before setting the selected item `working`.
+   If interrupted after the claim reply, use the same claim token and resume the status write
+   only after the same fresh recheck. Recheck before replacing the element.
    Keep the chosen variant at its own path and under its existing name. Never move it over the
    original. Render it directly, keeping the original and other variants recoverable at this stage.
    Build and test the app, and run `npx iterbar check` in its folder. Verify this slot is collapsed to
@@ -282,8 +291,9 @@ earlier decision only under this section, after application.
    record back may you resolve older actionable decisions as replaced. Re-read each older item
    immediately before updating it, compare against the **applied** decision time, and confirm it
    still represents the same older decision. Compare equal decision times by the same store sequence
-   rule as rule 1. Never resolve an item with a newer or unanswered
-   correction as replaced. Reply with a replacement record naming the older decision time and deciding
+   rule as rule 1. The replacement reply may answer the exact unambiguous correction you compared.
+   Never resolve an item with a changed decision or a correction that still needs clarification.
+   Reply with a replacement record naming the older decision time and deciding
    reply ID, and the applied winner and its applied record. Re-read the older item and confirm the
    same decision and live status once more before setting it `resolved`.
    If interrupted between those writes, re-read and finish the pending status update without
