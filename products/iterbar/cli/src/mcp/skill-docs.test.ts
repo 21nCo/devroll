@@ -50,7 +50,13 @@ describe("the shipped Iterbar skill", () => {
     // A withdrawn comment, an archived batch item for example, is never reopened as needs-info by the question.
     expect(rule(1)).toContain("A withdrawn (archived, resolved, done or deleted) comment keeps its status, and you reply on it only to answer a user reply as rule 3 says");
     // An earlier choice that the user resent as an ordinary comment is never applied, and a withdrawn one keeps its status.
-    expect(rule(3)).toContain("A choice whose supersededBy (from get_batch) names a copy that is not a choice is never applied either: read it again with get_feedback and, only if it is still open or working, reply that it was sent again without the choice, so you will not apply it, and that to choose they send a new choice from the bar, then set_status needs-info");
+    // The needs-info reply asks the user to archive it first, since a waiting needs-info choice blocks the new one (rule 2).
+    expect(rule(3)).toContain("A choice whose supersededBy (from get_batch) names a copy that is not a choice is never applied either: read it again with get_feedback and, only if it is still open or working, reply that it was sent again without the choice, so you will not apply it, and that to choose they archive this choice and then send a new choice from the bar, then set_status needs-info");
+    // Every needs-info reply on a choice asks the user to archive it before choosing again; a new choice never clears it.
+    expect(choose).toContain("A needs-info choice keeps waiting, and blocks every other choice for its slot (rule 2), until the user archives it, so every reply with which these rules set a choice, or a comment that chooses a winner, to needs-info also asks the user to archive it before they choose again from the bar");
+    for (const clears of ["or sends a new choice", "to choose they send a new choice"]) {
+      expect(choose, clears).not.toContain(clears);
+    }
     // Rule 2: only the sole waiting choice of either kind for a page's slot is applied; several choices all ask.
     expect(rule(2)).toContain("Act only on a choice that is open, or your own working one while its slot still renders through Variants (nothing edited yet), whose thread has no user reply (rule 3), and that is the only open, working or needs-info choice, of either kind, for its slot");
     expect(rule(2)).toContain("look up both kind: \"choose_variant\" and kind: \"comment\" with list_feedback, as lookups only, keeping your cursor");
@@ -61,7 +67,7 @@ describe("the shipped Iterbar skill", () => {
     // Choices recorded on other URLs that render the same element count for the slot too.
     expect(choose).toContain("A slot's choices are the ones recorded on its page, and also those recorded on any other URL that you find renders the same Variants element");
     // Rule 3: a needs-info choice and replies in a choice's thread never lead to an edit, and a reply never reopens it.
-    expect(rule(3)).toContain("Never act on a needs-info choice or on replies in a choice's thread. Such a choice waits until the user withdraws it or sends a new choice");
+    expect(rule(3)).toContain("Never act on a needs-info choice or on replies in a choice's thread. Such a choice waits until the user withdraws it (archives it in the bar); a new choice never clears it");
     // Any user reply keeps a choice from being applied, answered or not, so a stop between the answer and the status
     // write never lets a restart apply it; a withdrawn choice keeps its status.
     expect(rule(3)).toContain("A choice whose thread has any user reply is never applied, even after an agent reply answered it");
@@ -75,14 +81,15 @@ describe("the shipped Iterbar skill", () => {
     // Rule 6: claim, re-read just before the first edit, replace, re-check before deleting, then clean up and check.
     const apply = rule(6);
     expect(apply).toContain("Claim it with set_status working");
-    // The item is read after both lookups, so a reply or withdrawal that lands during them still stops the edit.
-    expect(apply).toContain("Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read the item again with get_feedback. If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer working, change no code and stop: do not reply or set its status again");
-    expect(apply).toContain("If its thread now has a user reply, change no code and handle it as rule 3 says");
+    // The item is read after the lookups, so a reply or withdrawal that lands during them still stops the edit. A
+    // batched choice re-reads its batch too, since only get_batch shows that the user resent it without the choice.
+    expect(apply).toContain("Immediately before the first edit, look up the slot's choices again (both kinds) and, for an item with a batchId, call get_batch again (includeAttachments: false) to read its current supersededBy; only after these lookups read the item again with get_feedback. If the item is withdrawn (no longer listed, or archived, resolved, done or deleted) or no longer working, change no code and stop: do not reply or set its status again");
+    expect(apply).toContain("If its thread now has a user reply, or its supersededBy now names a copy that is not a choice, change no code and handle it as rule 3 says");
     expect(apply).toContain("If another choice for the slot now waits, change no code, then reply and set_status needs-info as in rule 2");
     // The winner is rendered from its own code first; the original is overwritten only after the cleanup lookup.
     expect(apply).toContain("Replace the Variants element with the chosen variant rendered directly from its own code, and change no other file yet: every discarded variant's code stays as it is");
     // The cleanup check re-reads the item too: a withdrawal stops it silently, and a reply or another choice keeps the code.
-    expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read the item again with get_feedback. If the item is withdrawn or no longer working, change and delete nothing more, and do not reply or set its status again. If its thread now has a user reply, or another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there (answering the user's reply as rule 3 says), then set_status needs-info");
+    expect(apply).toContain("Immediately before changing or deleting any discarded variant's code, look up the slot's choices again and, for an item with a batchId, call get_batch again as above, then read the item again with get_feedback. If the item is withdrawn or no longer working, change and delete nothing more, and do not reply or set its status again. If its thread now has a user reply, its supersededBy now names a copy that is not a choice, or another choice for the slot now waits, change and delete nothing more: reply with the variant the code now renders and that the discarded variants' code is still there (answering the user's reply, or saying it was sent again without the choice, as rule 3 says), then set_status needs-info");
     // The winner keeps its own path and name, and the original stays wherever anything else uses it, so neither an
     // import of the original nor a lookup of the winner by path (a glob) changes.
     expect(apply).toContain("Otherwise, keep the chosen variant's code at its own path and under its own name; never move or rename it, or move it over the original, since other code may find either by path or name");

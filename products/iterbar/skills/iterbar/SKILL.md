@@ -166,6 +166,9 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
 `text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment. Apply
 a choice only when it is the one unambiguous choice for its slot; in every other case change no code and ask the user.
+A `needs-info` choice keeps waiting, and blocks every other choice for its slot (rule 2), until the user archives it,
+so every reply with which these rules set a choice, or a comment that chooses a winner, to `needs-info` also asks the
+user to archive it before they choose again from the bar.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
 unique only within a page. A slot's choices are the ones recorded on its page, and also those recorded on any other URL
@@ -185,15 +188,15 @@ before any edit, whether a choice can be applied:
    choices wait for this slot and ask the user to archive every one of them, the one they want included, and then
    choose once more from the bar (unless an agent reply there already says so), then `set_status` `needs-info`.
 3. Never act on a `needs-info` choice or on replies in a choice's thread. Such a choice waits until the user withdraws
-   it or sends a new choice. A choice whose thread has any user reply is never applied, even after an agent reply
-   answered it. A user reply never makes a choice again or reopens it as `working`, whatever its status (an exception
+   it (archives it in the bar); a new choice never clears it. A choice whose thread has any user reply is never
+   applied, even after an agent reply answered it. A user reply never makes a choice again or reopens it as `working`, whatever its status (an exception
    to reopening a thread on a reply, above): change no code for it, and answer a reply no agent reply answers by saying
    that to choose they archive this choice and send a new one from the bar. Then, only if the choice is `open` or
    `working`, `set_status` `needs-info`; leave a withdrawn (archived, resolved, done or deleted) choice's status as it
    is. A choice whose `supersededBy` (from `get_batch`) names a copy that is not a choice is never applied either:
    read it again with `get_feedback` and, only if it is still `open` or `working`, `reply` that it was sent again
-   without the choice, so you will not apply it, and that to choose they send a new choice from the bar, then
-   `set_status` `needs-info`.
+   without the choice, so you will not apply it, and that to choose they archive this choice and then send a new
+   choice from the bar, then `set_status` `needs-info`.
 4. If the slot no longer renders through `Variants` (collapsed by hand, or by an earlier session that stopped), change
    no code and delete nothing. This includes your own `working` item. `reply` naming the variant the code keeps and any
    discarded variant's code that remains, then `set_status` `needs-info`.
@@ -202,18 +205,22 @@ before any edit, whether a choice can be applied:
    `set_status` `needs-info`.
 6. To apply a choice:
    - Claim it with `set_status` `working`.
-   - Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read
-     the item again with `get_feedback`. If the item is withdrawn (no longer listed, or archived, resolved, done or
-     deleted) or no longer `working`, change no code and stop: do not reply or set its status again. If its thread now
-     has a user reply, change no code and handle it as rule 3 says. If another choice for the slot now waits, change no
-     code, then `reply` and `set_status` `needs-info` as in rule 2.
+   - Immediately before the first edit, look up the slot's choices again (both kinds) and, for an item with a
+     `batchId`, call `get_batch` again (`includeAttachments: false`) to read its current `supersededBy`; only after
+     these lookups read the item again with `get_feedback`. If the item is withdrawn (no longer listed, or archived,
+     resolved, done or deleted) or no longer `working`, change no code and stop: do not reply or set its status again.
+     If its thread now has a user reply, or its `supersededBy` now names a copy that is not a choice, change no code
+     and handle it as rule 3 says. If another choice for the slot now waits, change no code, then `reply` and
+     `set_status` `needs-info` as in rule 2.
    - Replace the `Variants` element with the chosen variant rendered directly from its own code, and change no other
      file yet: every discarded variant's code stays as it is.
-   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read
-     the item again with `get_feedback`. If the item is withdrawn or no longer `working`, change and delete nothing
-     more, and do not reply or set its status again. If its thread now has a user reply, or another choice for the slot
-     now waits, change and delete nothing more: `reply` with the variant the code now renders and that the discarded
-     variants' code is still there (answering the user's reply as rule 3 says), then `set_status` `needs-info`.
+   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again and, for
+     an item with a `batchId`, call `get_batch` again as above, then read the item again with `get_feedback`. If the
+     item is withdrawn or no longer `working`, change and delete nothing more, and do not reply or set its status
+     again. If its thread now has a user reply, its `supersededBy` now names a copy that is not a choice, or another
+     choice for the slot now waits, change and delete nothing more: `reply` with the variant the code now renders and
+     that the discarded variants' code is still there (answering the user's reply, or saying it was sent again without
+     the choice, as rule 3 says), then `set_status` `needs-info`.
    - Otherwise, keep the chosen variant's code at its own path and under its own name; never move or rename it, or
      move it over the original, since other code may find either by path or name. Delete only discarded code used
      nowhere else in the app: the other variants' components (the original included), their imports, the `Variants`
