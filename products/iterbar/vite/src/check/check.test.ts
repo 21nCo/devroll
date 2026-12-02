@@ -1322,7 +1322,7 @@ describe("iterbar check without the analysis", () => {
         createEnvironment(name, config) {
           if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
           const environment = new BuildEnvironment(name, config);
-          Object.defineProperty(environment, "plugins", { configurable: true, value: [addSecondVariant(), ...environment.plugins] });
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...environment.plugins]) });
           return environment;
         },
       },

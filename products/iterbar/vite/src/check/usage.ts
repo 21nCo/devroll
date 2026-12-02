@@ -154,6 +154,8 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   const collector = activeCheck();
   if (!collector || config.isWorker || collector.configs.has(config)) return;
   collector.configs.add(config);
+  // Custom environments can seal a plugin list copied from the resolved config.
+  config.plugins.unshift(trackBuild);
 
   const build = config.build;
   const create = build.createEnvironment;
@@ -168,38 +170,57 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
   if (activeCheck() !== collector || collector.instrumented.has(environment)) return;
   collector.instrumented.add(environment);
 
-  // Vite reads the plugin list during build input setup, just before it chooses between watch
-  // and a one-shot build. Read the current list and guard the current options at that boundary.
-  const prototype = Object.getPrototypeOf(environment) as object;
-  const original = Object.getOwnPropertyDescriptor(environment, "plugins");
   const guarded = new WeakSet<object>();
-  Object.defineProperty(environment, "plugins", {
-    configurable: true,
-    enumerable: original?.enumerable ?? false,
-    set: original?.set ? (value: BuildEnvironment["plugins"]) => original.set!.call(environment, value)
-      : original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined,
-    get() {
-      const plugins = (original
-        ? (original.get ? original.get.call(environment) : original.value)
-        : Reflect.get(prototype, "plugins", environment)) as BuildEnvironment["plugins"];
-      if (checks().getStore() !== collector) return plugins;
-      const options = environment.config.build;
-      if (!guarded.has(options)) {
-        guarded.add(options);
-        let watch = options.watch;
-        Object.defineProperty(options, "watch", {
-          configurable: true,
-          enumerable: true,
-          get: () => checks().getStore() === collector ? null : watch,
-          set: (value: typeof watch) => { watch = value; },
-        });
-      }
-      if (collector.closed) return plugins;
-      const scoped = plugins.map((plugin) => scopeCompilerTransform(plugin, collector));
-      // Vite's app builder signals completion itself. Its internal worker bundles use our last closeBundle hook.
-      return environment.getTopLevelConfig().isWorker ? [...scoped, trackBuild] : [trackBuild, ...scoped];
-    },
-  });
+  const guardWatch = (options: BuildEnvironment["config"]["build"]) => {
+    if (checks().getStore() !== collector || guarded.has(options)) return options;
+    guarded.add(options);
+    let watch = options.watch;
+    Object.defineProperty(options, "watch", {
+      configurable: true,
+      enumerable: true,
+      get: () => checks().getStore() === collector ? null : watch,
+      set: (value: typeof watch) => { watch = value; },
+    });
+    return options;
+  };
+
+  const original = Object.getOwnPropertyDescriptor(environment, "plugins");
+  if (original?.configurable === false) {
+    // Leave the sealed property intact. A factory can use the tracker from the resolved config
+    // or provide its own mutable list. Watch is read from the current build settings either way.
+    const plugins = environment.plugins;
+    if (!plugins.some(isBuildTracker)) {
+      if (!Object.isExtensible(plugins)) throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
+      (plugins as Plugin[]).unshift(trackBuild);
+    }
+    const config = environment.config;
+    let build = config.build;
+    Object.defineProperty(config, "build", {
+      configurable: true,
+      enumerable: true,
+      get: () => guardWatch(build),
+      set: (value: typeof build) => { build = value; },
+    });
+  } else {
+    // Vite reads the current plugin list during build input setup, before choosing watch mode.
+    const prototype = Object.getPrototypeOf(environment) as object;
+    const readPlugins = original?.get ?? (original ? () => original.value : () => Reflect.get(prototype, "plugins", environment));
+    const writePlugins = original?.set ?? (original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined);
+    Object.defineProperty(environment, "plugins", {
+      configurable: true,
+      enumerable: original?.enumerable ?? false,
+      set: writePlugins,
+      get() {
+        const plugins = readPlugins.call(environment) as BuildEnvironment["plugins"];
+        if (checks().getStore() !== collector) return plugins;
+        guardWatch(environment.config.build);
+        if (collector.closed) return plugins;
+        const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
+        // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
+        return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
+      },
+    });
+  }
 
   if (environment.getTopLevelConfig().isWorker) return;
 
@@ -228,13 +249,23 @@ function scopeCompilerTransform(plugin: Plugin, collector: CheckCollector): Plug
   return { ...plugin, transform: typeof transform === "function" ? handler : { ...transform, handler } };
 }
 
+function isBuildTracker(plugin: Plugin): boolean {
+  return plugin.name === trackBuild.name;
+}
+
 const trackBuild: Plugin = {
   name: "iterbar:check-build",
   options: {
     order: "pre",
-    handler() {
+    handler(options) {
       const collector = activeCheck();
-      if (collector && this.environment.mode === "build") checkEnvironment(collector, this.environment).started += 1;
+      if (!collector || this.environment.mode !== "build") return;
+      checkEnvironment(collector, this.environment).started += 1;
+      // Vite passes a flat plugin list to Rollup. Scope framework transforms from the actual input,
+      // even when a custom environment holds its plugin list in an immutable property.
+      if (Array.isArray(options.plugins)) {
+        return { ...options, plugins: (options.plugins as Plugin[]).map((plugin) => scopeCompilerTransform(plugin, collector)) };
+      }
     },
   },
   buildStart() {
