@@ -67,6 +67,7 @@ describe("the shipped Iterbar skill", () => {
         clauses: [
           [1, "If the user answers more than once, use the latest answer"],
           [1, "Use the deciding reply's createdAt as the decision time"],
+          [1, "A no to an application or restore question declines only that proposed action"],
           [1, "A no about takeover never closes the winner choice"],
           [1, "If a no only corrects a guess and the intended winner is still unclear, ask which variant they meant"],
           [1, "For equal timestamps, compare the store sequence encoded in the deciding reply ID"],
