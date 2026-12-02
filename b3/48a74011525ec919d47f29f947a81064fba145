@@ -1,0 +1,21 @@
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_f014db62731cd5::t_be455d5d3d7acb 133,174-180
+products/iterbar/skills/iterbar/SKILL.md
+  s_f014db62731cd5::t_33b2b8cd831706 230-235,250-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b348a74011525ec919d47f29f947a81064fba145",
+  "prompts": {},
+  "sessions": {
+    "s_f014db62731cd5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_f014db62731cd5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

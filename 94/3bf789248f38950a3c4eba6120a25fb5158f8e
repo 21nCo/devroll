@@ -1,0 +1,21 @@
+products/iterbar/cli/src/store/test-support/helpers.test.ts
+  s_08771c4f6a4c86::t_603cd2fd6910d8 1-43
+products/iterbar/cli/src/store/test-support/helpers.ts
+  s_08771c4f6a4c86::t_cd5c45ee6d13bc 26-27,31-32,35-36,42-43,45,66,89-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "943bf789248f38950a3c4eba6120a25fb5158f8e",
+  "prompts": {},
+  "sessions": {
+    "s_08771c4f6a4c86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c6682ce-d6b9-43bc-a36b-19bdc049b5be",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+products/diffpanel/storage/src/store.test.ts
+  s_883d49015777fd::t_59a7995767458e 4,12,16-33,349,352,357,361,435-436,439,442,455,457,460,463-464
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7dd78d21624343e36c2c477a4057e89daf611fc4",
+  "prompts": {},
+  "sessions": {
+    "s_883d49015777fd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "27134f6b-b840-413a-a54a-2b6edc536b03",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
