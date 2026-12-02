@@ -1313,6 +1313,40 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("preserves the factory receiver and an environment's own plugin list", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [iterbar()], {
+      build: {
+        ...BUILD,
+        outDir: "custom-output",
+        createEnvironment(name, config) {
+          if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
+          const environment = new BuildEnvironment(name, config);
+          Object.defineProperty(environment, "plugins", { configurable: true, value: [addSecondVariant(), ...environment.plugins] });
+          return environment;
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it("requires Iterbar even if an app builder only delegates to a private child build", async () => {
+    await write({ "src/child.ts": "export const child = true;\n" });
+    const result = await check("react", [], {
+      builder: {
+        async buildApp(builder) {
+          for (const name of Object.keys(builder.environments)) delete builder.environments[name];
+          await build({
+            root, configFile: false, logLevel: "silent",
+            build: { ...BUILD, rollupOptions: { input: join(root, "src/child.ts") } },
+          });
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
   it("checks a browser app with a Vite-bundled web worker", async () => {
     await write({
       "index.html": '<script type="module" src="/src/main.ts"></script>',

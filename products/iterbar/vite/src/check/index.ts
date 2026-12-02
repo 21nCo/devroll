@@ -87,6 +87,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
     compilerGraph: new AsyncLocalStorage(),
     graphHasNoVariants: (context, environment) =>
       !new VariantsAnalysis().mayLoadVariants(sourceRoot(environment.config.root), moduleGraph(context, environment)),
+    usedIterbar: false,
     closed: false,
   };
   let error: string | null = null;

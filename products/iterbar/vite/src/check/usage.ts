@@ -55,6 +55,7 @@ export interface CheckCollector {
   readonly graphs: WeakMap<BuildGraphKey, CheckEnvironment>;
   readonly compilerGraph: AsyncLocalStorage<BuildGraphKey>;
   readonly graphHasNoVariants: (context: Rollup.PluginContext, environment: BuildEnvironment) => boolean;
+  usedIterbar: boolean;
   closed: boolean;
 }
 
@@ -154,9 +155,10 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   if (!collector || config.isWorker || collector.configs.has(config)) return;
   collector.configs.add(config);
 
-  const create = config.build.createEnvironment;
-  config.build.createEnvironment = async (name, resolved) => {
-    const environment = await create(name, resolved);
+  const build = config.build;
+  const create = build.createEnvironment;
+  build.createEnvironment = async function (this: typeof build, name, resolved) {
+    const environment = await create.call(this, name, resolved);
     trackEnvironment(collector, environment);
     return environment;
   };
@@ -169,11 +171,17 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
   // Vite reads the plugin list during build input setup, just before it chooses between watch
   // and a one-shot build. Read the current list and guard the current options at that boundary.
   const prototype = Object.getPrototypeOf(environment) as object;
+  const original = Object.getOwnPropertyDescriptor(environment, "plugins");
   const guarded = new WeakSet<object>();
   Object.defineProperty(environment, "plugins", {
     configurable: true,
+    enumerable: original?.enumerable ?? false,
+    set: original?.set ? (value: BuildEnvironment["plugins"]) => original.set!.call(environment, value)
+      : original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined,
     get() {
-      const plugins = Reflect.get(prototype, "plugins", environment) as BuildEnvironment["plugins"];
+      const plugins = (original
+        ? (original.get ? original.get.call(environment) : original.value)
+        : Reflect.get(prototype, "plugins", environment)) as BuildEnvironment["plugins"];
       if (checks().getStore() !== collector) return plugins;
       const options = environment.config.build;
       if (!guarded.has(options)) {
@@ -278,15 +286,13 @@ export function checkAnalysis(context: Rollup.PluginContext): CheckAnalysis | un
     complete() {
       if (activeCheck() !== collector) return false;
       record.analyses.set(graph, true);
+      collector.usedIterbar = true;
       return true;
     },
   };
 }
 
 export function buildCheckError(collector: CheckCollector): string | null {
-  if (collector.environments.size === 0) {
-    return "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
-  }
   const errors = new Set<string>();
   for (const { name, worker, requested, started, analyses, completed } of collector.environments.values()) {
     const owner = worker ? "the web worker's" : requested > 0 ? "the app's" : "a child build's";
@@ -297,7 +303,10 @@ export function buildCheckError(collector: CheckCollector): string | null {
       errors.add(`${environment} did not use the Iterbar Vite plugin or did not finish its analysis; add iterbar() from @iterbar/vite to that environment's plugins`);
     }
   }
-  return errors.size === 0 ? null : [...errors].join(". ");
+  if (errors.size > 0) return [...errors].join(". ");
+  return collector.usedIterbar
+    ? null
+    : "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
 }
 
 /** An AST node as both Babel and ESTree (Svelte's parser) shape it, read only by `type` and named fields. */
