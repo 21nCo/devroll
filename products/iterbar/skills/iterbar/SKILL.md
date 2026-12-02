@@ -202,6 +202,7 @@ replace an earlier decision only under this section, after application.
    with `list_feedback`, keeping your cursor and including every status. Read the threads of the relevant
    items, including terminal items that may record an applied winner. At startup, check for a
    final outcome reply with a pending status write, even on `needs-info` with no unhandled reply.
+   An outcome recorded to preserve a terminal status needs no status write.
    Re-read the item and verify that the final reply still describes this exact outcome. For an
    application or hand collapse, confirm the recorded render. For a decline, confirm the same
    declining reply and decision. For a resend, confirm the same link to a non-choice. Declines
@@ -252,9 +253,12 @@ replace an earlier decision only under this section, after application.
    and how to choose again, keeping the status unless a fresh decision calls for work. Before
    ending a declined choice, re-read it. If still declined and `open`, `working` or `needs-info`,
    reply that the code stays as it is,
-   citing the declining reply ID, then set `done`. If that answer was already recorded, finish only the
-   pending status update. A decline never replaces another choice. A `done` item without evidence of a
-   new decision keeps its status.
+   citing the declining reply ID, then set `done`. For a fresh decline on a still-`done` or
+   agent-replaced `resolved` item, acknowledge the same exact decline and cite its reply ID.
+   Preserve its status and earlier replacement receipt, and record that this outcome needs no
+   status write. If that answer was already recorded, finish only any pending status update.
+   A decline never replaces another choice. A `done` item without evidence of a new decision keeps
+   its status.
 
    For an item with `batchId`, read it with `get_batch` and `includeAttachments: false`. If
    `supersededBy` names a copy that is no longer a choice, leave the old choice unapplied. On an
