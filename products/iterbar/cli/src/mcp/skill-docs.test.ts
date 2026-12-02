@@ -67,9 +67,10 @@ describe("the shipped Iterbar skill", () => {
         clauses: [
           [1, "If the user answers more than once, use the latest answer"],
           [1, "Use the deciding reply's createdAt as the decision time"],
-          [1, "A no to an application or restore question declines only that proposed action"],
+          [1, "A no to applying or restoring a named winner declines the winner decision on that item"],
+          [1, "Finish that decision under rule 3 and keep any earlier replacement record as historical evidence"],
           [1, "A no about takeover never closes the winner choice"],
-          [1, "If a no only corrects a guess and the intended winner is still unclear, ask which variant they meant"],
+          [1, "If a no only rejects a guess and the intended winner is still unclear, ask which variant they meant"],
           [1, "For equal timestamps, compare the store sequence encoded in the deciding reply ID"],
           [1, "rank IDs with a store sequence ahead of those without one"],
           [1, "An answer that only permits or declines takeover leaves the winner decision and its deciding reply ID and time unchanged"],
