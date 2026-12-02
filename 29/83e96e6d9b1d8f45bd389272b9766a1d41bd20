@@ -1,0 +1,26 @@
+scripts/verify-iterbar-browser-consumer.mjs
+  s_1e047eea81b06e::t_55fb4179517a1c 1-80
+  s_1e047eea81b06e::t_448a1663fa60f2 81-84
+products/iterbar/examples/e2e/playwright.config.ts
+  s_1e047eea81b06e::t_55fb4179517a1c 3-4,8,15
+products/iterbar/examples/e2e/test/support/apps.ts
+  s_1e047eea81b06e::t_55fb4179517a1c 8
+.github/workflows/iterbar-browser.yml
+  s_1e047eea81b06e::t_55fb4179517a1c 47-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2983e96e6d9b1d8f45bd389272b9766a1d41bd20",
+  "prompts": {},
+  "sessions": {
+    "s_1e047eea81b06e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a5-7846-72c0-bd02-11b35819e88e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
