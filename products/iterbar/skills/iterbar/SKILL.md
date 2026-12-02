@@ -205,18 +205,18 @@ before any edit, whether a choice can be applied:
    `set_status` `needs-info`.
 6. To apply a choice:
    - Claim it with `set_status` `working`.
-   - Immediately before the first edit, look up the slot's choices again (both kinds) and, for an item with a
-     `batchId`, call `get_batch` again (`includeAttachments: false`) to read its current `supersededBy`; only after
-     these lookups read the item again with `get_feedback`. If the item is withdrawn (no longer listed, or archived,
-     resolved, done or deleted) or no longer `working`, change no code and stop: do not reply or set its status again.
+   - Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read
+     the item again as the last read: with `get_feedback`, or, for an item with a `batchId`, with `get_batch`
+     (`includeAttachments: false`), whose entry for the item gives its status, thread and current `supersededBy` in
+     one read. If the item is withdrawn (no longer listed or in its batch, or archived, resolved, done or deleted) or
+     no longer `working`, change no code and stop: do not reply or set its status again.
      If its thread now has a user reply, or its `supersededBy` now names a copy that is not a choice, change no code
      and handle it as rule 3 says. If another choice for the slot now waits, change no code, then `reply` and
      `set_status` `needs-info` as in rule 2.
    - Replace the `Variants` element with the chosen variant rendered directly from its own code, and change no other
      file yet: every discarded variant's code stays as it is.
-   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again and, for
-     an item with a `batchId`, call `get_batch` again as above, then read the item again with `get_feedback`. If the
-     item is withdrawn or no longer `working`, change and delete nothing more, and do not reply or set its status
+   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read
+     the item again as the last read, the same way (`get_batch` for an item with a `batchId`). If the item is withdrawn or no longer `working`, change and delete nothing more, and do not reply or set its status
      again. If its thread now has a user reply, its `supersededBy` now names a copy that is not a choice, or another
      choice for the slot now waits, change and delete nothing more: `reply` with the variant the code now renders and
      that the discarded variants' code is still there (answering the user's reply, or saying it was sent again without
