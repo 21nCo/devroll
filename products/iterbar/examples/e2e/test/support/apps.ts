@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const examplesDirectory = process.env.ITERBAR_PACKED_EXAMPLES_ROOT ?? fileURLToPath(new URL("../../../", import.meta.url));
+const examplesDirectory = process.env.ITERBAR_PACKED_EXAMPLES_ROOT || fileURLToPath(new URL("../../../", import.meta.url));
 
 export interface ExampleApp {
   readonly name: string;
