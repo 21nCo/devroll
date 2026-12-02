@@ -118,12 +118,16 @@ check cannot expand. An external package that imports
 The check builds once even when an environment's effective options enable
 `build.watch`. Each build the app builder requests must finish Vite's build
 and Iterbar's analysis. This includes child builds in the same Vite runtime,
-such as SvelteKit's client build. Child configs need `iterbar()` too.
+such as SvelteKit's client build. For a child with a private config that has
+no `iterbar()`, such as a generated service-worker build, the check verifies
+that the module graph has no Iterbar usages. A child whose graph can load
+Iterbar components needs the plugin so the compiler can analyse them.
 
 An unrelated Vite build in the same process keeps its warnings and cannot
-contribute to a check's result. An observed child still running when the
-check returns causes the check to fail. If its analysis ends later, it
-issues its own warnings. A plain `vite build --watch` warns about a slot
+contribute to a check's result. A child that has entered Rollup and is
+still running when the check returns causes the check to fail. If its
+analysis ends later, it issues its own warnings. Await child build calls
+in the parent plugin so the check also covers the child's config loading. A plain `vite build --watch` warns about a slot
 again each time it goes back to more than one variant.
 
 `--root` (the app's directory, where Vite finds its config, whose own

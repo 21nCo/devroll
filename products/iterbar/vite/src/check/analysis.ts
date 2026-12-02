@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
+import type { BuildEnvironment, Rollup } from "vite";
 import type { ReactBabelOptions } from "../source/index.js";
 import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
@@ -26,6 +27,21 @@ export interface ModuleGraph {
   readonly resolve: (source: string, importer: string) => Promise<string | null>;
   /** The modules the build environment's runtime provides (Vite's `resolve.builtins`), which load no package. */
   readonly builtins: readonly (string | RegExp)[];
+}
+
+export function moduleGraph(context: Rollup.PluginContext, environment: BuildEnvironment): ModuleGraph {
+  return {
+    ids: context.getModuleIds(),
+    importsOf: (id) => {
+      const info = context.getModuleInfo(id);
+      return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
+    },
+    astOf: (id) => context.getModuleInfo(id)?.ast ?? null,
+    codeOf: (id) => context.getModuleInfo(id)?.code ?? null,
+    isExternal: (id) => context.getModuleInfo(id)?.isExternal ?? false,
+    resolve: async (source, importer) => (await context.resolve(source, importer))?.id ?? null,
+    builtins: environment.config.resolve.builtins,
+  };
 }
 
 /** The specifiers the compiled code of a module imports, re-exports from or loads with a literal `import()`. */
@@ -605,12 +621,23 @@ export class VariantsAnalysis {
   }
 
   /**
+   * A generated child build can be checked without framework hooks only when its graph cannot
+   * load an Iterbar package. Check virtual modules too. Their imports may have no source location.
+   */
+  mayLoadVariants(root: SourceRoot, graph: ModuleGraph): boolean {
+    const ids = [...graph.ids];
+    if (this.#thirdPartyLoads(ids, root, graph).size > 0) return true;
+    return ids.some((id) => this.packageOf(id) !== null || graph.importsOf(id).some((imported) =>
+      this.packageOf(imported) !== null || this.#dependencyLoad(imported, id, root, graph) !== null));
+  }
+
+  /**
    * The end of one build of an environment. Every project module of its graph that imports either package, from any
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
    * closed, and so does one that imports a third-party module or an external dependency loading either package, or one
    * whose manifests cannot be read. The packages' own modules (in a workspace, outside `node_modules`) are not the
    * project's. The `iterbar check` that requested the build (its `check`) then collects the usages of the graph's
-   * modules; any other build warns about each leftover it did not warn about in its last build.
+   * modules. An ordinary build warns about each leftover it did not warn about in its last build.
    */
   async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "", check?: CheckAnalysis): Promise<void> {
     for (const [id, file] of this.#pending) {

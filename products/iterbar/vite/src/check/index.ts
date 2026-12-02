@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
 import { createBuilder, type InlineConfig, type Plugin } from "vite";
+import { sourceRoot } from "../source/location.js";
+import { moduleGraph, VariantsAnalysis } from "./analysis.js";
 import { buildCheckError, describeUsage, inCheck, isLeftover, requestBuild, trackCheckBuilds, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
@@ -75,7 +78,17 @@ function checkPlugin(): Plugin {
  * ran the Iterbar plugin: the check fails closed.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const collector: CheckCollector = { configs: new WeakSet(), instrumented: new WeakSet(), environments: new Map(), usages: new Map(), closed: false };
+  const collector: CheckCollector = {
+    configs: new WeakSet(),
+    instrumented: new WeakSet(),
+    environments: new Map(),
+    usages: new Map(),
+    graphs: new WeakMap(),
+    compilerGraph: new AsyncLocalStorage(),
+    graphHasNoVariants: (context, environment) =>
+      !new VariantsAnalysis().mayLoadVariants(sourceRoot(environment.config.root), moduleGraph(context, environment)),
+    closed: false,
+  };
   let error: string | null = null;
   try {
     await inCheck(collector, async () => {
