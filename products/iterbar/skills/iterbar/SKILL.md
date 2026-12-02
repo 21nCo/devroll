@@ -198,10 +198,13 @@ replace an earlier decision only under this section, after application.
    with `list_feedback`, keeping your cursor and including every status. Read the threads of the relevant
    items, including terminal items that may record an applied winner. At startup, check for a
    final outcome reply with a pending status write, even on `needs-info` with no unhandled reply.
-   Re-read the item and verify the same finished decision and recorded render. If the item is
-   withdrawn, already done, or has a newer unanswered decision, leave its status alone. If the
-   evidence still matches and no newer answer changed the decision, finish only the status write.
-   This bookkeeping does not apply a winner or supersede choices.
+   Re-read the item and verify that the final reply still describes this exact outcome. For an
+   application or hand collapse, confirm the recorded render. For a decline, confirm the same
+   declining reply and decision. For a resend, confirm the same link to a non-choice. Declines
+   and resends do not need render evidence. If the item is withdrawn, already done, or has a newer
+   unanswered decision, leave its status alone. If the evidence still matches and no newer answer
+   changed the decision, finish only the status write. This bookkeeping does not apply a winner
+   or supersede choices.
    Use the same definition everywhere:
    an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
    and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
