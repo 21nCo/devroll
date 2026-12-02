@@ -7,7 +7,7 @@ import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, builtScriptVariants, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
-import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, literalString, usageKey, type CheckAnalysis, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
 
@@ -609,10 +609,10 @@ export class VariantsAnalysis {
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
    * closed, and so does one that imports a third-party module or an external dependency loading either package, or one
    * whose manifests cannot be read. The packages' own modules (in a workspace, outside `node_modules`) are not the
-   * project's. The `iterbar check` that requested the build (its `collector`) then collects the usages of the graph's
+   * project's. The `iterbar check` that requested the build (its `check`) then collects the usages of the graph's
    * modules; any other build warns about each leftover it did not warn about in its last build.
    */
-  async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "", collector: CheckCollector | null = null): Promise<void> {
+  async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "", check?: CheckAnalysis): Promise<void> {
     for (const [id, file] of this.#pending) {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
@@ -639,10 +639,9 @@ export class VariantsAnalysis {
         if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
-    if (collector) {
-      for (const usage of usages.values()) collector.usages.set(usageKey(usage), merge(collector.usages.get(usageKey(usage)), usage));
-      // Counted only now that its analysis finished, so a plugin that never analyses a build cannot pass the check.
-      collector.builds += 1;
+    if (check?.complete()) {
+      const collected = check.collector.usages;
+      for (const usage of usages.values()) collected.set(usageKey(usage), merge(collected.get(usageKey(usage)), usage));
       return;
     }
     const leftovers = [...usages.values()].filter(isLeftover);

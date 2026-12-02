@@ -9,6 +9,7 @@ import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
 import { VariantsAnalysis } from "./analysis.js";
 import { runCheck, type CheckResult } from "./index.js";
+import { activeCheck, type CheckCollector } from "./usage.js";
 
 // Each fixture is a small app in a temporary folder that resolves this package's React, Svelte and their Vite plugins.
 // `@iterbar/react` and `@iterbar/svelte` stay external: the analysis reads the app's source, not theirs.
@@ -1208,6 +1209,40 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  it("requires the client and SSR environments of an app builder to be analysed separately", async () => {
+    const config: InlineConfig = {
+      builder: {
+        async buildApp(builder) {
+          await builder.build(builder.environments.client!);
+          await builder.build(builder.environments.ssr!);
+        },
+      },
+      environments: { ssr: { build: { rollupOptions: { input: join(root, "src/server.ts") } } } },
+    };
+    const app = (variants: string) => reactApp(
+      `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ ${variants} }} />;\n`,
+    );
+    await write({ ...app("a: A, b: B"), "src/server.ts": "export const value = 1;\n" });
+    const missingClient = await check("react", [{ ...iterbar(), applyToEnvironment: (env) => env.name === "ssr" }], config);
+    expect(missingClient).toMatchObject({ passed: false, error: expect.stringContaining('"client" environment'), usages: [] });
+
+    const leftovers = await check("react", [iterbar()], config);
+    expect(leftovers).toMatchObject({ passed: false, error: null });
+    expect(leftovers.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+
+    await write(app("a: A"));
+    const clean = await check("react", [iterbar()], config);
+    expect(clean).toMatchObject({ passed: true, error: null, leftovers: [] });
+  });
+
+  it("checks only the environments that buildApp actually builds", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [{ ...iterbar(), applyToEnvironment: (env) => env.name === "client" }], {
+      builder: { async buildApp(builder) { await builder.build(builder.environments.client!); } },
+    });
+    expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
+  });
+
   it("fails when the build fails", async () => {
     await write(reactApp("export const App = () => <p>;\n"));
     const result = await check("react");
@@ -1242,30 +1277,60 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  function emptyEntry(): InlineConfig {
+    return { build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input: join(root, "src/empty.ts") } } };
+  }
+
+  async function writeChildSlot(extraImport = ""): Promise<void> {
+    await write({
+      ...reactApp(`${extraImport}${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`),
+      "src/empty.ts": "export const empty = true;\n",
+    });
+  }
+
   it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
-    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    await writeChildSlot();
     const secondary: PluginOption = {
       name: "secondary-build",
       async closeBundle() {
         await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD });
       },
     };
-    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
     expect(result).toMatchObject({ passed: false, error: null });
     expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
   });
 
+  it("fails when a child build omits the Iterbar plugin", async () => {
+    await writeChildSlot();
+    const secondary: PluginOption = {
+      name: "child-without-iterbar",
+      async closeBundle() {
+        await build({ root, configFile: false, logLevel: "silent", plugins: [react()], build: BUILD });
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining('"client" environment did not use the Iterbar Vite plugin') });
+  });
+
   it("waits for a build that a plugin of the check's build starts with build.watch, which builds once", async () => {
-    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    await writeChildSlot();
     const outputs: unknown[] = [];
+    const restoreWatch: PluginOption = {
+      name: "restore-watch-after-resolution",
+      async configResolved(config) {
+        await Promise.resolve();
+        config.environments.client!.build.watch = {};
+      },
+    };
     const secondary: PluginOption = {
       name: "secondary-watch-build",
       async closeBundle() {
-        outputs.push(await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: { ...BUILD, watch: {} } }));
+        outputs.push(await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar(), restoreWatch], build: { ...BUILD, watch: {} } }));
       },
     };
     try {
-      const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
       expect(result).toMatchObject({ passed: false, error: null });
       expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
       // A watching build returns a watcher (with `close`) before it compiles; a build that ran once returns its output.
@@ -1273,6 +1338,54 @@ describe("iterbar check next to other builds in the process", () => {
       expect(outputs[0]).not.toHaveProperty("close");
     } finally {
       for (const output of outputs) await (output as { close?: () => Promise<void> }).close?.();
+    }
+  });
+
+  it("reports a child that is still resolving during analysis and leaves its warning with that build", async () => {
+    await writeChildSlot('import "virtual:pause-analysis";\n');
+    let resolving!: () => void;
+    const entered = new Promise<void>((resolve) => { resolving = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    let analysing = false;
+    const pause: PluginOption = {
+      name: "pause-child-analysis",
+      async resolveId(id) {
+        if (id !== "virtual:pause-analysis") return;
+        if (analysing) {
+          resolving();
+          await resumed;
+        }
+        return "\0virtual:pause-analysis";
+      },
+      load(id) {
+        if (id === "\0virtual:pause-analysis") return "console.log('pause analysis');";
+      },
+      buildEnd: { order: "pre", handler() { analysing = true; } },
+    };
+
+    let child: Promise<string> | undefined;
+    let collector: CheckCollector | null = null;
+    const secondary: PluginOption = {
+      name: "detach-child-during-analysis",
+      async closeBundle() {
+        collector = activeCheck();
+        child = plainBuildWarnings([react(), iterbar(), pause]);
+        await Promise.race([entered, child.then(() => { throw new Error("child did not pause during analysis"); })]);
+      },
+    };
+    try {
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
+      expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not finish before the check returned"), usages: [] });
+      expect(collector).toMatchObject({ closed: true });
+      const before = structuredClone(result);
+      release();
+      expect(await child).toContain("pricing: a, b");
+      expect(result).toEqual(before);
+      expect(collector).toMatchObject({ usages: new Map() });
+    } finally {
+      release();
+      await child;
     }
   });
 

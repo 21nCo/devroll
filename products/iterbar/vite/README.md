@@ -115,18 +115,20 @@ outside `node_modules`) fails closed, and so does an `exports` field the
 check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
-The check always builds once, even when the app's config sets
-`build.watch`, and counts a build only once the Iterbar analysis has finished
-in it (a plugin that applies to no built environment counts for none).
-Known limits, tracked in ROLL-64: a build that a plugin of the check's build
-starts itself (SvelteKit's client build) is not guaranteed to build once or to
-finish before the check returns, and `runCheck` from `@iterbar/vite/check` is
-not isolated from other Vite builds in the same process: such a build can add
-to or change the check's result, or lose its own warnings. `iterbar check`
-runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
-whose own `root` applies), `--config` and `--mode` choose the app, its Vite
-config and the mode. A plain `vite build --watch` warns about a slot again
-each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.
+The check builds once even when an environment's effective options enable
+`build.watch`. Each build the app builder requests must finish Vite's build
+and Iterbar's analysis. This includes child builds in the same Vite runtime,
+such as SvelteKit's client build. Child configs need `iterbar()` too.
+
+An unrelated Vite build in the same process keeps its warnings and cannot
+contribute to a check's result. An observed child still running when the
+check returns causes the check to fail. If its analysis ends later, it
+issues its own warnings. A plain `vite build --watch` warns about a slot
+again each time it goes back to more than one variant.
+
+`--root` (the app's directory, where Vite finds its config, whose own
+`root` applies), `--config` and `--mode` choose the app, its Vite config
+and the mode. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
 ## The daemon
 

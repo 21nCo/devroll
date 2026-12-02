@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type { HtmlTagDescriptor, Plugin, ResolvedConfig, Rollup, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildOnce, checkCollectorOf } from "./check/usage.js";
+import { checkAnalysis, trackCheckBuilds, type CheckAnalysis } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -155,6 +155,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   const about = (): IterbarAbout => (aboutCache ??= readAbout(PLUGIN_FILE));
   /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
   const analysis = new VariantsAnalysis();
+  const checkAnalyses = new WeakMap<Rollup.PluginContext, CheckAnalysis>();
   /** The code `@vitejs/plugin-react` compiles, which the analysis parses before it joins the plugin's Babel pass. */
   const reactCode = reactCompiles((id) => analysis.reactFailed(id));
   const building = (config: ResolvedConfig): boolean => config.command === "build";
@@ -220,9 +221,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
-      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
-      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
+      trackCheckBuilds(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
@@ -344,6 +343,12 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       });
     },
 
+    buildStart(options) {
+      if (this.environment.mode !== "build") return;
+      const check = checkAnalysis(this.environment, options);
+      if (check) checkAnalyses.set(this, check);
+    },
+
     async buildEnd() {
       const config = this.environment.getTopLevelConfig();
       if (!building(config)) return;
@@ -359,7 +364,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
         builtins: this.environment.config.resolve.builtins,
       };
-      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
+      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkAnalyses.get(this));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
