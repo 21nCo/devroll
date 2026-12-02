@@ -165,8 +165,8 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 
 The user can choose a winner with the bar's `choose_variant` item or in a comment. This section governs
 choices, including replies and replacement. The general comment and batch steps only route choices here.
-Their rule against replacing an earlier choice applies to those steps. A later choice may replace an
-earlier decision only under this section, after application.
+The non-replacement rule in Iterate on comments applies to that loop and Batches. A later choice may
+replace an earlier decision only under this section, after application.
 
 1. **Identify the choice and slot.** A `choose_variant` item supplies its slot and variant. For a comment,
    use its text and element, with corrections from the user's thread. A slot is the actual `Variants`
@@ -179,8 +179,10 @@ earlier decision only under this section, after application.
    A **decision** is the explicit choice on the item, updated by the user's latest relevant answer.
    A correction can change a comment choice's slot or variant. An unambiguous yes confirms only the
    winner and action named in the agent's outstanding question, including a request to restore a variant.
-   A no declines that action. If the user answers more than once, use the latest answer. Acknowledgements
-   and unrelated remarks leave the decision as it was. An ambiguous answer requires a new question.
+   A no declines the action proposed. If it only corrects a guess and the intended winner is still unclear,
+   ask which variant they meant and keep the item awaiting clarification. If the user answers more than once,
+   use the latest answer. Acknowledgements and unrelated remarks leave the decision as it was.
+   An ambiguous answer requires a new question.
    A reply already handled cannot start another application. Judge handling by what the agent reply
    actually answers, and cite the user reply ID when asking a follow-up or recording an outcome.
    A claim record does not itself handle its deciding reply. That decision stays eligible under
@@ -209,6 +211,10 @@ earlier decision only under this section, after application.
    Save a unique claim token in those notes before posting the claim. Save the token and reply ID
    in your session notes before attempting the status write. If interrupted before saving the reply ID,
    find the claim by the saved token. Shared MCP client names prove no ownership.
+   For the same exact decision, the earliest claim receipt in store order is current. A later receipt
+   can take its place only by naming the current claim, following the confirmation below. If several
+   receipts name the same predecessor, use the first such replacement. If the order is unclear,
+   leave the slot alone and ask.
    When ownership is uncertain, leave the code and status alone. Tell the user what currently
    renders and ask them to confirm both the intended winner and that the earlier work has stopped.
    In the question, identify the current claim by its token and reply ID, or state that no claim
@@ -234,8 +240,9 @@ earlier decision only under this section, after application.
 
    For an item with `batchId`, read it with `get_batch` and `includeAttachments: false`. If
    `supersededBy` names a copy that is no longer a choice, leave the old choice unapplied. On an
-   `open` or `working` item, explain the resend, ask the user to archive it and send a fresh choice,
-   and set `needs-info`.
+   `open` or `working` item, explain that the resend omitted the choice and a fresh choice is
+   needed. Re-read it and set it `done` if it is still a live resend made without the choice.
+   Finish only the status write if the explanation is already recorded.
    A reply cannot make this resent item actionable. Leave a withdrawn or finished item alone.
    Between two choices, the link alone does nothing. Rule 2 still groups and orders them.
 
@@ -263,7 +270,8 @@ earlier decision only under this section, after application.
    below for leftovers. Use a separate hand-collapse record identifying the kept render and its
    location, and verify the current render against it before each deletion. Apply the same
    protection for any actionable or pending choice. Record it as hand-collapsed, and replace no
-   older choices on its account.
+   older choices on its account. After safe cleanup, use rule 6's final reply and status check to
+   finish this exact satisfied choice.
    If it keeps a different variant, explain what the user is already seeing and ask whether to
    restore the chosen one. This includes an older choice still open after a hand collapse. After the user's explicit
    yes, restore it directly from its existing code. If that code is unavailable, ask rather than
@@ -311,7 +319,9 @@ earlier decision only under this section, after application.
    application before the record leaves the older choices usable. After the guard, remove only
    discarded components, imports, tests or stories that no other code uses, including uses by path
    or glob. Search for references to the discarded names and paths after cleanup, then verify the
-   build, tests and `npx iterbar check` again. Re-read the item,
-   reply with what was kept and removed, and set `done` only for the decision you actually finished.
+   build, tests and `npx iterbar check` again. Re-read the item, then record what was kept and
+   removed for this exact decision unless that final reply is already present. On restart, reuse
+   the final reply when it describes the same completed cleanup. Re-read before setting `done`
+   and finish only the decision you actually handled.
 
 Never collapse a slot without an explicit choice from the user.
