@@ -179,21 +179,35 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   });
 }
 
-function guardWatch(
-  collector: CheckCollector,
-  options: BuildEnvironment["config"]["build"],
-  finishingDetachedSetup = false,
-): BuildEnvironment["config"]["build"] {
-  const owner = finishingDetachedSetup ? checkScope : activeCheck;
-  if (owner() !== collector || (!finishingDetachedSetup && collector.guardedOptions.has(options))) return options;
+type BuildOptions = BuildEnvironment["config"]["build"];
+
+interface DetachedWatch {
+  readonly collector: CheckCollector;
+  options?: BuildOptions;
+}
+
+const detachedWatches = new WeakMap<BuildEnvironment, DetachedWatch>();
+
+function guardWatch(collector: CheckCollector, options: BuildOptions, environment?: BuildEnvironment): BuildOptions {
+  const detached = environment ? detachedWatches.get(environment) : undefined;
+  const ownsWatch = detached
+    ? () => checkScope() === collector && detached.options === options
+    : () => activeCheck() === collector;
+  if (detached) {
+    if (checkScope() !== collector || detached.options === options) return options;
+  } else if (!ownsWatch() || collector.guardedOptions.has(options)) {
+    return options;
+  }
+
   let watch = options.watch;
   Object.defineProperty(options, "watch", {
     configurable: true,
     enumerable: true,
-    get: () => owner() === collector ? null : watch,
+    get: () => ownsWatch() ? null : watch,
     set: (value: typeof watch) => { watch = value; },
   });
-  if (!finishingDetachedSetup) collector.guardedOptions.add(options);
+  if (detached) detached.options = options;
+  else collector.guardedOptions.add(options);
   return options;
 }
 
@@ -215,7 +229,7 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
     Object.defineProperty(config, "build", {
       configurable: true,
       enumerable: true,
-      get: () => guardWatch(collector, build),
+      get: () => guardWatch(collector, build, environment),
       set: (value: typeof build) => { build = value; },
     });
   } else {
@@ -229,8 +243,9 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
       set: writePlugins,
       get() {
         const plugins = readPlugins.call(environment) as BuildEnvironment["plugins"];
-        if (activeCheck() !== collector) return plugins;
-        guardWatch(collector, environment.config.build);
+        const detached = detachedWatches.get(environment);
+        if (activeCheck() !== collector && (!detached || checkScope() !== collector)) return plugins;
+        guardWatch(collector, environment.config.build, environment);
         const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
         // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
         return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
@@ -262,14 +277,13 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
 async function initializeEnvironment(collector: CheckCollector, environment: BuildEnvironment, initialize: BuildEnvironment["init"]): Promise<void> {
   if (activeCheck() !== collector) return initialize.call(environment);
   collector.initializing.add(environment);
-  try {
-    await initialize.call(environment);
-  } finally {
-    if (activeCheck() === collector) collector.initializing.delete(environment);
+  await initialize.call(environment);
+  if (activeCheck() === collector) {
+    collector.initializing.delete(environment);
+  } else {
+    // Suppress watch only until the resumed child crosses Vite's watch decision.
+    detachedWatches.set(environment, { collector });
   }
-  // A child that entered initialization while the check was open still builds once. Vite
-  // reads its effective watch setting in the same async scope after setup finishes.
-  if (collector.closed) guardWatch(collector, environment.config.build, true);
 }
 
 /** The framework APIs called inside these transforms do not receive the Rollup context. */
@@ -295,9 +309,17 @@ const trackBuild: Plugin = {
   options: {
     order: "pre",
     handler(options) {
+      const environment = this.environment;
+      if (environment.mode !== "build") return;
+      const detached = detachedWatches.get(environment);
+      if (detached && detached.collector === checkScope()) {
+        // Vite chose the one-shot path before it invoked Rollup's options hook.
+        detached.options = undefined;
+        detachedWatches.delete(environment);
+      }
       const collector = activeCheck();
-      if (!collector || this.environment.mode !== "build") return;
-      checkEnvironment(collector, this.environment).started += 1;
+      if (!collector) return;
+      checkEnvironment(collector, environment).started += 1;
       // Earlier Rollup options hooks can extend the resolved list with nested or conditional plugins.
       return { ...options, plugins: scopeCompilerTransforms(options.plugins, collector) };
     },

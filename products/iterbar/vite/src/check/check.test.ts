@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, BuildEnvironment, type InlineConfig, type Plugin, type PluginOption } from "vite";
+import { build, BuildEnvironment, createBuilder, type InlineConfig, type Plugin, type PluginOption } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
@@ -1549,18 +1549,27 @@ describe("iterbar check next to other builds in the process", () => {
         await resumed;
       }
     }
-    let child: ReturnType<typeof build> | undefined;
+    let child: Promise<boolean[]> | undefined;
     const secondary: Plugin = {
       name: "detach-child-during-initialization",
       async closeBundle() {
-        child = build({
+        child = createBuilder({
           root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
           build: { ...BUILD, createEnvironment: (name, config) => new PausedEnvironment(name, config) },
+        }, true).then(async (builder) => {
+          const watched: boolean[] = [];
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const output = await builder.build(builder.environments.client!);
+            const watching = "close" in output;
+            watched.push(watching);
+            if (watching) await output.close();
+          }
+          return watched;
         });
         await Promise.race([initializing, child.then(() => { throw new Error("child did not enter initialization"); })]);
       },
     };
-    let watched = false;
+    let watched: boolean[] | undefined;
     try {
       const result = await check("react", [iterbar(), secondary], emptyEntry());
       expect(result).toMatchObject({
@@ -1570,13 +1579,9 @@ describe("iterbar check next to other builds in the process", () => {
       });
     } finally {
       release();
-      const output = await child;
-      if (output && "close" in output) {
-        watched = true;
-        await output.close();
-      }
+      watched = await child;
     }
-    expect(watched).toBe(false);
+    expect(watched).toEqual([false, true]);
   });
 
   it("reports a detached child that reached Rollup but has yet to start analysis", async () => {
