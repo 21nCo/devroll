@@ -76,7 +76,9 @@ try {
     }
   }
 
-  run(join(examples, "e2e"), "pnpm", ["exec", "playwright", "test", "examples.pw.ts"], {
+  // Let the runner end the suite and stop its fixtures before the outer deadline.
+  run(join(examples, "e2e"), "pnpm", ["exec", "playwright", "test", "examples.pw.ts", "--global-timeout=780000"], {
+    timeout: 840_000,
     env: { ...process.env, NODE_PATH: "", ITERBAR_PACKED_EXAMPLES_ROOT: temporaryRoot },
   });
 } finally {
