@@ -1313,6 +1313,28 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("keeps a builder's watch setting for ordinary builds after the check", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    let rebuild: (() => ReturnType<typeof build>) | undefined;
+    const result = await check("react", [iterbar()], {
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          environment.config.build.watch = {};
+          await builder.build(environment);
+          rebuild = () => builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    const output = await rebuild!();
+    try {
+      expect(output).toHaveProperty("close");
+    } finally {
+      if ("close" in output) await output.close();
+    }
+  });
+
   it("preserves the factory receiver and an environment's own plugin list", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const frozenPlugins: Plugin = {

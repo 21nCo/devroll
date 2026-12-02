@@ -50,6 +50,7 @@ export type BuildGraphKey = Rollup.PluginContext["getModuleInfo"];
 export interface CheckCollector {
   readonly configs: WeakSet<ResolvedConfig>;
   readonly instrumented: WeakSet<BuildEnvironment>;
+  readonly guardedOptions: WeakSet<BuildEnvironment["config"]["build"]>;
   readonly environments: Map<BuildEnvironment, CheckEnvironment>;
   readonly usages: Map<string, VariantsUsage>;
   readonly graphs: WeakMap<BuildGraphKey, CheckEnvironment>;
@@ -144,10 +145,9 @@ function checkEnvironment(collector: CheckCollector, environment: BuildEnvironme
 
 export function requestBuild(collector: CheckCollector, environment: BuildEnvironment): void {
   if (activeCheck() !== collector) return;
-  trackEnvironment(collector, environment);
   checkEnvironment(collector, environment).requested += 1;
-  const build = environment.config.build;
-  if (build.watch) build.watch = null;
+  trackEnvironment(collector, environment);
+  const build = guardWatch(collector, environment.config.build);
   if (build.watch) throw new Error(`build.watch is enabled for the "${environment.name}" environment; iterbar check builds once`);
 }
 
@@ -178,23 +178,22 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   });
 }
 
+function guardWatch(collector: CheckCollector, options: BuildEnvironment["config"]["build"]): BuildEnvironment["config"]["build"] {
+  if (activeCheck() !== collector || collector.guardedOptions.has(options)) return options;
+  let watch = options.watch;
+  Object.defineProperty(options, "watch", {
+    configurable: true,
+    enumerable: true,
+    get: () => activeCheck() === collector ? null : watch,
+    set: (value: typeof watch) => { watch = value; },
+  });
+  collector.guardedOptions.add(options);
+  return options;
+}
+
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
   if (activeCheck() !== collector || collector.instrumented.has(environment)) return;
   collector.instrumented.add(environment);
-
-  const guarded = new WeakSet<object>();
-  const guardWatch = (options: BuildEnvironment["config"]["build"]) => {
-    if (checks().getStore() !== collector || guarded.has(options)) return options;
-    guarded.add(options);
-    let watch = options.watch;
-    Object.defineProperty(options, "watch", {
-      configurable: true,
-      enumerable: true,
-      get: () => checks().getStore() === collector ? null : watch,
-      set: (value: typeof watch) => { watch = value; },
-    });
-    return options;
-  };
 
   const original = Object.getOwnPropertyDescriptor(environment, "plugins");
   if (original?.configurable === false) {
@@ -210,7 +209,7 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
     Object.defineProperty(config, "build", {
       configurable: true,
       enumerable: true,
-      get: () => guardWatch(build),
+      get: () => guardWatch(collector, build),
       set: (value: typeof build) => { build = value; },
     });
   } else {
@@ -224,9 +223,8 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
       set: writePlugins,
       get() {
         const plugins = readPlugins.call(environment) as BuildEnvironment["plugins"];
-        if (checks().getStore() !== collector) return plugins;
-        guardWatch(environment.config.build);
-        if (collector.closed) return plugins;
+        if (activeCheck() !== collector) return plugins;
+        guardWatch(collector, environment.config.build);
         const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
         // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
         return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
