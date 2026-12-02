@@ -124,8 +124,8 @@ that the module graph has no Iterbar usages. A child whose graph can load
 Iterbar components needs the plugin so the compiler can analyse them.
 
 An unrelated Vite build in the same process keeps its warnings and cannot
-contribute to a check's result. A child that has entered Rollup and is
-still running when the check returns causes the check to fail. If its
+contribute to a check's result. A child still initializing its environment
+or building with Rollup when the check returns causes the check to fail. If its
 analysis ends later, it issues its own warnings. Await child build calls
 in the parent plugin so the check also covers the child's config loading. A plain `vite build --watch` warns about a slot
 again each time it goes back to more than one variant.

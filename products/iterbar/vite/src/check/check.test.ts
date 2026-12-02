@@ -1536,6 +1536,49 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("reports a detached child in environment initialization and keeps it from watching", async () => {
+    await writeChildSlot();
+    let reached!: () => void;
+    const initializing = new Promise<void>((resolve) => { reached = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    class PausedEnvironment extends BuildEnvironment {
+      override async init() {
+        this.config.build = { ...this.config.build, watch: {} };
+        reached();
+        await resumed;
+      }
+    }
+    let child: ReturnType<typeof build> | undefined;
+    const secondary: Plugin = {
+      name: "detach-child-during-initialization",
+      async closeBundle() {
+        child = build({
+          root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
+          build: { ...BUILD, createEnvironment: (name, config) => new PausedEnvironment(name, config) },
+        });
+        await Promise.race([initializing, child.then(() => { throw new Error("child did not enter initialization"); })]);
+      },
+    };
+    let watched = false;
+    try {
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
+      expect(result).toMatchObject({
+        passed: false,
+        error: expect.stringContaining("did not finish initialization before the check returned"),
+        usages: [],
+      });
+    } finally {
+      release();
+      const output = await child;
+      if (output && "close" in output) {
+        watched = true;
+        await output.close();
+      }
+    }
+    expect(watched).toBe(false);
+  });
+
   it("reports a detached child that reached Rollup but has yet to start analysis", async () => {
     await writeChildSlot();
     let reached!: () => void;

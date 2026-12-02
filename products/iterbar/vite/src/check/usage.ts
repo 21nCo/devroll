@@ -50,6 +50,7 @@ export type BuildGraphKey = Rollup.PluginContext["getModuleInfo"];
 export interface CheckCollector {
   readonly configs: WeakSet<ResolvedConfig>;
   readonly instrumented: WeakSet<BuildEnvironment>;
+  readonly initializing: Set<BuildEnvironment>;
   readonly guardedOptions: WeakSet<BuildEnvironment["config"]["build"]>;
   readonly environments: Map<BuildEnvironment, CheckEnvironment>;
   readonly usages: Map<string, VariantsUsage>;
@@ -87,9 +88,9 @@ export async function inCheck<T>(collector: CheckCollector, build: () => Promise
     const init = prototype.init;
     const trackedInit = function (this: BuildEnvironment) {
       const owner = activeCheck();
-      const ready = init.call(this);
-      if (!owner) return ready;
-      return ready.then(() => trackEnvironment(owner, this));
+      if (!owner || owner.instrumented.has(this)) return init.call(this);
+      trackEnvironment(owner, this);
+      return initializeEnvironment(owner, this, init);
     };
     prototype.init = trackedInit;
     hook = prototype[ENVIRONMENT_HOOK] = {
@@ -178,16 +179,21 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   });
 }
 
-function guardWatch(collector: CheckCollector, options: BuildEnvironment["config"]["build"]): BuildEnvironment["config"]["build"] {
-  if (activeCheck() !== collector || collector.guardedOptions.has(options)) return options;
+function guardWatch(
+  collector: CheckCollector,
+  options: BuildEnvironment["config"]["build"],
+  finishingDetachedSetup = false,
+): BuildEnvironment["config"]["build"] {
+  const owner = finishingDetachedSetup ? checkScope : activeCheck;
+  if (owner() !== collector || (!finishingDetachedSetup && collector.guardedOptions.has(options))) return options;
   let watch = options.watch;
   Object.defineProperty(options, "watch", {
     configurable: true,
     enumerable: true,
-    get: () => activeCheck() === collector ? null : watch,
+    get: () => owner() === collector ? null : watch,
     set: (value: typeof watch) => { watch = value; },
   });
-  collector.guardedOptions.add(options);
+  if (!finishingDetachedSetup) collector.guardedOptions.add(options);
   return options;
 }
 
@@ -234,6 +240,11 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
 
   if (environment.getTopLevelConfig().isWorker) return;
 
+  const initialize = environment.init;
+  environment.init = function () {
+    return initializeEnvironment(collector, this, initialize);
+  };
+
   // Vite sets isBuilt only after output and closeBundle finish. A detached build can finish analysis
   // and leave other hooks pending when the app builder returns.
   let built = environment.isBuilt;
@@ -246,6 +257,19 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
       if (value && activeCheck() === collector) checkEnvironment(collector, environment).completed += 1;
     },
   });
+}
+
+async function initializeEnvironment(collector: CheckCollector, environment: BuildEnvironment, initialize: BuildEnvironment["init"]): Promise<void> {
+  if (activeCheck() !== collector) return initialize.call(environment);
+  collector.initializing.add(environment);
+  try {
+    await initialize.call(environment);
+  } finally {
+    if (activeCheck() === collector) collector.initializing.delete(environment);
+  }
+  // A child that entered initialization while the check was open still builds once. Vite
+  // reads its effective watch setting in the same async scope after setup finishes.
+  if (collector.closed) guardWatch(collector, environment.config.build, true);
 }
 
 /** The framework APIs called inside these transforms do not receive the Rollup context. */
@@ -335,6 +359,9 @@ export function checkAnalysis(context: Rollup.PluginContext): CheckAnalysis | un
 
 export function buildCheckError(collector: CheckCollector): string | null {
   const errors = new Set<string>();
+  for (const environment of collector.initializing) {
+    errors.add(`a child build's "${environment.name}" environment did not finish initialization before the check returned`);
+  }
   for (const { name, worker, requested, started, analyses, completed } of collector.environments.values()) {
     const owner = worker ? "the web worker's" : requested > 0 ? "the app's" : "a child build's";
     const environment = `${owner} "${name}" environment`;
