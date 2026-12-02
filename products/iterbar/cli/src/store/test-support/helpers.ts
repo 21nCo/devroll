@@ -23,24 +23,26 @@ export interface StoreProcessMessage {
   readonly message?: string;
 }
 
-/** Another Iterbar process running the built store; see `store-process.mjs`. */
-export class StoreProcess {
+/** A child Node process that prints one JSON message per line on stdout, as `store-process.mjs` does. */
+export class JsonLinesProcess {
   readonly child: ChildProcessWithoutNullStreams;
   readonly #messages: StoreProcessMessage[] = [];
   readonly #waiters: Array<() => void> = [];
+  /** Set once the child has exited and its stdout has closed, so every line it printed has been read. */
+  #closed = false;
   readonly exited: Promise<void>;
 
-  constructor(mode: "hold" | "crash-after-attachments", projectRoot: string, draft?: FeedbackDraft) {
-    this.child = spawn(process.execPath, [script, mode, projectRoot, JSON.stringify(draft ?? null)], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+  constructor(args: readonly string[]) {
+    this.child = spawn(process.execPath, args, { stdio: ["pipe", "pipe", "pipe"] });
     this.exited = new Promise((resolve) => this.child.once("exit", () => resolve()));
     let stderr = "";
     this.child.stderr.on("data", (chunk) => {
       stderr += String(chunk);
     });
-    this.child.once("exit", (code, signal) => {
+    // Node can emit `exit` before stdout has delivered the child's last line; `close` comes after both.
+    this.child.once("close", (code, signal) => {
       if (code !== 0 && signal === null) this.#messages.push({ event: "error", code: "crashed", message: stderr });
+      this.#closed = true;
       this.#notify();
     });
     createInterface({ input: this.child.stdout }).on("line", (line) => {
@@ -61,7 +63,7 @@ export class StoreProcess {
         if (found.code === "crashed") throw new Error(`Store process crashed: ${found.message}`);
         return found;
       }
-      if (this.child.exitCode !== null || this.child.signalCode !== null) {
+      if (this.#closed) {
         throw new Error(`Store process exited before ${events.join(" or ")}`);
       }
       await new Promise<void>((resolve) => this.#waiters.push(resolve));
@@ -81,6 +83,13 @@ export class StoreProcess {
   async kill(): Promise<void> {
     this.child.kill("SIGKILL");
     await this.exited;
+  }
+}
+
+/** Another Iterbar process running the built store; see `store-process.mjs`. */
+export class StoreProcess extends JsonLinesProcess {
+  constructor(mode: "hold" | "crash-after-attachments", projectRoot: string, draft?: FeedbackDraft) {
+    super([script, mode, projectRoot, JSON.stringify(draft ?? null)]);
   }
 }
 
