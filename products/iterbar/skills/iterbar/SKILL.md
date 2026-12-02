@@ -163,72 +163,112 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 
 ## Collapse to a chosen variant
 
-The user picks a winner with a `choose_variant` feedback item (`choice: { slot, variant }`, with an optional note in
-`text`), which the bar's "Choose … as the winner" button under a slot's variants sends, or says so in a comment. Apply
-a choice only when it is the one unambiguous choice for its slot; in every other case change no code and ask the user.
-A `needs-info` choice keeps waiting, and blocks every other choice for its slot (rule 2), until the user archives it,
-so every reply with which these rules set a choice, or a comment that chooses a winner, to `needs-info` also asks the
-user to archive it before they choose again from the bar.
+The user can choose a winner with the bar's `choose_variant` item or in a comment. This section governs
+choices, including replies and replacement. The general comment and batch steps only route choices here.
 
-A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
-unique only within a page. A slot's choices are the ones recorded on its page, and also those recorded on any other URL
-that you find renders the same `Variants` element (a query string the app ignores, for example). These rules decide,
-before any edit, whether a choice can be applied:
+1. **Identify the choice and slot.** A `choose_variant` item supplies its slot and variant. For a comment,
+   use its text and element, with corrections from the user's thread. A slot is the actual `Variants`
+   element on the item's `pageUrl`. Group URLs that render the same element. If a hash-free URL and slot
+   name can identify several elements, change no code and ask where each choice applies. Follow the same
+   rule if a hand collapse leaves the original element's identity uncertain. For a live item whose winner
+   is unclear, re-read it, ask one specific question in `reply`, then set `needs-info`. Keep an existing
+   unanswered question if it still applies.
 
-1. A choice is a `choose_variant` item, or a comment whose own text and element name exactly one slot and one variant
-   without doubt. For any other comment that chooses a winner, change no code. Read it again with `get_feedback`;
-   only if it is still `open` or `working`, `reply` asking which slot and variant the user means, then `set_status`
-   `needs-info`. A withdrawn (archived, resolved, done or deleted) comment keeps its status, and you reply on it only
-   to answer a user reply as rule 3 says.
-2. Act only on a choice that is `open`, or your own `working` one while its slot still renders through `Variants`
-   (nothing edited yet), whose thread has no user reply (rule 3), and that is the only `open`, `working` or
-   `needs-info` choice, of either kind, for its slot. To find them, look up both `kind: "choose_variant"` and
-   `kind: "comment"` with `list_feedback`, as lookups only, keeping your cursor, and count every comment that chooses a
-   winner for that slot. When there is more than one, change no code for any of them. On each, `reply` that several
-   choices wait for this slot and ask the user to archive every one of them, the one they want included, and then
-   choose once more from the bar (unless an agent reply there already says so), then `set_status` `needs-info`.
-3. Never act on a `needs-info` choice or on replies in a choice's thread. Such a choice waits until the user withdraws
-   it (archives it in the bar); a new choice never clears it. A choice whose thread has any user reply is never
-   applied, even after an agent reply answered it. A user reply never makes a choice again or reopens it as `working`, whatever its status (an exception
-   to reopening a thread on a reply, above): change no code for it, and answer a reply no agent reply answers by saying
-   that to choose they archive this choice and send a new one from the bar. Then, only if the choice is `open` or
-   `working`, `set_status` `needs-info`; leave a withdrawn (archived, resolved, done or deleted) choice's status as it
-   is. A choice whose `supersededBy` (from `get_batch`) names a copy that is not a choice is never applied either:
-   read it again with `get_feedback` and, only if it is still `open` or `working`, `reply` that it was sent again
-   without the choice, so you will not apply it, and that to choose they archive this choice and then send a new
-   choice from the bar, then `set_status` `needs-info`.
-4. If the slot no longer renders through `Variants` (collapsed by hand, or by an earlier session that stopped), change
-   no code and delete nothing. This includes your own `working` item. `reply` naming the variant the code keeps and any
-   discarded variant's code that remains, then `set_status` `needs-info`.
-5. If more than one `Variants` element named `choice.slot` can render under the item's `pageUrl` (`pageUrl` has no
-   fragment, so different hash routes or views count), change no code: `reply` naming where each one renders, then
-   `set_status` `needs-info`.
-6. To apply a choice:
-   - Claim it with `set_status` `working`.
-   - Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read
-     the item again as the last read: with `get_feedback`, or, for an item with a `batchId`, with `get_batch`
-     (`includeAttachments: false`), whose entry for the item gives its status, thread and current `supersededBy` in
-     one read. If the item is withdrawn (no longer listed or in its batch, or archived, resolved, done or deleted) or
-     no longer `working`, change no code and stop: do not reply or set its status again.
-     If its thread now has a user reply, or its `supersededBy` now names a copy that is not a choice, change no code
-     and handle it as rule 3 says. If another choice for the slot now waits, change no code, then `reply` and
-     `set_status` `needs-info` as in rule 2.
-   - Replace the `Variants` element with the chosen variant rendered directly from its own code, and change no other
-     file yet: every discarded variant's code stays as it is.
-   - Immediately before changing or deleting any discarded variant's code, look up the slot's choices again, then read
-     the item again as the last read, the same way (`get_batch` for an item with a `batchId`). If the item is withdrawn or no longer `working`, change and delete nothing more, and do not reply or set its status
-     again. If its thread now has a user reply, its `supersededBy` now names a copy that is not a choice, or another
-     choice for the slot now waits, change and delete nothing more: `reply` with the variant the code now renders and
-     that the discarded variants' code is still there (answering the user's reply, or saying it was sent again without
-     the choice, as rule 3 says), then `set_status` `needs-info`.
-   - Otherwise, keep the chosen variant's code at its own path and under its own name; never move or rename it, or
-     move it over the original, since other code may find either by path or name. Delete only discarded code used
-     nowhere else in the app: the other variants' components (the original included), their imports, the `Variants`
-     import if nothing else uses it, and test or story files written only for them. A component another file still
-     uses stays, whether it imports it or finds it by path (a glob, for example). Run the build and the
-     tests, search for the deleted variants' names, and run `npx iterbar check` in the app's folder: it lists every
-     slot that still has more than one variant (a `variants` object it cannot read statically counts as more than
-     one), and the collapsed slot must no longer be among them. Other slots it lists are the user's to choose; leave
-     them. Then `reply` with what was kept and removed, and `set_status` `done`.
+   A **decision** is the explicit choice on the item, updated by the user's latest relevant answer.
+   A correction can change a comment choice's slot or variant. An unambiguous yes confirms only the
+   winner and action named in the agent's outstanding question, including a request to restore a variant.
+   A no declines that action. If the user answers more than once, use the latest answer. Acknowledgements
+   and unrelated remarks leave the decision as it was. An ambiguous answer requires a new question.
+   A reply already handled cannot start another application. Judge handling by what the agent reply
+   actually answers, and cite the user reply ID when asking a follow-up or recording an outcome.
+   Use the deciding reply's `createdAt` as the decision time, or the item's `createdAt` for an
+   uncorrected choice without a deciding reply. Order equal timestamps by feedback ID.
+
+2. **Find the newest actionable choice.** Look up both `kind: "choose_variant"` and `kind: "comment"`
+   with `list_feedback`, keeping your cursor and including every status. Read the threads of the relevant
+   items, including terminal items that may record an applied winner. Use the same definition everywhere:
+   an **actionable** choice has an unambiguous decision, is neither withdrawn nor declined, and is
+   `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done` with a later unhandled reply
+   that unambiguously changes the intended winner or explicitly answers an outstanding question about it.
+   Read the applied history before taking up a new decision on a finished item (rule 4).
+   An ambiguous or missing answer remains pending. A claimed decision that already has an applied
+   record only has its remaining bookkeeping and safe cleanup to finish.
+
+   Apply only the newest actionable choice for the slot. When it belongs to another agent's unfinished
+   work, leave the slot alone. Establish ownership of a `working` item from your session or its saved
+   continuation, including the exact claim record you wrote. If ownership is uncertain, leave its code and
+   status alone. When a choice is declined, withdrawn, or left waiting for an answer, read both kinds again
+   and regroup. That choice replaces nothing.
+
+3. **Handle terminal items and resends.** A withdrawn choice is archived, deleted, missing from a fresh
+   lookup of its own kind or batch, or resolved. Leave its code, thread and status untouched. Before
+   ending a declined choice, re-read it. If still declined and live, reply that the code stays as it is,
+   citing the declining reply ID, then set `done`. If that answer was already recorded, finish only the
+   pending status update. A decline never replaces another choice. A `done` item without evidence of a
+   new decision keeps its status.
+
+   For an item with `batchId`, read it with `get_batch` and `includeAttachments: false`. If
+   `supersededBy` names a copy that is no longer a choice, leave the old choice unapplied. On an
+   `open` or `working` item, explain the resend and set `needs-info`; leave a withdrawn or finished
+   item alone. Between two choices, the link alone does nothing. Rule 2 still groups and orders them.
+
+4. **Recover from interruptions.** Use an agent reply that records an **applied winner** as evidence
+   of application. That reply names the slot and its source location, the feedback ID, the exact
+   variant rendered, the decision time, and the deciding reply ID when there is one. Write it only
+   after your edit was verified. A decline, a reply acknowledging a hand collapse, or `done` by
+   itself is never an applied record. Only consider an applied record on a still-listed `working` or
+   `done` item for the same element, and verify that the code keeps the recorded variant. Read the
+   record's actual winner and decision time. Later replies are separate pending feedback until
+   applied, even when they correct the same item.
+
+   Before recovering a claim, check for a completed replacement by comparing applied records with
+   the claim's recorded decision. If a later applied winner replaced that decision, resolve the older
+   decision as replaced without restoring it or editing its code. If the older item now has a newer
+   pending decision, leave its status alone and handle that decision from rule 2. If your own claim
+   still matches the code and its exact decision is still newest, finish the interrupted collapse.
+   A claim record names the slot and location, winner, decision time, and deciding reply ID, and says
+   what the code rendered before the edit. Use that evidence to distinguish an interrupted edit from
+   a hand collapse. If unsure, change no code and ask.
+
+   If the slot was collapsed by hand and keeps the chosen variant, verify it and run the safe cleanup
+   below for leftovers. Record it as hand-collapsed, and replace no older choices on its account.
+   If it keeps a different variant, ask whether to restore the chosen one. After the user's explicit
+   yes, restore it directly from its existing code. If that code is unavailable, ask rather than
+   reconstructing it. Keep each variant at its own path and under its existing name.
+
+5. **Recheck before each change.** For the slot, look up both kinds again, using the same actionable
+   definition as rule 2. Then read the item itself last, with `get_feedback` and
+   `includeAttachments: false`, or a single attachment-free `get_batch` read for a batched choice.
+   Before claiming, editing, restoring, recording an application, or deleting code, verify the
+   item's status, its decision and reply ID, and any resend link against the work you intend to do.
+   Stop silently if withdrawn. If its decision changed or a newer actionable choice now leads,
+   stop editing and regroup from fresh reads. During an interruption, keep the current render and
+   all candidate code intact until a current decision authorizes further work.
+
+6. **Apply and finish.** After rule 5, set the selected item `working` and `reply` with the claim
+   record from rule 4. Recheck before replacing the element. Render the winner from its own code,
+   keeping the original and other variants recoverable at this stage. Build and test the app, and
+   run `npx iterbar check` in its folder. Verify this slot is collapsed to the recorded winner.
+   Leave other slots for the user's decisions.
+
+   After verification and a fresh recheck, write the applied record first. Only after reading that
+   record back may you resolve older actionable decisions as replaced. Re-read each older item
+   immediately before updating it, compare against the **applied** decision time, and confirm it
+   still represents the same older decision. Never resolve an item with a newer or unanswered
+   correction as replaced. Reply naming the applied winner. Re-read the older item and confirm the same decision and live status
+   once more before setting it `resolved`.
+   If interrupted between those writes, re-read and finish the pending status update without
+   duplicating the reply. Recheck that the applied record and current render still match before
+   each replacement or cleanup action.
+
+   Before each deletion, use rule 5 and the same actionable definition as rule 2 for the entire slot.
+   Keep every variant an older actionable choice needs recoverable until the newer one is recorded
+   as applied. Keep every variant any still-actionable or pending choice may need, including an
+   original component or a candidate whose clarification is unanswered. If you cannot determine
+   what a pending choice might need, keep the potentially affected code. A withdrawal or failed
+   application before the record leaves the older choices usable. After the guard, remove only
+   discarded components, imports, tests or stories that no other code uses, including uses by path
+   or glob. Verify the build, tests and `npx iterbar check` again after cleanup. Re-read the item,
+   reply with what was kept and removed, and set `done` only for the decision you actually finished.
 
 Never collapse a slot without an explicit choice from the user.
