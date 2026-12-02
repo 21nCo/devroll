@@ -1,7 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { CapturedReview } from "@diffpanel/git";
 import { DiffpanelStore } from "./store.js";
@@ -9,8 +9,27 @@ import { DiffpanelStore } from "./store.js";
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
+
+// Runs are stamped with a millisecond `created_at`, and retention orders ties by the random run id,
+// so tests that rely on which run is latest create each run at a strictly later, controlled time.
+function useRunClock(): () => void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let next = Date.parse("2026-01-01T00:00:00.000Z");
+  return () => {
+    next += 1_000;
+    vi.setSystemTime(next);
+  };
+}
+
+function expectCreatedInOrder(store: DiffpanelStore, runIds: string[]): void {
+  const createdAt = new Map(store.listRuns(undefined, true).map((run) => [run.runId, Date.parse(run.createdAt)]));
+  for (let index = 1; index < runIds.length; index += 1) {
+    expect(createdAt.get(runIds[index]!)).toBeGreaterThan(createdAt.get(runIds[index - 1]!)!);
+  }
+}
 
 function capturedReview(): CapturedReview {
   return {
@@ -327,16 +346,19 @@ describe("DiffpanelStore", () => {
     temporaryDirectories.push(home);
     const store = await DiffpanelStore.open(home);
     try {
+      const advanceClock = useRunClock();
       const receipts: Array<{ runId: string }> = [];
       for (let index = 0; index < 3; index += 1) {
+        advanceClock();
         const receipt = await store.createPreparedRun(capturedReview(), { title: `Run ${index}` });
         await store.setArchived(receipt.runId, true);
         receipts.push(receipt);
       }
+      expectCreatedInOrder(store, receipts.map((receipt) => receipt.runId));
       const retainedHash = (await store.getRun(receipts[2]!.runId)).manifest.files[0]!.afterBlob!;
       const result = await store.applyRetention({ keepLatest: 1, olderThan: new Date(Date.now() + 60_000) });
       expect(result.deletedRunIds).toHaveLength(2);
-      expect(store.listRuns(undefined, true)).toHaveLength(1);
+      expect(store.listRuns(undefined, true).map((run) => run.runId)).toEqual([receipts[2]!.runId]);
       expect((await store.getRunBlob(store.listRuns(undefined, true)[0]!.runId, retainedHash)).toString()).toBe("after\n");
       expect(result.deletedBlobCount).toBe(0);
     } finally { store.close(); }
@@ -410,10 +432,14 @@ describe("DiffpanelStore", () => {
     temporaryDirectories.push(home);
     const store = await DiffpanelStore.open(home);
     try {
+      const advanceClock = useRunClock();
+      advanceClock();
       const older = await store.createPreparedRun(capturedReview(), { title: "Older" });
       await store.setArchived(older.runId, true);
+      advanceClock();
       const retained = await store.createPreparedRun(capturedReview(), { title: "Retained" });
       await store.setArchived(retained.runId, true);
+      expectCreatedInOrder(store, [older.runId, retained.runId]);
       await writeFile(retained.manifestPath, "not json\n");
       await expect(store.applyRetention({ keepLatest: 1, olderThan: new Date(Date.now() + 60_000) })).rejects.toThrow(/retained run/);
       expect(store.listRuns(undefined, true).map((run) => run.runId)).toEqual(expect.arrayContaining([older.runId, retained.runId]));
@@ -426,11 +452,16 @@ describe("DiffpanelStore", () => {
     temporaryDirectories.push(home);
     const store = await DiffpanelStore.open(home);
     try {
+      const advanceClock = useRunClock();
       const scoped = { ...capturedReview(), repositoryId: "repo-scoped", repositoryRoot: "/tmp/scoped" };
+      advanceClock();
       const older = await store.createPreparedRun(scoped, { title: "Scoped older" });
       await store.setArchived(older.runId, true);
+      advanceClock();
       const newest = await store.createPreparedRun(scoped, { title: "Scoped newest" });
       await store.setArchived(newest.runId, true);
+      expectCreatedInOrder(store, [older.runId, newest.runId]);
+      advanceClock();
       const unrelated = await store.createPreparedRun({
         ...capturedReview(),
         repositoryId: "repo-unrelated",
