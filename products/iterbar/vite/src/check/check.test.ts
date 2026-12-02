@@ -1536,7 +1536,10 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
-  it("reports a detached child in environment initialization and keeps it from watching", async () => {
+  it.each([
+    { firstBuild: "succeeds", invalidOutput: false, expectedWatch: [false, true] },
+    { firstBuild: "rejects before Rollup", invalidOutput: true, expectedWatch: [true] },
+  ])("keeps a resumed child to one build when its first build $firstBuild", async ({ invalidOutput, expectedWatch }) => {
     await writeChildSlot();
     let reached!: () => void;
     const initializing = new Promise<void>((resolve) => { reached = resolve; });
@@ -1558,8 +1561,19 @@ describe("iterbar check next to other builds in the process", () => {
           build: { ...BUILD, createEnvironment: (name, config) => new PausedEnvironment(name, config) },
         }, true).then(async (builder) => {
           const watched: boolean[] = [];
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            const output = await builder.build(builder.environments.client!);
+          const environment = builder.environments.client!;
+          if (invalidOutput) {
+            const rollup = environment.config.build.rollupOptions;
+            const output = rollup.output;
+            rollup.output = { file: join(root, "invalid.js") };
+            try {
+              await expect(builder.build(environment)).rejects.toThrow("rollupOptions.output.file");
+            } finally {
+              rollup.output = output;
+            }
+          }
+          for (let attempt = 0; attempt < expectedWatch.length; attempt += 1) {
+            const output = await builder.build(environment);
             const watching = "close" in output;
             watched.push(watching);
             if (watching) await output.close();
@@ -1581,7 +1595,7 @@ describe("iterbar check next to other builds in the process", () => {
       release();
       watched = await child;
     }
-    expect(watched).toEqual([false, true]);
+    expect(watched).toEqual(expectedWatch);
   });
 
   it("reports a detached child that reached Rollup but has yet to start analysis", async () => {

@@ -184,6 +184,7 @@ type BuildOptions = BuildEnvironment["config"]["build"];
 interface DetachedWatch {
   readonly collector: CheckCollector;
   options?: BuildOptions;
+  releaseScheduled?: boolean;
 }
 
 const detachedWatches = new WeakMap<BuildEnvironment, DetachedWatch>();
@@ -203,7 +204,19 @@ function guardWatch(collector: CheckCollector, options: BuildOptions, environmen
   Object.defineProperty(options, "watch", {
     configurable: true,
     enumerable: true,
-    get: () => ownsWatch() ? null : watch,
+    get() {
+      if (!ownsWatch()) return watch;
+      if (environment && detached && !detached.releaseScheduled) {
+        detached.releaseScheduled = true;
+        // Vite reads watch and selects its build path synchronously. Release even if it
+        // rejects the input or output options before invoking any Rollup hooks.
+        queueMicrotask(() => {
+          detached.options = undefined;
+          if (detachedWatches.get(environment) === detached) detachedWatches.delete(environment);
+        });
+      }
+      return null;
+    },
     set: (value: typeof watch) => { watch = value; },
   });
   if (detached) detached.options = options;
@@ -246,6 +259,7 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
         const detached = detachedWatches.get(environment);
         if (activeCheck() !== collector && (!detached || checkScope() !== collector)) return plugins;
         guardWatch(collector, environment.config.build, environment);
+        if (collector.closed) return plugins;
         const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
         // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
         return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
@@ -311,12 +325,6 @@ const trackBuild: Plugin = {
     handler(options) {
       const environment = this.environment;
       if (environment.mode !== "build") return;
-      const detached = detachedWatches.get(environment);
-      if (detached && detached.collector === checkScope()) {
-        // Vite chose the one-shot path before it invoked Rollup's options hook.
-        detached.options = undefined;
-        detachedWatches.delete(environment);
-      }
       const collector = activeCheck();
       if (!collector) return;
       checkEnvironment(collector, environment).started += 1;
