@@ -126,8 +126,10 @@ try {
         packages.add(child);
       }
     }
+    const manifestFile = join(app, "package.json");
+    const consumerManifest = JSON.stringify(manifest);
     pinWorkspaceDependencies(manifest, workspace, `products/iterbar/examples/${name}`, manifests);
-    await writeFile(join(app, "package.json"), JSON.stringify(manifest));
+    await writeFile(manifestFile, JSON.stringify(manifest));
     if (name === "vite-react") {
       const config = await json(join(app, "tsconfig.json"));
       config.extends = "./tsconfig.base.json";
@@ -146,6 +148,10 @@ try {
         `${dependency} must resolve from the packed fixture tarball`);
     }
     run(app, "npm", ["ci", ...npmFlags], npmOptions);
+
+    // Check the packed declarations against the installed graph with its original ranges.
+    await writeFile(manifestFile, consumerManifest);
+    run(app, "npm", ["ls", "--all", "--include=dev"], { ...npmOptions, stdio: ["ignore", "ignore", "inherit"] });
 
     for (const dependency of packages) {
       const installed = join(app, "node_modules", dependency, "package.json");
