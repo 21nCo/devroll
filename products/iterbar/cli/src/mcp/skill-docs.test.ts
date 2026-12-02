@@ -106,6 +106,8 @@ describe("the shipped Iterbar skill", () => {
       expect(rules).toContain("Record it as hand-collapsed, and replace no older choices on its account");
       expect(rules).toContain("finish this exact satisfied choice");
       expect(rules).toContain("reuse the final reply when it describes the same completed cleanup");
+      expect(rules).toContain("final outcome reply with a pending status write, even on needs-info with no unhandled reply");
+      expect(rules).toContain("no newer answer changed the decision, finish only the status write");
       expect(rules).toContain("Leave its code, thread and status untouched");
     });
 
