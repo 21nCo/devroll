@@ -133,7 +133,10 @@ describe("the shipped Iterbar skill", () => {
             "Recheck before replacing the element",
             "Render it directly, keeping the original and other variants recoverable",
             "write the applied record first",
+            "Only after reading that record back",
             "may you resolve older actionable decisions as replaced",
+            "Reply with a replacement record naming the older decision",
+            "same decision and live status once more before setting it resolved",
             "Before each deletion, use rule 5",
             "remove only discarded components",
             "record what was kept and removed",
@@ -182,11 +185,13 @@ describe("the shipped Iterbar skill", () => {
       },
     ];
 
-    it.each(cases)("$name", async ({ clauses, verify }) => {
-      const choice = await choiceRules();
-      for (const [number, clause] of clauses) expect(choice.rule(number), `rule ${number}`).toContain(clause);
-      verify?.(choice);
-    });
+    for (const { name, clauses, verify } of cases) {
+      it(name, async () => {
+        const choice = await choiceRules();
+        for (const [number, clause] of clauses) expect(choice.rule(number), `rule ${number}`).toContain(clause);
+        verify?.(choice);
+      });
+    }
   });
 
   it("sends every choice to the collapse rules: the per-item loop and batches never claim, finish or reopen one", async () => {
