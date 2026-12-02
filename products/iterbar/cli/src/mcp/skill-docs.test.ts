@@ -6,6 +6,15 @@ import { HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const skill = (path: string) => fileURLToPath(new URL(`../../../skills/iterbar/${path}`, import.meta.url));
 
+async function choiceRules(): Promise<string> {
+  const text = await readFile(skill("SKILL.md"), "utf8");
+  const heading = "## Collapse to a chosen variant";
+  const start = text.indexOf(heading);
+  expect(start).toBeGreaterThan(-1);
+  const end = text.indexOf("\n## ", start + heading.length);
+  return text.slice(start, end < 0 ? undefined : end).replace(/[`*]/g, "").replace(/\s+/g, " ");
+}
+
 describe("the shipped Iterbar skill", () => {
   it.each(["SKILL.md", "references/tools.md"])("%s states at-least-once delivery and how to skip a handled event", async (path) => {
     expect(deliveryContractProblems(await readFile(skill(path), "utf8"))).toEqual([]);
@@ -34,21 +43,30 @@ describe("the shipped Iterbar skill", () => {
   });
 
   describe("the winner-choice protocol", () => {
-    async function choiceRules(): Promise<string> {
-      const text = await readFile(skill("SKILL.md"), "utf8");
-      const heading = "## Collapse to a chosen variant";
-      const start = text.indexOf(heading);
-      expect(start).toBeGreaterThan(-1);
-      const end = text.indexOf("\n## ", start + heading.length);
-      return text.slice(start, end < 0 ? undefined : end).replace(/[`*]/g, "").replace(/\s+/g, " ");
-    }
-
     it("orders by the latest deciding answer and protects later corrections during restart", async () => {
       const rules = await choiceRules();
       expect(rules).toContain("If the user answers more than once, use the latest answer");
       expect(rules).toContain("Use the deciding reply's createdAt as the decision time");
+      expect(rules).toContain("For equal timestamps, compare the store sequence encoded in the deciding reply ID");
       expect(rules).toContain("Read the record's actual winner and decision time. Later replies are separate pending feedback until applied");
       expect(rules).toContain("Never resolve an item with a newer or unanswered correction as replaced");
+    });
+
+    it("answers live questions and keeps corrections sent during replacement actionable", async () => {
+      const rules = await choiceRules();
+      expect(rules).toContain("A replacement record on a resolved item ends only the recorded decision");
+      expect(rules).toContain("A newer unhandled correction stays eligible under rule 2, even when it arrived before the status write");
+      expect(rules).toContain("Answer unanswered user questions on live, done and agent-replaced threads");
+      expect(rules).toContain("Reply with a replacement record naming the older decision time and deciding reply ID");
+    });
+
+    it("writes resumable ownership before claiming and keeps the winner at its original path", async () => {
+      const rules = await choiceRules();
+      expect(rules).toContain("Save the token and reply ID in your session notes before attempting the status write");
+      expect(rules).toContain("write and read back the claim record from rule 4 before setting the selected item working");
+      expect(rules).toContain("use the same claim token and resume the status write only after a fresh recheck");
+      expect(rules).toContain("Keep the chosen variant at its own path and under its existing name. Never move it over the original");
+      expect(rules).toContain("Search for references to the discarded names and paths after cleanup");
     });
 
     it("looks for an applied replacement before recovering a claim", async () => {
@@ -58,6 +76,7 @@ describe("the shipped Iterbar skill", () => {
       expect(verify).toBeGreaterThan(-1);
       expect(resume).toBeGreaterThan(verify);
       expect(rules).toContain("resolve the older decision as replaced without restoring it or editing its code");
+      expect(rules).toContain("Compare them also before starting an older unclaimed decision");
       expect(rules).toContain("After the user's explicit yes, restore it directly from its existing code");
     });
 
@@ -72,7 +91,9 @@ describe("the shipped Iterbar skill", () => {
     it("distinguishes applications from declines, withdrawals and hand collapses", async () => {
       const rules = await choiceRules();
       expect(rules).toContain("A decline, a reply acknowledging a hand collapse, or done by itself is never an applied record");
+      expect(rules).toContain("Consider a listed applied record for the same element in any status, including one the user archived after the application");
       expect(rules).toContain("the exact variant rendered, the decision time, and the deciding reply ID");
+      expect(rules).toContain("verify the applied record or the separate hand-collapse record and confirm the current render matches it");
       expect(rules).toContain("Record it as hand-collapsed, and replace no older choices on its account");
       expect(rules).toContain("Leave its code, thread and status untouched");
     });
@@ -81,6 +102,8 @@ describe("the shipped Iterbar skill", () => {
       const rules = await choiceRules();
       expect(rules.match(/an actionable choice has/g)).toHaveLength(1);
       expect(rules).toContain("needs-info with an unhandled deciding reply");
+      expect(rules).toContain("is neither withdrawn, declined nor resent as a non-choice");
+      expect(rules).toContain("A reply cannot make this resent item actionable");
       expect(rules).toContain("Apply only the newest actionable choice for the slot");
       expect(rules).toContain("look up both kinds again, using the same actionable definition as rule 2");
       expect(rules).toContain("Before each deletion, use rule 5 and the same actionable definition as rule 2");
@@ -97,7 +120,8 @@ describe("the shipped Iterbar skill", () => {
     };
     const iterate = section("## Iterate on comments", "1. At the start of a session");
     expect(iterate).toContain("An item that chooses a winner (a choose_variant item, or a comment that chooses a winner for a slot) is a choice: handle it only under \"Collapse to a chosen variant\" below");
-    expect(iterate).toContain("The steps here and under Batches never claim a choice, change code for it, set it done or resolved, or reopen it on a reply, and a later choice never replaces an earlier one");
+    expect(iterate).toContain("The steps here and under Batches never claim a choice, change code for it, set it done or resolved, or reopen it on a reply");
+    expect(await choiceRules()).toContain("A later choice may replace an earlier decision only under this section, after application");
     // Batches set the choices aside before the batch-wide claim, and a supersededBy copy of a choice is a choice of its own.
     const batches = section("### Batches", "When nothing new is left");
     const aside = "2. First set aside every choice in the batch (see \"Collapse to a chosen variant\"), before any set_status: the steps below never claim a choice, change code for it, reply on it or set its status, and you handle each one under that section after the batch (rules 1 and 3 never change a withdrawn or finished choice's status)";

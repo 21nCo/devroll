@@ -165,6 +165,8 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 
 The user can choose a winner with the bar's `choose_variant` item or in a comment. This section governs
 choices, including replies and replacement. The general comment and batch steps only route choices here.
+Their rule against replacing an earlier choice applies to those steps. A later choice may replace an
+earlier decision only under this section, after application.
 
 1. **Identify the choice and slot.** A `choose_variant` item supplies its slot and variant. For a comment,
    use its text and element, with corrections from the user's thread. A slot is the actual `Variants`
@@ -182,57 +184,79 @@ choices, including replies and replacement. The general comment and batch steps 
    A reply already handled cannot start another application. Judge handling by what the agent reply
    actually answers, and cite the user reply ID when asking a follow-up or recording an outcome.
    Use the deciding reply's `createdAt` as the decision time, or the item's `createdAt` for an
-   uncorrected choice without a deciding reply. Order equal timestamps by feedback ID.
+   uncorrected choice without a deciding reply. For equal timestamps, compare the store sequence
+   encoded in the deciding reply ID or, for an uncorrected choice, the feedback ID. Compare the
+   fixed-width sequence after the last underscore, skipping the ID prefix. For legacy IDs without
+   a store sequence, use feedback ID as a stable tiebreaker.
 
 2. **Find the newest actionable choice.** Look up both `kind: "choose_variant"` and `kind: "comment"`
    with `list_feedback`, keeping your cursor and including every status. Read the threads of the relevant
    items, including terminal items that may record an applied winner. Use the same definition everywhere:
-   an **actionable** choice has an unambiguous decision, is neither withdrawn nor declined, and is
-   `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done` with a later unhandled reply
-   that unambiguously changes the intended winner or explicitly answers an outstanding question about it.
-   Read the applied history before taking up a new decision on a finished item (rule 4).
+   an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
+   and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
+   with a later unhandled reply that unambiguously changes the intended winner or explicitly answers
+   an outstanding question about it.
+   An agent-replaced `resolved` item follows the same fresh-decision rule, using its replacement
+   record to identify which earlier decision ended. Read the applied history before taking up a new decision on a finished item (rule 4).
    An ambiguous or missing answer remains pending. A claimed decision that already has an applied
    record only has its remaining bookkeeping and safe cleanup to finish.
 
    Apply only the newest actionable choice for the slot. When it belongs to another agent's unfinished
-   work, leave the slot alone. Establish ownership of a `working` item from your session or its saved
-   continuation, including the exact claim record you wrote. If ownership is uncertain, leave its code and
-   status alone. When a choice is declined, withdrawn, or left waiting for an answer, read both kinds again
-   and regroup. That choice replaces nothing.
+   work, leave the slot alone. Recover ownership from your original session or saved session notes.
+   Save a unique claim token in those notes before posting the claim. Save the token and reply ID
+   in your session notes before attempting the status write. If interrupted before saving the reply ID,
+   find the claim by the saved token. Shared MCP client names prove no ownership.
+   When ownership is uncertain, leave the code and status alone. Tell the user what currently renders
+   and ask them to confirm the intended winner and whether the earlier work has stopped. When a choice is declined, withdrawn,
+   or left waiting for an answer, read both kinds again and regroup. That choice replaces nothing.
 
 3. **Handle terminal items and resends.** A withdrawn choice is archived, deleted, missing from a fresh
-   lookup of its own kind or batch, or resolved. Leave its code, thread and status untouched. Before
-   ending a declined choice, re-read it. If still declined and live, reply that the code stays as it is,
+   lookup of its own kind or batch, or `resolved` without an agent replacement record. Leave its
+   code, thread and status untouched. A replacement record on a resolved item ends only the
+   recorded decision. A newer unhandled correction stays eligible under rule 2, even when it
+   arrived before the status write. Answer unanswered user questions on live, done and
+   agent-replaced threads, including questions that do not decide a winner. Explain the outcome
+   and how to choose again, keeping the status unless a fresh decision calls for work. Before
+   ending a declined choice, re-read it. If still declined and `open`, `working` or `needs-info`,
+   reply that the code stays as it is,
    citing the declining reply ID, then set `done`. If that answer was already recorded, finish only the
    pending status update. A decline never replaces another choice. A `done` item without evidence of a
    new decision keeps its status.
 
    For an item with `batchId`, read it with `get_batch` and `includeAttachments: false`. If
    `supersededBy` names a copy that is no longer a choice, leave the old choice unapplied. On an
-   `open` or `working` item, explain the resend and set `needs-info`; leave a withdrawn or finished
-   item alone. Between two choices, the link alone does nothing. Rule 2 still groups and orders them.
+   `open` or `working` item, explain the resend, ask the user to archive it and send a fresh choice,
+   and set `needs-info`.
+   A reply cannot make this resent item actionable. Leave a withdrawn or finished item alone.
+   Between two choices, the link alone does nothing. Rule 2 still groups and orders them.
 
 4. **Recover from interruptions.** Use an agent reply that records an **applied winner** as evidence
    of application. That reply names the slot and its source location, the feedback ID, the exact
    variant rendered, the decision time, and the deciding reply ID when there is one. Write it only
    after your edit was verified. A decline, a reply acknowledging a hand collapse, or `done` by
-   itself is never an applied record. Only consider an applied record on a still-listed `working` or
-   `done` item for the same element, and verify that the code keeps the recorded variant. Read the
+   itself is never an applied record. Consider a listed applied record for the same element in any
+   status, including one the user archived after the application. Read that record as evidence only,
+   and verify that the code keeps the recorded variant. Read the
    record's actual winner and decision time. Later replies are separate pending feedback until
    applied, even when they correct the same item.
 
    Before recovering a claim, check for a completed replacement by comparing applied records with
-   the claim's recorded decision. If a later applied winner replaced that decision, resolve the older
+   the claim's recorded decision. Compare them also before starting an older unclaimed decision.
+   If a later applied winner replaced that decision, use rule 6's rechecks to resolve the older
    decision as replaced without restoring it or editing its code. If the older item now has a newer
    pending decision, leave its status alone and handle that decision from rule 2. If your own claim
    still matches the code and its exact decision is still newest, finish the interrupted collapse.
-   A claim record names the slot and location, winner, decision time, and deciding reply ID, and says
-   what the code rendered before the edit. Use that evidence to distinguish an interrupted edit from
-   a hand collapse. If unsure, change no code and ask.
+   A claim record names the slot and location, winner, decision time, deciding reply ID and unique
+   claim token, and says what the code rendered before the edit. Use that evidence to distinguish an
+   interrupted edit from a hand collapse. If unsure, change no code and ask.
 
    If the slot was collapsed by hand and keeps the chosen variant, verify it and run the safe cleanup
-   below for leftovers. Record it as hand-collapsed, and replace no older choices on its account.
-   If it keeps a different variant, ask whether to restore the chosen one. After the user's explicit
+   below for leftovers. Use a separate hand-collapse record identifying the kept render and its
+   location, and verify the current render against it before each deletion. Apply the same
+   protection for any actionable or pending choice. Record it as hand-collapsed, and replace no
+   older choices on its account.
+   If it keeps a different variant, explain what the user is already seeing and ask whether to
+   restore the chosen one. This includes an older choice still open after a hand collapse. After the user's explicit
    yes, restore it directly from its existing code. If that code is unavailable, ask rather than
    reconstructing it. Keep each variant at its own path and under its existing name.
 
@@ -245,21 +269,27 @@ choices, including replies and replacement. The general comment and batch steps 
    stop editing and regroup from fresh reads. During an interruption, keep the current render and
    all candidate code intact until a current decision authorizes further work.
 
-6. **Apply and finish.** After rule 5, set the selected item `working` and `reply` with the claim
-   record from rule 4. Recheck before replacing the element. Render the winner from its own code,
-   keeping the original and other variants recoverable at this stage. Build and test the app, and
-   run `npx iterbar check` in its folder. Verify this slot is collapsed to the recorded winner.
+6. **Apply and finish.** After rule 5, write and read back the claim record from rule 4 before
+   setting the selected item `working`. If interrupted after the claim reply, use the same claim
+   token and resume the status write only after a fresh recheck. Recheck before replacing the element.
+   Keep the chosen variant at its own path and under its existing name. Never move it over the
+   original. Render it directly, keeping the original and other variants recoverable at this stage.
+   Build and test the app, and run `npx iterbar check` in its folder. Verify this slot is collapsed to
+   the recorded winner.
    Leave other slots for the user's decisions.
 
    After verification and a fresh recheck, write the applied record first. Only after reading that
    record back may you resolve older actionable decisions as replaced. Re-read each older item
    immediately before updating it, compare against the **applied** decision time, and confirm it
-   still represents the same older decision. Never resolve an item with a newer or unanswered
-   correction as replaced. Reply naming the applied winner. Re-read the older item and confirm the same decision and live status
-   once more before setting it `resolved`.
+   still represents the same older decision. Compare equal decision times by the same store sequence
+   rule as rule 1. Never resolve an item with a newer or unanswered
+   correction as replaced. Reply with a replacement record naming the older decision time and deciding
+   reply ID, and the applied winner and its applied record. Re-read the older item and confirm the
+   same decision and live status once more before setting it `resolved`.
    If interrupted between those writes, re-read and finish the pending status update without
    duplicating the reply. Recheck that the applied record and current render still match before
-   each replacement or cleanup action.
+   each replacement. For cleanup, verify the applied record or the separate hand-collapse record
+   and confirm the current render matches it.
 
    Before each deletion, use rule 5 and the same actionable definition as rule 2 for the entire slot.
    Keep every variant an older actionable choice needs recoverable until the newer one is recorded
@@ -268,7 +298,8 @@ choices, including replies and replacement. The general comment and batch steps 
    what a pending choice might need, keep the potentially affected code. A withdrawal or failed
    application before the record leaves the older choices usable. After the guard, remove only
    discarded components, imports, tests or stories that no other code uses, including uses by path
-   or glob. Verify the build, tests and `npx iterbar check` again after cleanup. Re-read the item,
+   or glob. Search for references to the discarded names and paths after cleanup, then verify the
+   build, tests and `npx iterbar check` again. Re-read the item,
    reply with what was kept and removed, and set `done` only for the decision you actually finished.
 
 Never collapse a slot without an explicit choice from the user.
