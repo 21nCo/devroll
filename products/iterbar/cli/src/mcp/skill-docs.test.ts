@@ -6,13 +6,27 @@ import { HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const skill = (path: string) => fileURLToPath(new URL(`../../../skills/iterbar/${path}`, import.meta.url));
 
-async function choiceRules(): Promise<string> {
+async function choiceRules() {
   const text = await readFile(skill("SKILL.md"), "utf8");
   const heading = "## Collapse to a chosen variant";
   const start = text.indexOf(heading);
   expect(start).toBeGreaterThan(-1);
   const end = text.indexOf("\n## ", start + heading.length);
-  return text.slice(start, end < 0 ? undefined : end).replace(/[`*]/g, "").replace(/\s+/g, " ");
+  const choice = text.slice(start, end < 0 ? undefined : end);
+  const normalize = (content: string) => content.replace(/[`*]/g, "").replace(/\s+/g, " ");
+  const headings = [...choice.matchAll(/^([1-6])\. \*\*/gm)];
+  expect(headings.map((match) => Number(match[1]))).toEqual([1, 2, 3, 4, 5, 6]);
+  const rule = (number: number) => normalize(choice.slice(headings[number - 1]!.index, headings[number]?.index));
+  return { whole: normalize(choice), rule };
+}
+
+function expectOrder(text: string, steps: string[]): void {
+  let previous = -1;
+  for (const step of steps) {
+    const current = text.indexOf(step);
+    expect(current, step).toBeGreaterThan(previous);
+    previous = current;
+  }
 }
 
 describe("the shipped Iterbar skill", () => {
@@ -45,109 +59,133 @@ describe("the shipped Iterbar skill", () => {
   describe("the winner-choice protocol", () => {
     const cases: Array<{
       name: string;
-      clauses: string[];
-      verify?: (rules: string) => void;
+      clauses: Array<[rule: number, text: string]>;
+      verify?: (choice: Awaited<ReturnType<typeof choiceRules>>) => void;
     }> = [
       {
         name: "orders by the latest deciding answer and protects later corrections during restart",
         clauses: [
-          "If the user answers more than once, use the latest answer",
-          "Use the deciding reply's createdAt as the decision time",
-          "If it only corrects a guess and the intended winner is still unclear, ask which variant they meant",
-          "For equal timestamps, compare the store sequence encoded in the deciding reply ID",
-          "rank IDs with a store sequence ahead of those without one",
-          "Read the record's actual winner and decision time. Later replies are separate pending feedback until applied",
-          "Never resolve an item with a changed decision or a correction that still needs clarification",
+          [1, "If the user answers more than once, use the latest answer"],
+          [1, "Use the deciding reply's createdAt as the decision time"],
+          [1, "If it only corrects a guess and the intended winner is still unclear, ask which variant they meant"],
+          [1, "For equal timestamps, compare the store sequence encoded in the deciding reply ID"],
+          [1, "rank IDs with a store sequence ahead of those without one"],
+          [1, "An answer that only permits or declines takeover leaves the winner decision and its deciding reply ID and time unchanged"],
+          [1, "An explicit change of winner is a new decision"],
+          [1, "A slot is the actual Variants element on the item's pageUrl. Group URLs that render the same element"],
+          [1, "If a hash-free URL and slot name can identify several elements, change no code and ask where each choice applies"],
+          [4, "Read the record's actual winner and decision time. Later replies are separate pending feedback until applied"],
+          [6, "Never resolve an item with a changed decision or a correction that still needs clarification"],
         ],
+        verify({ whole }) {
+          expect(whole).toContain("Never collapse a slot without an explicit choice from the user");
+        },
       },
       {
         name: "answers live questions and keeps corrections sent during replacement actionable",
         clauses: [
-          "A replacement record on a resolved item ends only the recorded decision",
-          "A newer unhandled correction stays eligible under rule 2, even when it arrived before the status write",
-          "Answer unanswered user questions on live, done and agent-replaced threads",
-          "The replacement reply may answer the exact unambiguous correction you compared",
-          "Reply with a replacement record naming the older decision time and deciding reply ID",
+          [3, "A replacement record on a resolved item ends only the recorded decision"],
+          [3, "A newer unhandled correction stays eligible under rule 2, even when it arrived before the status write"],
+          [3, "Answer unanswered user questions on live, done and agent-replaced threads"],
+          [6, "The replacement reply may answer the exact unambiguous correction you compared"],
+          [6, "Reply with a replacement record naming the older decision time and deciding reply ID"],
         ],
       },
       {
         name: "writes resumable ownership before claiming and keeps the winner at its original path",
         clauses: [
-          "Save the token and reply ID in your session notes before attempting the status write",
-          "A claim record does not itself handle its deciding reply",
-          "write and read back the claim record from rule 4. Recheck again under rule 5 after reading it back, before setting the selected item working",
-          "use the same claim token and resume the status write only after the same fresh recheck",
-          "confirm both the intended winner and that the earlier work has stopped",
-          "For the same exact decision, the earliest claim receipt in store order is current",
-          "identify the current claim by its token and reply ID",
-          "The claim must still match the one in the question. If it changed, ask again",
-          "If it is still current and no applied replacement exists, use rule 6 to record a new claim that names the earlier claim it replaces",
-          "Keep the chosen variant at its own path and under its existing name. Never move it over the original",
-          "Search for references to the discarded names and paths after cleanup",
+          [2, "Save the token and reply ID in your session notes before attempting the status write"],
+          [1, "A claim record does not itself handle its deciding reply"],
+          [6, "write and read back the claim record from rule 4. Recheck again under rule 5 after reading it back, before setting the selected item working"],
+          [6, "use the same claim token and resume the status write only after the same fresh recheck"],
+          [2, "confirm both the intended winner and that the earlier work has stopped"],
+          [2, "For the same exact decision, the earliest claim receipt in store order is current"],
+          [2, "identify the current claim by its token and reply ID"],
+          [2, "The claim must still match the one in the question. If it changed, ask again"],
+          [2, "If it is still current and no applied replacement exists, use rule 6 to record a new claim that names the earlier claim it replaces"],
+          [6, "Keep the chosen variant at its own path and under its existing name. Never move it over the original"],
+          [6, "Search for references to the discarded names and paths after cleanup"],
         ],
       },
       {
         name: "looks for an applied replacement before recovering a claim",
         clauses: [
-          "resolve the older decision as replaced without restoring it or editing its code",
-          "Compare them also before starting an older unclaimed decision",
-          "After the user's explicit yes, restore it directly from its existing code",
+          [4, "resolve the older decision as replaced without restoring it or editing its code"],
+          [4, "Compare them also before starting an older unclaimed decision"],
+          [4, "After the user's explicit yes, restore it directly from its existing code"],
         ],
-        verify(rules) {
-          const verify = rules.indexOf("Before recovering a claim, check for a completed replacement");
-          const resume = rules.indexOf("finish the interrupted collapse");
-          expect(verify).toBeGreaterThan(-1);
-          expect(resume).toBeGreaterThan(verify);
+        verify({ rule }) {
+          expectOrder(rule(4), ["Before recovering a claim, check for a completed replacement", "finish the interrupted collapse"]);
         },
       },
       {
         name: "records the applied winner before replacing choices or removing recoverable code",
         clauses: [
-          "Only after reading that record back may you resolve older actionable decisions as replaced",
-          "Keep every variant an older actionable choice needs recoverable until the newer one is recorded as applied",
-          "A withdrawal or failed application before the record leaves the older choices usable",
-          "Keep every variant any still-actionable or pending choice may need",
+          [6, "Only after reading that record back may you resolve older actionable decisions as replaced"],
+          [6, "Keep every variant an older actionable choice needs recoverable until the newer one is recorded as applied"],
+          [6, "A withdrawal or failed application before the record leaves the older choices usable"],
+          [6, "Keep every variant any still-actionable or pending choice may need"],
         ],
+        verify({ rule }) {
+          expectOrder(rule(6), [
+            "write and read back the claim record",
+            "before setting the selected item working",
+            "Recheck before replacing the element",
+            "Render it directly, keeping the original and other variants recoverable",
+            "write the applied record first",
+            "may you resolve older actionable decisions as replaced",
+            "Before each deletion, use rule 5",
+            "remove only discarded components",
+            "record what was kept and removed",
+            "Re-read before setting done",
+          ]);
+        },
       },
       {
         name: "distinguishes applications from declines, withdrawals and hand collapses",
         clauses: [
-          "A decline, a reply acknowledging a hand collapse, or done by itself is never an applied record",
-          "Consider a listed applied record for the same element in any status, including one the user archived after the application",
-          "the exact variant rendered, the decision time, and the deciding reply ID",
-          "verify the applied record or the separate hand-collapse record and confirm the current render matches it",
-          "Record it as hand-collapsed, and replace no older choices on its account",
-          "finish this exact satisfied choice",
-          "reuse the final reply when it describes the same completed cleanup",
-          "final outcome reply with a pending status write, even on needs-info with no unhandled reply",
-          "no newer answer changed the decision, finish only the status write",
-          "For a decline, confirm the same declining reply and decision",
-          "Declines and resends do not need render evidence",
-          "Leave its code, thread and status untouched",
+          [4, "A decline, a reply acknowledging a hand collapse, or done by itself is never an applied record"],
+          [4, "Consider a listed applied record for the same element in any status, including one the user archived after the application"],
+          [4, "the exact variant rendered, the decision time, and the deciding reply ID"],
+          [6, "verify the applied record or the separate hand-collapse record and confirm the current render matches it"],
+          [4, "Record it as hand-collapsed, and replace no older choices on its account"],
+          [4, "finish this exact satisfied choice"],
+          [6, "reuse the final reply when it describes the same completed cleanup"],
+          [2, "final outcome reply with a pending status write, even on needs-info with no unhandled reply"],
+          [2, "no newer answer changed the decision, finish only the status write"],
+          [2, "For a decline, confirm the same declining reply and decision"],
+          [2, "Declines and resends do not need render evidence"],
+          [3, "Leave its code, thread and status untouched"],
         ],
       },
       {
         name: "uses one actionable definition for grouping, rechecks and cleanup",
         clauses: [
-          "needs-info with an unhandled deciding reply",
-          "is neither withdrawn, declined nor resent as a non-choice",
-          "A reply cannot make this resent item actionable",
-          "set it done if it is still a live resend made without the choice",
-          "Apply only the newest actionable choice for the slot",
-          "look up both kinds again, using the same actionable definition as rule 2",
-          "Before each deletion, use rule 5 and the same actionable definition as rule 2",
-          "a single attachment-free get_batch read for a batched choice",
+          [2, "needs-info with an unhandled deciding reply"],
+          [2, "is neither withdrawn, declined nor resent as a non-choice"],
+          [3, "A reply cannot make this resent item actionable"],
+          [3, "set it done if it is still a live resend made without the choice"],
+          [2, "Apply only the newest actionable choice for the slot"],
+          [2, "Rank a working choice's unambiguous, unhandled correction even when its claim still names the previous decision"],
+          [2, "Do not fall back to an older choice while the latest correction awaits a safe claim"],
+          [2, "verify ownership of the earlier claim or obtain the same explicit stop confirmation before taking a new claim for the corrected decision"],
+          [4, "When an owned earlier edit is verified and a newer correction wins, keep both variants recoverable and apply the correction under a new claim"],
+          [5, "look up both kinds again, using the same actionable definition as rule 2"],
+          [6, "Before each deletion, use rule 5 and the same actionable definition as rule 2"],
+          [5, "a single attachment-free get_batch read for a batched choice"],
+          [5, "Then read the item itself last"],
+          [5, "If its decision changed or a newer actionable choice now leads, stop editing"],
         ],
-        verify(rules) {
-          expect(rules.match(/an actionable choice has/g)).toHaveLength(1);
+        verify({ whole }) {
+          expect(whole.match(/an actionable choice has/g)).toHaveLength(1);
         },
       },
     ];
 
     it.each(cases)("$name", async ({ clauses, verify }) => {
-      const rules = await choiceRules();
-      for (const clause of clauses) expect(rules).toContain(clause);
-      verify?.(rules);
+      const choice = await choiceRules();
+      for (const [number, clause] of clauses) expect(choice.rule(number), `rule ${number}`).toContain(clause);
+      verify?.(choice);
     });
   });
 
@@ -165,7 +203,7 @@ describe("the shipped Iterbar skill", () => {
       "a later choice never replaces an earlier one",
     ]) expect(iterate).toContain(clause);
 
-    const rules = await choiceRules();
+    const { whole: rules } = await choiceRules();
     for (const clause of [
       "The non-replacement rule in Iterate on comments applies to that loop and Batches",
       "A later choice may replace an earlier decision only under this section, after application",

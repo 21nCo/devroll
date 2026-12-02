@@ -179,6 +179,8 @@ replace an earlier decision only under this section, after application.
    A **decision** is the explicit choice on the item, updated by the user's latest relevant answer.
    A correction can change a comment choice's slot or variant. An unambiguous yes confirms only the
    winner and action named in the agent's outstanding question, including a request to restore a variant.
+   An answer that only permits or declines takeover leaves the winner decision and its deciding reply ID
+   and time unchanged. Use that answer for ownership only. An explicit change of winner is a new decision.
    A no declines the action proposed. If it only corrects a guess and the intended winner is still unclear,
    ask which variant they meant and keep the item awaiting clarification. If the user answers more than once,
    use the latest answer. Acknowledgements and unrelated remarks leave the decision as it was.
@@ -209,7 +211,9 @@ replace an earlier decision only under this section, after application.
    an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
    and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
    with a later unhandled reply that unambiguously changes the intended winner or explicitly answers
-   an outstanding question about it.
+   an outstanding question about it. Rank a `working` choice's unambiguous, unhandled correction even
+   when its claim still names the previous decision. Do not fall back to an older choice while the
+   latest correction awaits a safe claim.
    An agent-replaced `resolved` item follows the same fresh-decision rule, using its replacement
    record to identify which earlier decision ended. Read the applied history before taking up a new decision on a finished item (rule 4).
    An ambiguous or missing answer remains pending. A claimed decision that already has an applied
@@ -231,6 +235,9 @@ replace an earlier decision only under this section, after application.
    work (rules 4 and 5). The claim must still match the one in the question. If it changed, ask
    again. If it is still current and no applied replacement exists, use rule 6 to record a new claim
    that names the earlier claim it replaces. An agent whose claim was replaced must stop editing.
+   For a corrected `working` choice, verify ownership of the earlier claim or obtain the same
+   explicit stop confirmation before taking a new claim for the corrected decision. Record the
+   new decision and the claim it replaces. The old claim never authorizes the new edit.
    When a choice is declined, withdrawn, or left waiting for an answer, read both kinds again and
    regroup. That choice replaces nothing.
 
@@ -273,7 +280,9 @@ replace an earlier decision only under this section, after application.
    still matches the code and its exact decision is still newest, finish the interrupted collapse.
    A claim record names the slot and location, winner, decision time, deciding reply ID and unique
    claim token, and says what the code rendered before the edit. Use that evidence to distinguish an
-   interrupted edit from a hand collapse. If unsure, change no code and ask.
+   interrupted edit from a hand collapse. When an owned earlier edit is verified and a newer correction
+   wins, keep both variants recoverable and apply the correction under a new claim. If unsure whether
+   the earlier edit produced the current render, change no code and ask.
 
    If the slot was collapsed by hand and keeps the chosen variant, verify it and run the safe cleanup
    below for leftovers. Use a separate hand-collapse record identifying the kept render and its
