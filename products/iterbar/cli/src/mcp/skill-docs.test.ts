@@ -69,6 +69,8 @@ describe("the shipped Iterbar skill", () => {
       expect(rules).toContain("write and read back the claim record from rule 4. Recheck again under rule 5 after reading it back, before setting the selected item working");
       expect(rules).toContain("use the same claim token and resume the status write only after the same fresh recheck");
       expect(rules).toContain("confirm both the intended winner and that the earlier work has stopped");
+      expect(rules).toContain("identify the current claim by its token and reply ID");
+      expect(rules).toContain("The claim must still match the one in the question. If it changed, ask again");
       expect(rules).toContain("If it is still current and no applied replacement exists, use rule 6 to record a new claim that names the earlier claim it replaces");
       expect(rules).toContain("Keep the chosen variant at its own path and under its existing name. Never move it over the original");
       expect(rules).toContain("Search for references to the discarded names and paths after cleanup");

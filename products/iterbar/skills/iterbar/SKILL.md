@@ -211,8 +211,10 @@ earlier decision only under this section, after application.
    find the claim by the saved token. Shared MCP client names prove no ownership.
    When ownership is uncertain, leave the code and status alone. Tell the user what currently
    renders and ask them to confirm both the intended winner and that the earlier work has stopped.
-   Only after the user explicitly confirms both, recheck the decision and claimed work (rules 4
-   and 5). If it is still current and no applied replacement exists, use rule 6 to record a new claim
+   In the question, identify the current claim by its token and reply ID, or state that no claim
+   receipt exists. Only after the user explicitly confirms both, recheck the decision and claimed
+   work (rules 4 and 5). The claim must still match the one in the question. If it changed, ask
+   again. If it is still current and no applied replacement exists, use rule 6 to record a new claim
    that names the earlier claim it replaces. An agent whose claim was replaced must stop editing.
    When a choice is declined, withdrawn, or left waiting for an answer, read both kinds again and
    regroup. That choice replaces nothing.
