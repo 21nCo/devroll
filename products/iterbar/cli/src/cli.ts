@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runCheckCommand } from "./commands/check.js";
 import { runDev } from "./commands/dev.js";
 import { runInit } from "./commands/init.js";
 import { runMcp } from "./mcp/command.js";
@@ -9,6 +10,7 @@ Commands:
   init  Set a project up for your coding agent: install the iterbar skill, register the MCP server
   dev   Start the local Iterbar daemon for a project
   mcp   Run the MCP server that lets a coding agent read and answer feedback
+  check Fail while any Variants slot of the app still has more than one variant (for CI)
 
 Run "iterbar <command> --help" for a command's options.
 `;
@@ -22,6 +24,8 @@ async function main(args: readonly string[]): Promise<number> {
       return runDev(rest);
     case "mcp":
       return runMcp(rest);
+    case "check":
+      return runCheckCommand(rest);
     case "-h":
     case "--help":
       process.stdout.write(USAGE);

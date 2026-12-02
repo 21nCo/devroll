@@ -12,6 +12,7 @@ import {
   type SlotReport,
   type SlotState,
 } from "@iterbar/core";
+import { ChooseWinner, type ChooseWinnerOptions } from "./choose.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 
@@ -87,6 +88,8 @@ export interface SlotsPanelOptions {
    * to `null` when the bar has no daemon.
    */
   readonly listPages?: () => Promise<readonly SlotReport[] | null>;
+  /** Sends the user's choice of a slot's winning variant; without it the panel offers no choice. */
+  readonly choose?: ChooseWinnerOptions;
 }
 
 /** A page URL as the list shows it: its path and query, with the host too when it is another origin. */
@@ -118,6 +121,7 @@ export class SlotsPanel {
   readonly #picker = h("div", { class: "field slot-picker", hidden: true }, this.#select, icon("caret"));
   readonly #variants = h("div", { class: "variants", role: "group", "data-role": "variants", hidden: true });
   readonly #warnings = h("ul", { class: "warnings", "data-role": "warnings", hidden: true });
+  readonly #chooser: ChooseWinner | null;
   /** For a page without slots: the pages that have some, to jump to. */
   readonly #pagesList = h("ul", { class: "variant-pages", "data-role": "variant-pages" });
   readonly #pagesNote = h("p", { class: "muted pages-note", "data-role": "variant-pages-note" });
@@ -138,8 +142,9 @@ export class SlotsPanel {
 
   constructor(options: SlotsPanelOptions) {
     this.#options = options;
+    this.#chooser = options.choose ? new ChooseWinner(options.choose) : null;
     this.element = h("section", { class: "section", "data-section": "slots", "aria-label": "Variants" },
-      this.#message, this.#single, this.#picker, this.#variants, this.#warnings, this.#pages);
+      this.#message, this.#single, this.#picker, this.#variants, this.#chooser?.element, this.#warnings, this.#pages);
     this.#select.addEventListener("change", () => {
       this.#selectedSlot = this.#select.value;
       this.#render();
@@ -216,6 +221,7 @@ export class SlotsPanel {
     this.#single.hidden = true;
     this.#picker.hidden = true;
     this.#variants.hidden = true;
+    this.#chooser?.update(null);
     const wasEmpty = this.#empty;
     this.#empty = empty;
     this.#pages.hidden = !empty;
@@ -325,6 +331,12 @@ export class SlotsPanel {
     for (const button of this.#variants.querySelectorAll<HTMLButtonElement>("button[data-variant]")) {
       button.setAttribute("aria-pressed", String(button.dataset.variant === slot.activeVariant));
     }
+    this.#chooser?.update(slot);
+  }
+
+  /** Single-page navigation: a winner confirmation opened on the previous page is withdrawn. */
+  pageChanged(): void {
+    this.#chooser?.pageChanged();
   }
 
   #renderWarnings(snapshot: RegistrySnapshot): void {

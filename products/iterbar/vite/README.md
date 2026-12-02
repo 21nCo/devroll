@@ -1,9 +1,9 @@
 # @iterbar/vite
 
 The Iterbar Vite plugin. In `vite dev` it shows the Iterbar bar on every
-page, connected to the project's Iterbar daemon. `vite build` and
-`vite preview` do not use it, so a production build contains no Iterbar
-runtime.
+page, connected to the project's Iterbar daemon. In `vite build` it only
+checks for leftover variants (see below) and adds nothing to the bundle, so a
+production build contains no Iterbar runtime. `vite preview` does not use it.
 
 ```ts
 // vite.config.ts
@@ -68,11 +68,65 @@ are spreads (`<div {...props} />`), elements that already set
 attribute, so a later spread that carries `data-iterbar-src` still
 overrides it.
 
-The plugin applies to `vite dev` only, so `vite build` adds no stamps. A
+The plugin stamps in `vite dev` only, so `vite build` adds no stamps. A
 server render in dev gets the same stamps as the browser, so hydration
 matches. Vitest runs tests on a Vite dev server, so the plugin adds no stamps
 there either (in the `test` mode, or wherever Vitest's own plugins are
 present), and component tests see the DOM as the components render it.
+
+## Leftover variants: `iterbar check`
+
+In `vite build` the plugin reads every `Variants` element of the modules the
+build compiles as the framework compilers parse them: Svelte components
+through the app's `svelte/compiler` exactly as `vite-plugin-svelte` hands
+them to the Svelte compiler (after every preprocessor, the app's and those
+other Vite plugins add), Svelte script modules before they compile, React modules through `@vitejs/plugin-react`'s Babel pass. That
+covers modules outside the Vite root (a sibling workspace package, reported
+with a `../` path), module ids with a query and inline `<script type="module">`
+of an HTML page; third-party modules in `node_modules` are not read. A
+location compiled more than once (with two queries) counts each variant any of
+them lists. A slot whose `variants` (or `versions`) object lists more than one
+variant gets a build warning; the build still succeeds and renders each slot's
+default.
+
+`npx iterbar check` runs that build (the app's own config and plugins, writing
+its usual output) and exits with code 1 while any slot has more than one
+variant, so CI can block it. It fails closed: a `variants` value it cannot read
+statically (a function call, a condition, spread props, a variable used
+anywhere else, exported or bound again under its name, `Variants` passed
+around, re-exported or loaded with `import()`, an import of either package
+under another name, such as a `resolve.alias` or a tsconfig path, including
+one that reaches another installation of it, or a module
+that imports either package but that the analysis did not read, such as one
+`@vitejs/plugin-react` or `vite-plugin-svelte` compiled without it, or one
+that plugin's Babel options cannot parse as the plugin receives it (after
+every earlier transform, with the options every `api.reactBabel` hook
+leaves), such as decorators that only esbuild compiles; the
+build itself still succeeds) counts as more than one, and so does a build that never ran the plugin. Uses
+that are only types (`import type`, `export type { Variants }`) are ignored.
+A dependency the build bundles is followed through its imports. One it leaves
+external is judged by its real path (links resolved): a package in
+`node_modules` by its installed `package.json` and the files Node selects for
+the subpath imported (its `exports` targets, or without `exports` its legacy
+`main`, `main` with an extension, `index` file), followed through its
+dependencies, peer and optional dependencies; code outside `node_modules` (a
+linked workspace package too, or a selected file that is a link to code
+outside `node_modules`) fails closed, and so does an `exports` field the
+check cannot expand. An external package that imports
+`@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
+
+The check always builds once, even when the app's config sets
+`build.watch`, and counts a build only once the Iterbar analysis has finished
+in it (a plugin that applies to no built environment counts for none).
+Known limits, tracked in ROLL-64: a build that a plugin of the check's build
+starts itself (SvelteKit's client build) is not guaranteed to build once or to
+finish before the check returns, and `runCheck` from `@iterbar/vite/check` is
+not isolated from other Vite builds in the same process: such a build can add
+to or change the check's result, or lose its own warnings. `iterbar check`
+runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
+whose own `root` applies), `--config` and `--mode` choose the app, its Vite
+config and the mode. A plain `vite build --watch` warns about a slot again
+each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
 ## The daemon
 

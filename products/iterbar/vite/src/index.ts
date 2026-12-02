@@ -2,10 +2,15 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
+import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
+import { reactCompiles, reactParse } from "./check/babel.js";
+import { buildOnce, checkCollectorOf } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
-import { addReactSourcePlugin, sourceRoot, stampsSources, stampSvelteModule, type ReactBabelOptions, type SourceRoot } from "./source/index.js";
+import {
+  addReactSourcePlugin, sourceRoot, stampsSources, stampSvelteModule, svelteCompilerOf, type ReactBabelOptions, type SourceRoot,
+} from "./source/index.js";
 import { isLoadOfStore, STORE_DENY_PATTERN, storeGuard, type Store } from "./store.js";
 
 export type { BarConfigResponse } from "./endpoint.js";
@@ -30,6 +35,12 @@ const RESOLVED_CLIENT_ID = "\0iterbar:client";
 const BAR_ID = "@iterbar/bar";
 /** This file, so the bar resolves from the plugin's own dependencies rather than the app's. */
 const PLUGIN_FILE = fileURLToPath(import.meta.url);
+/** The plugin `vite-plugin-svelte` shares its API on, `compileSvelte` included, which its compile plugin calls. */
+const SVELTE_CONFIG_PLUGIN = "vite-plugin-svelte:config";
+
+/** The part of `vite-plugin-svelte`'s `compileSvelte` (6.x) the analysis reads: the module and the code it compiles. */
+type CompileSvelte = (request: { readonly id: string }, code: string, ...rest: unknown[]) => unknown;
+
 /**
  * Vite's own `server.fs.deny` (7.3.x), which a config that sets the option replaces rather than extends. Vite does not
  * export it; plugin.test.ts compares this copy with the defaults the installed Vite resolves.
@@ -111,8 +122,9 @@ interface ServerState {
  * that render their own HTML, such as SvelteKit. On the first page load it reuses the project's running daemon when
  * its `.iterbar/daemon.json` names the same project root, or starts one in the dev server's process, and registers
  * the dev server's origins with it. It never serves a `.iterbar/` store. It stamps each element of a project's React
- * and Svelte source files with `data-iterbar-src`, its source location. `vite build` and `vite preview` do not use it,
- * so a build has no Iterbar runtime and no stamps.
+ * and Svelte source files with `data-iterbar-src`, its source location. In `vite build` it only analyses: it warns
+ * about each `Variants` slot that still has more than one variant (`iterbar check` fails on them) and leaves the
+ * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
@@ -141,6 +153,29 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The installed versions and the CLI's path, read once. */
   let aboutCache: IterbarAbout | null = null;
   const about = (): IterbarAbout => (aboutCache ??= readAbout(PLUGIN_FILE));
+  /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
+  const analysis = new VariantsAnalysis();
+  /** The code `@vitejs/plugin-react` compiles, which the analysis parses before it joins the plugin's Babel pass. */
+  const reactCode = reactCompiles((id) => analysis.reactFailed(id));
+  const building = (config: ResolvedConfig): boolean => config.command === "build";
+  /**
+   * Makes the analysis read each Svelte component a build compiles in the code `vite-plugin-svelte` passes to the Svelte
+   * compiler, after every preprocessor and earlier transform. Its config plugin sets `compileSvelte` in an early
+   * (`order: "pre"`) `configResolved`, and its compile plugin, which comes after this `enforce: "pre"` plugin, reads it
+   * in its own. Without that API no component is read, and each one that imports `@iterbar/svelte` fails closed.
+   */
+  const readSvelteCompiles = (config: ResolvedConfig): void => {
+    for (const plugin of config.plugins) {
+      const api = plugin.name === SVELTE_CONFIG_PLUGIN ? plugin.api as { compileSvelte?: unknown } | undefined : undefined;
+      if (!api || typeof api.compileSvelte !== "function") continue;
+      const compile = api.compileSvelte as CompileSvelte;
+      const read: CompileSvelte = (request, code, ...rest) => {
+        analysis.svelteComponent(code, request.id, sourceRootOf(config), svelteCompilerOf(config.root));
+        return compile(request, code, ...rest);
+      };
+      api.compileSvelte = read;
+    }
+  };
 
   // Every close path of a server waits for the same shutdown: Vite exits the process once the awaited ones resolve.
   // The state stays findable until the shutdown ends, so a close path that comes second still waits for it.
@@ -155,14 +190,20 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     name: "iterbar",
     // Before Vite's resolver, which would resolve `@iterbar/vite/client` to the package's empty module.
     enforce: "pre",
-    apply: (_config, env) => env.command === "serve" && !env.isPreview,
+    apply: (_config, env) => !env.isPreview,
 
     api: {
       /**
-       * `@vitejs/plugin-react` calls this for each module it compiles with Babel, in dev only since the plugin applies
-       * to dev only: it adds the Babel plugin that stamps JSX host elements with their source location.
+       * `@vitejs/plugin-react` calls this for each module it compiles with Babel. In dev it adds the Babel plugin that
+       * stamps JSX host elements with their source location; in a build, the analysis for a module that names
+       * `@iterbar/react` and whose code, as the plugin compiles it, the plugin's Babel parser accepts. A pass it joined
+       * that fails anyway (a later hook changed the parser options) runs again without it (`reactCompiles`).
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
+        if (building(config)) {
+          if (analysis.reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root))) reactCode.join(context.id);
+          return;
+        }
         if (!stampsSources(config)) return;
         addReactSourcePlugin(babel, context.id, sourceRootOf(config));
       },
@@ -170,16 +211,25 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
 
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
-    config(user) {
+    config(user, env) {
+      if (env.command === "build") return null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
 
     configResolved(resolved) {
       storeOf(resolved);
+      if (!building(resolved)) return;
+      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
+      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
+      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
+      reactCode.watch(resolved.plugins);
+      readSvelteCompiles(resolved);
     },
 
     resolveId(source, importer, resolveOptions) {
+      // A build resolves the client import to the package's empty module, and the bar to nothing of the plugin's.
+      if (building(this.environment.getTopLevelConfig())) return null;
       if (source === CLIENT_ID || source === RESOLVED_CLIENT_ID) {
         // A server render gets the package's empty module: the bar lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
@@ -195,6 +245,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       order: "pre",
       async handler(id) {
         const config = this.environment.getTopLevelConfig();
+        if (building(config)) return null;
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH), resolve(config.root, options.projectRoot ?? "."));
         }
@@ -205,21 +256,28 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       },
     },
 
-    // Ahead of `vite-plugin-svelte`'s preprocessors and compiler, so each stamp names the component as written.
+    // Ahead of `vite-plugin-svelte`'s preprocessors and compiler, so each stamp names the component as written, and
+    // ahead of `@vitejs/plugin-react`'s Babel pass, which the analysis joins for the modules it marks here. A build's
+    // analysis reads every module of the project (any type, with a query or outside the root), not third-party ones.
     transform: {
       order: "pre",
-      filter: { id: /\.svelte$/ },
+      filter: { id: { exclude: /[\\/]node_modules[\\/]/ } },
       handler(code, id) {
         const config = this.environment.getTopLevelConfig();
-        if (!stampsSources(config)) return null;
+        if (building(config)) {
+          analysis.transform(code, id, sourceRootOf(config), () => svelteCompilerOf(config.root));
+          return null;
+        }
+        if (!id.endsWith(".svelte") || !stampsSources(config)) return null;
         return stampSvelteModule(code, id, sourceRootOf(config), config.root);
       },
     },
 
     transformIndexHtml(_html, { server }) {
+      if (!server) return [];
       const tag: HtmlTagDescriptor = {
         tag: "script",
-        attrs: { type: "module", src: withBase(server?.config.base ?? "/", `@id/${CLIENT_ID}`) },
+        attrs: { type: "module", src: withBase(server.config.base, `@id/${CLIENT_ID}`) },
         injectTo: "body",
       };
       return [tag];
@@ -284,6 +342,24 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
           sendJson(response, 503, { error: problem });
         });
       });
+    },
+
+    async buildEnd() {
+      const config = this.environment.getTopLevelConfig();
+      if (!building(config)) return;
+      const graph: ModuleGraph = {
+        ids: this.getModuleIds(),
+        importsOf: (id) => {
+          const info = this.getModuleInfo(id);
+          return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
+        },
+        astOf: (id) => this.getModuleInfo(id)?.ast ?? null,
+        codeOf: (id) => this.getModuleInfo(id)?.code ?? null,
+        isExternal: (id) => this.getModuleInfo(id)?.isExternal ?? false,
+        resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
+        builtins: this.environment.config.resolve.builtins,
+      };
+      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

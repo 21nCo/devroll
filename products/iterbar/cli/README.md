@@ -11,6 +11,7 @@ command runs this CLI at the same version (fetching it on first use), or install
 npx iterbar init --agent claude   # or codex, cursor, all: installs the skill and registers the MCP server
 npx iterbar mcp                   # the MCP server (what init registers, as "npx -y iterbar mcp")
 npx iterbar dev                   # the daemon, when no Iterbar dev-server plugin starts it
+npx iterbar check                 # in CI: fails while any Variants slot still has more than one variant
 
 npm install --save-dev @iterbar/cli   # a project copy: the iterbar command, node_modules/@iterbar/cli/dist/cli.js
 ```
@@ -25,6 +26,7 @@ package are released together at one version.
 iterbar init [--agent <name>] [--scope user|project] [--root <directory>] [--force] [--dry-run]
 iterbar dev [--root <directory>]
 iterbar mcp [--root <directory>]
+iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 ```
 
 - `init` installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the
@@ -45,6 +47,9 @@ iterbar mcp [--root <directory>]
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
   `wait_for_feedback`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the project's daemon
   (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
+- `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (with `iterbar()` in
+  its Vite config), and exits with code 1 while any `Variants` slot still has more than one variant, or one whose
+  variants cannot be read statically; see `@iterbar/vite`'s README. It writes the build's usual output.
 
 `--root` defaults to the current directory.
 
