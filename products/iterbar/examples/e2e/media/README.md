@@ -1,6 +1,6 @@
 # Capture Iterbar product media
 
-Use a fresh devroll checkout on macOS or Linux with the locked workspace dependencies installed. From its root, build the React example's dependencies and install Playwright's bundled Chromium.
+Use a fresh devroll checkout on macOS or Linux with the locked workspace dependencies installed. Put Python 3 and FFmpeg with VP9 encoding (`libvpx-vp9`) on `PATH`. From the checkout root, build the React example's dependencies and install Playwright's bundled Chromium.
 
 ```sh
 pnpm --filter '@iterbar/example-vite-react^...' build
@@ -19,6 +19,6 @@ From another terminal at the checkout root, pass that URL and an output director
 pnpm --filter @iterbar/examples-e2e capture:media http://127.0.0.1:5173/ /absolute/path/to/new-media-directory
 ```
 
-The capture uses a fresh Chromium context at 1200 × 750 with the bar's bundled typeface and fixed pauses between steps. It posts a scripted comment on the React example, replies through the preview's Iterbar daemon and marks the thread Done. The destination receives `composer.jpg`, `comment-to-done.jpg` and `comment-to-done.webm` together after recording succeeds.
+The capture uses a fresh Chromium context at 1200 × 750 with the bar's bundled typeface. It posts a scripted comment on the React example, replies through the preview's Iterbar daemon and marks the thread Done. The WebM shows the captured steps with fixed hold times. The destination receives `composer.jpg`, `comment-to-done.jpg` and `comment-to-done.webm` together after encoding succeeds.
 
 Stop Vite in the first terminal when you're finished. The preview's store contains the captured thread. Run one capture at a time against the disposable preview.

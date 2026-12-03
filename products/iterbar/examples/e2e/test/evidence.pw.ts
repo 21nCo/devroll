@@ -93,7 +93,8 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
   await bar(page, "[data-role=composer-text]").fill(text);
 }
 
-test("captures the composer, completed thread and video from a caller-started preview", async ({}, testInfo) => {
+test("captures the composer, completed thread and video from a caller-started preview", async () => {
+  const testInfo = test.info();
   const app = APPS.find(({ name }) => name === "vite-react")!;
   const parent = testInfo.outputDir;
   const output = testInfo.outputPath("media");
@@ -101,7 +102,11 @@ test("captures the composer, completed thread and video from a caller-started pr
   await mkdir(parent, { recursive: true });
   const dev = await startVite(app, "dev");
   try {
+    const config = await fetch(`${dev.origin}/__iterbar/config`, { signal: AbortSignal.timeout(10_000) });
+    expect(config.ok).toBe(true);
+    await config.body?.cancel();
     const info = await daemonInfo(await projectRoot(app));
+    expect(info.pid).toBe(dev.pid);
     const list = async () => {
       const response = await daemonFetch(info, "/feedback");
       return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items;
@@ -117,7 +122,8 @@ test("captures the composer, completed thread and video from a caller-started pr
       expect((await readFile(join(output, "comment-to-done.webm"))).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
       expect(await list()).toMatchObject([{ status: "done", replies: [{ author: { kind: "agent" } }] }]);
     } finally {
-      for (const item of await list()) await daemonFetch(info, `/feedback/${item.id}`, "DELETE");
+      const item = (await list()).find(({ text, pageUrl }) => text === "Could we make this heading friendlier?" && pageUrl === `${dev.origin}/`);
+      if (item) await daemonFetch(info, `/feedback/${item.id}`, "DELETE");
     }
   } finally {
     await dev.stop();

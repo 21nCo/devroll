@@ -36,6 +36,16 @@ jobs:
         run: pnpm -r rebuild esbuild
       - name: Install Chromium
         run: pnpm --filter @iterbar/bar exec playwright install --with-deps chromium
+      - name: Install FFmpeg for the media capture smoke test
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            if [ "$RUNNER_OS" = Linux ]; then
+              sudo apt-get update
+              sudo apt-get install -y ffmpeg
+            else
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+            fi
+          fi
       - name: Run the bar's browser tests
         env:
           CI: "true"

@@ -1,8 +1,9 @@
-import { rename, rmdir } from "node:fs/promises";
+/* global CSS, document */
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
+import { encodeVideo } from "./encode.mjs";
 import { mediaNames } from "./runner.mjs";
 
 const viewport = { width: 1200, height: 750 };
@@ -36,8 +37,13 @@ async function connect(preview, signal) {
   };
 }
 
-async function capturePage(page, preview, stage, signal) {
+async function capturePage(page, preview, directory, signal) {
   const { daemon, send } = await connect(preview, signal);
+  const frames = [];
+  const frame = async (name, hold) => {
+    await page.screenshot({ path: join(directory, name), quality: 92, animations: "disabled", caret: "hide" });
+    frames.push({ name, hold });
+  };
   const bar = page.locator("iterbar-bar");
   const loaded = await page.goto(preview.href, { waitUntil: "domcontentloaded" });
   if (!loaded?.ok() || page.url() !== preview.href) throw new Error("Could not open the React example at the preview URL");
@@ -48,13 +54,13 @@ async function capturePage(page, preview, stage, signal) {
   await expect(bar.locator("[data-role=status]")).toHaveText("Connected");
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
+  await frame("preview.jpg", 0.7);
 
   await commentButton.click();
   await page.locator("#hero").click();
   await bar.locator("[data-role=composer-evidence]").uncheck();
   await bar.locator("[data-role=composer-text]").fill(comment);
-  await page.screenshot({ path: join(stage, mediaNames[0]), quality: 92, animations: "disabled", caret: "hide" });
-  await wait(650, undefined, { signal });
+  await frame(mediaNames[0], 1.2);
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.url() === new URL("/feedback", daemon).href && response.request().method() === "POST"),
     bar.locator("[data-role=composer-send]").click(),
@@ -72,22 +78,25 @@ async function capturePage(page, preview, stage, signal) {
   await thread.locator("summary").click();
   const badge = thread.locator(".badge");
   await expect(badge).toHaveText("Open");
+  await frame("open.jpg", 0.7);
   const path = `/feedback/${encodeURIComponent(created.id)}`;
   await send(`${path}/status`, { status: "working" });
   await expect(badge).toHaveText("In progress");
-  await wait(500, undefined, { signal });
+  await frame("working.jpg", 0.7);
   await send(`${path}/replies`, { author: { kind: "agent", name: "Iterbar media script" }, text: reply });
   await send(`${path}/status`, { status: "done" });
   await expect(badge).toHaveText("Done");
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  await page.screenshot({ path: join(stage, mediaNames[1]), quality: 92, animations: "disabled", caret: "hide" });
-  await wait(1_000, undefined, { signal });
+  await frame(mediaNames[1], 1.6);
+  return frames;
 }
 
 export async function record(preview, stage, signal) {
   signal.throwIfAborted();
+  const directory = join(stage, "frames");
+  await mkdir(directory);
   const browser = await chromium.launch({
     timeout: 15_000,
     handleSIGHUP: false,
@@ -98,22 +107,21 @@ export async function record(preview, stage, signal) {
   const close = () => closing ??= browser.close();
   const onAbort = () => { void close().catch(() => {}); };
   signal.addEventListener("abort", onAbort, { once: true });
+  let frames;
   try {
     signal.throwIfAborted();
-    const dir = join(stage, ".video");
     const context = await browser.newContext({
       viewport, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce",
-      locale: "en-US", timezoneId: "UTC", recordVideo: { dir, size: viewport },
+      locale: "en-US", timezoneId: "UTC",
     });
     context.setDefaultTimeout(10_000);
     const page = await context.newPage();
-    await capturePage(page, preview, stage, signal);
-    const video = page.video();
-    await context.close();
-    await rename(await video.path(), join(stage, mediaNames[2]));
-    await rmdir(dir);
+    frames = await capturePage(page, preview, directory, signal);
   } finally {
     signal.removeEventListener("abort", onAbort);
     await close();
   }
+  await encodeVideo(directory, frames, join(stage, mediaNames[2]), signal);
+  for (const name of mediaNames.slice(0, 2)) await copyFile(join(directory, name), join(stage, name));
+  await rm(directory, { recursive: true });
 }
