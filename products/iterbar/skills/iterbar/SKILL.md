@@ -217,10 +217,12 @@ replace an earlier decision only under this section, after application.
    an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
    and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
    with a later unhandled reply that unambiguously changes the intended winner or explicitly answers
-   an outstanding question about it. A later unhandled reply that explicitly instructs you to restore
-   the same unambiguous winner after a recorded decline also starts a fresh decision, even with no
-   outstanding question. Use that reply's ID and time to rank it. An acknowledgement, a bare yes to
-   the closed question, or a reply already handled leaves the recorded decision intact.
+   an outstanding question about it. A later unhandled reply that explicitly instructs you to apply
+   or restore the same unambiguous winner after a recorded decline also starts a fresh decision,
+   even with no outstanding question. Use that reply's ID and time to rank it. If the slot still
+   renders through `Variants`, use the usual rechecks and claim before applying it (rules 5 and 6).
+   If the slot was collapsed by hand, follow rule 4. An acknowledgement, a bare yes to the closed
+   question, or a reply already handled leaves the recorded decision intact.
    Rank a `working` choice's unambiguous, unhandled correction even when its claim still names
    the previous decision. Do not fall back to an older choice while the latest correction awaits
    a safe claim.

@@ -87,10 +87,12 @@ describe("the shipped Iterbar skill", () => {
         },
       },
       {
-        name: "accepts a fresh explicit restore after declining the same winner",
+        name: "accepts a renewed explicit apply or restore after declining the same winner",
         clauses: [
-          [2, "A later unhandled reply that explicitly instructs you to restore the same unambiguous winner after a recorded decline also starts a fresh decision, even with no outstanding question"],
+          [2, "A later unhandled reply that explicitly instructs you to apply or restore the same unambiguous winner after a recorded decline also starts a fresh decision, even with no outstanding question"],
           [2, "Use that reply's ID and time to rank it"],
+          [2, "If the slot still renders through Variants, use the usual rechecks and claim before applying it (rules 5 and 6)"],
+          [2, "If the slot was collapsed by hand, follow rule 4"],
           [2, "An acknowledgement, a bare yes to the closed question, or a reply already handled leaves the recorded decision intact"],
           [4, "Ask whether to restore the chosen one unless a fresh explicit restore instruction under rule 2 already authorizes it"],
         ],
