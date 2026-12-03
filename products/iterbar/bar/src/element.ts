@@ -768,6 +768,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   disconnectedCallback(): void {
+    this.#pendingPinReveal = null;
     // Leaving comment mode withdraws a screenshot still being taken (see #leavePicking).
     this.commentMode = false;
     this.#setCrosshair(false);
@@ -794,7 +795,6 @@ export class IterbarBarElement extends ElementBase {
     this.#hideTooltip();
     this.#watchUrl(false);
     this.#pins.detach();
-    this.#pendingPinReveal = null;
     this.#zoomObserver?.disconnect();
     this.#zoomObserver = null;
     this.#slots.detach();
