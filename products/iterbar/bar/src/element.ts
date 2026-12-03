@@ -1246,7 +1246,7 @@ export class IterbarBarElement extends ElementBase {
       // Without a project or a verified match, credentials identify the store as before.
       const sameStore = previousStore && (previousStore.key === key
         || (this.#project !== null && typeof identity === "string" && identity === previousStore.identity));
-      if (!sameStore && this.#batches.size > 0) {
+      if (!sameStore) {
         this.#batches.clear();
         for (const draft of this.#drafts) {
           draft.batchId = null;

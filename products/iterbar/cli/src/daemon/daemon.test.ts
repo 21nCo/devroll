@@ -229,7 +229,11 @@ describe("feedback API", () => {
     const copiedInfo = await (await call(copied, "/info")).json();
     expect(copiedInfo.storeIdentity).toEqual(expect.any(String));
     expect(copiedInfo.storeIdentity).not.toBe(linked.storeIdentity);
-    await rename(iterbarPaths(root).directory, join(root, "retired-store"));
+    const originalDirectory = iterbarPaths(root).directory;
+    const retired = join(root, "retired-store");
+    await rename(originalDirectory, retired);
+    await mkdir(originalDirectory);
+    await copyFile(join(retired, "store-id"), join(originalDirectory, "store-id"));
     const replacement = await start();
     const replaced = await (await call(replacement, "/info")).json();
     expect(replaced.feedbackDirectory).toBe(verified.feedbackDirectory);

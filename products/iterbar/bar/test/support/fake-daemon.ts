@@ -93,6 +93,7 @@ export async function fakeDaemon(
       for (const socket of daemon.sockets) socket.send(data);
     },
   };
+  let nextPosted = 1;
   await page.route(`${url}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -130,7 +131,8 @@ export async function fakeDaemon(
         return;
       }
       daemon.posts.push(post);
-      const stored = storedFeedback(post.draft, post.screenshot, daemon.posts.length, daemon.dropBatch, post.evidence);
+      while (daemon.items.some((item) => item.id === `posted-${nextPosted}`)) nextPosted += 1;
+      const stored = storedFeedback(post.draft, post.screenshot, nextPosted++, daemon.dropBatch, post.evidence);
       // Stored, but neither answered nor announced: only a listing shows it.
       if (daemon.failFeedbackAfterStore !== null || daemon.dropFeedbackAnswer) daemon.items = [stored, ...daemon.items];
       if (daemon.failFeedbackAfterStore !== null) {

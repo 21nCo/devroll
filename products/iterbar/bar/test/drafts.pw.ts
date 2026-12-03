@@ -258,6 +258,10 @@ for (const scenario of [
     if (sameStore) expect(retry.batchId).toBe(firstAttempt.batchId);
     else expect(retry.batchId).not.toBe(firstAttempt.batchId);
     await expect(inBar(page, ".draft")).toHaveCount(0);
+    if (sameStore) {
+      await openPanel(page, "inbox");
+      await expect(inBar(page, '[data-feedback-id="posted-1"]')).toContainText("First");
+    }
   });
 }
 

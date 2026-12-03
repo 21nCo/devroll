@@ -144,8 +144,10 @@ async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefine
   }
   const marker = await readFile(path, "utf8");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(marker)) return undefined;
-  // Linked paths agree on one identity. A copy of the marker in a different store directory does not.
-  return createHash("sha256").update(marker).update(await realpath(paths.directory)).digest("hex");
+  // A directory replacement must get a new identity even if it contains a copy of this marker.
+  const directory = await realpath(paths.directory);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  return createHash("sha256").update(marker).update(`${dev}:${ino}:${directory}`).digest("hex");
 }
 
 /** Whether `path` is a directory (empty or not); `false` when it does not exist. */
