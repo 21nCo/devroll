@@ -99,14 +99,19 @@ async function capturePage(page, preview, stage, signal) {
   await expect(badge).toHaveText("In progress");
   await wait(500, undefined, { signal });
   await send(`${path}/replies`, { author: { kind: "agent", name: "Iterbar media script" }, text: reply });
+  const framesBeforeDone = frames.length;
   await send(`${path}/status`, { status: "done" });
   await expect(badge).toHaveText("Done");
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  await shot(mediaNames[1]);
+  const done = await shot(mediaNames[1]);
   await wait(900, undefined, { signal });
   await page.screencast.stop();
+  if (frames.length === framesBeforeDone) throw new Error("Screencast stopped delivering frames before the Done state");
+  // End on the verified Done view even if the last screencast frame was
+  // sampled while the UI was updating.
+  frames.push({ data: done, timestamp: frames.at(-1).timestamp + 1_000 / videoFps });
   return frames;
 }
 
