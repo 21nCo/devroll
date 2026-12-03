@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { ReactBabelOptions } from "../source/index.js";
 
-/** Whether `@vitejs/plugin-react`'s Babel pass can parse module `id`, whose code is `code`, with the options `babel` its hooks receive. */
+/** Whether the analysis can join the Babel pass for module `id` with its code and hook options. */
 export type ReactParse = (code: string, id: string, babel: ReactBabelOptions) => boolean;
 
 type ParseSync = (code: string, options: Record<string, unknown>) => unknown;
@@ -21,17 +21,22 @@ function loadParseSync(appRoot: string): ParseSync | null {
 }
 
 /**
- * The parse that `@vitejs/plugin-react` (as the app at `appRoot` resolves it) runs before its Babel plugins, or null
- * when its `@babel/core` cannot be loaded. It parses as the plugin does: with the hook's options (plugins, presets and
- * `parserOpts`, which may enable syntax such as decorators), as a module, with JSX unless the file is `.ts` and with
- * TypeScript for `.ts` and `.tsx`. A module it cannot parse would make that Babel pass throw.
+ * Preflights the parse before adding an analysis plugin that can make React run Babel. Returns null when the app's
+ * `@babel/core` cannot be loaded.
+ * The preflight uses the hook's Babel options, including JSX and TypeScript as appropriate for the module's extension.
+ * With Babel config files enabled, React already runs Babel and its async transform can load those configs.
  */
 export function reactParse(appRoot: string): ReactParse | null {
   if (!parsers.has(appRoot)) parsers.set(appRoot, loadParseSync(appRoot));
   const parseSync = parsers.get(appRoot) ?? null;
   if (parseSync === null) return null;
   return (code, id, babel) => {
-    const options = babel as ReactBabelOptions & { parserOpts?: { plugins?: unknown[] } };
+    const options = babel as ReactBabelOptions & {
+      babelrc?: boolean;
+      configFile?: boolean | string;
+      parserOpts?: { plugins?: unknown[] };
+    };
+    if (options.babelrc || options.configFile) return true;
     const path = id.split("?")[0]!;
     const parserPlugins = [...(options.parserOpts?.plugins ?? [])];
     if (!path.endsWith(".ts")) parserPlugins.push("jsx");
@@ -66,7 +71,7 @@ export interface ReactCompiles {
 /**
  * The code `@vitejs/plugin-react` compiles, which its `api.reactBabel` hooks do not receive: its transform, after every
  * transform before it, is wrapped to hold the code while it runs up to its first `await`, which is where it calls the
- * hooks. The analysis parses that code, so it never asks for a Babel pass on code the pass cannot parse.
+ * hooks. The preflight checks that code when Babel config files are disabled.
  *
  * Hooks after Iterbar's can still change the options (a parser plugin added or removed), so the pass decides: when one
  * that the analysis joined fails, `failed` is told (and leaves the analysis out of the module), and the transform runs
