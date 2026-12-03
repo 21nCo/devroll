@@ -1312,13 +1312,15 @@ export class IterbarBarElement extends ElementBase {
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
     const failed = submitted.length - sent;
     if (failed === 0) this.#batches.delete(batchId);
-    if (ungrouped) {
-      // The daemon drops batches, so what is left is not part of one either: a retry starts afresh.
+    if (storeChanged) this.#batchStore = null;
+    if (ungrouped || storeChanged) {
+      // A daemon that drops batches or changes its feedback store cannot preserve this batch.
       this.#batches.delete(batchId);
       for (const draft of this.#drafts) {
         if (draft.batchId !== batchId) continue;
         draft.batchId = null;
         draft.batchIndex = null;
+        if (storeChanged) draft.mayBeStored = false;
       }
     }
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.
