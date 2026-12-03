@@ -86,16 +86,17 @@ describe("iterbar check", () => {
   });
 
   it("recognizes flags after a separated option", async () => {
-    const argsAndErrors = [
-      [["--root", "--mode", "production"], "--root needs a value"],
-      [["--config", "--mode=staging"], "--config needs a value"],
-      [["--mode", "--unknown"], "--mode needs a value"],
-      [["--mode", "-x"], "--mode needs a value"],
+    const argsAndFlags = [
+      [["--root", "--mode", "production"], "--root"],
+      [["--config", "--mode=staging"], "--config"],
+      [["--mode", "--unknown"], "--mode"],
+      [["--mode", "-x"], "--mode"],
     ] as const;
     const load = async () => { throw new Error("unexpected check load"); };
-    for (const [args, error] of argsAndErrors) {
+    for (const [args, flag] of argsAndFlags) {
       const refused = io();
       expect(await runCheckCommand(args, refused.io, load)).toBe(2);
+      const error = `${flag} needs a value (use ${flag}=<value> for one that starts with "-")`;
       expect(refused.out).toEqual({ stdout: "", stderr: `iterbar check: ${error}\n\n${CHECK_USAGE}` });
     }
     for (const help of ["--help", "-h"]) {

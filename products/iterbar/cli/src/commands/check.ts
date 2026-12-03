@@ -15,6 +15,8 @@ Options:
   --config <file>     Its Vite config file (default: vite.config.* in that directory)
   --mode <mode>       The Vite mode (default: production)
   -h, --help          Show this help
+
+Use --option=value for a value that starts with "-", for example --config=-vite.config.ts.
 `;
 
 export interface CheckCommandIo {
@@ -54,8 +56,9 @@ function parseArgs(args: readonly string[]): ParsedArgs {
       value = args[index];
       if (value === "-h" || value === "--help") return { help: true };
     } else value = arg.slice(equals + 1);
-    if (!value || (equals === -1 && value.startsWith("-") && value !== "-")) {
-      throw new Error(`${flag} needs a value`);
+    if (!value) throw new Error(`${flag} needs a value`);
+    if (equals === -1 && value.startsWith("-") && value !== "-") {
+      throw new Error(`${flag} needs a value (use ${flag}=<value> for one that starts with "-")`);
     }
     if (parsed[field] !== undefined) throw new Error(`${flag} was given more than once`);
     parsed[field] = value;
