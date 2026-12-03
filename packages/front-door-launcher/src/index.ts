@@ -127,14 +127,41 @@ export function findNpmCli(options: {
  */
 export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
   const windows = process.platform === "win32";
-  const expression = "'DEVROLL_NPM_ENV=' + JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS,process.env.DEVROLL_LAUNCHER_NPM_CWD])";
-  // Record the shell's directory before a Node preload can change it.
-  const command = windows
-    ? `set "DEVROLL_LAUNCHER_NPM_CWD=%CD%" & "%DEVROLL_LAUNCHER_NODE%" -p "${expression}"`
-    : `DEVROLL_LAUNCHER_NPM_CWD="$(pwd -P)" "$DEVROLL_LAUNCHER_NODE" -p "${expression}"`;
   const shell = windows ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh";
+  // Ask the shell itself for the environment, so npm's Node preloads only run with the actual CLI.
+  const command = windows
+    ? `""${shell}" /d /u /s /c "echo DEVROLL_NPM_ENV_BEGIN&set PATH&set NODE_OPTIONS 2>nul&cd&echo DEVROLL_NPM_ENV_END&exit /b 0""`
+    : `printf 'DEVROLL_NPM_ENV_BEGIN\\000%s\\000%s\\000%s\\000' "$PATH" "$NODE_OPTIONS" "$(pwd -P)"`;
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
     `--script-shell=${shell}`, "--call", command];
+}
+
+function readNpmEnvironment(output: Buffer): { npmPath: string; nodeOptions: string | undefined; npmCwd: string } {
+  let npmPath: string | undefined;
+  let nodeOptions: string | undefined;
+  let npmCwd: string | undefined;
+  if (process.platform === "win32") {
+    // cmd /u writes UTF-16LE. Isolate its report before decoding any surrounding npm output.
+    const start = Buffer.from("DEVROLL_NPM_ENV_BEGIN\r\n", "utf16le");
+    const end = Buffer.from("DEVROLL_NPM_ENV_END\r\n", "utf16le");
+    const begin = output.lastIndexOf(start);
+    const finish = output.indexOf(end, begin + start.length);
+    if (begin >= 0 && finish >= 0) {
+      const lines = output.subarray(begin + start.length, finish).toString("utf16le").trimEnd().split(/\r?\n/u);
+      npmCwd = lines.pop();
+      npmPath = lines.find((line) => /^path=/iu.test(line))?.slice("path=".length);
+      nodeOptions = lines.find((line) => /^node_options=/iu.test(line))?.slice("node_options=".length);
+    }
+  } else {
+    const start = "DEVROLL_NPM_ENV_BEGIN\0";
+    const text = output.toString("utf8");
+    const begin = text.lastIndexOf(start);
+    if (begin >= 0) [npmPath, nodeOptions, npmCwd] = text.slice(begin + start.length).split("\0");
+  }
+  if (npmPath === undefined || !npmCwd || !path.isAbsolute(npmCwd)) {
+    throw new LauncherError("could not read the environment prepared by npm");
+  }
+  return { npmPath, nodeOptions: nodeOptions || undefined, npmCwd };
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -210,30 +237,17 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   const env = { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: caller };
   const npmOutput = async (argv: string[]) => {
-    const npmEnv = { ...env, DEVROLL_LAUNCHER_NODE: process.execPath };
     const child = npmCli
-      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env: npmEnv })
-      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env: npmEnv });
-    let output = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
-    return { end: await waitForChild(child, "npm"), output };
+      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env })
+      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env });
+    const chunks: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+    const end = await waitForChild(child, "npm");
+    return { end, output: Buffer.concat(chunks) };
   };
   const probe = await npmOutput(npmResolveArgs(config, version));
   if (probe.end.code !== 0 || probe.end.stoppedBy) return probe.end;
-  const prefix = "DEVROLL_NPM_ENV=";
-  const reported = probe.output.split(/\r?\n/u).findLast((line) => line.startsWith(prefix));
-  let prepared: unknown;
-  try {
-    prepared = JSON.parse(reported?.slice(prefix.length) ?? "");
-  } catch {
-    throw new LauncherError("could not read the environment prepared by npm");
-  }
-  if (!Array.isArray(prepared) || typeof prepared[0] !== "string"
-    || (prepared[1] !== null && typeof prepared[1] !== "string")
-    || typeof prepared[2] !== "string" || !path.isAbsolute(prepared[2])) {
-    throw new LauncherError("could not read the environment prepared by npm");
-  }
-  const [npmPath, nodeOptions, npmCwd]: [string, string | null, string] = [prepared[0], prepared[1], prepared[2]];
+  const { npmPath, nodeOptions, npmCwd } = readNpmEnvironment(probe.output);
 
   let file: string | undefined;
   for (const binDir of npmPath.split(path.delimiter)) {
@@ -247,12 +261,12 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--no-link",
       "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"]);
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
-    file = listedPackageBin(config, version, listing.output);
+    file = listedPackageBin(config, version, listing.output.toString("utf8"));
   }
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
   // Node resolves relative preloads from npm's selected directory. The CLI then restores the caller's folder.
   const cli = spawn(process.execPath, [file, ...args], {
-    cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions ?? undefined },
+    cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions },
   });
   return waitForChild(cli, config.cliBin);
 }
