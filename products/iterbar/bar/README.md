@@ -139,8 +139,8 @@ with the full source location and the selector in its tooltip. Picking another e
 drops the pick, and Escape leaves comment mode from anywhere, discarding a
 draft not yet posted (see below for one already posted). While comment mode
 is off the picker has no page listeners and its outline layer is hidden, so
-the page gets every event apart from the bar's shortcuts (Ctrl/Cmd+., C
-outside text fields, and Alt+Shift+I). A page
+the page gets every event apart from the bar's shortcuts (Ctrl/Cmd+., the
+comment shortcut outside text fields, and Alt+Shift+I). A page
 script's own `element.click()` is never taken for a pick. The picker listens
 on `window` in the capture phase, so only capture listeners the page added
 to `window` before it can still see picking input.
@@ -366,11 +366,15 @@ Removing the element closes the stream and cancels every timer.
 
 - **Ctrl/Cmd+.** expands or collapses the toolbar from anywhere on the page;
   expanding moves focus to the Comment button, collapsing moves focus that was
-  in the toolbar to the logo (Alt+Shift+I does the same). **C** toggles comment mode. Neither shortcut applies while focus is
+  in the toolbar to the logo (Alt+Shift+I does the same). **C** toggles comment mode by default. Neither shortcut applies while focus is
   in a text field, an editable element or a custom element whose shadow root
   the bar cannot read (it may hold a field); the toolbar's buttons still work. **Escape** leaves comment mode, cancels a draft being edited,
   clears an inbox selection, or closes the open panel and returns focus to its
   button.
+- Set the `commentShortcut` mount option or element property, or the
+  `comment-shortcut` attribute, to a single letter to replace **C**. An empty
+  string disables the bare shortcut. The Comment button still toggles comment
+  mode and its tooltip shows the configured key when there is one.
 - Every control is a native button, select or summary, so it can be reached
   with Tab in visual order (the toolbar, then the open panel), and each one
   shows a focus ring. Counts, the connection and what a send did are

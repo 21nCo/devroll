@@ -123,6 +123,9 @@ function isToggleShortcut(event: KeyboardEvent): boolean {
   return event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === "KeyI";
 }
 
+const DEFAULT_COMMENT_SHORTCUT = "c";
+const COMMENT_SHORTCUT_LETTER = /^\p{L}$/u;
+
 /** The built-in elements that may host a shadow root (`attachShadow`). */
 const SHADOW_HOSTS = new Set([
   "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav",
@@ -266,7 +269,7 @@ interface Draft {
  */
 export class IterbarBarElement extends ElementBase {
   static get observedAttributes(): string[] {
-    return ["daemon-url", "token", "project"];
+    return ["daemon-url", "token", "project", "comment-shortcut"];
   }
 
   readonly #root: ShadowRoot;
@@ -311,8 +314,9 @@ export class IterbarBarElement extends ElementBase {
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
+  #commentShortcut = DEFAULT_COMMENT_SHORTCUT;
   readonly #comment = h("button", {
-    type: "button", class: "tool", "data-role": "comment", "aria-pressed": "false", "aria-label": "Comment", "aria-keyshortcuts": "C",
+    type: "button", class: "tool", "data-role": "comment", "aria-pressed": "false", "aria-label": "Comment",
   }, icon("comment"));
   /** The inbox and the draft tray share one button and one sheet, switched by the tabs at the sheet's top. */
   readonly #inboxButton = h("button", {
@@ -482,7 +486,7 @@ export class IterbarBarElement extends ElementBase {
       this.#variantsButton, this.#settingsButton, this.#helpButton);
     this.#dock = h("div", { class: "dock bar", role: "region", "aria-label": "Iterbar", popover: "manual" }, toolbar, this.#panel, this.#tooltip);
     const mod = modKey();
-    tip(this.#comment, "Comment", "C", "Pick an element and write a comment on it. Esc leaves.");
+    this.#updateCommentShortcut();
     tip(this.#variantsButton, "Variants", null, "Switch between the variants of each slot on this page");
     tip(this.#settingsButton, "Settings", null, "The daemon, updates, the toolbar and this project's Iterbar data");
     this.#toggleKeys = `${mod} .`;
@@ -622,6 +626,17 @@ export class IterbarBarElement extends ElementBase {
     this.#queueReconnect();
   }
 
+  /** The single letter that toggles comment mode (`c` by default). An empty string disables this shortcut. */
+  get commentShortcut(): string {
+    return this.#commentShortcut;
+  }
+
+  set commentShortcut(value: string) {
+    const valid = typeof value === "string" && (value === "" || COMMENT_SHORTCUT_LETTER.test(value));
+    this.#commentShortcut = valid ? value : DEFAULT_COMMENT_SHORTCUT;
+    this.#updateCommentShortcut();
+  }
+
   /**
    * Whether the bar records the page's console, error, network and WebSocket evidence and attaches it to comments; on
    * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and no comment is
@@ -705,6 +720,10 @@ export class IterbarBarElement extends ElementBase {
   }
 
   attributeChangedCallback(name: string, _previous: string | null, value: string | null): void {
+    if (name === "comment-shortcut") {
+      this.commentShortcut = value ?? DEFAULT_COMMENT_SHORTCUT;
+      return;
+    }
     if (name === "project") {
       this.project = value;
       return;
@@ -723,7 +742,7 @@ export class IterbarBarElement extends ElementBase {
     if (pending !== undefined) this.#saveState({ ...this.#state, expanded: pending });
     // Properties set on the element before it was upgraded are own properties that hide the accessors. They are
     // applied after the stored state, so an assigned `expanded` or `collapsed` wins over the saved one.
-    for (const property of ["project", "daemonUrl", "token", "evidence", "commentMode", "expanded", "collapsed"] as const) {
+    for (const property of ["project", "daemonUrl", "token", "evidence", "commentShortcut", "commentMode", "expanded", "collapsed"] as const) {
       if (!Object.hasOwn(this, property)) continue;
       const value = (this as Record<string, unknown>)[property];
       delete (this as Record<string, unknown>)[property];
@@ -822,7 +841,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
     if (event.repeat || event.defaultPrevented) return;
-    // Text fields keep both shortcuts: Ctrl/Cmd+. is an editor command in some (Quick Fix), C is a letter.
+    // Text fields keep both shortcuts: Ctrl/Cmd+. is an editor command in some (Quick Fix), and the comment key is a letter.
     if (isTextEntry(event.composedPath()[0])) return;
     // Turned off in the settings: the page keeps both keys.
     if (!this.#state.shortcuts) return;
@@ -836,11 +855,21 @@ export class IterbarBarElement extends ElementBase {
       else if (focusInside && (!this.#root.activeElement || !isRendered(this.#root.activeElement))) this.#logo.focus();
       return;
     }
-    if (event.key !== "c" && event.key !== "C") return;
+    if (!this.#commentShortcut || event.key.toLowerCase() !== this.#commentShortcut.toLowerCase()) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     event.preventDefault();
     this.commentMode = !this.#commentMode;
   };
+
+  #updateCommentShortcut(): void {
+    const upper = this.#commentShortcut.toUpperCase();
+    // Some letters uppercase to more than one character. Keep the configured letter in that case.
+    const shortcut = COMMENT_SHORTCUT_LETTER.test(upper) ? upper : this.#commentShortcut;
+    if (shortcut) this.#comment.setAttribute("aria-keyshortcuts", shortcut);
+    else this.#comment.removeAttribute("aria-keyshortcuts");
+    tip(this.#comment, "Comment", shortcut, "Pick an element and write a comment on it. Esc leaves.");
+    if (this.#tooltipFor === this.#comment) this.#showTooltip(this.#comment);
+  }
 
   /** Takes a click in comment mode; refused while the current pick's comment is being sent. */
   #onPick(element: Element): boolean {
@@ -1955,6 +1984,8 @@ export interface MountIterbarBarOptions {
   readonly token?: string | null;
   /** The project's root folder; see {@link IterbarBarElement.project}. */
   readonly project?: string | null;
+  /** The bare letter that toggles comment mode; see {@link IterbarBarElement.commentShortcut}. */
+  readonly commentShortcut?: string;
   /** Where to add the bar when the page has none; defaults to `document.body`. */
   readonly target?: Element;
   /** The dev server's side (the Iterbar Vite plugin passes it): versions, the CLI, and starting the daemon again. */
@@ -1971,6 +2002,7 @@ export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBa
   defineIterbarBar();
   const bar = document.querySelector(BAR_TAG) ?? document.createElement(BAR_TAG);
   if (options.project !== undefined) bar.project = options.project;
+  if (options.commentShortcut !== undefined) bar.commentShortcut = options.commentShortcut;
   bar.daemonUrl = options.daemonUrl ?? null;
   bar.token = options.token ?? null;
   if (options.devServer !== undefined) bar.devServer = options.devServer;

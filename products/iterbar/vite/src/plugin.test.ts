@@ -171,6 +171,13 @@ describe("iterbar() in vite dev", () => {
     expect(client.body).toContain('"/__iterbar/updates"');
   });
 
+  it.each(["", "m"])("passes commentShortcut %j to the bar's mount call", async (commentShortcut) => {
+    const { port } = await devServer({ plugins: [iterbar({ commentShortcut })] });
+    const client = await get(port, `/@id/${CLIENT_ID}`);
+    expect(client.status).toBe(200);
+    expect(client.body).toContain(`commentShortcut: ${JSON.stringify(commentShortcut)}, devServer: devServer(about)`);
+  });
+
   it("serves the token to the dev server's own pages only, under Vite's base", async () => {
     const { port } = await devServer({ base: "/app/" });
     expect((await get(port, "/app/")).body).toContain(`src="/app/@id/${CLIENT_ID}"`);
