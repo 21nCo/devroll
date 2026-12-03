@@ -313,6 +313,39 @@ test("a toolbar removed in the middle of a drag comes back at its saved place", 
   await expect(inBar(page, "[data-role=comment]")).toBeHidden();
 });
 
+test("a wrapped toolbar keeps its drop position at 280 px", async ({ page, openFixture }) => {
+  await page.setViewportSize({ width: 280, height: 568 });
+  await openFixture();
+  await registerSlots(page, [PRICING]);
+  await mountBar(page, { expanded: false });
+  const toolbar = inBar(page, ".toolbar");
+  const logo = inBar(page, "[data-role=logo]");
+  const collapsed = (await toolbar.boundingBox())!;
+
+  await logo.hover();
+  await expect(inBar(page, "[data-role=tooltip]")).toContainText("Expand Iterbar");
+  await expect(inBar(page, "[data-role=comment]")).toBeHidden();
+  await logo.click();
+  expect((await toolbar.boundingBox())!.height).toBeGreaterThan(collapsed.height * 1.5);
+  const start = (await logo.boundingBox())!;
+
+  await dragLogo(page, 16, { release: false });
+  await expect(inBar(page, ".dock")).toHaveAttribute("data-dragging", "");
+  const drop = (await toolbar.boundingBox())!;
+  expect(drop.height).toBeGreaterThan(collapsed.height * 1.5);
+  const dropLogoX = (await logo.boundingBox())!.x;
+  expect(dropLogoX).toBeGreaterThan(start.x + 8);
+  await page.mouse.up();
+  expect(Math.abs((await toolbar.boundingBox())!.x - drop.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await logo.boundingBox())!.x - dropLogoX)).toBeLessThanOrEqual(1);
+
+  await page.mouse.move(5, 5);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(Math.abs((await toolbar.boundingBox())!.x - drop.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await logo.boundingBox())!.x - dropLogoX)).toBeLessThanOrEqual(1);
+  await expect(logo).toHaveAttribute("aria-expanded", "true");
+});
+
 test("dragging with the wide agent panel open keeps the panel in view and drops without a jump", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin, []);
   await openFixture();
