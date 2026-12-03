@@ -463,7 +463,12 @@ export class IterbarBarElement extends ElementBase {
         }
         await this.#startDaemon(current);
       },
-      deleteAll: () => this.#requireConnection().deleteAll(),
+      deleteAll: async () => {
+        const store = this.#batchStore;
+        const result = await this.#requireConnection().deleteAll();
+        if (result.deleted > 0 && this.#batchStore === store) this.#batchStore = null;
+        return result;
+      },
       clearDrafts: () => {
         if (this.#sendingBatch) return 0;
         const before = this.#drafts.length;

@@ -632,7 +632,11 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   try {
     const clock = new StoreClock(options.now);
     await sweep(paths, clock);
-    const identity = await openStoreIdentity(paths);
+    const identity = await openStoreIdentity(paths).catch((error: unknown) => {
+      // An old marker can belong to a previous owner even when the rest of the store is writable.
+      if (errnoCode(error) === "EACCES" || errnoCode(error) === "EPERM") return undefined;
+      throw error;
+    });
     await lock.confirmAcquired();
     return new FileFeedbackStore(paths, identity, lock, clock, options);
   } catch (error) {

@@ -192,7 +192,7 @@ test("a draft withdrawn after a failed send no longer counts toward its batch", 
 });
 
 for (const scenario of [
-  "known project", "late project alias", "different project", "recreated store", "legacy round trip", "no project",
+  "known project", "late project alias", "different project", "recreated store", "legacy round trip", "no project", "cleared feedback",
 ] as const) {
   test(`a draft retry uses the right batch after reconnection (${scenario})`, async ({ page, openFixture, fixtureServer }) => {
     const first = await fakeDaemon(page, fixtureServer.origin, [], {
@@ -202,7 +202,7 @@ for (const scenario of [
     const sameStore = scenario === "known project" || scenario === "late project alias";
     const root = scenario === "different project" ? "/work/other" : "/work/shop";
     const project = scenario === "no project" ? undefined : scenario === "late project alias" ? "/linked/shop" : root;
-    const startsNamed = scenario === "known project" || scenario === "legacy round trip";
+    const startsNamed = scenario === "known project" || scenario === "legacy round trip" || scenario === "cleared feedback";
     await open(page, openFixture, first.url, first.token, startsNamed ? project : undefined);
     await inBar(page, "[data-role=comment]").click();
     await draft(page, "suggest", "First");
@@ -224,9 +224,17 @@ for (const scenario of [
       await mountBar(page, { daemonUrl: first.url, token: first.token, project });
       await openPanel(page, "drafts");
     }
+    if (scenario === "cleared feedback") {
+      await openPanel(page, "settings");
+      await inBar(page, "[data-role=data-delete]").click();
+      await inBar(page, "[data-role=data-delete-confirm]").click();
+      await expect(inBar(page, "[data-role=settings-message]")).toHaveText("Deleted 2 items.");
+      await openPanel(page, "drafts");
+    }
     const restarted = await fakeDaemon(page, fixtureServer.origin, sameStore ? first.items : [], {
       projectRoot: root,
-      storeIdentity: sameStore || scenario === "no project" ? "test-original-store" : "test-other-store",
+      storeIdentity: sameStore || scenario === "no project" || scenario === "cleared feedback"
+        ? "test-original-store" : "test-other-store",
     });
     await mountBar(page, { daemonUrl: restarted.url, token: restarted.token, project });
     await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
