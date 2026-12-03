@@ -1,0 +1,24 @@
+products/iterbar/vite/src/check/usage.ts
+  s_c3520ac7222e82::t_8330c559978d36 77
+  s_c3520ac7222e82::t_7d4545c1082b36 78,80-83,270,278-286,302-305,307,425,428,452
+products/iterbar/vite/src/index.ts
+  s_c3520ac7222e82::t_93966487b2cdaf 7,208-209,390
+products/iterbar/vite/src/check/check.test.ts
+  s_c3520ac7222e82::t_93966487b2cdaf 1341-1369,1493,1506-1507
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b35267fd3953527ad61c9a26986c71d3165a1db7",
+  "prompts": {},
+  "sessions": {
+    "s_c3520ac7222e82": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ca5-2421-7c92-bd10-a3c2fa5d3db3",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
