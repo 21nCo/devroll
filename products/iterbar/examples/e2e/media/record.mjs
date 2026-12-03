@@ -5,6 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
 import { checkEncoder, encodeVideo, videoFps } from "./encode.mjs";
+import { finishScreencast } from "./frames.mjs";
 import { mediaNames } from "./runner.mjs";
 
 const viewport = { width: 1200, height: 750 };
@@ -38,14 +39,14 @@ async function connect(preview, signal) {
   };
 }
 
-async function waitForFrame(ready, signal, message) {
+async function waitForFirstFrame(ready, signal) {
   try {
     await wait(5_000, undefined, { signal: AbortSignal.any([signal, ready]) });
   } catch (error) {
     signal.throwIfAborted();
     if (!ready.aborted) throw error;
   }
-  if (!ready.aborted) throw new Error(message);
+  if (!ready.aborted) throw new Error("Chromium did not start delivering screencast frames");
 }
 
 async function capturePage(page, preview, stage, signal) {
@@ -62,17 +63,16 @@ async function capturePage(page, preview, stage, signal) {
   await expect(bar.locator("[data-role=status]")).toHaveText("Connected");
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
-  let frameReady = new AbortController();
-  let frameAfter = 0;
+  const frameReady = new AbortController();
   await page.screencast.start({
     size: viewport,
     fps: videoFps,
     onFrame: ({ data, timestamp }) => {
       frames.push({ data, timestamp });
-      if (timestamp >= frameAfter) frameReady.abort();
+      if (frames.length === 1) frameReady.abort();
     },
   });
-  await waitForFrame(frameReady.signal, signal, "Chromium did not start delivering screencast frames");
+  await waitForFirstFrame(frameReady.signal, signal);
   await wait(600, undefined, { signal });
 
   await commentButton.click();
@@ -109,15 +109,7 @@ async function capturePage(page, preview, stage, signal) {
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  frameReady = new AbortController();
-  frameAfter = Date.now();
-  // A static document may not emit another frame until Chrome repaints.
-  await page.addStyleTag({ content: "html { background-color: rgb(254 254 254); }" });
-  await waitForFrame(frameReady.signal, signal, "Screencast did not deliver a frame of the Done state");
-  await shot(mediaNames[1]);
-  await wait(900, undefined, { signal });
-  await page.screencast.stop();
-  return frames;
+  return finishScreencast(page, frames, join(stage, mediaNames[1]));
 }
 
 export async function record(preview, stage, signal) {
@@ -133,7 +125,7 @@ export async function record(preview, stage, signal) {
   const close = () => closing ??= browser.close();
   const onAbort = () => { void close().catch(() => {}); };
   signal.addEventListener("abort", onAbort, { once: true });
-  let frames;
+  let sequence;
   try {
     signal.throwIfAborted();
     const context = await browser.newContext({
@@ -142,19 +134,11 @@ export async function record(preview, stage, signal) {
     });
     context.setDefaultTimeout(10_000);
     const page = await context.newPage();
-    frames = await capturePage(page, preview, stage, signal);
+    sequence = await capturePage(page, preview, stage, signal);
   } finally {
     signal.removeEventListener("abort", onAbort);
     await close();
   }
-  // Keep the last frame in each output tick so closely spaced frames do not
-  // extend the video. Timestamp gaps still preserve pauses on a static page.
-  const sampled = new Map();
-  const start = frames[0].timestamp;
-  for (const { data, timestamp } of frames) {
-    sampled.set(Math.max(0, Math.round((timestamp - start) * videoFps / 1_000)), data);
-  }
-  const sequence = [...sampled.entries()].sort(([left], [right]) => left - right);
   const directory = join(stage, "frames");
   await mkdir(directory);
   const manifest = [];
