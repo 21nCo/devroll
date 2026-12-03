@@ -178,6 +178,7 @@ const cases: Case[] = [
   },
   { schema: "slotReportSchema", valid: slotReport, invalid: { ...slotReport, pageUrl: "javascript:alert(1)" }, path: "pageUrl" },
   // feedback
+  { schema: "feedbackStoreIdentitySchema", valid: "test-store-id", invalid: "", path: "" },
   { schema: "feedbackKindSchema", valid: "choose_variant", invalid: "vote", path: "" },
   { schema: "feedbackStatusSchema", valid: "needs-info", invalid: "closed", path: "" },
   { schema: "boundingBoxSchema", valid: boundingBox, invalid: { ...boundingBox, width: -1 }, path: "width" },
