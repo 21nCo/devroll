@@ -1,9 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { binFile as binFileOf, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
@@ -135,13 +137,14 @@ function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string
   return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd, timeout: 4000 });
 }
 
-async function stopLauncher(bin: string, env: NodeJS.ProcessEnv, ready: string, signal: NodeJS.Signals) {
+async function stopLauncher(bin: string, env: NodeJS.ProcessEnv, ready: string, signal: NodeJS.Signals, readyTimeout = 1500) {
   const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv(env), stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
   const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("close", (code, endedBy) => resolve([code, endedBy])));
   try {
-    for (let tries = 0; !existsSync(ready) && tries < 75; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    const deadline = Date.now() + readyTimeout;
+    while (!existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(existsSync(ready)).toBe(true);
     expect(launcher.kill(signal)).toBe(true);
     expect(await ended).toEqual([null, signal]);
@@ -339,3 +342,81 @@ setTimeout(() => appendFileSync(ready, "\\nfinished"), 2500);
     expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/u);
   });
 });
+
+
+// Hosted checks opt in using an actual npm installation. The package and registry are local to this test.
+it.runIf(process.env.FRONT_DOOR_TEST_REAL_NPM === "1")("cold-fetches the exact CLI through real npm and runs its bin", async () => {
+  const npmCli = process.env.FRONT_DOOR_TEST_NPM_CLI ?? resolve(dirname(process.execPath),
+    process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
+  expect(existsSync(npmCli)).toBe(true);
+  const ready = join(temporary, "cli-ready.json");
+  const bin = await installCopy(temporary);
+  const cliFile = await fakeCli(join(temporary, "fixture"), version, `
+import { writeFileSync } from "node:fs";
+const ready = ${JSON.stringify(ready)};
+if (process.platform !== "win32") {
+  process.once("SIGTERM", () => {
+    writeFileSync(ready + ".signal", "SIGTERM");
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(98), 20_000);
+}
+writeFileSync(ready, JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }));
+`);
+  const packageRoot = dirname(dirname(cliFile));
+  const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
+  const npmEnv = testEnv({
+    npm_execpath: npmCli,
+    npm_config_cache: join(temporary, "fresh npm cache"),
+    npm_config_userconfig: join(temporary, "user.npmrc"),
+    npm_config_globalconfig: join(temporary, "global.npmrc"),
+    npm_config_fetch_retries: "0",
+    npm_config_fetch_timeout: "12000",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+  });
+  const pack = execFileSync(process.execPath, [npmCli, "pack", "--ignore-scripts", "--json", "--pack-destination", temporary],
+    { cwd: packageRoot, encoding: "utf8", env: npmEnv, timeout: 8000 });
+  const [{ filename }] = JSON.parse(pack);
+  const tarball = await readFile(join(temporary, filename));
+  let downloaded = false;
+  const server = createServer((request, response) => {
+    if (decodeURIComponent(request.url ?? "") === "/@sample/cli") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({
+        name: config.cliPackage,
+        "dist-tags": { latest: version },
+        versions: { [version]: { ...manifest, dist: { tarball: `http://${request.headers.host}/fixture.tgz` } } },
+      }));
+    } else if (request.url === "/fixture.tgz") {
+      downloaded = true;
+      response.setHeader("content-type", "application/octet-stream");
+      response.end(tarball);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("npm fixture registry did not bind a port");
+    const env = { ...npmEnv, npm_config_registry: `http://127.0.0.1:${address.port}` };
+    if (process.platform === "win32") {
+      const args = ["mcp", "a b", "a\"b"];
+      await promisify(execFile)(process.execPath, [bin, ...args], { cwd: temporary, env, timeout: 20_000 });
+      expect(JSON.parse(await readFile(ready, "utf8")).args).toEqual(args);
+    } else {
+      await stopLauncher(bin, env, ready, "SIGTERM", 15_000);
+      const { pid, args } = JSON.parse(await readFile(ready, "utf8"));
+      expect(args).toEqual(["mcp"]);
+      expect(await readFile(ready + ".signal", "utf8")).toBe("SIGTERM");
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
+    }
+    expect(downloaded).toBe(true);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+}, 30_000);
