@@ -125,11 +125,15 @@ export function findNpmCli(options: {
  * otherwise win over) makes npm check the registry's metadata, so a version published after npm last cached the
  * package's metadata is found.
  */
-export function npmResolveArgs(config: LauncherConfig, version: string, execPath = process.execPath): string[] {
-  // npm quotes arguments for its script shell, but uses the first token verbatim as the command.
-  const command = process.platform === "win32" ? `"${execPath}"` : `'${execPath.replaceAll("'", "'\"'\"'")}'`;
+export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
+  // cmd /s /c removes the outer quotes; the inner quotes keep the expanded executable path intact.
+  const windows = process.platform === "win32";
+  const command = windows
+    ? '""%DEVROLL_LAUNCHER_NODE%" -p "JSON.stringify(process.env.PATH)""'
+    : `"$DEVROLL_LAUNCHER_NODE" -p 'JSON.stringify(process.env.PATH)'`;
+  const shell = windows ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh";
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
-    "--", command, "-p", "JSON.stringify(process.env.PATH)"];
+    `--script-shell=${shell}`, "--call", command];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -205,9 +209,10 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   const env = { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: caller };
   const npmOutput = async (argv: string[]) => {
+    const npmEnv = { ...env, DEVROLL_LAUNCHER_NODE: process.execPath };
     const child = npmCli
-      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env })
-      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env });
+      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env: npmEnv })
+      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env: npmEnv });
     let output = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
     return { end: await waitForChild(child, "npm"), output };
@@ -231,7 +236,8 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   }
   if (!file) {
     // npm exec can use a nested or aliased package without exposing its canonical path.
-    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root"]);
+    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root",
+      "--include=prod", "--include=dev", "--include=optional", "--include=peer"]);
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
     file = listedPackageBin(config, version, listing.output);
   }

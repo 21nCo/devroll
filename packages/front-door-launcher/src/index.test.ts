@@ -207,10 +207,11 @@ describe("findNpmCli", () => {
 
 describe("the front door's command", () => {
   it("asks npm to resolve the exact CLI version and print the resulting PATH", () => {
-    const node = join(temporary, "Node installation with spaces", basename(process.execPath));
-    const quote = process.platform === "win32" ? '"' : "'";
-    expect(npmResolveArgs(config, version, node)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline",
-      `--package=@sample/cli@${version}`, "--", quote + node + quote, "-p", "JSON.stringify(process.env.PATH)"]);
+    const args = npmResolveArgs(config, version);
+    expect(args.slice(0, 5)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@sample/cli@${version}`]);
+    expect(args.at(-2)).toBe("--call");
+    expect(args.at(-1)).toContain("DEVROLL_LAUNCHER_NODE");
+    expect(args.at(-1)).toContain("JSON.stringify(process.env.PATH)");
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -266,7 +267,8 @@ describe("the front door's command", () => {
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["validate", "review.json"] });
     expect((await npmCalls(log)).map(({ args }) => args)).toEqual([
-      npmResolveArgs(config, version), ["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root"],
+      npmResolveArgs(config, version), ["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root",
+        "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
     ]);
   });
 
@@ -450,9 +452,19 @@ writeFileSync(ready, JSON.stringify({ pid: process.pid, args: process.argv.slice
     await mkdir(dirname(spacedNode));
     if (process.platform === "win32") await copyFile(process.execPath, spacedNode);
     else await symlink(process.execPath, spacedNode);
-    const { stdout } = await promisify(execFile)(process.execPath, [npmCli, ...npmResolveArgs(config, version, spacedNode)],
-      { cwd: temporary, env, timeout: 8000 });
+    const { stdout } = await promisify(execFile)(process.execPath, [npmCli, ...npmResolveArgs(config, version)],
+      { cwd: temporary, env: { ...env, DEVROLL_LAUNCHER_NODE: spacedNode }, timeout: 8000 });
     expect(JSON.parse(stdout.trim())).toContain(npmEnv.npm_config_cache);
+
+    const aliasProject = join(temporary, "production alias project");
+    const exactFile = await fakeCli(aliasProject, version);
+    const alias = join(aliasProject, "node_modules", "cli-alias");
+    await rename(dirname(dirname(exactFile)), alias);
+    await writeFile(join(aliasProject, "package.json"), JSON.stringify({ name: "alias-project", private: true,
+      devDependencies: { "cli-alias": `npm:@sample/cli@${version}` } }));
+    const production = { ...env, NODE_ENV: "production", npm_config_offline: "true", npm_config_cache: join(temporary, "alias cache") };
+    const aliased = await promisify(execFile)(process.execPath, [bin, "mcp"], { cwd: aliasProject, env: production, timeout: 8000 });
+    expect(JSON.parse(aliased.stdout)).toEqual({ file: join(alias, "dist", "cli.js"), args: ["mcp"] });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
