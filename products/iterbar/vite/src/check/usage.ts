@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { stripVTControlCharacters } from "node:util";
 import { BuildEnvironment, type Plugin, type ResolvedConfig, type Rollup } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
@@ -204,7 +205,6 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
 
 type BuildOptions = BuildEnvironment["config"]["build"];
 
-
 interface WatchGuard {
   readonly active: WeakSet<CheckCollector>;
   readonly resumed: WeakSet<CheckCollector>;
@@ -240,25 +240,20 @@ function guardWatch(collector: CheckCollector, options: BuildOptions, resumed = 
   return options;
 }
 
-/** Release even when Vite rejects its input before it reads the plugin list or watch. */
+/** Vite 7 logs the build start before resolving its input options or choosing watch. */
 function guardResumedBuild(collector: CheckCollector, environment: BuildEnvironment): void {
-  const config = environment.config;
-  let released = false;
-  const scopedConfig = new Proxy(config, {
-    get(target, property) {
-      const value = Reflect.get(target, property) as unknown;
-      if (property === "build" && checkScope() === collector && !released) {
-        guardWatch(collector, value as BuildOptions, true);
-        // Vite selects the build path synchronously, before control can return to a retry.
-        queueMicrotask(() => {
-          released = true;
-          if (environment.config === scopedConfig) Object.defineProperty(environment, "config", { value: config });
-        });
-      }
-      return value;
-    },
-  });
-  Object.defineProperty(environment, "config", { value: scopedConfig });
+  const { logger } = environment;
+  const info = logger.info;
+  logger.info = function (this: typeof logger, message, options) {
+    const plain = stripVTControlCharacters(message);
+    if (checkScope() === collector && plain.startsWith("vite v")
+      && plain.endsWith(`building ${environment.name} environment for ${environment.config.mode}...`)) {
+      logger.info = info;
+      // Vite selects the build path synchronously, before it can return control to a retry.
+      guardWatch(collector, environment.config.build, true);
+    }
+    info.call(this, message, options);
+  };
 }
 
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
@@ -314,7 +309,16 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
     const owner = activeCheck();
     return owner ? initializeEnvironment(owner, this, initialize) : initialize.call(this);
   };
+  trackBuildCompletion(environment);
+}
 
+const COMPLETION_HOOKS = Symbol.for("@iterbar/vite/check-build-completion");
+
+function trackBuildCompletion(environment: BuildEnvironment): void {
+  const holder = globalThis as { [COMPLETION_HOOKS]?: WeakSet<BuildEnvironment> };
+  const tracked = holder[COMPLETION_HOOKS] ??= new WeakSet<BuildEnvironment>();
+  if (tracked.has(environment)) return;
+  tracked.add(environment);
   // Vite sets isBuilt only after output and closeBundle finish. A detached build can finish analysis
   // and leave other hooks pending when the app builder returns.
   let built = environment.isBuilt;
@@ -363,6 +367,30 @@ function isBuildTracker(plugin: Plugin): boolean {
   return plugin.name === trackBuild.name;
 }
 
+function graphOptions(collector: CheckCollector, environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions {
+  const graph: Rollup.Plugin = {
+    name: "iterbar:check-graph",
+    buildStart: {
+      order: "pre",
+      handler() {
+        if (activeCheck() !== collector || collector.graphs.has(this.getModuleInfo)) return;
+        const record = checkEnvironment(collector, environment);
+        record.analyses.set(this.getModuleInfo, false);
+        collector.graphs.set(this.getModuleInfo, record);
+      },
+    },
+  };
+  return { ...options, plugins: [graph, scopeCompilerTransforms(options.plugins, collector)] };
+}
+
+/** A custom child environment created outside the check can supply its own fixed plugin list. */
+export function trackExistingBuild(environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions | undefined {
+  const collector = activeCheck();
+  if (!collector || instrumentedEnvironments().has(environment)) return;
+  trackBuildCompletion(environment);
+  return graphOptions(collector, environment, options);
+}
+
 const trackBuild: Plugin = {
   name: "iterbar:check-build",
   options: {
@@ -374,18 +402,7 @@ const trackBuild: Plugin = {
       if (!collector) return;
       checkEnvironment(collector, environment).started += 1;
       // Earlier Rollup options hooks can extend the resolved list with nested or conditional plugins.
-      return { ...options, plugins: scopeCompilerTransforms(options.plugins, collector) };
-    },
-  },
-  buildStart: {
-    order: "pre",
-    handler() {
-      const collector = activeCheck();
-      const environment = this.environment;
-      if (!collector || environment.mode !== "build") return;
-      const record = checkEnvironment(collector, environment);
-      record.analyses.set(this.getModuleInfo, false);
-      collector.graphs.set(this.getModuleInfo, record);
+      return graphOptions(collector, environment, options);
     },
   },
   buildEnd(error) {

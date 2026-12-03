@@ -1438,6 +1438,33 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
   });
 
+  it("scopes a web worker component loaded by an early buildStart hook", async () => {
+    await write({
+      ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
+      "index.html": '<script type="module" src="/src/main.ts"></script>',
+      "src/main.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": 'import { App } from "./App"; self.postMessage(App.name);\n',
+    });
+    const preload: Plugin = {
+      name: "preload-worker-component",
+      buildStart: {
+        order: "pre",
+        sequential: true,
+        async handler() {
+          await this.load({ id: join(root, "src/App.tsx") });
+        },
+      },
+    };
+    const result = await check("react", [iterbar()], {
+      worker: {
+        plugins: () => [react(), preload, iterbar()],
+        rollupOptions: { external: [/^@iterbar\//] },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
   it("fails when the build fails", async () => {
     await write(reactApp("export const App = () => <p>;\n"));
     const result = await check("react");
@@ -1491,10 +1518,18 @@ describe("iterbar check next to other builds in the process", () => {
     });
   }
 
-  it("collects an awaited child build from a builder created before the check", async () => {
+  it.each([false, true])("collects a pre-created child builder (sealed plugin list: %s)", async (sealedPlugins) => {
     await writeChildSlot();
     const child = await createBuilder({
-      root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD,
+      root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
+      build: {
+        ...BUILD,
+        createEnvironment(name, config) {
+          const environment = new BuildEnvironment(name, config);
+          if (sealedPlugins) Object.defineProperty(environment, "plugins", { value: Object.freeze([...environment.plugins]) });
+          return environment;
+        },
+      },
     }, true);
     const secondary: Plugin = {
       name: "use-existing-builder",
@@ -1625,8 +1660,9 @@ describe("iterbar check next to other builds in the process", () => {
         }, true).then(async (builder) => {
           const watched: boolean[] = [];
           const environment = builder.environments.client!;
+          const options = environment.config.build;
+          await Promise.resolve();
           if (failure) {
-            const options = environment.config.build;
             const { rollupOptions, cssCodeSplit } = options;
             options.rollupOptions = failure === "output"
               ? { ...rollupOptions, output: { file: join(root, "invalid.js") } }

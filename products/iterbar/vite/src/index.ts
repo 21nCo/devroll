@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, Rollup, ViteDevServer }
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { moduleGraph, VariantsAnalysis } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildGraphKey, checkAnalysis, trackCheckBuilds, type BuildGraphKey } from "./check/usage.js";
+import { buildGraphKey, checkAnalysis, trackCheckBuilds, trackExistingBuild, type BuildGraphKey } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -242,6 +242,11 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       trackCheckBuilds(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
+    },
+
+    options(options) {
+      const environment = this.environment;
+      if (environment.mode === "build") return trackExistingBuild(environment, options);
     },
 
     resolveId(source, importer, resolveOptions) {
