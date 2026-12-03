@@ -128,15 +128,16 @@ outside `node_modules`) fails closed, and so does an `exports` field the
 check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
-The check always builds once, even when the app's config sets
-`build.watch`, and counts a build only once the Iterbar analysis has finished
-in it (a plugin that applies to no built environment counts for none).
-Known limits, tracked in ROLL-64: a build that a plugin of the check's build
-starts itself (SvelteKit's client build) is not guaranteed to build once or to
-finish before the check returns, and `runCheck` from `@iterbar/vite/check` is
-not isolated from other Vite builds in the same process: such a build can add
-to or change the check's result, or lose its own warnings. `iterbar check`
-runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
+The check runs its requested Vite builds once. A late config hook that
+re-enables watch causes an error before that build starts. The check takes
+results from its own Vite builder. A plugin that starts another builder
+keeps that build's ordinary warnings and watch settings.
+
+Stock SvelteKit starts its client build through a separate builder.
+`iterbar check` reports that it cannot check a SvelteKit app until it can
+cover that client build.
+
+`--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
 each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.

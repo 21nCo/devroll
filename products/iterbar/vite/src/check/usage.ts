@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { BuildEnvironment, Environment, Rollup } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
@@ -40,65 +41,58 @@ export function describeUsage(usage: VariantsUsage): string {
 export interface CheckCollector {
   /** How many of the check's builds finished the Iterbar analysis; a build whose plugin never analysed counts for none. */
   builds: number;
+  pending: number;
+  failure?: { cause: unknown };
   readonly usages: Map<string, VariantsUsage>;
   /** Set when the check returns: a build that ends later (one a callback of the check's build starts) is not the check's. */
   closed: boolean;
 }
 
-/** The `api` field of the check's own plugin that holds its {@link CheckCollector}. */
-export const CHECK_API = "iterbarCheck";
+type GraphKey = Rollup.PluginContext["getModuleInfo"];
 
-/** The async scope of each running check, process-wide so every plugin copy (the app's Vite config bundles its own) shares it. */
-const CHECKS = Symbol.for("@iterbar/vite/check-scope");
-
-function checks(): AsyncLocalStorage<CheckCollector> {
-  const holder = globalThis as { [CHECKS]?: AsyncLocalStorage<CheckCollector> };
-  return (holder[CHECKS] ??= new AsyncLocalStorage<CheckCollector>());
+interface CheckBuild {
+  readonly collector: CheckCollector;
+  readonly environment: BuildEnvironment;
+  graph?: GraphKey;
+  closed: boolean;
 }
 
-/** Runs `build` (the check's builds) in the check's scope, which a build that one of its plugins starts inherits. */
-export function inCheck<T>(collector: CheckCollector, build: () => Promise<T>): Promise<T> {
-  return checks().run(collector, build);
+/** Config bundling can load a second copy of the Iterbar plugin. Both copies see the same explicit build request. */
+const CHECK_BUILD = Symbol.for("@iterbar/vite/check-build-request");
+
+function checkBuilds(): AsyncLocalStorage<CheckBuild> {
+  const holder = globalThis as { [CHECK_BUILD]?: AsyncLocalStorage<CheckBuild> };
+  return (holder[CHECK_BUILD] ??= new AsyncLocalStorage<CheckBuild>());
 }
 
-function isCollector(value: unknown): value is CheckCollector {
-  const candidate = value as Partial<CheckCollector> | null;
-  return typeof candidate === "object" && candidate !== null && typeof candidate.builds === "number" && candidate.usages instanceof Map;
-}
-
-function isOpen(value: unknown): value is CheckCollector {
-  return isCollector(value) && value.closed !== true;
-}
-
-/**
- * The collector of the running check that requested the build whose resolved plugins are `plugins`, or null for any
- * other build: the check's own plugin among them carries it in its `api`, and a build that a plugin of the check's
- * build starts with its own config (SvelteKit's client build) runs in the check's scope ({@link inCheck}). A check
- * that has returned is closed, and no build finds it, though a callback it scheduled still runs in its scope.
- */
-export function checkCollectorOf(plugins: readonly { readonly api?: unknown }[]): CheckCollector | null {
-  for (const plugin of plugins) {
-    const collector = (plugin.api as Record<string, unknown> | undefined)?.[CHECK_API];
-    if (isCollector(collector)) return isOpen(collector) ? collector : null;
+export async function runCheckBuild<T>(collector: CheckCollector, environment: BuildEnvironment, build: () => Promise<T>): Promise<T> {
+  const request: CheckBuild = { collector, environment, closed: false };
+  collector.pending += 1;
+  try {
+    return await checkBuilds().run(request, build);
+  } catch (cause) {
+    collector.failure ??= { cause };
+    throw cause;
+  } finally {
+    request.closed = true;
+    collector.pending -= 1;
   }
-  const scoped = checks().getStore();
-  return isOpen(scoped) ? scoped : null;
 }
 
-/** The parts of a resolved Vite config whose `build.watch` makes a build return a watcher before it compiles. */
-interface WatchedConfig {
-  readonly build: { watch?: unknown };
-  readonly environments: Readonly<Record<string, { readonly build: { watch?: unknown } }>>;
+/** The plugin passed in the check's own config binds the requested environment to its Rollup graph. */
+export function registerCheckGraph(collector: CheckCollector, environment: Environment, graph: GraphKey): void {
+  const request = checkBuilds().getStore();
+  if (request?.collector === collector && request.environment === environment && !request.closed && !collector.closed) {
+    request.graph ??= graph;
+  }
 }
 
-/**
- * Turns `build.watch` off, top-level and in every environment, for a build of a running check: one that a plugin of the
- * check's build starts with its own config inherits neither the check's plugin nor its watch setting, and a watching
- * build would return before it compiles and never end.
- */
-export function buildOnce(config: WatchedConfig): void {
-  config.build.watch = null;
-  for (const environment of Object.values(config.environments)) environment.build.watch = null;
+/** A separate builder can inherit the async context, but cannot publish into this request's graph. */
+export function checkCollectorOf(environment: Environment, graph: GraphKey): CheckCollector | null {
+  const request = checkBuilds().getStore();
+  return request?.environment === environment && request.graph === graph && !request.closed && !request.collector.closed
+    ? request.collector
+    : null;
 }
 
 /** An AST node as both Babel and ESTree (Svelte's parser) shape it, read only by `type` and named fields. */

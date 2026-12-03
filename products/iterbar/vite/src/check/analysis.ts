@@ -639,7 +639,7 @@ export class VariantsAnalysis {
         if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
-    if (collector) {
+    if (collector && !collector.closed) {
       for (const usage of usages.values()) collector.usages.set(usageKey(usage), merge(collector.usages.get(usageKey(usage)), usage));
       // Counted only now that its analysis finished, so a plugin that never analyses a build cannot pass the check.
       collector.builds += 1;

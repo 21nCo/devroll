@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { createBuilder, type InlineConfig, type Plugin } from "vite";
-import { CHECK_API, describeUsage, inCheck, isLeftover, type CheckCollector, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, registerCheckGraph, runCheckBuild, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
@@ -53,16 +53,13 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
 }
 
 /**
- * The check's own plugin. It carries the check's collector in its `api`, where the Iterbar plugin copies of the build it
- * requested find it ({@link CHECK_API}), and keeps the check to one build that ends: the app's `build.watch`, top-level
- * or of an environment, is turned off after every other plugin's config hooks (Vite's config merge skips a `null`, so
- * an inline `build.watch: null` cannot).
+ * The check's own plugin identifies its Rollup graph and clears watch in this config.
+ * Vite's config merge skips a null inline watch value, so clear it in the config hooks instead.
  */
 function checkPlugin(collector: CheckCollector): Plugin {
   return {
     name: "iterbar-check",
     enforce: "post",
-    api: { [CHECK_API]: collector },
     config(config) {
       if (config.build) config.build.watch = null;
       for (const environment of Object.values(config.environments ?? {})) if (environment.build) environment.build.watch = null;
@@ -70,43 +67,62 @@ function checkPlugin(collector: CheckCollector): Plugin {
     configEnvironment(_name, environment) {
       if (environment.build) environment.build.watch = null;
     },
+    configResolved(config) {
+      if (config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) {
+        throw new Error("SvelteKit's client build isn't covered by iterbar check yet");
+      }
+    },
+    buildStart: {
+      order: "pre",
+      handler() {
+        registerCheckGraph(collector, this.environment, this.getModuleInfo);
+      },
+    },
   };
 }
 
 /**
- * `iterbar check`: builds the app as `vite build` does (its config, plugins and output), with the Iterbar plugin's
- * analysis recording every `Variants` usage the framework compilers read. It passes when every usage has exactly one
+ * `iterbar check`: builds the app as `vite build` does (its config, plugins and output). The Iterbar plugin records
+ * `Variants` usage in graphs built by the check's own builder. It passes when every usage has exactly one
  * variant. A usage whose variants cannot be read statically counts as more than one, and so does a build that never
  * ran the Iterbar plugin: the check fails closed.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const collector: CheckCollector = { builds: 0, usages: new Map(), closed: false };
+  const collector: CheckCollector = { builds: 0, pending: 0, usages: new Map(), closed: false };
   let error: string | null = null;
   try {
-    await inCheck(collector, async () => {
-      const builder = await createBuilder({
-        logLevel: "warn",
-        ...options.inlineConfig,
-        plugins: [...(options.inlineConfig?.plugins ?? []), checkPlugin(collector)],
-        ...(options.root === undefined ? {} : { root: resolve(options.root) }),
-        ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
-        ...(options.mode === undefined ? {} : { mode: options.mode }),
-      }, null);
-      // A watching build would return before it compiles, and never end.
-      const watching = Object.values(builder.environments).filter((environment) => environment.config.build.watch);
-      if (watching.length > 0) {
-        error = `build.watch is still on for the ${watching.map((environment) => environment.name).join(", ")} build; iterbar check builds once`;
-      } else {
-        await builder.buildApp();
-      }
-      if (error === null && collector.builds === 0) {
-        error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
-      }
-    });
+    const builder = await createBuilder({
+      logLevel: "warn",
+      ...options.inlineConfig,
+      plugins: [...(options.inlineConfig?.plugins ?? []), checkPlugin(collector)],
+      ...(options.root === undefined ? {} : { root: resolve(options.root) }),
+      ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+    }, null);
+    const build = builder.build.bind(builder);
+    builder.build = (environment) => {
+      const requested = runCheckBuild(collector, environment, async () => {
+        // A late config hook can restore watch. Reject it before Vite can start a watcher.
+        if (environment.config.build.watch) {
+          throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
+        }
+        return build(environment);
+      });
+      // Keep an unawaited build rejection from terminating the process.
+      void requested.catch(() => {});
+      return requested;
+    };
+    await builder.buildApp();
+    if (collector.failure) {
+      throw collector.failure.cause;
+    } else if (collector.pending > 0) {
+      error = "the app builder returned before all requested builds finished";
+    } else if (collector.builds === 0) {
+      error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
+    }
   } catch (cause) {
     error = `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
-    // A build that ends after this, such as one a plugin's callback starts later in the check's scope, is not the check's.
     collector.closed = true;
   }
   const usages = [...collector.usages.values()].sort(byLocation);

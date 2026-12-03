@@ -1213,6 +1213,13 @@ describe("iterbar check without the analysis", () => {
     const result = await check("react");
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("the build failed") });
   });
+
+  it("rejects a stock SvelteKit build before its client build can run", async () => {
+    const compile = vi.fn();
+    const result = await check("react", [{ name: "vite-plugin-sveltekit-compile", writeBundle: compile }]);
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("SvelteKit's client build isn't covered") });
+    expect(compile).not.toHaveBeenCalled();
+  });
 });
 
 describe("iterbar check next to other builds in the process", () => {
@@ -1242,20 +1249,23 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
-  it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
+  it("leaves an independently started child build to report its own variants", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    let warnings = "";
     const secondary: PluginOption = {
       name: "secondary-build",
       async closeBundle() {
-        await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD });
+        warnings = await plainBuildWarnings([react(), iterbar()]);
       },
     };
     const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
-    expect(result).toMatchObject({ passed: false, error: null });
-    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+    expect(result).toMatchObject({
+      passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin"),
+    });
+    expect(warnings).toContain("src/App.tsx:4:26 pricing: a, b");
   });
 
-  it("waits for a build that a plugin of the check's build starts with build.watch, which builds once", async () => {
+  it("preserves watch on an independently started child build", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
     const outputs: unknown[] = [];
     const secondary: PluginOption = {
@@ -1266,11 +1276,11 @@ describe("iterbar check next to other builds in the process", () => {
     };
     try {
       const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
-      expect(result).toMatchObject({ passed: false, error: null });
-      expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
-      // A watching build returns a watcher (with `close`) before it compiles; a build that ran once returns its output.
+      expect(result).toMatchObject({
+        passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin"),
+      });
       expect(outputs).toHaveLength(1);
-      expect(outputs[0]).not.toHaveProperty("close");
+      expect(outputs[0]).toHaveProperty("close");
     } finally {
       for (const output of outputs) await (output as { close?: () => Promise<void> }).close?.();
     }

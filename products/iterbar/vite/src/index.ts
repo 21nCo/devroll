@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "v
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildOnce, checkCollectorOf } from "./check/usage.js";
+import { checkCollectorOf } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -228,9 +228,6 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
-      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
-      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
@@ -370,7 +367,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
         builtins: this.environment.config.resolve.builtins,
       };
-      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
+      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name,
+        checkCollectorOf(this.environment, this.getModuleInfo));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
