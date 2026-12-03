@@ -1279,6 +1279,7 @@ export class IterbarBarElement extends ElementBase {
     const size = batch.size;
     const expectedStoreIdentity = this.#project === null ? undefined : this.#batchStore?.identity ?? undefined;
     let ungrouped = false;
+    let storeChanged = false;
     let sent = 0;
     for (const draft of submitted) {
       draft.state = "sending";
@@ -1299,6 +1300,7 @@ export class IterbarBarElement extends ElementBase {
       } catch (error) {
         draft.state = "failed";
         draft.error = (error as Error).message;
+        if (error instanceof DaemonRequestError && error.code === "store_changed") storeChanged = true;
         // The next Send all checks the store before using this attempt's batch or storage warning again.
         if (error instanceof DaemonRequestError && error.mayBeStored && draft.batchId === batchId) {
           draft.mayBeStored = true;
@@ -1322,7 +1324,7 @@ export class IterbarBarElement extends ElementBase {
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.
     const unconfirmed = submitted.filter((draft) => draft.state === "failed" && draft.mayBeStored).length;
     const refused = failed - unconfirmed;
-    const where = ungrouped ? "" : " in the same batch";
+    const where = storeChanged ? " in a new batch" : ungrouped ? "" : " in the same batch";
     const notSent = [
       refused ? `${refused} of ${submitted.length} not sent; Send all tries ${refused === 1 ? "it" : "them"} again${where}.` : "",
       unconfirmed ? `${unconfirmed} may already be stored; check the inbox before sending ${unconfirmed === 1 ? "it" : "them"} again.` : "",

@@ -138,8 +138,12 @@ function storeMarkerPath(paths: IterbarPaths): string {
 async function identifyStore(paths: IterbarPaths, marker: string): Promise<string> {
   // A directory replacement must get a new identity even if it contains a copy of this marker.
   const directory = await realpath(paths.directory);
-  const { dev, ino } = await stat(directory, { bigint: true });
-  return createHash("sha256").update(marker).update(`${dev}:${ino}:${directory}`).digest("hex");
+  const [store, feedback] = await Promise.all([
+    stat(directory, { bigint: true }),
+    stat(paths.feedbackDirectory, { bigint: true }),
+  ]);
+  return createHash("sha256").update(marker)
+    .update(`${store.dev}:${store.ino}:${feedback.dev}:${feedback.ino}:${directory}`).digest("hex");
 }
 
 /** Creates the identity under the store lock. An invalid existing marker cannot verify a store match. */

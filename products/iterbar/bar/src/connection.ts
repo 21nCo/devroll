@@ -19,6 +19,7 @@ import {
   tokenSchema,
   webSocketProtocols,
   type DaemonEndpointName,
+  type DaemonErrorCode,
   type Feedback,
   type FeedbackDraft,
   type FeedbackStatus,
@@ -132,6 +133,7 @@ export class DaemonRequestError extends Error {
     readonly reason: string | null = null,
     /** Whether the daemon may have stored the comment all the same (no answer, or a failure after its write). */
     readonly mayBeStored = false,
+    readonly code: DaemonErrorCode | null = null,
   ) {
     super(message);
   }
@@ -140,14 +142,18 @@ export class DaemonRequestError extends Error {
 /** The error for a daemon error answer: its body's message, or a generic one naming the status. */
 async function answerError(response: Response): Promise<DaemonRequestError> {
   let reason: string | null = null;
+  let code: DaemonErrorCode | null = null;
   try {
     const body = daemonErrorResponseSchema.safeParse(await response.json());
-    if (body.success) reason = body.data.error.message;
+    if (body.success) {
+      reason = body.data.error.message;
+      code = body.data.error.code;
+    }
   } catch {
     // Not a daemon error body.
   }
   const message = reason === null ? `The daemon answered ${response.status}.` : `The daemon refused it (${response.status}): ${reason}`;
-  return new DaemonRequestError(message, response.status, reason);
+  return new DaemonRequestError(message, response.status, reason, false, code);
 }
 
 /**

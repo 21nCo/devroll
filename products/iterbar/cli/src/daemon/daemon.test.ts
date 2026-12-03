@@ -258,6 +258,14 @@ describe("feedback API", () => {
     expect(replaced.feedbackDirectory).toBe(verified.feedbackDirectory);
     expect(replaced.storeIdentity).toEqual(expect.any(String));
     expect(replaced.storeIdentity).not.toBe(linked.storeIdentity);
+    await replacement.close();
+    const feedbackDirectory = iterbarPaths(root).feedbackDirectory;
+    await rename(feedbackDirectory, join(originalDirectory, "retired-feedback"));
+    await mkdir(feedbackDirectory);
+    const restored = await start();
+    const restoredInfo = await (await call(restored, "/info")).json();
+    expect(restoredInfo.storeIdentity).toEqual(expect.any(String));
+    expect(restoredInfo.storeIdentity).not.toBe(replaced.storeIdentity);
   });
 
   // Moves tens of MiB through the daemon.
