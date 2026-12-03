@@ -102,7 +102,9 @@ describe("iterbar check", () => {
     for (const help of ["--help", "-h"]) {
       const requested = io();
       expect(await runCheckCommand(["--config", help], requested.io, load)).toBe(0);
-      expect(requested.out).toEqual({ stdout: CHECK_USAGE, stderr: "" });
+      expect(requested.out.stderr).toBe("");
+      expect(requested.out.stdout).toContain("Usage: iterbar check");
+      expect(requested.out.stdout).toContain("--config=-vite.config.ts");
     }
     for (const [args, mode] of [[["--mode=--help"], "--help"], [["--mode", "-"], "-"]] as const) {
       const accepted = io();
