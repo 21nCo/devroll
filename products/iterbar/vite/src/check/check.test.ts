@@ -1771,6 +1771,24 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("checks a pre-created child even when Iterbar is excluded from its environment", async () => {
+    await writeChildSlot();
+    const child = await createBuilder({
+      root, configFile: false, logLevel: "silent",
+      plugins: [react(), { ...iterbar(), applyToEnvironment: () => false }],
+      build: BUILD,
+    }, true);
+    const secondary: Plugin = {
+      name: "build-unanalysed-child",
+      async closeBundle() {
+        await child.build(child.environments.client!);
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
+
   it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
     await writeChildSlot();
     const secondary: PluginOption = {

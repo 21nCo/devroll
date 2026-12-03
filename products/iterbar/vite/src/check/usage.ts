@@ -100,8 +100,9 @@ export async function inCheck<T>(collector: CheckCollector, build: () => Promise
       if (owner && !owner.configs.has(this.getTopLevelConfig()) && !instrumentedEnvironments().has(this)) {
         // A child may use a builder that was initialized before the check began.
         trackEnvironment(owner, this);
-        if (!this.getTopLevelConfig().plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) prepareBuildPlugins(this);
-        return this.plugins;
+        const plugins = this.plugins;
+        if (plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) return plugins;
+        return [trackBuild, ...plugins];
       }
       if (pluginProperty) {
         return (pluginProperty.get ? pluginProperty.get.call(this) : pluginProperty.value) as BuildEnvironment["plugins"];
