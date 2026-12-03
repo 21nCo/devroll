@@ -273,6 +273,32 @@ for (const scenario of [
   });
 }
 
+test("a fresh batch uses the new generation after clearing feedback", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin, [comment("Saved feedback")]);
+  await open(page, openFixture, daemon.url, daemon.token, "/work/shop");
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "First batch");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const firstGeneration = daemon.posts[0]!.draft.expectedStoreIdentity;
+
+  await openPanel(page, "settings");
+  await inBar(page, "[data-role=data-delete]").click();
+  await inBar(page, "[data-role=data-delete-confirm]").click();
+  await expect(inBar(page, "[data-role=settings-message]")).toHaveText("Deleted 1 item.");
+  await inBar(page, "[data-role=panel-close]").click();
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "card", "Fresh batch");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.posts[1]!.draft.expectedStoreIdentity).toBe(daemon.storeIdentity);
+  expect(daemon.posts[1]!.draft.expectedStoreIdentity).not.toBe(firstGeneration);
+});
+
 test("a connection replaced during the store lookup leaves the draft ready to retry", async ({ page, openFixture, fixtureServer }) => {
   const first = await fakeDaemon(page, fixtureServer.origin);
   const replacement = await fakeDaemon(page, fixtureServer.origin);

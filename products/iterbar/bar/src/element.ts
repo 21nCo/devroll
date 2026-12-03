@@ -1230,8 +1230,9 @@ export class IterbarBarElement extends ElementBase {
     this.#batchEvidence = batchEvidence;
     const previousStore = this.#batchStore;
     const previousIdentity = previousStore?.identity ?? null;
-    const verifyingRetry = this.#project !== null && submitted.some((draft) => draft.batchId !== null || draft.mayBeStored);
-    if (previousStore?.key !== key || previousIdentity === null || verifyingRetry) {
+    const namedProject = this.#project !== null;
+    const verifyingRetry = namedProject && submitted.some((draft) => draft.batchId !== null || draft.mayBeStored);
+    if (namedProject || previousStore?.key !== key || previousIdentity === null) {
       this.#renderDrafts();
       const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => undefined);
       const changed = this.#connection !== connection;
