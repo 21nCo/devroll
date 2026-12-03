@@ -1,4 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 import {
   bearerAuthorization,
@@ -88,6 +92,52 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
   await page.locator(selector).click();
   await bar(page, "[data-role=composer-text]").fill(text);
 }
+
+test("captures the composer, completed thread and video from a caller-started preview", async () => {
+  test.setTimeout(220_000);
+  const testInfo = test.info();
+  const app = APPS.find(({ name }) => name === "vite-react")!;
+  const parent = testInfo.outputDir;
+  const output = testInfo.outputPath("media");
+  const script = fileURLToPath(new URL("../media/capture.mjs", import.meta.url));
+  await mkdir(parent, { recursive: true });
+  const dev = await startVite(app, "dev");
+  try {
+    const config = await fetch(`${dev.origin}/__iterbar/config`, { signal: AbortSignal.timeout(10_000) });
+    expect(config.ok).toBe(true);
+    await config.body?.cancel();
+    const info = await daemonInfo(await projectRoot(app));
+    expect(info.pid).toBe(dev.pid);
+    const list = async () => {
+      const response = await daemonFetch(info, "/feedback");
+      return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items;
+    };
+    expect(await list()).toEqual([]);
+    try {
+      const run = promisify(execFile);
+      await run(process.execPath, [script, dev.origin, output], { timeout: 120_000 });
+      expect(await readdir(parent)).toEqual(["media"]);
+      expect((await readdir(output)).sort()).toEqual(["comment-to-done.jpg", "comment-to-done.webm", "composer.jpg"]);
+      for (const name of ["composer.jpg", "comment-to-done.jpg"]) {
+        expect((await readFile(join(output, name))).subarray(0, 3).toString("hex")).toBe("ffd8ff");
+      }
+      expect((await readFile(join(output, "comment-to-done.webm"))).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
+      const { stdout } = await run("ffmpeg", [
+        "-nostdin", "-v", "error", "-i", join(output, "comment-to-done.webm"), "-f", "framemd5", "-",
+      ], { timeout: 15_000, killSignal: "SIGKILL" });
+      expect(stdout).toMatch(/^#tb 0: 1\/50$/m);
+      const frameHashes = stdout.split("\n").filter((line) => line && !line.startsWith("#"))
+        .map((line) => line.split(",").at(-1)?.trim());
+      expect(new Set(frameHashes).size).toBeGreaterThan(1);
+      expect(await list()).toMatchObject([{ status: "done", replies: [{ author: { kind: "agent" } }] }]);
+    } finally {
+      const item = (await list()).find(({ text, pageUrl }) => text === "Could we make this heading friendlier?" && pageUrl === `${dev.origin}/`);
+      if (item) await daemonFetch(info, `/feedback/${item.id}`, "DELETE");
+    }
+  } finally {
+    await dev.stop();
+  }
+});
 
 for (const app of APPS) {
   test.describe(app.name, () => {
