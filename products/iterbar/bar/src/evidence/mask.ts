@@ -96,10 +96,14 @@ function hasStackFormatter(): boolean {
 export function engineStackStyle(): StackStyle | null {
   if (engineStyle === undefined) {
     try {
-      // Checked before and after the stack is written: a formatter's getter may remove itself once V8 has read it.
-      const formatted = hasStackFormatter();
+      // Reading the probe's stack can invoke an installed formatter.
+      if (hasStackFormatter()) {
+        engineStyle = null;
+        return engineStyle;
+      }
       const stack: unknown = new Error(PROBE).stack;
-      if (formatted || hasStackFormatter() || typeof stack !== "string" || stack.length === 0) {
+      // Check again in case a formatter appeared while the probe was written.
+      if (hasStackFormatter() || typeof stack !== "string" || stack.length === 0) {
         engineStyle = null;
       } else if (stack.startsWith(`Error: ${PROBE}`)) {
         engineStyle = "v8";
