@@ -1330,6 +1330,21 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("lets later Rollup options hooks filter the plugin list by name", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const disabled = addSecondVariant();
+    const filter: Plugin = {
+      name: "filter-transforms",
+      options(options) {
+        const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+        return { ...options, plugins: plugins.filter((plugin) => !(plugin && "name" in plugin && plugin.name === disabled.name)) };
+      },
+    };
+    const result = await check("react", [disabled, filter, iterbar()]);
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
   it("keeps a builder's watch setting for ordinary builds after the check", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     let rebuild: (() => ReturnType<typeof build>) | undefined;
@@ -1518,10 +1533,9 @@ describe("iterbar check next to other builds in the process", () => {
     });
   }
 
-  it.each([false, true])("collects a pre-created child builder (sealed plugin list: %s)", async (sealedPlugins) => {
-    await writeChildSlot();
-    const child = await createBuilder({
-      root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
+  function childBuilder(sealedPlugins: boolean, extraPlugins: PluginOption[] = []) {
+    return createBuilder({
+      root, configFile: false, logLevel: "silent", plugins: [react(), iterbar(), ...extraPlugins],
       build: {
         ...BUILD,
         createEnvironment(name, config) {
@@ -1531,6 +1545,11 @@ describe("iterbar check next to other builds in the process", () => {
         },
       },
     }, true);
+  }
+
+  it.each([false, true])("collects a pre-created child builder (sealed plugin list: %s)", async (sealedPlugins) => {
+    await writeChildSlot();
+    const child = await childBuilder(sealedPlugins);
     const secondary: Plugin = {
       name: "use-existing-builder",
       async closeBundle() {
@@ -1701,7 +1720,7 @@ describe("iterbar check next to other builds in the process", () => {
     expect(watched).toEqual(expectedWatch);
   });
 
-  it("reports a detached child that reached Rollup but has yet to start analysis", async () => {
+  it.each([false, true])("reports a detached child paused in Rollup options (pre-created: %s)", async (preCreated) => {
     await writeChildSlot();
     let reached!: () => void;
     const inOptions = new Promise<void>((resolve) => { reached = resolve; });
@@ -1717,11 +1736,12 @@ describe("iterbar check next to other builds in the process", () => {
         },
       },
     };
-    let child: Promise<string> | undefined;
+    const builder = preCreated ? await childBuilder(true, [pause]) : undefined;
+    let child: Promise<unknown> | undefined;
     const secondary: Plugin = {
       name: "detach-child-in-options",
       async closeBundle() {
-        child = plainBuildWarnings([pause, react(), iterbar()]);
+        child = builder ? builder.build(builder.environments.client!) : plainBuildWarnings([pause, react(), iterbar()]);
         await Promise.race([inOptions, child.then(() => { throw new Error("child did not reach options"); })]);
       },
     };

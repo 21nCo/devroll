@@ -244,9 +244,12 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       readSvelteCompiles(resolved);
     },
 
-    options(options) {
-      const environment = this.environment;
-      if (environment.mode === "build") return trackExistingBuild(environment, options);
+    options: {
+      order: "pre",
+      handler(options) {
+        const environment = this.environment;
+        if (environment.mode === "build") return trackExistingBuild(environment, options);
+      },
     },
 
     resolveId(source, importer, resolveOptions) {

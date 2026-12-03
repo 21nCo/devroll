@@ -367,8 +367,14 @@ function isBuildTracker(plugin: Plugin): boolean {
   return plugin.name === trackBuild.name;
 }
 
-function graphOptions(collector: CheckCollector, environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions {
-  const graph: Rollup.Plugin = {
+const CHECK_GRAPH = Symbol.for("@iterbar/vite/check-graph");
+
+function graphOptions(collector: CheckCollector, environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions | undefined {
+  const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+  if (plugins.some((plugin) => plugin && CHECK_GRAPH in plugin)) return;
+  checkEnvironment(collector, environment).started += 1;
+  const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
+    [CHECK_GRAPH]: true,
     name: "iterbar:check-graph",
     buildStart: {
       order: "pre",
@@ -380,7 +386,7 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
       },
     },
   };
-  return { ...options, plugins: [graph, scopeCompilerTransforms(options.plugins, collector)] };
+  return { ...options, plugins: [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))] };
 }
 
 /** A custom child environment created outside the check can supply its own fixed plugin list. */
@@ -400,7 +406,6 @@ const trackBuild: Plugin = {
       if (environment.mode !== "build") return;
       const collector = activeCheck();
       if (!collector) return;
-      checkEnvironment(collector, environment).started += 1;
       // Earlier Rollup options hooks can extend the resolved list with nested or conditional plugins.
       return graphOptions(collector, environment, options);
     },
