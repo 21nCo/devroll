@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
+import { getCallSites, stripVTControlCharacters } from "node:util";
 import { BuildEnvironment, type Plugin, type ResolvedConfig, type Rollup } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
@@ -101,10 +101,7 @@ export async function inCheck<T>(collector: CheckCollector, build: () => Promise
         // A child may use a builder that was initialized before the check began.
         trackEnvironment(owner, this);
         const plugins = this.plugins;
-        if (plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) return plugins;
-        if (!Object.isExtensible(plugins)) return [...plugins, trackBuild];
-        addTrackerForSnapshot(plugins as Plugin[], false);
-        return plugins;
+        return isVitePluginSnapshot() ? withTracker(plugins, this.getTopLevelConfig().isWorker) : plugins;
       }
       if (pluginProperty) {
         return (pluginProperty.get ? pluginProperty.get.call(this) : pluginProperty.value) as BuildEnvironment["plugins"];
@@ -269,19 +266,40 @@ function guardResumedBuild(collector: CheckCollector, environment: BuildEnvironm
   };
 }
 
-const preparingBuildPlugins = new WeakSet<BuildEnvironment>();
-
-function prepareBuildPlugins(environment: BuildEnvironment): void {
-  preparingBuildPlugins.add(environment);
-  queueMicrotask(() => preparingBuildPlugins.delete(environment));
+/** Only Vite 7's direct Rollup snapshot reads need the tracker, including a pre-created child's first read. */
+function isVitePluginSnapshot(): boolean {
+  const caller = getCallSites(3, { sourceMap: false })[2];
+  return Boolean(caller && (caller.functionName === "resolveRollupOptions" || caller.functionName === "bundleWorkerEntry")
+    && /[\\/]vite[\\/]dist[\\/]node[\\/]chunks[\\/]/.test(caller.scriptName));
 }
 
-function addTrackerForSnapshot(plugins: Plugin[], first: boolean): void {
-  if (first) plugins.unshift(trackBuild);
-  else plugins.push(trackBuild);
+function withTracker(plugins: readonly Plugin[], worker: boolean): readonly Plugin[] {
+  const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
+  // Let the worker tracker see changes from earlier options hooks.
+  return worker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
+}
+
+/** A non-configurable plugins property cannot supply a different array for Vite's snapshot. */
+function trackSealedPluginSnapshot(plugins: readonly Plugin[]): void {
+  const original = Object.getOwnPropertyDescriptor(plugins, "map");
+  const map = plugins.map;
+  const snapshotMap: typeof map = function <T>(
+    this: readonly Plugin[],
+    callback: (plugin: Plugin, index: number, list: readonly Plugin[]) => T,
+    thisArg?: unknown,
+  ) {
+    const mapped = Reflect.apply(map, this, [callback, thisArg]) as T[];
+    if (this === plugins && isVitePluginSnapshot()) mapped.unshift(callback.call(thisArg, trackBuild, plugins.length, plugins));
+    return mapped;
+  };
+  Object.defineProperty(plugins, "map", {
+    configurable: true, enumerable: original?.enumerable ?? false, writable: true, value: snapshotMap,
+  });
   queueMicrotask(() => {
-    const index = plugins.indexOf(trackBuild);
-    if (index >= 0 && Object.isExtensible(plugins)) plugins.splice(index, 1);
+    const descriptor = Object.getOwnPropertyDescriptor(plugins, "map");
+    if (!descriptor?.configurable || descriptor.value !== snapshotMap) return;
+    if (original) Object.defineProperty(plugins, "map", original);
+    else Reflect.deleteProperty(plugins, "map");
   });
 }
 
@@ -321,35 +339,28 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
         const owner = activeCheck();
         if (!owner) return plugins;
         guardWatch(owner, environment.config.build);
-        const worker = environment.getTopLevelConfig().isWorker;
-        if (!worker && !preparingBuildPlugins.has(environment)) return plugins;
-        // Let the worker tracker see changes from earlier options hooks.
-        const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
-        return worker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
+        return isVitePluginSnapshot() ? withTracker(plugins, environment.getTopLevelConfig().isWorker) : plugins;
       },
     });
   }
 
   if (environment.getTopLevelConfig().isWorker) return;
 
-  const { logger } = environment;
-  const info = logger.info;
-  logger.info = function (this: typeof logger, message, options) {
-    const owner = activeCheck();
-    if (owner && isBuildStart(message, environment)) {
-      if (Object.getOwnPropertyDescriptor(environment, "plugins")?.configurable === false) {
+  if (original?.configurable === false) {
+    const { logger } = environment;
+    const info = logger.info;
+    logger.info = function (this: typeof logger, message, options) {
+      info.call(this, message, options);
+      if (activeCheck() && isBuildStart(message, environment)) {
         const plugins = environment.plugins;
-        if (!plugins.some(isBuildTracker) && Object.isExtensible(plugins)) {
-          addTrackerForSnapshot(plugins as Plugin[], true);
+        if (!plugins.some(isBuildTracker) && Object.isExtensible(plugins) && Object.getOwnPropertyDescriptor(plugins, "map")?.configurable !== false) {
+          trackSealedPluginSnapshot(plugins);
         } else if (!plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) {
           throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
         }
-      } else {
-        prepareBuildPlugins(environment);
       }
-    }
-    info.call(this, message, options);
-  };
+    };
+  }
 
   const initialize = environment.init;
   environment.init = function () {
