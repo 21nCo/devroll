@@ -1,0 +1,24 @@
+products/iterbar/bar/src/pick/screenshot.ts
+  s_002648ccb486a8::t_f884a3b237ac3d 369-371
+products/iterbar/bar/test/crosshair.pw.ts
+  s_002648ccb486a8::t_f884a3b237ac3d 35-60
+products/iterbar/bar/src/pick/crosshair.ts
+  s_002648ccb486a8::t_465888b3fa9c80 1-2,5-14,17,19-20,22-37,41-42,45-55,57-59
+  s_002648ccb486a8::t_f884a3b237ac3d 4,38-40,43-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "db393dd1cb502bcba57aec7b735b5c45f2c84816",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
