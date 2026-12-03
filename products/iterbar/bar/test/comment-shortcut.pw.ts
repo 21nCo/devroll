@@ -70,6 +70,17 @@ test("changing or removing the comment-shortcut attribute updates the open toolt
   await page.evaluate(() => { document.querySelector("iterbar-bar")!.commentShortcut = "n"; });
   await expect(key).toHaveText("N");
   await expect(button).toHaveAttribute("aria-keyshortcuts", "N");
+  await page.evaluate(() => {
+    document.querySelector("iterbar-bar")!.commentShortcut = "ς";
+    window.dispatchEvent(new Event("keydown"));
+  });
+  await expect(key).toHaveText("Σ");
+  await expect(button).toHaveAttribute("aria-keyshortcuts", "Σ");
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Σ" }));
+  });
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
   await bar.evaluate((element) => element.removeAttribute("comment-shortcut"));
   await expect(key).toHaveText("C");
   await page.keyboard.press("c");

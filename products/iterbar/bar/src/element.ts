@@ -315,6 +315,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
   #commentShortcut = DEFAULT_COMMENT_SHORTCUT;
+  #commentShortcutPattern: RegExp | null = null;
   readonly #comment = h("button", {
     type: "button", class: "tool", "data-role": "comment", "aria-pressed": "false", "aria-label": "Comment",
   }, icon("comment"));
@@ -855,16 +856,16 @@ export class IterbarBarElement extends ElementBase {
       else if (focusInside && (!this.#root.activeElement || !isRendered(this.#root.activeElement))) this.#logo.focus();
       return;
     }
-    if (!this.#commentShortcut || event.key.toLowerCase() !== this.#commentShortcut.toLowerCase()) return;
+    if (typeof event.key !== "string" || !this.#commentShortcutPattern?.test(event.key)) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     event.preventDefault();
     this.commentMode = !this.#commentMode;
   };
 
   #updateCommentShortcut(): void {
+    this.#commentShortcutPattern = this.#commentShortcut ? new RegExp(`^${this.#commentShortcut}$`, "iu") : null;
     const upper = this.#commentShortcut.toUpperCase();
-    // Some letters uppercase to more than one character. Keep the configured letter in that case.
-    const shortcut = COMMENT_SHORTCUT_LETTER.test(upper) ? upper : this.#commentShortcut;
+    const shortcut = this.#commentShortcutPattern?.test(upper) ? upper : this.#commentShortcut;
     if (shortcut) this.#comment.setAttribute("aria-keyshortcuts", shortcut);
     else this.#comment.removeAttribute("aria-keyshortcuts");
     tip(this.#comment, "Comment", shortcut, "Pick an element and write a comment on it. Esc leaves.");

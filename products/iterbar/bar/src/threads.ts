@@ -230,7 +230,7 @@ export class ThreadsPanel {
   readonly #undo = h("div", { class: "undo", role: "status", "data-role": "undo", hidden: true });
   readonly #list = h("ol", { class: "threads", "aria-label": "Feedback threads" });
   readonly #scroller = h("div", { class: "threads-scroller", "data-role": "threads-scroller" });
-  readonly #empty = h("p", { class: "muted empty", "data-role": "threads-empty" }, "No feedback yet. Press C and pick an element to comment on it.");
+  readonly #empty = h("p", { class: "muted empty", "data-role": "threads-empty" }, "No feedback yet. Press Comment and pick an element to comment on it.");
   readonly #filteredEmpty = h("p", { class: "muted empty", "data-role": "threads-filtered-empty", hidden: true });
   readonly #moreButton = h("button", { type: "button", class: "more", "data-role": "threads-more", hidden: true });
   readonly #older = h("p", { class: "muted older", "data-role": "threads-older", hidden: true });
