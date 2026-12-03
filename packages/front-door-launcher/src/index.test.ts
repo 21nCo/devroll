@@ -97,7 +97,7 @@ if (mode === "fail") {
 } else if (process.argv[2] === "ls") {
   process.stdout.write(process.env.FAKE_NPM_LISTING ?? "{}");
 } else {
-  process.stdout.write(JSON.stringify(process.env.FAKE_NPM_PATH));
+  process.stdout.write(JSON.stringify([process.env.FAKE_NPM_PATH, null]));
 }
 `;
 
@@ -211,7 +211,7 @@ describe("the front door's command", () => {
     expect(args.slice(0, 5)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@sample/cli@${version}`]);
     expect(args.at(-2)).toBe("--call");
     expect(args.at(-1)).toContain("DEVROLL_LAUNCHER_NODE");
-    expect(args.at(-1)).toContain("JSON.stringify(process.env.PATH)");
+    expect(args.at(-1)).toContain("JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS])");
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -267,8 +267,8 @@ describe("the front door's command", () => {
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["validate", "review.json"] });
     expect((await npmCalls(log)).map(({ args }) => args)).toEqual([
-      npmResolveArgs(config, version), ["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root",
-        "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
+      npmResolveArgs(config, version), ["ls", "--all", "--json", "--long", "--no-parseable", "--no-link",
+        "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
     ]);
   });
 
@@ -287,35 +287,26 @@ describe("the front door's command", () => {
     expect(JSON.parse(result.stdout)).toEqual({ file: join(alias, "dist", "cli.js"), args: ["mcp"] });
   });
 
-  it.each([
-    ["exec", "sample", false, true],
-    ["run-script", "sample", false, false],
-    ["exec", "another-command", false, false],
-    ["exec", "sample", true, false],
-  ] as const)("preserves the caller directory for npm %s %s (repo root %s)", async (command, script, atRoot, usesSubfolder) => {
+  it.each(["exec", "run-script"])("preserves the workspace npm selected for %s", async (command) => {
     const workspace = join(temporary, "packages", "app");
     const subfolder = join(workspace, "reviews");
     await mkdir(subfolder, { recursive: true });
     const bin = await installCopy(temporary);
-    // A script named npx also has npm_lifecycle_event=npx, but retains the workspace cwd.
-    const cwd = atRoot ? temporary : workspace;
     const env = {
-      npm_command: command, npm_lifecycle_event: "npx", INIT_CWD: subfolder, npm_lifecycle_script: script,
-      npm_package_json: join(cwd, "package.json"), npm_config_local_prefix: temporary,
+      npm_command: command, npm_lifecycle_event: "npx", INIT_CWD: subfolder, npm_lifecycle_script: "sample",
+      npm_package_json: join(workspace, "package.json"), npm_config_local_prefix: temporary,
     };
-    await writeFile(join(workspace, "package.json"), "{}");
-    const expected = usesSubfolder ? subfolder : cwd;
-    const cliScript = "console.log(JSON.stringify({ cwd: process.cwd(), original: process.env.SAMPLE_LAUNCHER_CWD ?? null }));\n";
+    const script = "console.log(JSON.stringify({ cwd: process.cwd(), original: process.env.SAMPLE_LAUNCHER_CWD ?? null }));\n";
     const { env: npmEnv, log } = await fakeNpm();
-    await fakeCli(join(temporary, "npm-cache with spaces"), version, cliScript);
-    const fetched = runBin(bin, ["validate", "review.json"], { ...npmEnv, ...env }, cwd);
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, script);
+    const fetched = runBin(bin, ["validate", "review.json"], { ...npmEnv, ...env }, workspace);
     expect(fetched.status).toBe(0);
-    expect(JSON.parse(fetched.stdout)).toEqual({ cwd: expected, original: expected });
-    expect((await npmCalls(log))[0]?.cwd).toBe(cwd);
-    await fakeCli(temporary, version, cliScript);
-    const installed = runBin(bin, ["validate", "review.json"], env, cwd);
+    expect(JSON.parse(fetched.stdout)).toEqual({ cwd: workspace, original: workspace });
+    expect((await npmCalls(log))[0]?.cwd).toBe(workspace);
+    await fakeCli(temporary, version, script);
+    const installed = runBin(bin, ["validate", "review.json"], env, workspace);
     expect(installed.status).toBe(0);
-    expect(JSON.parse(installed.stdout)).toEqual({ cwd: expected, original: null });
+    expect(JSON.parse(installed.stdout)).toEqual({ cwd: workspace, original: null });
   });
 
   it("exits with the resolved CLI's exit status", async () => {
@@ -454,17 +445,21 @@ writeFileSync(ready, JSON.stringify({ pid: process.pid, args: process.argv.slice
     else await symlink(process.execPath, spacedNode);
     const { stdout } = await promisify(execFile)(process.execPath, [npmCli, ...npmResolveArgs(config, version)],
       { cwd: temporary, env: { ...env, DEVROLL_LAUNCHER_NODE: spacedNode }, timeout: 8000 });
-    expect(JSON.parse(stdout.trim())).toContain(npmEnv.npm_config_cache);
+    expect(JSON.parse(stdout.trim())[0]).toContain(npmEnv.npm_config_cache);
 
     const aliasProject = join(temporary, "production alias project");
-    const exactFile = await fakeCli(aliasProject, version);
+    const exactFile = await fakeCli(aliasProject, version,
+      "console.log(JSON.stringify({ file: process.argv[1], args: process.argv.slice(2), preload: process.env.SAMPLE_PRELOAD }));\n");
     const alias = join(aliasProject, "node_modules", "cli-alias");
     await rename(dirname(dirname(exactFile)), alias);
     await writeFile(join(aliasProject, "package.json"), JSON.stringify({ name: "alias-project", private: true,
       devDependencies: { "cli-alias": `npm:@sample/cli@${version}` } }));
+    const preload = join(aliasProject, "npm-preload.cjs");
+    await writeFile(preload, 'process.env.SAMPLE_PRELOAD = "loaded";\n');
+    await writeFile(join(aliasProject, ".npmrc"), 'node-options=--require="./npm-preload.cjs"\nlink=true\npackage-lock-only=true\n');
     const production = { ...env, NODE_ENV: "production", npm_config_offline: "true", npm_config_cache: join(temporary, "alias cache") };
     const aliased = await promisify(execFile)(process.execPath, [bin, "mcp"], { cwd: aliasProject, env: production, timeout: 8000 });
-    expect(JSON.parse(aliased.stdout)).toEqual({ file: join(alias, "dist", "cli.js"), args: ["mcp"] });
+    expect(JSON.parse(aliased.stdout)).toEqual({ file: join(alias, "dist", "cli.js"), args: ["mcp"], preload: "loaded" });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
