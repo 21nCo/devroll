@@ -1,0 +1,31 @@
+products/iterbar/vite/src/check/usage.ts
+  s_c3520ac7222e82::t_41a4bc3ad6be59 30-36,45,62,64-66,79,82-88,98-115,118-121,125-133
+products/iterbar/vite/src/check/index.ts
+  s_c3520ac7222e82::t_41a4bc3ad6be59 3,55-56,74,77-82,132-134
+products/iterbar/vite/src/check/check.test.ts
+  s_c3520ac7222e82::t_d85c9bbe03a0ed 2,7,1221,1224-1341
+products/iterbar/vite/src/index.ts
+  s_c3520ac7222e82::t_41a4bc3ad6be59 7,371
+products/iterbar/vite/src/check/analysis.ts
+  s_c3520ac7222e82::t_41a4bc3ad6be59 10,605,608-611,621,638
+products/iterbar/skills/iterbar/SKILL.md
+  s_c3520ac7222e82::t_d85c9bbe03a0ed 232-233
+products/iterbar/cli/README.md
+  s_c3520ac7222e82::t_d85c9bbe03a0ed 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "265078743a48f5476447bd85e2041525acedcce2",
+  "prompts": {},
+  "sessions": {
+    "s_c3520ac7222e82": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ca5-2421-7c92-bd10-a3c2fa5d3db3",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
