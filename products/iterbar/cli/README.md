@@ -20,7 +20,7 @@ npm install --save-dev @iterbar/cli   # a project copy: the iterbar command, nod
 (`@iterbar/vite`) starts the daemon with the dev server and shows the bar. `iterbar`, `@iterbar/core` and this
 package are released together at one version.
 
-`iterbar check` reports an error for stock SvelteKit's separate client build and for Vite's bundled web workers.
+`iterbar check` supports stock SvelteKit's server-only builds. It reports an error for SvelteKit's separate client or service worker builds and for Vite's bundled web workers.
 
 ## Commands
 

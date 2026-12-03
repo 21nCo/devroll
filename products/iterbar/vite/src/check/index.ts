@@ -1,6 +1,8 @@
-import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createBuilder, type InlineConfig, type Plugin, type ResolvedConfig } from "vite";
-import { describeUsage, isLeftover, noteUncoveredWorker, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, finishCheckGraph, noteUncoveredWorker, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
@@ -54,17 +56,56 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
 
 class UncoveredBuild extends Error {}
 
+const SVELTEKIT_CLIENT = "SvelteKit's client build isn't covered by iterbar check yet";
+
+/** Use Kit's own route analysis so we can refuse a secondary build before it starts. */
+async function checkSvelteKitConfig(config: ResolvedConfig): Promise<void> {
+  if (!config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) return;
+  const setup = config.plugins.find((plugin) => plugin.name === "vite-plugin-sveltekit-setup");
+  const kitConfig = setup?.api?.options;
+  const serviceWorker: unknown = kitConfig?.kit?.files?.serviceWorker;
+  if (typeof serviceWorker !== "string") throw new UncoveredBuild(SVELTEKIT_CLIENT);
+
+  let manifest: { nodes: { page_options?: { csr?: boolean } | null }[] };
+  let workerEntry: string | null;
+  try {
+    const require = createRequire(join(config.root, "package.json"));
+    const kit = dirname(require.resolve("@sveltejs/kit/package.json"));
+    const [routes, files] = await Promise.all([
+      import(pathToFileURL(join(kit, "src/core/sync/create_manifest_data/index.js")).href),
+      import(pathToFileURL(join(kit, "src/utils/filesystem.js")).href),
+    ]);
+    manifest = routes.default({ config: kitConfig, cwd: config.root });
+    workerEntry = files.resolve_entry(serviceWorker);
+  } catch {
+    // If Kit does not expose this analysis in its installed version, the check cannot confirm the build is SSR-only.
+    throw new UncoveredBuild(SVELTEKIT_CLIENT);
+  }
+  if (!manifest.nodes.every((node) => node.page_options?.csr === false)) throw new UncoveredBuild(SVELTEKIT_CLIENT);
+  if (workerEntry) throw new UncoveredBuild("SvelteKit's service worker build isn't covered by iterbar check yet");
+}
+
 /**
  * The check's own plugin identifies its Rollup graph and clears watch in this config.
  * Vite's config merge skips a null inline watch value, so clear it in the config hooks instead.
  */
 function checkPlugin(collector: CheckCollector): Plugin {
+  const workerProbe: Plugin = {
+    name: "iterbar-check-worker",
+    configResolved(config) {
+      // Vite puts the config that owns its worker factory on the worker's resolved config.
+      const { mainConfig } = config as ResolvedConfig & { mainConfig?: ResolvedConfig };
+      if (config.isWorker && mainConfig) noteUncoveredWorker(collector, mainConfig);
+    },
+  };
   return {
     name: "iterbar-check",
     enforce: "post",
     config(config) {
       if (config.build) config.build.watch = null;
       for (const environment of Object.values(config.environments ?? {})) if (environment.build) environment.build.watch = null;
+      // Vite appends these worker plugins to the app factory while merging the user config.
+      return { worker: { plugins: () => [workerProbe] } };
     },
     configEnvironment(_name, environment) {
       if (environment.build) environment.build.watch = null;
@@ -81,55 +122,11 @@ function checkPlugin(collector: CheckCollector): Plugin {
         registerCheckGraph(collector, this.environment, this.getModuleInfo);
       },
     },
-  };
-}
-
-interface WorkerObservation {
-  readonly view: ResolvedConfig["worker"];
-  restore(): void;
-}
-
-function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig): WorkerObservation {
-  const worker = config.worker;
-  type Factory = typeof worker.plugins;
-  let override: Factory | undefined;
-  let original = worker.plugins;
-  const observe = (factory: Factory): Factory => (bundleChain) => {
-    noteUncoveredWorker(collector, config);
-    return factory(bundleChain);
-  };
-  let factory = observe(original);
-  const view: ResolvedConfig["worker"] = {
-    get format() {
-      return worker.format;
-    },
-    set format(format) {
-      worker.format = format;
-    },
-    get rollupOptions() {
-      return worker.rollupOptions;
-    },
-    set rollupOptions(rollupOptions) {
-      worker.rollupOptions = rollupOptions;
-    },
-    get plugins() {
-      const current = override ?? worker.plugins;
-      if (current !== original) {
-        original = current;
-        factory = observe(current);
-      }
-      return factory;
-    },
-    set plugins(plugins) {
-      override = plugins;
-    },
-  };
-  config.worker = view;
-  return {
-    view,
-    restore() {
-      if (config.worker !== view) return;
-      config.worker = override && override !== worker.plugins ? { ...worker, plugins: override } : worker;
+    buildEnd: {
+      order: "pre",
+      handler() {
+        finishCheckGraph(collector, this.environment, this.getModuleInfo);
+      },
     },
   };
 }
@@ -142,7 +139,6 @@ function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig):
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
   const collector: CheckCollector = { builds: 0, pending: 0, uncoveredWorker: false, usages: new Map(), closed: false };
-  const workerObservations = new Map<ResolvedConfig, WorkerObservation>();
   let error: string | null = null;
   try {
     const builder = await createBuilder({
@@ -153,9 +149,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
       ...(options.mode === undefined ? {} : { mode: options.mode }),
     }, null);
-    if (builder.config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) {
-      throw new UncoveredBuild("SvelteKit's client build isn't covered by iterbar check yet");
-    }
+    await checkSvelteKitConfig(builder.config);
     const build = builder.build;
     const checkedBuild: typeof build = (environment) => {
       if (collector.closed) return build.call(builder, environment);
@@ -166,13 +160,6 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
         // A late config hook can restore watch. Reject it before Vite can start a watcher.
         if (environment.config.build.watch) {
           throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
-        }
-        // Vite awaits configResolved hooks before returning the builder.
-        for (const config of workerConfigs) {
-          const observation = workerObservations.get(config);
-          if (observation?.view === config.worker) continue;
-          observation?.restore();
-          workerObservations.set(config, observeWorkerBuilds(collector, config));
         }
         return build.call(builder, environment);
       });
@@ -201,7 +188,6 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
     collector.closed = true;
-    for (const observation of workerObservations.values()) observation.restore();
   }
   const usages = [...collector.usages.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);

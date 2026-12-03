@@ -64,6 +64,7 @@ interface CheckBuild {
   readonly usages: Map<string, VariantsUsage>;
   graph?: GraphKey;
   started: boolean;
+  graphEnded?: boolean;
   analysed: boolean;
   ambiguity?: Error;
   closed: boolean;
@@ -80,7 +81,7 @@ function checkBuilds(): AsyncLocalStorage<CheckBuild> {
 /** The check-owned config's worker factory is called when Vite starts its own worker subbuild. */
 export function noteUncoveredWorker(collector: CheckCollector, config: ResolvedConfig): void {
   const request = checkBuilds().getStore();
-  if (request?.collector === collector && request.workerConfigs.has(config) && !request.closed && !collector.closed) {
+  if (request?.collector === collector && request.workerConfigs.has(config) && !request.graphEnded && !request.closed && !collector.closed) {
     collector.uncoveredWorker = true;
   }
 }
@@ -93,15 +94,16 @@ export async function runCheckBuild<T>(
   try {
     const result = await checkBuilds().run(request, build);
     if (request.ambiguity) throw request.ambiguity;
-    if (request.analysed && !collector.closed) {
-      for (const [key, usage] of request.usages) collector.usages.set(key, mergeUsage(collector.usages.get(key), usage));
-      collector.builds += 1;
-    }
     return result;
   } catch (cause) {
     collector.failure ??= { cause };
     throw cause;
   } finally {
+    // A later output hook can fail after analysis completed. Keep the diagnostics from an unambiguous graph.
+    if (request.analysed && !request.ambiguity && !collector.closed) {
+      for (const [key, usage] of request.usages) collector.usages.set(key, mergeUsage(collector.usages.get(key), usage));
+      collector.builds += 1;
+    }
     request.closed = true;
     collector.pending -= 1;
   }
@@ -131,6 +133,12 @@ export function registerCheckGraph(collector: CheckCollector, environment: Envir
   if (request?.collector !== collector) return;
   if (request.graph && request.graph !== graph) ambiguousGraph(request);
   request.graph = graph;
+}
+
+/** Worker transforms belong to the input graph. Builds launched from output hooks are outside it. */
+export function finishCheckGraph(collector: CheckCollector, environment: Environment, graph: GraphKey): void {
+  const request = openRequest(environment);
+  if (request?.collector === collector && request.graph === graph) request.graphEnded = true;
 }
 
 /** A separate builder can inherit the async context, but cannot publish into this request's graph. */

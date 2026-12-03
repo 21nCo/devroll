@@ -1215,11 +1215,55 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("the build failed") });
   });
 
-  it("rejects a stock SvelteKit build before its client build can run", async () => {
-    const compile = vi.fn();
-    const result = await check("react", [{ name: "vite-plugin-sveltekit-compile", writeBundle: compile }]);
-    expect(result).toMatchObject({ passed: false, error: "SvelteKit's client build isn't covered by iterbar check yet" });
-    expect(compile).not.toHaveBeenCalled();
+  it("checks a stock SvelteKit app that skips its client build", async () => {
+    // Use the example app's installed SvelteKit and its peer dependencies.
+    await rm(join(root, "node_modules"));
+    await symlink(join(import.meta.dirname, "../../../examples/sveltekit/node_modules"), join(root, "node_modules"), "dir");
+    await write({
+      "package.json": '{"type":"module"}',
+      "vite.config.mjs": 'import { sveltekit } from "@sveltejs/kit/vite"; export default { plugins: [sveltekit()] };',
+      "src/app.html": '<!doctype html><html><head>%sveltekit.head%</head><body>%sveltekit.body%</body></html>',
+      "src/routes/+layout.js": "export const csr = false;",
+      "src/routes/+page.svelte": "<h1>Server rendered</h1>",
+      "static/robots.txt": "User-agent: *",
+      "svelte.config.js": "export default {};",
+    });
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      const result = await runCheck({ root, inlineConfig: { plugins: [iterbar()], logLevel: "silent" } });
+      expect(result).toMatchObject({ passed: true, error: null, usages: [] });
+
+      await write({ "src/routes/+layout.js": "export const csr = true;" });
+      const client = await runCheck({ root, inlineConfig: { plugins: [iterbar()], logLevel: "silent" } });
+      expect(client).toMatchObject({ passed: false, error: "SvelteKit's client build isn't covered by iterbar check yet" });
+
+      await write({
+        "src/routes/+layout.js": "export const csr = false;",
+        "src/service-worker.js": "self.addEventListener('install', () => {});",
+      });
+      const serviceWorker = await runCheck({ root, inlineConfig: { plugins: [iterbar()], logLevel: "silent" } });
+      expect(serviceWorker).toMatchObject({ passed: false, error: "SvelteKit's service worker build isn't covered by iterbar check yet" });
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it("keeps completed usage diagnostics when an output hook fails", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    const brokenOutput: Plugin = {
+      name: "broken-output",
+      generateBundle() {
+        throw new Error("output failed");
+      },
+    };
+    const result = await check("react", [iterbar(), brokenOutput]);
+    expect(result).toMatchObject({
+      passed: false,
+      error: expect.stringContaining("output failed"),
+      usages: [{ slot: "pricing", variants: ["a", "b"] }],
+      leftovers: [{ slot: "pricing", variants: ["a", "b"] }],
+    });
   });
 
   it.each(["async", "sync"] as const)("reports a %s config hook error before diagnosing SvelteKit", async (kind) => {
@@ -1257,7 +1301,8 @@ describe("iterbar check without the analysis", () => {
       async configResolved(config) {
         const worker = config.worker;
         await Promise.resolve();
-        config.worker = { ...worker, plugins: (bundleChain) => worker.plugins(bundleChain) };
+        const plugins: typeof worker.plugins = (bundleChain) => worker.plugins(bundleChain);
+        Object.assign(config, { worker: { ...worker, plugins } });
       },
     };
     const result = await check("react", [iterbar(), worker], sharedPlugins ? {
@@ -1288,7 +1333,7 @@ describe("iterbar check without the analysis", () => {
       name: "separate-worker-build",
       configResolved(config) {
         if (!startedChild) parentWorker = config.worker;
-        else if (shareWorker) config.worker = parentWorker;
+        else if (shareWorker) Object.assign(config, { worker: parentWorker });
       },
       async closeBundle() {
         if (startedChild) return;
@@ -1366,7 +1411,7 @@ describe("iterbar check with a Vite app builder", () => {
           const resolved = environment.getTopLevelConfig();
           const plugins = resolved.worker.plugins;
           await builder.build(environment);
-          if (replacement === "options") resolved.worker = { ...resolved.worker, plugins };
+          if (replacement === "options") Object.assign(resolved, { worker: { ...resolved.worker, plugins } });
           else resolved.worker.plugins = plugins;
           environment.config.build.rollupOptions.input = join(root, "worker.html");
           await builder.build(environment);
@@ -1386,7 +1431,7 @@ describe("iterbar check with a Vite app builder", () => {
       configResolved(resolved) {
         shared ??= resolved.worker;
         factory ??= shared.plugins;
-        resolved.worker = shared;
+        Object.assign(resolved, { worker: shared });
       },
     };
     const result = await check("react", [iterbar(), shareWorker], {

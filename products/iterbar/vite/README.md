@@ -133,9 +133,9 @@ re-enables watch causes an error before that build starts. The check takes
 results from its own Vite builder. A plugin that starts another builder
 keeps that build's ordinary warnings and watch settings.
 
-Stock SvelteKit starts its client build through a separate builder. Vite
-also runs a separate build for bundled web workers. `iterbar check` reports
-an error when either of those builds is needed.
+`iterbar check` supports stock SvelteKit builds that only need the server
+build. It reports an error when SvelteKit needs a separate client or
+service worker build, or when Vite bundles a web worker.
 
 `iterbar check` does not support plugins that remove, rename, or rewrite
 Iterbar’s own plugins or the worker or build settings the check uses. This
