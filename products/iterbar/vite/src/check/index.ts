@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { createBuilder, type InlineConfig, type Plugin } from "vite";
+import { createBuilder, type InlineConfig, type Plugin, type ResolvedConfig } from "vite";
 import { describeUsage, isLeftover, noteUncoveredWorker, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
@@ -69,19 +69,6 @@ function checkPlugin(collector: CheckCollector): Plugin {
     configEnvironment(_name, environment) {
       if (environment.build) environment.build.watch = null;
     },
-    configResolved: {
-      order: "post",
-      handler(config) {
-        const worker = config.worker;
-        config.worker = {
-          ...worker,
-          plugins(bundleChain) {
-            noteUncoveredWorker(collector);
-            return worker.plugins(bundleChain);
-          },
-        };
-      },
-    },
     options: {
       order: "pre",
       handler() {
@@ -97,6 +84,21 @@ function checkPlugin(collector: CheckCollector): Plugin {
   };
 }
 
+function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig): () => void {
+  const worker = config.worker;
+  const observed: ResolvedConfig["worker"] = {
+    ...worker,
+    plugins(bundleChain) {
+      noteUncoveredWorker(collector, config);
+      return worker.plugins(bundleChain);
+    },
+  };
+  config.worker = observed;
+  return () => {
+    if (config.worker === observed) config.worker = worker;
+  };
+}
+
 /**
  * `iterbar check`: builds the app as `vite build` does (its config, plugins and output). The Iterbar plugin records
  * `Variants` usage in graphs built by the check's own builder. It passes when every usage has exactly one
@@ -105,6 +107,7 @@ function checkPlugin(collector: CheckCollector): Plugin {
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
   const collector: CheckCollector = { builds: 0, pending: 0, uncoveredWorker: false, usages: new Map(), closed: false };
+  const restoreWorkers = new Map<ResolvedConfig, () => void>();
   let error: string | null = null;
   try {
     const builder = await createBuilder({
@@ -121,10 +124,17 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
     const build = builder.build;
     const checkedBuild: typeof build = (environment) => {
       if (collector.closed) return build.call(builder, environment);
-      const requested = runCheckBuild(collector, environment, async () => {
+      const workerConfigs = new Set([environment.getTopLevelConfig()]);
+      // A shared Vite worker plugin uses the main builder config it was created with.
+      if (builder.config.builder?.sharedPlugins) workerConfigs.add(builder.config);
+      const requested = runCheckBuild(collector, environment, workerConfigs, async () => {
         // A late config hook can restore watch. Reject it before Vite can start a watcher.
         if (environment.config.build.watch) {
           throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
+        }
+        // Vite awaits configResolved hooks before returning the builder.
+        for (const config of workerConfigs) {
+          if (!restoreWorkers.has(config)) restoreWorkers.set(config, observeWorkerBuilds(collector, config));
         }
         return build.call(builder, environment);
       });
@@ -153,6 +163,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
     collector.closed = true;
+    for (const restore of restoreWorkers.values()) restore();
   }
   const usages = [...collector.usages.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);

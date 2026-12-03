@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { BuildEnvironment, Environment, Rollup } from "vite";
+import type { BuildEnvironment, Environment, ResolvedConfig, Rollup } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
@@ -60,6 +60,7 @@ type GraphKey = Rollup.PluginContext["getModuleInfo"];
 interface CheckBuild {
   readonly collector: CheckCollector;
   readonly environment: BuildEnvironment;
+  readonly workerConfigs: ReadonlySet<ResolvedConfig>;
   readonly usages: Map<string, VariantsUsage>;
   graph?: GraphKey;
   started: boolean;
@@ -77,13 +78,17 @@ function checkBuilds(): AsyncLocalStorage<CheckBuild> {
 }
 
 /** The check-owned config's worker factory is called when Vite starts its own worker subbuild. */
-export function noteUncoveredWorker(collector: CheckCollector): void {
+export function noteUncoveredWorker(collector: CheckCollector, config: ResolvedConfig): void {
   const request = checkBuilds().getStore();
-  if (request?.collector === collector && !request.closed && !collector.closed) collector.uncoveredWorker = true;
+  if (request?.collector === collector && request.workerConfigs.has(config) && !request.closed && !collector.closed) {
+    collector.uncoveredWorker = true;
+  }
 }
 
-export async function runCheckBuild<T>(collector: CheckCollector, environment: BuildEnvironment, build: () => Promise<T>): Promise<T> {
-  const request: CheckBuild = { collector, environment, usages: new Map(), started: false, analysed: false, closed: false };
+export async function runCheckBuild<T>(
+  collector: CheckCollector, environment: BuildEnvironment, workerConfigs: ReadonlySet<ResolvedConfig>, build: () => Promise<T>,
+): Promise<T> {
+  const request: CheckBuild = { collector, environment, workerConfigs, usages: new Map(), started: false, analysed: false, closed: false };
   collector.pending += 1;
   try {
     const result = await checkBuilds().run(request, build);

@@ -1233,7 +1233,13 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, error: `the build failed: the ${kind} config hook failed` });
   });
 
-  it.each([false, true])("reports an uncovered Vite worker build (worker uses Iterbar: %s)", async (workerUsesIterbar) => {
+  it.each([
+    { workerUsesIterbar: false, sharedPlugins: false },
+    { workerUsesIterbar: true, sharedPlugins: false },
+    { workerUsesIterbar: true, sharedPlugins: true },
+  ])("reports an uncovered Vite worker (worker uses Iterbar: $workerUsesIterbar, shared plugins: $sharedPlugins)", async ({
+    workerUsesIterbar, sharedPlugins,
+  }) => {
     await write({
       ...reactApp("export const App = () => <p>ready</p>;\n"),
       "index.html": '<script type="module" src="/src/main.ts"></script>',
@@ -1248,10 +1254,50 @@ describe("iterbar check without the analysis", () => {
         order: "post",
         handler: () => ({ worker: { plugins: workerPlugins, rollupOptions: { external: BUILD.rollupOptions.external } } }),
       },
+      async configResolved(config) {
+        const worker = config.worker;
+        await Promise.resolve();
+        config.worker = { ...worker, plugins: (bundleChain) => worker.plugins(bundleChain) };
+      },
     };
-    const result = await check("react", [iterbar(), worker]);
+    const result = await check("react", [iterbar(), worker], sharedPlugins ? {
+      builder: {
+        sharedPlugins,
+        async buildApp(builder) {
+          const client = builder.environments.client!;
+          expect(client.getTopLevelConfig()).not.toBe(builder.config);
+          await builder.build(client);
+        },
+      },
+    } : {});
     expect(workerPlugins).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet", usages: [] });
+  });
+
+  it("ignores a worker in a separate build that reuses the checked inline config", async () => {
+    await write({
+      ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
+      "worker.html": '<script type="module" src="/src/worker-entry.ts"></script>',
+      "src/worker-entry.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": 'self.postMessage("ready");\n',
+    });
+    const workerPlugins = vi.fn(() => []);
+    let startedChild = false;
+    const secondary: Plugin = {
+      name: "separate-worker-build",
+      async closeBundle() {
+        if (startedChild) return;
+        startedChild = true;
+        const { inlineConfig } = this.environment.getTopLevelConfig();
+        await build({
+          ...inlineConfig,
+          build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input: join(root, "worker.html") } },
+        });
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], { worker: { plugins: workerPlugins } });
+    expect(workerPlugins).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ passed: true, error: null, usages: [{ slot: "pricing", variants: ["a"] }] });
   });
 });
 
