@@ -1,0 +1,21 @@
+packages/front-door-launcher/src/index.test.ts
+  s_002648ccb486a8::t_5eea883d986b84 100,214,448-449,471-476,480-481
+packages/front-door-launcher/src/index.ts
+  s_002648ccb486a8::t_5eea883d986b84 130-131,133-134,223-224,227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e06a82e825a52f0194bc62d1418279aa6e26115c",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
