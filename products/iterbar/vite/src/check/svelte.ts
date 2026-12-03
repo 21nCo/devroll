@@ -152,13 +152,26 @@ function attributeValue(attribute: AST.Attribute): Node | "text" | null {
 
 /**
  * The `Variants` uses of a script module (`.js`, `.ts`, `.svelte.ts`) that names `@iterbar/svelte`, read as the module
- * script of a component, with offsets in the module's own code. Null when it does not parse. Code that spells
- * `</script` would end that script early and hide what follows, so it is one usage that fails closed.
+ * script of a component, with offsets in the module's own code. Null when it does not parse. A closing script tag
+ * in the source fails closed unless the module's only uses of the package are erased type re-exports.
  */
 export function svelteScriptVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): Found[] | null {
-  const close = code.search(/<\/script/i);
-  if (close >= 0) return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
   const open = `<script module${typescript ? ' lang="ts"' : ""}>`;
+  const close = code.search(/<\/script/i);
+  if (close >= 0) {
+    if (typescript) {
+      // Svelte finds the closing tag before parsing JavaScript. Change its case in the parser input so the
+      // whole module is parsed. This preserves token boundaries and cannot change a package name we match.
+      const escaped = code.replace(/<\/script(?=\s*>)/g, "</scripT");
+      const ast = parseComponent(parser, `${open}${escaped}</script>`, filename);
+      const declarations = ((ast?.module?.content.body ?? []) as unknown as Node[])
+        .filter((statement) => isNode(statement.source) && statement.source.value === SVELTE_PACKAGE);
+      if (ast && declarations.length > 0 && declarations.every((statement) =>
+        (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") && typeOnly(statement, null))
+        && variantsIn(ast, code).length === 0) return [];
+    }
+    return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
+  }
   const found = svelteVariants(parser, `${open}${code}</script>`, filename);
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
 }
@@ -186,13 +199,16 @@ function typeOnly(declaration: Node, specifier: Node | null): boolean {
  * on it.
  */
 export function svelteVariants(parser: SvelteParser, code: string, filename: string): Found[] | null {
-  let ast: AST.Root;
+  const ast = parseComponent(parser, code, filename);
+  return ast === null ? null : variantsIn(ast, code);
+}
+
+function parseComponent(parser: SvelteParser, code: string, filename: string): AST.Root | null {
   try {
-    ast = parser.parse(code, { filename, modern: true });
+    return parser.parse(code, { filename, modern: true });
   } catch {
     return null;
   }
-  return variantsIn(ast, code);
 }
 
 /** {@link svelteVariants} of a parsed component (or of a script module as its module script) and its code. */
