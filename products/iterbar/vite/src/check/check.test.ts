@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, type InlineConfig, type Plugin, type PluginOption, type Rollup } from "vite";
+import { build, type InlineConfig, type Plugin, type PluginOption, type ResolvedConfig, type Rollup } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
@@ -1299,6 +1299,27 @@ describe("iterbar check without the analysis", () => {
     expect(workerPlugins).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ passed: true, error: null, usages: [{ slot: "pricing", variants: ["a"] }] });
   });
+
+  it("honors changes through a saved worker options object during the build", async () => {
+    await write({
+      "index.html": '<script type="module" src="/src/worker-entry.ts"></script>',
+      "src/worker-entry.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": 'import("./worker-message").then(({ message }) => self.postMessage(message));\n',
+      "src/worker-message.ts": 'export const message = "ready";\n',
+    });
+    let worker: ResolvedConfig["worker"];
+    const workerFormat: Plugin = {
+      name: "enable-worker-code-splitting",
+      configResolved(config) {
+        worker = config.worker;
+      },
+      buildStart() {
+        worker.format = "es";
+      },
+    };
+    const result = await check("react", [iterbar(), workerFormat]);
+    expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet" });
+  });
 });
 
 describe("iterbar check with a Vite app builder", () => {
@@ -1319,6 +1340,31 @@ describe("iterbar check with a Vite app builder", () => {
     const result = await check("react", [iterbar(), record], config());
     expect(built).toEqual(["client", "ssr"]);
     expect(result).toMatchObject({ passed: true, error: null, usages: [{ slot: "pricing", variants: ["a"] }] });
+  });
+
+  it.each(["options", "factory"])("diagnoses a worker after the builder replaces the worker %s", async (replacement) => {
+    await writeApp();
+    await write({
+      "worker.html": '<script type="module" src="/src/worker-entry.ts"></script>',
+      "src/worker-entry.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": 'self.postMessage("ready");\n',
+    });
+    const result = await check("react", [iterbar()], {
+      ...config(),
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          const resolved = environment.getTopLevelConfig();
+          const plugins = resolved.worker.plugins;
+          await builder.build(environment);
+          if (replacement === "options") resolved.worker = { ...resolved.worker, plugins };
+          else resolved.worker.plugins = plugins;
+          environment.config.build.rollupOptions.input = join(root, "worker.html");
+          await builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet" });
   });
 
   it("rejects watch set by a late environment config hook before a build starts", async () => {

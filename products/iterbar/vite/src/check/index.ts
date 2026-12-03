@@ -84,18 +84,27 @@ function checkPlugin(collector: CheckCollector): Plugin {
   };
 }
 
-function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig): () => void {
+interface WorkerObservation {
+  readonly worker: ResolvedConfig["worker"];
+  readonly factory: ResolvedConfig["worker"]["plugins"];
+  restore(): void;
+}
+
+function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig): WorkerObservation {
   const worker = config.worker;
-  const observed: ResolvedConfig["worker"] = {
-    ...worker,
-    plugins(bundleChain) {
-      noteUncoveredWorker(collector, config);
-      return worker.plugins(bundleChain);
-    },
+  const original = worker.plugins;
+  const factory: typeof original = (bundleChain) => {
+    noteUncoveredWorker(collector, config);
+    return original(bundleChain);
   };
-  config.worker = observed;
-  return () => {
-    if (config.worker === observed) config.worker = worker;
+  worker.plugins = factory;
+  return {
+    worker,
+    factory,
+    restore() {
+      if (worker.plugins === factory) worker.plugins = original;
+      if (config.worker !== worker && config.worker.plugins === factory) config.worker.plugins = original;
+    },
   };
 }
 
@@ -107,7 +116,7 @@ function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig):
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
   const collector: CheckCollector = { builds: 0, pending: 0, uncoveredWorker: false, usages: new Map(), closed: false };
-  const restoreWorkers = new Map<ResolvedConfig, () => void>();
+  const workerObservations = new Map<ResolvedConfig, WorkerObservation>();
   let error: string | null = null;
   try {
     const builder = await createBuilder({
@@ -134,7 +143,11 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
         }
         // Vite awaits configResolved hooks before returning the builder.
         for (const config of workerConfigs) {
-          if (!restoreWorkers.has(config)) restoreWorkers.set(config, observeWorkerBuilds(collector, config));
+          const observation = workerObservations.get(config);
+          if (observation?.worker === config.worker && observation.factory === config.worker.plugins) continue;
+          observation?.restore();
+          workerObservations.delete(config);
+          workerObservations.set(config, observeWorkerBuilds(collector, config));
         }
         return build.call(builder, environment);
       });
@@ -163,7 +176,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
     collector.closed = true;
-    for (const restore of restoreWorkers.values()) restore();
+    for (const observation of [...workerObservations.values()].reverse()) observation.restore();
   }
   const usages = [...collector.usages.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);
