@@ -1,25 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { JsonLinesProcess } from "./helpers.js";
+import { JsonLinesProcess, type StoreProcessMessage } from "./helpers.js";
 
 const LOCKED_LINE = 'JSON.stringify({ event: "error", code: "store_locked", ownerPid: 1 }) + "\\n"';
 
 // What a losing store-process.mjs does: print its error line, then exit at once.
 const PRINT_THEN_EXIT = ["-e", `process.stdout.write(${LOCKED_LINE}); process.exit(0);`];
 
-// Exits without printing, leaving a grandchild that shares its stdout and prints the line only once the
-// child is gone (the child's exit closes the grandchild's stdin), so the line always arrives after `exit`.
-const EXIT_THEN_LINE_ARRIVES = [
-  "-e",
-  `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(
-    `process.stdin.resume().on("end", () => process.stdout.write(${LOCKED_LINE}));`,
-  )}], { stdio: ["pipe", "inherit", "ignore"] }); process.exit(0);`,
-];
-
 describe("StoreProcess", () => {
-  it("reads a line that reaches stdout after the child has exited", async () => {
-    const child = new JsonLinesProcess(EXIT_THEN_LINE_ARRIVES);
-    await child.exited;
-    await expect(child.next("acquired", "error")).resolves.toMatchObject({ event: "error", code: "store_locked" });
+  it("waits for paused stdout after observing the child exit", async () => {
+    const child = new JsonLinesProcess(PRINT_THEN_EXIT);
+    // Pause delivery to readline before the event loop can read the line. Start next() inside
+    // the exit handler, while stdout is still paused, then let the buffered line reach readline.
+    child.child.stdout.pause();
+    const result = new Promise<StoreProcessMessage>((resolve) => {
+      child.child.once("exit", () => {
+        resolve(child.next("acquired", "error"));
+        child.child.stdout.resume();
+      });
+    });
+    await expect(result).resolves.toMatchObject({ event: "error", code: "store_locked" });
   });
 
   it("reads the last line a child prints right before it exits", async () => {
