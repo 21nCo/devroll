@@ -1,0 +1,19 @@
+products/iterbar/vite/README.md
+  s_36a07d5c57eeea::t_af3cde4342f913 140-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec8883d53705ff956671a8811ca30a3dde588d73",
+  "prompts": {},
+  "sessions": {
+    "s_36a07d5c57eeea": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d77-11c0-7223-ab4a-f61382c2f82f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
