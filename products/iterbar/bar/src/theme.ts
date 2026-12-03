@@ -270,7 +270,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 }
 .icon { padding: 4px 7px; }
 .tool { color: var(--ib-fg2); }
-.tool:hover:not(:disabled) { color: var(--ib-fg); }
+.tool:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--ib-fg); }
 .tool[aria-expanded="true"] { background: var(--ib-accent-soft); color: var(--ib-fg); }
 .tool[aria-pressed="true"] { background: var(--ib-accent); color: var(--ib-accent-fg); }
 .glyph { flex: none; display: block; width: var(--ib-icon); height: var(--ib-icon); }

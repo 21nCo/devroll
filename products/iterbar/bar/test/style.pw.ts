@@ -253,6 +253,54 @@ test("small muted text and links keep 4.5:1 contrast in both themes", async ({ p
   }
 });
 
+test("pressed Comment keeps its colours and contrast on hover in both themes", async ({ page, openFixture }) => {
+  await openFixture();
+  await mountBar(page);
+  const button = inBar(page, "[data-role=comment]");
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+
+  const colours = () => button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const glyph = getComputedStyle(element.querySelector(".glyph path")!);
+    const fill = glyph.fill.toLowerCase() === "currentcolor" ? glyph.color : glyph.fill;
+    return { text: style.color, icon: fill, background: style.backgroundColor };
+  });
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.mouse.move(0, 0);
+    const pressed = await colours();
+    await button.hover();
+    expect(await colours(), scheme).toEqual(pressed);
+
+    const contrast = await button.evaluate((element, colours) => {
+      // Include the hover brightness filter in the displayed contrast.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d")!;
+      context.filter = getComputedStyle(element).filter;
+      const luminance = (colour: string) => {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = colour;
+        context.fillRect(0, 0, 1, 1);
+        const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, (value) => {
+          const c = value / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const background = luminance(colours.background);
+      const ratio = (foreground: string) => {
+        const value = luminance(foreground);
+        return (Math.max(value, background) + 0.05) / (Math.min(value, background) + 0.05);
+      };
+      return { text: ratio(colours.text), icon: ratio(colours.icon) };
+    }, pressed);
+    expect(contrast.text, `text, ${scheme}`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast.icon, `icon, ${scheme}`).toBeGreaterThanOrEqual(3);
+  }
+});
+
 test("text sticks to the 12/14px scale (10px counts) and every control has a 28px hit area", async ({ page, openFixture, fixtureServer }) => {
   await openFixture();
   await registerSlots(page, [PRICING]);
