@@ -1355,8 +1355,19 @@ describe("iterbar check without the analysis", () => {
       input,
       plugins: [{ name: "seed-cache", transform: () => 'export const App = () => "cached";' }],
     });
+    const preferCache: Plugin = {
+      name: "prefer-cached-output",
+      options(options) {
+        const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+        const preferCachedModule: Rollup.Plugin = {
+          name: "reuse-cached-module",
+          shouldTransformCachedModule: { order: "pre", handler: () => false },
+        };
+        return { ...options, plugins: [preferCachedModule, ...plugins] };
+      },
+    };
     try {
-      const result = await check("react", [iterbar()], {
+      const result = await check("react", [iterbar(), preferCache], {
         build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input, cache: previous.cache } },
       });
       expect(result).toMatchObject({ passed: true, error: null });
@@ -1366,14 +1377,17 @@ describe("iterbar check without the analysis", () => {
     }
   });
 
-  it("accepts a custom environment whose one-shot build options are frozen", async () => {
+  it.each([
+    { state: "frozen", lock: Object.freeze },
+    { state: "sealed", lock: Object.seal },
+  ])("accepts a custom environment whose one-shot build options are $state", async ({ lock }) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const result = await check("react", [iterbar()], {
       build: {
         ...BUILD,
         createEnvironment(name, config) {
           const environment = new BuildEnvironment(name, config);
-          Object.freeze(environment.config.build);
+          lock(environment.config.build);
           return environment;
         },
       },

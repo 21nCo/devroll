@@ -217,7 +217,12 @@ function guardWatch(collector: CheckCollector, options: BuildOptions, resumed = 
   const guards = holder[WATCH_GUARDS] ??= new WeakMap<BuildOptions, WatchGuard>();
   let guard = guards.get(options);
   if (!guard) {
-    if (Object.isFrozen(options) && !options.watch) return options;
+    const descriptor = Object.getOwnPropertyDescriptor(options, "watch");
+    const canGuard = descriptor ? descriptor.configurable : Object.isExtensible(options);
+    if (!canGuard) {
+      if (options.watch) throw new Error("build.watch cannot be disabled on these build options");
+      return options;
+    }
     const shared: WatchGuard = { active: new WeakSet(), resumed: new WeakSet() };
     let watch = options.watch;
     Object.defineProperty(options, "watch", {
@@ -377,8 +382,6 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
     name: "iterbar:check-graph",
-    // This graph has no compiler evidence for modules cached by another build.
-    shouldTransformCachedModule: { order: "pre", handler: () => true },
     buildStart: {
       order: "pre",
       handler() {
@@ -389,7 +392,8 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
       },
     },
   };
-  return { ...options, plugins: [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))] };
+  // This graph has no compiler evidence for modules transformed by another build.
+  return { ...options, cache: false, plugins: [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))] };
 }
 
 /** A custom child environment created outside the check can supply its own fixed plugin list. */
