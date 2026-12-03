@@ -25,6 +25,15 @@ describe("Svelte scanning around closing script text", () => {
   });
 
   it.each([
+    'declare global { interface Window { marker: string } }',
+    'declare class Holder {}',
+    'declare enum Kind { A }',
+  ])("allows a declaration erased at runtime: %s", (statement) => {
+    const code = `${closingText}\n${typeReexport}\n${statement}`;
+    expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
+  });
+
+  it.each([
     'export { Variants as Slot } from "@iterbar/svelte";',
     'export { VariantsProvider as Provider } from "@iterbar/svelte";',
     'export { type Variants as Inline } from "@iterbar/svelte";',
@@ -33,6 +42,7 @@ describe("Svelte scanning around closing script text", () => {
     'const pkg = "@iterbar/svelte"; export const load = () => import(/* @vite-ignore */ pkg);',
     'const get = process["get" + "BuiltinModule"]; export const load = (module: string, factory: string, name: string) => get(module)[factory](import.meta.url)(name).Variants;',
     'const handlers = [() => 1] as const; export const initial = handlers[0]();',
+    'class Holder { static get = () => import("@iterbar/svelte"); }',
   ])("keeps the closing-tag warning with a runtime edge: %s", (runtime) => {
     const code = `${closingText}\n${typeReexport}\n${runtime}`;
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([

@@ -211,11 +211,13 @@ function hasStaticTypeReexports(ast: AST.Root): boolean {
     if (statement.type === "ImportDeclaration" && statement.importKind === "type") continue;
     const exported = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration";
     const declaration = exported && isNode(statement.declaration) ? statement.declaration : statement;
+    const ambient = declaration.declare === true &&
+      ["VariableDeclaration", "ClassDeclaration", "TSModuleDeclaration", "TSEnumDeclaration"].includes(declaration.type);
     if (declaration.type === "TSTypeAliasDeclaration" || declaration.type === "TSInterfaceDeclaration" ||
-      declaration.type === "TSDeclareFunction" || declaration.type === "EmptyStatement") continue;
+      declaration.type === "TSDeclareFunction" || declaration.type === "EmptyStatement" || ambient) continue;
     if (declaration.type === "ExpressionStatement" && literalString(declaration.expression as Node) !== null) continue;
-    if (declaration.type === "VariableDeclaration" && (declaration.declare === true ||
-      (declaration.kind === "const" && (declaration.declarations as Node[]).every(staticConstant)))) continue;
+    if (declaration.type === "VariableDeclaration" && declaration.kind === "const" &&
+      (declaration.declarations as Node[]).every(staticConstant)) continue;
     return false;
   }
   return reexportsPackage;
