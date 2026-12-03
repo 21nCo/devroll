@@ -130,6 +130,11 @@ interface ServerState {
  * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
+  const { commentShortcut } = options;
+  if (commentShortcut !== undefined
+    && (typeof commentShortcut !== "string" || (commentShortcut !== "" && !/^\p{L}$/u.test(commentShortcut)))) {
+    throw new TypeError("Iterbar: commentShortcut must be a single letter or an empty string.");
+  }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
   /**
    * Each resolved config's own store: the dev server it belongs to, and the plugin hooks its environments run, decide
@@ -252,7 +257,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
             withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
-            resolve(config.root, options.projectRoot ?? "."), options.commentShortcut,
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut,
           );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {

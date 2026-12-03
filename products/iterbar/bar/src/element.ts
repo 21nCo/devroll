@@ -636,6 +636,7 @@ export class IterbarBarElement extends ElementBase {
     const valid = typeof value === "string" && (value === "" || COMMENT_SHORTCUT_LETTER.test(value));
     this.#commentShortcut = valid ? value : DEFAULT_COMMENT_SHORTCUT;
     this.#updateCommentShortcut();
+    if (this.isConnected && this.#state.panel === "settings") this.#renderSettings(false);
   }
 
   /**
@@ -1378,6 +1379,7 @@ export class IterbarBarElement extends ElementBase {
     this.#settings.render({
       values: { x, theme, shortcuts, screenshots, pins },
       connected: this.#connectionKind === "connected",
+      commentShortcut: this.#comment.dataset.tipKeys ?? null,
       connectionLabel: STATUS_TEXT[this.#connectionKind],
       threadCount: this.#threads.threads.length,
       draftCount: this.#drafts.length,

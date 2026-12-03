@@ -1,4 +1,4 @@
-import { expect, inBar, test } from "./support/fixtures.js";
+import { expect, inBar, openPanel, test } from "./support/fixtures.js";
 
 test("an empty mount shortcut leaves C to the page and retains the toolbar shortcuts", async ({ page, openFixture }) => {
   await openFixture();
@@ -25,6 +25,12 @@ test("an empty mount shortcut leaves C to the page and retains the toolbar short
   await expect(button).toBeVisible();
   await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "settings");
+  const shortcutSetting = inBar(page, "[data-role=settings-shortcuts]").locator("..");
+  await expect(shortcutSetting).toContainText("Ctrl/Cmd+. shows or hides the toolbar.");
+  await page.evaluate(() => { document.querySelector("iterbar-bar")!.commentShortcut = "m"; });
+  await expect(shortcutSetting).toContainText("M for comment mode");
 });
 
 test("a custom comment shortcut updates the Comment tooltip and leaves text entry alone", async ({ page, openFixture }) => {

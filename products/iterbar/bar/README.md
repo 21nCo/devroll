@@ -374,7 +374,8 @@ Removing the element closes the stream and cancels every timer.
 - Set the `commentShortcut` mount option or element property, or the
   `comment-shortcut` attribute, to a single letter to replace **C**. An empty
   string disables the bare shortcut. The Comment button still toggles comment
-  mode and its tooltip shows the configured key when there is one.
+  mode and its tooltip shows the configured key when there is one. Unsupported
+  values on the element or mount option use the default **C**.
 - Every control is a native button, select or summary, so it can be reached
   with Tab in visual order (the toolbar, then the open panel), and each one
   shows a focus ring. Counts, the connection and what a send did are

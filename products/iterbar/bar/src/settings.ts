@@ -60,6 +60,7 @@ export interface SettingsOptions {
 /** What the bar knows when the sheet renders. */
 export interface SettingsContext {
   readonly values: SettingsValues;
+  readonly commentShortcut: string | null;
   readonly connected: boolean;
   readonly connectionLabel: string;
   readonly threadCount: number;
@@ -510,7 +511,10 @@ export class SettingsPanel {
       choice("Position", "settings-position", POSITIONS.map((each) => ({ label: each.label, value: each.x })), Math.abs(nearest.x - values.x) < 0.01 ? nearest.x : -1,
         (x) => this.#options.onChange({ x })),
       choice("Colours", "settings-theme", THEMES, values.theme, (theme) => this.#options.onChange({ theme })),
-      toggle("Keyboard shortcuts", "Controls the Comment shortcut and Ctrl/Cmd+. to show or hide the toolbar.", "settings-shortcuts", values.shortcuts,
+      toggle("Keyboard shortcuts",
+        context.commentShortcut ? `${context.commentShortcut} for comment mode, Ctrl/Cmd+. to show or hide the toolbar.`
+          : "Ctrl/Cmd+. shows or hides the toolbar.",
+        "settings-shortcuts", values.shortcuts,
         (shortcuts) => this.#options.onChange({ shortcuts })),
       toggle("Screenshots", "Each comment takes a screenshot of its element for your agent.", "settings-screenshots", values.screenshots,
         (screenshots) => this.#options.onChange({ screenshots })),

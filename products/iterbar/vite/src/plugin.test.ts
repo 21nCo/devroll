@@ -178,6 +178,10 @@ describe("iterbar() in vite dev", () => {
     expect(client.body).toContain(`commentShortcut: ${JSON.stringify(commentShortcut)}, devServer: devServer(about)`);
   });
 
+  it.each(["mm", "1"])("rejects an unsupported commentShortcut %j", (commentShortcut) => {
+    expect(() => iterbar({ commentShortcut })).toThrow("commentShortcut must be a single letter or an empty string");
+  });
+
   it("serves the token to the dev server's own pages only, under Vite's base", async () => {
     const { port } = await devServer({ base: "/app/" });
     expect((await get(port, "/app/")).body).toContain(`src="/app/@id/${CLIENT_ID}"`);
