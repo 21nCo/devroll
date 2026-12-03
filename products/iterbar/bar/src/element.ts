@@ -25,6 +25,7 @@ import {
 } from "./position.js";
 import { reportPageUrl, SlotsPanel } from "./slots.js";
 import { applyBarStyles } from "./theme.js";
+import { installCrosshair } from "./pick/crosshair.js";
 import { ElementPicker } from "./pick/picker.js";
 import { captureScreenshot, RenderSlot, type ScreenshotResult } from "./pick/screenshot.js";
 import { describeTarget, labelElement, readActiveVariants, type TargetLabel } from "./pick/target.js";
@@ -387,8 +388,7 @@ export class IterbarBarElement extends ElementBase {
   /** An `expanded` assigned while disconnected, applied over the stored state on the next connection. */
   #pendingExpanded: boolean | undefined;
   #commentMode = false;
-  /** The page root's inline `cursor` before comment mode set the crosshair, and whether it had a `style` attribute. */
-  #savedCursor: { value: string; priority: string; hadStyle: boolean } | null = null;
+  #removeCrosshair: (() => void) | null = null;
   #slotsForReport: readonly SlotState[] | null = null;
   #reportTimer: ReturnType<typeof setTimeout> | null = null;
   /** The page URL of the last slot report, so a single-page navigation that keeps the slots is reported too. */
@@ -1458,25 +1458,13 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
-  /** Sets (or restores) the crosshair pointer on the page root while comment mode is on. */
+  /** Shows the crosshair on the page while this bar is picking. */
   #setCrosshair(on: boolean): void {
-    const style = document.documentElement?.style;
-    if (!style) return;
-    if (on && this.#savedCursor === null) {
-      this.#savedCursor = {
-        value: style.getPropertyValue("cursor"),
-        priority: style.getPropertyPriority("cursor"),
-        hadStyle: document.documentElement.hasAttribute("style"),
-      };
-      style.setProperty("cursor", "crosshair", "important");
-    } else if (!on && this.#savedCursor !== null) {
-      const { value, priority, hadStyle } = this.#savedCursor;
-      this.#savedCursor = null;
-      // The page changed the cursor itself meanwhile: its value stays.
-      if (style.getPropertyValue("cursor") !== "crosshair" || style.getPropertyPriority("cursor") !== "important") return;
-      if (value) style.setProperty("cursor", value, priority);
-      else style.removeProperty("cursor");
-      if (style.length === 0 && !hadStyle) document.documentElement.removeAttribute("style");
+    if (on) {
+      this.#removeCrosshair ??= installCrosshair(this.ownerDocument);
+    } else {
+      this.#removeCrosshair?.();
+      this.#removeCrosshair = null;
     }
   }
 
