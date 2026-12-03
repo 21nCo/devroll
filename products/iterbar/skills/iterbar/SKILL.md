@@ -208,11 +208,11 @@ replace an earlier decision only under this section, after application.
    An outcome recorded to preserve a terminal status needs no status write.
    Re-read the item and verify that the final reply still describes this exact outcome. For an
    application or hand collapse, confirm the recorded render. For a decline, confirm the same
-   declining reply and decision. For a resend, confirm the same link to a non-choice. Declines
-   and resends do not need render evidence. If the item is withdrawn, already done, or has a newer
-   unanswered decision, leave its status alone. If the evidence still matches and no newer answer
-   changed the decision, finish only the status write. This bookkeeping does not apply a winner
-   or supersede choices.
+   declining reply and decision and use rule 3's status check. For a resend, confirm the same link
+   to a non-choice. Declines and resends do not need render evidence. If the item is withdrawn,
+   already done, or has a newer unanswered decision, leave its status alone. If the evidence still
+   matches and no newer answer changed the decision, finish only the status write. This bookkeeping
+   does not apply a winner or supersede choices.
    Use the same definition everywhere:
    an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
    and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
@@ -221,7 +221,7 @@ replace an earlier decision only under this section, after application.
    or restore the same unambiguous winner after a recorded decline also starts a fresh decision,
    even with no outstanding question. Use that reply's ID and time to rank it. If the slot still
    renders through `Variants`, use the usual rechecks and claim before applying it (rules 5 and 6).
-   If the slot was collapsed by hand, follow rule 4. An acknowledgement, a bare yes to the closed
+   If the slot is already collapsed, follow rule 4. An acknowledgement, a bare yes to the closed
    question, or a reply already handled leaves the recorded decision intact.
    Rank a `working` choice's unambiguous, unhandled correction even when its claim still names
    the previous decision. Do not fall back to an older choice while the latest correction awaits
@@ -261,9 +261,12 @@ replace an earlier decision only under this section, after application.
    agent-replaced threads, including questions that do not decide a winner. Explain the outcome
    and how to choose again, keeping the status unless a fresh decision calls for work. Before
    ending a declined choice, re-read it. If still declined and `open`, `working` or `needs-info`,
-   reply that the code stays as it is,
-   citing the declining reply ID, then set `done`. For a fresh decline on a still-`done` or
-   agent-replaced `resolved` item, acknowledge the same exact decline and cite its reply ID.
+   reply that the code stays as it is, citing the declining reply ID. After posting that acknowledgement,
+   re-read the item with `includeAttachments: false`. Set `done` only if it is still `open`, `working`
+   or `needs-info` and the same decline is still current, matching both the decision and declining
+   reply ID. If it was withdrawn or has a newer answer that changes the decision, leave its status
+   alone. For a fresh decline on a still-`done` or agent-replaced `resolved` item, acknowledge the
+   same exact decline and cite its reply ID.
    Preserve its status and earlier replacement receipt, and record that this outcome needs no
    status write. If that answer was already recorded, finish only any pending status update.
    A decline never replaces another choice. A `done` item without evidence of a new decision keeps
@@ -299,17 +302,27 @@ replace an earlier decision only under this section, after application.
    wins, keep both variants recoverable and apply the correction under a new claim. If unsure whether
    the earlier edit produced the current render, change no code and ask.
 
+   If a newer actionable decision explicitly chooses a different variant after a completed agent
+   collapse, verify that the current render matches the applied record for the same element. With
+   that match, an explicit choice to apply or restore the variant authorizes the switch without
+   another confirmation. Use the shared switch steps below for the new decision. If the render
+   differs from the record, follow the hand-collapse path only if you can verify a hand collapse.
+   If the render's origin is uncertain, ask before editing.
+
    If the slot was collapsed by hand and keeps the chosen variant, verify it and run the safe cleanup
    below for leftovers. Use a separate hand-collapse record identifying the kept render and its
    location, and verify the current render against it before each deletion. Apply the same
    protection for any actionable or pending choice. Record it as hand-collapsed, and replace no
    older choices on its account. After safe cleanup, use rule 6's final reply and status check to
    finish this exact satisfied choice.
-   If it keeps a different variant, explain what the user is already seeing. Ask whether to restore
-   the chosen one unless a fresh explicit restore instruction under rule 2 already authorizes it.
-   This includes an older choice still open after a hand collapse. With that fresh instruction or
-   the user's explicit yes to your question, restore the chosen variant directly from its existing
-   code after the usual rechecks and claim. If that code is unavailable, ask rather than reconstructing it.
+   If a hand collapse keeps a different variant, explain what the user is already seeing. Ask whether
+   to restore the chosen one unless a fresh explicit apply or restore instruction under rule 2 already
+   authorizes it. This includes an older choice still open after a hand collapse. With that fresh
+   instruction or the user's explicit yes to your question, use the shared switch steps below.
+
+   For either kind of collapse, render the requested variant directly from its existing code after
+   the usual rechecks and a fresh claim (rules 5 and 6). If that code is unavailable, ask rather than
+   reconstructing it. Verify and record the application under rule 6 for the new decision.
    Keep each variant at its own path and under its existing name.
 
 5. **Recheck before each change.** For the slot, look up both kinds again, using the same actionable

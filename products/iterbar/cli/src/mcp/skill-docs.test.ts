@@ -95,10 +95,37 @@ describe("the shipped Iterbar skill", () => {
             "A later unhandled reply that explicitly instructs you to apply or restore the same unambiguous winner after a recorded decline also starts a fresh decision, even with no outstanding question",
             "Use that reply's ID and time to rank it",
             "If the slot still renders through Variants, use the usual rechecks and claim before applying it (rules 5 and 6)",
-            "If the slot was collapsed by hand, follow rule 4",
+            "If the slot is already collapsed, follow rule 4",
             "An acknowledgement, a bare yes to the closed question, or a reply already handled leaves the recorded decision intact",
           ],
-          4: ["Ask whether to restore the chosen one unless a fresh explicit restore instruction under rule 2 already authorizes it"],
+          4: ["Ask whether to restore the chosen one unless a fresh explicit apply or restore instruction under rule 2 already authorizes it"],
+        },
+      },
+      {
+        name: "applies a newer explicit choice after a verified agent collapse",
+        clausesByRule: {
+          4: [
+            "If a newer actionable decision explicitly chooses a different variant after a completed agent collapse",
+            "verify that the current render matches the applied record for the same element",
+            "With that match, an explicit choice to apply or restore the variant authorizes the switch without another confirmation",
+            "For either kind of collapse, render the requested variant directly from its existing code after the usual rechecks and a fresh claim",
+            "If that code is unavailable, ask rather than reconstructing it",
+          ],
+        },
+      },
+      {
+        name: "rechecks a decline after acknowledging it so withdrawal or a newer decision survives",
+        clausesByRule: {
+          2: ["For a decline, confirm the same declining reply and decision and use rule 3's status check"],
+        },
+        verify({ rule }) {
+          expectOrder(rule(3), [
+            "Before ending a declined choice, re-read it",
+            "citing the declining reply ID",
+            "After posting that acknowledgement, re-read the item",
+            "Set done only if it is still open, working or needs-info and the same decline is still current, matching both the decision and declining reply ID",
+            "If it was withdrawn or has a newer answer that changes the decision, leave its status alone",
+          ]);
         },
       },
       {
@@ -141,7 +168,7 @@ describe("the shipped Iterbar skill", () => {
           4: [
             "resolve the older decision as replaced without restoring it or editing its code",
             "Compare them also before starting an older unclaimed decision",
-            "With that fresh instruction or the user's explicit yes to your question, restore the chosen variant directly from its existing code after the usual rechecks and claim",
+            "the user's explicit yes to your question",
           ],
         },
         verify({ rule }) {
