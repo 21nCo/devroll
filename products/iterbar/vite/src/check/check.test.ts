@@ -1318,13 +1318,14 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
-  it("uses the plugins an app builder selects immediately before building", async () => {
+  it.each([false, true])("uses the plugins an app builder selects immediately before building (in place: %s)", async (inPlace) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const result = await check("react", [iterbar()], {
       builder: {
         async buildApp(builder) {
           const environment = builder.environments.client!;
-          environment.config.plugins = [addSecondVariant(), ...environment.config.plugins];
+          if (inPlace) (environment.plugins as Plugin[]).unshift(addSecondVariant());
+          else environment.config.plugins = [addSecondVariant(), ...environment.config.plugins];
           await builder.build(environment);
         },
       },
@@ -1423,6 +1424,27 @@ describe("iterbar check without the analysis", () => {
     const result = await check("react", [wrapPlugins, iterbar()]);
     expect(result).toMatchObject({ passed: true, error: null });
     expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
+  it("reports a rejected plugin promise while a sibling promise is pending", async () => {
+    await write(reactApp("export const App = () => <p>ready</p>;\n"));
+    let release!: () => void;
+    const pending = new Promise<null>((resolve) => { release = () => resolve(null); });
+    const wrapPlugins: Plugin = {
+      name: "reject-one-plugin",
+      options: {
+        order: "pre",
+        handler(options) {
+          return { ...options, plugins: [options.plugins, pending, Promise.reject(new Error("plugin preparation failed"))] };
+        },
+      },
+    };
+    try {
+      const result = await check("react", [wrapPlugins, iterbar()]);
+      expect(result).toMatchObject({ passed: false, error: expect.stringContaining("plugin preparation failed") });
+    } finally {
+      release();
+    }
   });
 
   it.each([false, true])("never trusts a cached transform (cache restored by a later hook: %s)", async (restoreCache) => {
@@ -1615,7 +1637,7 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
   });
 
-  it("scopes a web worker component loaded by an early buildStart hook", async () => {
+  it.each([false, true])("scopes a web worker component loaded by an early buildStart hook (fallback: %s)", async (useFallback) => {
     await write({
       ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
       "index.html": '<script type="module" src="/src/main.ts"></script>',
@@ -1624,6 +1646,14 @@ describe("iterbar check without the analysis", () => {
     });
     const preload: Plugin = {
       name: "preload-worker-component",
+      options: {
+        order: "pre",
+        handler(options) {
+          if (!useFallback) return;
+          const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+          return { ...options, plugins: plugins.filter((plugin) => !(plugin && CHECK_BUILD_TRACKER in plugin)) };
+        },
+      },
       buildStart: {
         order: "pre",
         sequential: true,

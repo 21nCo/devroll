@@ -310,9 +310,28 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
         const owner = activeCheck();
         if (!owner) return plugins;
         guardWatch(owner, environment.config.build);
-        const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
         // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
-        return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
+        const worker = environment.getTopLevelConfig().isWorker;
+        if (Object.isExtensible(plugins)) {
+          // Keep the builder's array live so in-place plugin selection reaches Rollup.
+          const mutable = plugins as Plugin[];
+          const added = !mutable.some(isBuildTracker);
+          for (let index = mutable.length - 1; index >= 0; index -= 1) {
+            if (isBuildTracker(mutable[index]!)) mutable.splice(index, 1);
+          }
+          if (worker) mutable.push(trackBuild);
+          else mutable.unshift(trackBuild);
+          if (added) {
+            // Vite copies its Rollup list synchronously. Leave the caller's edits in the original list.
+            queueMicrotask(() => {
+              const index = mutable.indexOf(trackBuild);
+              if (index >= 0 && Object.isExtensible(mutable)) mutable.splice(index, 1);
+            });
+          }
+          return mutable;
+        }
+        const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
+        return worker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
       },
     });
   }
@@ -388,10 +407,7 @@ async function hasPluginMarker(option: Rollup.InputPluginOption, marker: symbol)
   const plugin = await option;
   if (!plugin) return false;
   if (!Array.isArray(plugin)) return marker in plugin;
-  for (const entry of plugin) {
-    if (await hasPluginMarker(entry, marker)) return true;
-  }
-  return false;
+  return (await Promise.all(plugin.map((entry) => hasPluginMarker(entry, marker)))).some(Boolean);
 }
 
 const CHECK_GRAPH = Symbol.for("@iterbar/vite/check-graph");
@@ -411,7 +427,8 @@ async function graphOptions(
     return;
   }
   if (activeCheck() !== collector) return;
-  if (deferToTracker) trackBuildCompletion(environment);
+  const workerFallback = deferToTracker && environment.getTopLevelConfig().isWorker;
+  if (deferToTracker && !workerFallback) trackBuildCompletion(environment);
   const transformed = new Set<string>();
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
@@ -436,8 +453,21 @@ async function graphOptions(
       },
     },
   };
+  const scoped = [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))];
+  if (workerFallback) {
+    scoped.push({
+      name: `iterbar:check-worker-completion:${randomUUID()}`,
+      closeBundle: {
+        order: "post",
+        sequential: true,
+        handler() {
+          if (activeCheck() === collector) record.completed += 1;
+        },
+      },
+    });
+  }
   // This graph has no compiler evidence for modules transformed by another build.
-  return { ...options, cache: false, plugins: [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))] };
+  return { ...options, cache: false, plugins: scoped };
 }
 
 /** A custom environment can supply its own fixed plugin list, with or without the tracker. */
