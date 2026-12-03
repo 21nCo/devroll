@@ -116,7 +116,11 @@ for (const app of APPS) {
         const dependencies = join(root, "node_modules");
         await mkdir(dependencies);
         // Reuse installed packages and give Vite its own generated dependency cache.
-        for (const name of await readdir(installed)) {
+        const names = await readdir(installed).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return [];
+        });
+        for (const name of names) {
           if (!name.startsWith(".")) await symlink(join(installed, name), join(dependencies, name), "junction");
         }
         const dev = await startVite({ ...app, directory: root, outputDirectory: join(root, "dist") }, "dev");
