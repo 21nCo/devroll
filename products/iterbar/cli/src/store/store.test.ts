@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmod, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import { feedbackSchema, MAX_ATTACHMENT_BYTES, parseMessageJson, type AttachmentRef, type Feedback } from "@iterbar/core";
 import { attachmentPath, feedbackRecordPath, iterbarPaths } from "@iterbar/core/node";
@@ -280,6 +280,34 @@ describe("records", () => {
     await expect(store.get(item.id)).rejects.toMatchObject({ code: "not_found" });
     await expect(store.delete(item.id)).rejects.toMatchObject({ code: "not_found" });
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves the store identity when all deletes fail before removing any record",
+    async () => {
+      const store = await open();
+      const identity = store.identity;
+      expect(identity).toEqual(expect.any(String));
+      const batchDraft = { ...commentDraft, evidenceWindow: null, batchId: "test-batch", batchSize: 2 };
+      const item = await store.create({ ...batchDraft, batchIndex: 0 });
+      const directory = dirname(feedbackRecordPath(root, item.id));
+      await chmod(directory, 0o555);
+      try {
+        expect(await store.deleteAll()).toEqual({ deleted: [], failed: [item.id], leftover: [] });
+        expect(store.identity).toBe(identity);
+        expect(await store.get(item.id)).toEqual(item);
+
+        const reopened = await reopen(store);
+        expect(reopened.identity).toBe(identity);
+        const next = await reopened.create({
+          ...batchDraft, batchIndex: 1, expectedStoreIdentity: identity,
+        });
+        expect(await reopened.deleteAll()).toEqual({ deleted: [next.id], failed: [item.id], leftover: [] });
+        expect(reopened.identity).not.toBe(identity);
+      } finally {
+        await chmod(directory, 0o755);
+      }
+    },
+  );
 
   // A read-only folder stops nobody running as root (CAP_DAC_OVERRIDE), so there the case can't be set up this way.
   it.skipIf(process.getuid?.() === 0)("opens even when a folder left by a delete can't be removed, and says so", async () => {

@@ -135,19 +135,25 @@ function storeMarkerPath(paths: IterbarPaths): string {
   return join(paths.directory, "store-id");
 }
 
-async function identifyStore(paths: IterbarPaths, marker: string): Promise<string> {
+interface StoreGeneration {
+  readonly marker: string;
+  readonly identity: string;
+}
+
+async function identifyStore(paths: IterbarPaths, marker: string): Promise<StoreGeneration> {
   // A directory replacement must get a new identity even if it contains a copy of this marker.
   const directory = await realpath(paths.directory);
   const [store, feedback] = await Promise.all([
     stat(directory, { bigint: true }),
     stat(paths.feedbackDirectory, { bigint: true }),
   ]);
-  return createHash("sha256").update(marker)
+  const identity = createHash("sha256").update(marker)
     .update(`${store.dev}:${store.ino}:${feedback.dev}:${feedback.ino}:${directory}`).digest("hex");
+  return { marker, identity };
 }
 
 /** Creates the identity under the store lock. An invalid existing marker cannot verify a store match. */
-async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefined> {
+async function openStoreIdentity(paths: IterbarPaths): Promise<StoreGeneration | undefined> {
   const path = storeMarkerPath(paths);
   const existing = await lstat(path).catch((error: unknown) => {
     if (errnoCode(error) === "ENOENT") return null;
@@ -160,6 +166,13 @@ async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefine
   const marker = await readFile(path, "utf8");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(marker)) return undefined;
   return identifyStore(paths, marker);
+}
+
+/** Compare only regular records whose metadata can be read both before and after the delete. */
+async function recordStamp(path: string): Promise<string | undefined> {
+  const entry = await lstat(path, { bigint: true }).catch(() => undefined);
+  if (!entry?.isFile()) return undefined;
+  return `${entry.dev}:${entry.ino}:${entry.ctimeNs}:${entry.size}`;
 }
 
 /** Whether `path` is a directory (empty or not); `false` when it does not exist. */
@@ -271,7 +284,7 @@ function matchesListQuery(feedback: Feedback, filter: FeedbackListQuery, since: 
 
 class FileFeedbackStore implements FeedbackStore {
   readonly paths: IterbarPaths;
-  #identity: string | undefined;
+  #generation: StoreGeneration | undefined;
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
@@ -279,16 +292,16 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   #closing: Promise<void> | undefined;
 
-  constructor(paths: IterbarPaths, identity: string | undefined, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
+  constructor(paths: IterbarPaths, generation: StoreGeneration | undefined, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
     this.paths = paths;
-    this.#identity = identity;
+    this.#generation = generation;
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
   }
 
   get identity(): string | undefined {
-    return this.#identity;
+    return this.#generation?.identity;
   }
 
   get #root(): string {
@@ -421,7 +434,7 @@ class FileFeedbackStore implements FeedbackStore {
     }
 
     return this.#exclusive(async () => {
-      if (expectedStoreIdentity !== undefined && expectedStoreIdentity !== this.#identity) {
+      if (expectedStoreIdentity !== undefined && expectedStoreIdentity !== this.identity) {
         throw new IterbarStoreError("store_changed", "The feedback store changed. Try Send all again.");
       }
       const created = this.#clock.tick();
@@ -519,21 +532,41 @@ class FileFeedbackStore implements FeedbackStore {
       const failed: string[] = [];
       const entries = (await listDirectory(this.paths.feedbackDirectory))
         .filter((entry) => entry.isDirectory() && isSafeId(entry.name));
-      if (entries.length > 0 && this.#identity !== undefined) {
-        // Invalidate old batches before changing their data, including retries in tabs that miss delete events.
-        const marker = randomUUID();
-        const identity = await identifyStore(this.paths, marker);
-        await writeFileAtomic(this.paths.tmpDirectory, storeMarkerPath(this.paths), marker);
-        this.#identity = identity;
+      const previous = this.#generation;
+      let generation = previous;
+      if (entries.length > 0 && previous) {
+        // Persist the write fence before changing any record, so a restart cannot reuse the old generation.
+        generation = await identifyStore(this.paths, randomUUID());
+        await writeFileAtomic(this.paths.tmpDirectory, storeMarkerPath(this.paths), generation.marker);
       }
+      let untouched = generation !== previous;
       for (const entry of entries) {
+        const path = feedbackRecordPath(this.#root, entry.name);
+        const before = untouched ? await recordStamp(path) : undefined;
         try {
           await this.#delete(entry.name);
           deleted.push(entry.name);
+          untouched = false;
         } catch (error) {
           if (!(error instanceof IterbarStoreError && error.code === "not_found")) failed.push(entry.name);
+          untouched = before !== undefined && before === await recordStamp(path);
         }
       }
+      if (untouched && previous && failed.length === entries.length) {
+        const original = await identifyStore(this.paths, previous.marker).catch(() => undefined);
+        if (original?.identity === previous.identity) {
+          const markerPath = storeMarkerPath(this.paths);
+          try {
+            await writeFileAtomic(this.paths.tmpDirectory, markerPath, previous.marker);
+            generation = previous;
+          } catch {
+            // A failed directory flush can follow a successful rename. Use the marker actually on disk.
+            if (await readFile(markerPath, "utf8").catch(() => undefined) === previous.marker) generation = previous;
+          }
+        }
+      }
+      // POSTs are serialized behind this operation. GET /info never sees a provisional generation.
+      this.#generation = generation;
       // Items whose record went but whose folder (attachments) could not be removed: deleted, yet files remain. One
       // more try now; the next start's sweep removes what is still there.
       const leftover: string[] = [];
@@ -659,13 +692,13 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   try {
     const clock = new StoreClock(options.now);
     await sweep(paths, clock);
-    const identity = await openStoreIdentity(paths).catch((error: unknown) => {
+    const generation = await openStoreIdentity(paths).catch((error: unknown) => {
       // An old marker can belong to a previous owner even when the rest of the store is writable.
       if (errnoCode(error) === "EACCES" || errnoCode(error) === "EPERM") return undefined;
       throw error;
     });
     await lock.confirmAcquired();
-    return new FileFeedbackStore(paths, identity, lock, clock, options);
+    return new FileFeedbackStore(paths, generation, lock, clock, options);
   } catch (error) {
     await lock.release();
     throw error;
