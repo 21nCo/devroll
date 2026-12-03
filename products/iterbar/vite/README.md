@@ -137,6 +137,15 @@ Stock SvelteKit starts its client build through a separate builder. Vite
 also runs a separate build for bundled web workers. `iterbar check` reports
 an error when either of those builds is needed.
 
+Known limits for Vite workers:
+
+- A plugin that replaces `config.worker` in `buildStart` with options it
+  saved during config resolution can bypass worker detection. The check can
+  pass even when the worker contains leftover variants.
+- A `closeBundle` hook that copies the active `config.worker` into a
+  separate Vite build can cause the check to report that build's worker as
+  uncovered and fail the parent check.
+
 `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
