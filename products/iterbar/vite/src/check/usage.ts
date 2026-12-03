@@ -379,9 +379,20 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
   const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
   if (plugins.some((plugin) => plugin && CHECK_GRAPH in plugin)) return;
   checkEnvironment(collector, environment).started += 1;
+  const transformed = new Set<string>();
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
     name: "iterbar:check-graph",
+    shouldTransformCachedModule: { order: "pre", handler: () => true },
+    transform(_code, id) {
+      transformed.add(id);
+    },
+    moduleParsed({ id }) {
+      // A later options hook can restore a cache and let another plugin prefer its transforms.
+      if (activeCheck() === collector && !transformed.has(id)) {
+        this.error(`iterbar check cannot analyse a cached transform for ${id}. Disable the Rollup cache for this build.`);
+      }
+    },
     buildStart: {
       order: "pre",
       handler() {

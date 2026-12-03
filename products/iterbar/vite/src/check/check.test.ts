@@ -1346,7 +1346,7 @@ describe("iterbar check without the analysis", () => {
     expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
   });
 
-  it("analyses a module even when Rollup has cached its previous transform", async () => {
+  it.each([false, true])("never trusts a cached transform (cache restored by a later hook: %s)", async (restoreCache) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const require = createRequire(import.meta.url);
     const { rollup } = createRequire(require.resolve("vite"))("rollup") as typeof Rollup;
@@ -1363,15 +1363,23 @@ describe("iterbar check without the analysis", () => {
           name: "reuse-cached-module",
           shouldTransformCachedModule: { order: "pre", handler: () => false },
         };
-        return { ...options, plugins: [preferCachedModule, ...plugins] };
+        return {
+          ...options,
+          cache: restoreCache ? previous.cache : options.cache,
+          plugins: [preferCachedModule, ...plugins],
+        };
       },
     };
     try {
       const result = await check("react", [iterbar(), preferCache], {
         build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input, cache: previous.cache } },
       });
-      expect(result).toMatchObject({ passed: true, error: null });
-      expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+      if (restoreCache) {
+        expect(result).toMatchObject({ passed: false, error: expect.stringContaining("cannot analyse a cached transform") });
+      } else {
+        expect(result).toMatchObject({ passed: true, error: null });
+        expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+      }
     } finally {
       await previous.close();
     }
