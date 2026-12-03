@@ -5,16 +5,19 @@
   "description": "Playwright tests of the Iterbar example apps: the bar in vite dev, and no Iterbar runtime in a production build.",
   "type": "module",
   "scripts": {
+    "capture:media": "node media/capture.mjs",
     "clean": "rm -rf test-results playwright-report",
     "lint": "eslint test playwright.config.ts",
+    "test": "node --test --test-concurrency=1 --test-timeout=10000 media/runner.test.mjs",
     "test:browser": "pnpm --filter \"@iterbar/example-vite-react^...\" --filter \"@iterbar/example-sveltekit^...\" --filter \"iterbar...\" build && playwright test",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@iterbar/cli": "workspace:*",
+    "@iterbar/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "1.64.1",
     "@types/node": "^22.15.30",
-    "@iterbar/core": "workspace:*",
     "catchfn": "0.1.1",
     "typescript": "^5.8.3"
   }
