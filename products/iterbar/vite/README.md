@@ -37,6 +37,15 @@ Slots come from the `Variants` components of `@iterbar/react` and
 `@iterbar/svelte`. See `products/iterbar/examples` for a Vite and React app
 and a SvelteKit app.
 
+## Linked installs with npm
+
+Use a Vite version that matches the plugin's `^7.3.8` peer dependency. If
+your app links `@iterbar/vite` from a local checkout using a `file:`
+directory dependency, `npm install` can prune extra symlinks under the
+app's `node_modules` that npm doesn't manage. If your app's `postinstall`
+script creates those links and they disappear after an install, run
+`npm run postinstall` from the app to restore them.
+
 ## Source locations
 
 In `vite dev`, each element written in a project source file carries
