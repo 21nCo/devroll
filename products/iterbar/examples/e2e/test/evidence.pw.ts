@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { openFeedbackStore } from "@iterbar/cli/store";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   bearerAuthorization,
@@ -68,26 +67,6 @@ async function listFeedback(info: DaemonInfo): Promise<Feedback[]> {
   return items;
 }
 
-async function cleanFeedback(root: string, fixtureTexts: ReadonlySet<string>, knownIds: ReadonlySet<string>): Promise<void> {
-  // The dev server has exited. Acquire the store's single-writer lock before removing records.
-  const store = await openFeedbackStore(root);
-  try {
-    const ids = new Set(knownIds);
-    const failures: unknown[] = [];
-    try {
-      const items = await store.list();
-      for (const item of items) if (fixtureTexts.has(item.text)) ids.add(item.id);
-    } catch (error) {
-      failures.push(error);
-    }
-    const results = await Promise.allSettled([...ids].map((id) => store.delete(id)));
-    for (const result of results) if (result.status === "rejected") failures.push(result.reason);
-    if (failures.length) throw new AggregateError(failures, "Could not clean up Iterbar evidence feedback");
-  } finally {
-    await store.close();
-  }
-}
-
 /** The stored item whose text is `text`, once the daemon has it. */
 async function storedItem(info: DaemonInfo, text: string): Promise<Feedback> {
   let found: Feedback | undefined;
@@ -118,50 +97,47 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 interface EvidenceRun {
   root: string;
   dev: ViteProcess;
-  verifyDaemon(info: DaemonInfo): void;
-  knownIds: Set<string>;
-  singleText: string;
-  draftText: string;
-  removedText: string;
 }
+
+/** Generated output, installed dependencies and feedback from the source app stay outside the fixture. */
+const FIXTURE_EXCLUDES = new Set([".iterbar", ".svelte-kit", "dist", "node_modules"]);
 
 for (const app of APPS) {
   const evidenceTest = test.extend<{ run: EvidenceRun }>({
     // Playwright reads fixture dependencies from the destructuring pattern, so an empty one is required here.
     // eslint-disable-next-line no-empty-pattern
     run: [async ({}, use) => {
-      const root = await projectRoot(app);
-      const runId = randomUUID();
-      const dev = await startVite(app, "dev");
-      let verifiedDaemon = false;
-      const run: EvidenceRun = {
-        root,
-        dev,
-        verifyDaemon(info) {
-          expect(info).toMatchObject({ pid: dev.pid, projectRoot: root });
-          verifiedDaemon = true;
-        },
-        knownIds: new Set(),
-        singleText: `evidence: sent with it ${runId}`,
-        draftText: `evidence: draft sent with it ${runId}`,
-        removedText: `evidence: removed before sending ${runId}`,
-      };
+      const source = await projectRoot(app);
+      // Keep the relative TypeScript config paths valid, with a different root for the daemon's store.
+      const root = await mkdtemp(join(dirname(source), ".iterbar-evidence-"));
       try {
-        await use(run);
-      } finally {
-        // Once Vite exits, the daemon cannot land another POST after the cleanup listing.
-        await dev.stop();
-        if (verifiedDaemon) {
-          const fixtureTexts = new Set([run.singleText, run.draftText, run.removedText]);
-          await cleanFeedback(root, fixtureTexts, run.knownIds);
+        await cp(source, root, { recursive: true, filter: (file) => !FIXTURE_EXCLUDES.has(relative(source, file).split(sep)[0]!) });
+        const installed = join(source, "node_modules");
+        const dependencies = join(root, "node_modules");
+        await mkdir(dependencies);
+        // Reuse installed packages and give Vite its own generated dependency cache.
+        for (const name of await readdir(installed)) {
+          if (!name.startsWith(".")) await symlink(join(installed, name), join(dependencies, name), "junction");
         }
+        const dev = await startVite({ ...app, directory: root, outputDirectory: join(root, "dist") }, "dev");
+        try {
+          await use({ root, dev });
+        } finally {
+          await dev.stop();
+        }
+      } finally {
+        // The daemon has stopped, including writes that completed during shutdown.
+        await rm(root, { recursive: true, force: true });
       }
     }, { timeout: 90_000 }],
   });
 
   evidenceTest.describe(app.name, () => {
     evidenceTest("a comment carries the evidence of the window around its send, redacted and masked, and a removed one is not sent", async ({ page, run }) => {
-      const { dev, root, singleText, draftText, removedText, knownIds } = run;
+      const { dev, root } = run;
+      const singleText = "evidence: sent with it";
+      const draftText = "evidence: draft sent with it";
+      const removedText = "evidence: removed before sending";
       // The page's clock runs as usual; the test moves it forward once, to put events outside the window.
       await page.clock.install();
       await page.route(`**${FAILING_PATH}**`, (route) => route.fulfill({ status: 500, contentType: "text/plain", body: RESPONSE_BODY }));
@@ -169,7 +145,7 @@ for (const app of APPS) {
       await page.goto(`${dev.origin}/`);
       await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
       const info = await daemonInfo(root);
-      run.verifyDaemon(info);
+      expect(info).toMatchObject({ pid: dev.pid, projectRoot: root });
 
       // Before the window: 40 s before the comment.
       await mark(page, "too-early");
@@ -204,7 +180,6 @@ for (const app of APPS) {
       // Inside the window too: within 5 s after sending.
       await mark(page, "just-after-sending");
       const item = await storedItem(info, singleText);
-      knownIds.add(item.id);
 
       const { file, text } = await evidenceOf(info, item);
       // catchfn's evidence events v1, oldest first, in a window from 30 s before sending to 5 s after.
@@ -302,9 +277,7 @@ for (const app of APPS) {
       await mark(page, "too-late");
 
       const draft = await storedItem(info, draftText);
-      knownIds.add(draft.id);
       const removed = await storedItem(info, removedText);
-      knownIds.add(removed.id);
       const draftEvidence = await evidenceOf(info, draft);
       expect(draftEvidence.file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
       expect(draftEvidence.file.window.end - draftEvidence.file.window.start).toBe(35_000);
