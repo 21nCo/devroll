@@ -1,0 +1,25 @@
+products/iterbar/bar/src/pick/picker.ts
+  s_002648ccb486a8::t_6c0e0553c7a274 17
+products/iterbar/bar/src/element.ts
+  s_002648ccb486a8::t_6c0e0553c7a274 518-519
+products/iterbar/bar/src/drafts.ts
+  s_002648ccb486a8::t_6c0e0553c7a274 134-142
+products/iterbar/bar/test/drafts.pw.ts
+  s_002648ccb486a8::t_6c0e0553c7a274 238-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "835a1b06915dbe3766d6db25599d8ba88342e681",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
