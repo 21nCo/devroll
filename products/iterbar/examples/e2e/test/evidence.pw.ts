@@ -258,8 +258,11 @@ for (const app of APPS) {
           if (info) {
             const daemon = info;
             const items = (await listFeedback(daemon)).filter((item) => fixtureTexts.has(item.text));
-            const responses = await Promise.all(items.map(({ id }) => daemonFetch(daemon, `/feedback/${id}`, "DELETE")));
-            for (const response of responses) expect(response.status).toBe(204);
+            const results = await Promise.allSettled(items.map(({ id }) => daemonFetch(daemon, `/feedback/${id}`, "DELETE")));
+            for (const result of results) {
+              if (result.status === "rejected") throw result.reason;
+              expect(result.value.status).toBe(204);
+            }
           }
         } finally {
           await dev.stop();
