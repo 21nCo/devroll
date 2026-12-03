@@ -366,7 +366,9 @@ async function shownRefusal(
         if (matching === null) return `the page has a style rule (${selector.slice(0, 100)}) that a screenshot cannot match against what a <use> in the drawing shows yet`;
         parent = matching;
         const style = (rule as CSSStyleRule).style;
-        for (const element of style.length > 0 ? shown : []) {
+        // A cursor rule affects how the mouse looks, including while Iterbar is picking, but cannot change the drawing.
+        const draws = style.length > 0 && !(style.length === 1 && style.item(0) === "cursor");
+        for (const element of draws ? shown : []) {
           await eachNode();
           let matches: boolean;
           let copyMatches = false;
