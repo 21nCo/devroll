@@ -1,0 +1,21 @@
+scripts/workspace-test-scripts.test.mjs
+  s_e6b7f12ad90d00::t_8321b176e0a250 1-247
+turbo.json
+  s_e6b7f12ad90d00::t_7c9a8f31781c6f 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f448c3c829ce52be7c60251f963b15f116ce036",
+  "prompts": {},
+  "sessions": {
+    "s_e6b7f12ad90d00": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c7a-a552-7f83-98e1-1d82e03b1a1e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
