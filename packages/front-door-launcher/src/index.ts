@@ -128,7 +128,7 @@ export function findNpmCli(options: {
 export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
   // cmd /s /c removes the outer quotes; the inner quotes keep the expanded executable path intact.
   const windows = process.platform === "win32";
-  const expression = "JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS])";
+  const expression = "JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS,process.cwd()])";
   const command = windows
     ? `""%DEVROLL_LAUNCHER_NODE%" -p "${expression}""`
     : `"$DEVROLL_LAUNCHER_NODE" -p '${expression}'`;
@@ -227,10 +227,11 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     throw new LauncherError("could not read the environment prepared by npm");
   }
   if (!Array.isArray(prepared) || typeof prepared[0] !== "string"
-    || (prepared[1] !== null && typeof prepared[1] !== "string")) {
+    || (prepared[1] !== null && typeof prepared[1] !== "string")
+    || typeof prepared[2] !== "string" || !path.isAbsolute(prepared[2])) {
     throw new LauncherError("could not read the environment prepared by npm");
   }
-  const [npmPath, nodeOptions]: [string, string | null] = [prepared[0], prepared[1]];
+  const [npmPath, nodeOptions, npmCwd]: [string, string | null, string] = [prepared[0], prepared[1], prepared[2]];
 
   let file: string | undefined;
   for (const binDir of npmPath.split(path.delimiter)) {
@@ -247,8 +248,9 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     file = listedPackageBin(config, version, listing.output);
   }
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
+  // Node resolves relative preloads from npm's selected directory. The CLI then restores the caller's folder.
   const cli = spawn(process.execPath, [file, ...args], {
-    cwd: caller, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions ?? undefined },
+    cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions ?? undefined },
   });
   return waitForChild(cli, config.cliBin);
 }
