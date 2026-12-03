@@ -119,14 +119,14 @@ export class DraftTray {
     }
   }
 
-  /** Scrolls to a draft (its pin was clicked), marks it for a moment and focuses its Edit button. */
-  reveal(id: string): boolean {
+  /** Scrolls to a pinned draft, marks it briefly and optionally focuses its Edit button. */
+  reveal(id: string, moveFocus = true): boolean {
     const row = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"]`);
     if (!row) return false;
     row.scrollIntoView({ block: "nearest" });
     row.toggleAttribute("data-revealed", true);
     setTimeout(() => row.removeAttribute("data-revealed"), 1600);
-    row.querySelector<HTMLElement>("[data-role=draft-edit]")?.focus({ preventScroll: true });
+    if (moveFocus) row.querySelector<HTMLElement>("[data-role=draft-edit]")?.focus({ preventScroll: true });
     this.#options.onHighlight(id);
     return true;
   }

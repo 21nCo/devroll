@@ -311,6 +311,7 @@ export class IterbarBarElement extends ElementBase {
   /** A drag just ended on the logo: the click its release makes must not expand or collapse the toolbar. */
   #swallowLogoClick = false;
   #project: string | null = null;
+  #pendingPinReveal: { panel: "inbox" | "drafts"; id: string } | null = null;
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
@@ -500,12 +501,12 @@ export class IterbarBarElement extends ElementBase {
         .filter((element) => !element.hidden && isRendered(element))
         .map((element) => element.getBoundingClientRect()),
       onOpen: (ids) => {
+        this.#pendingPinReveal = { panel: "inbox", id: ids[0]! };
         this.#openPanel("inbox", false);
-        this.#threads.reveal(ids[0]!);
       },
       onOpenDraft: (ids) => {
+        this.#pendingPinReveal = { panel: "drafts", id: ids[0]! };
         this.#openPanel("drafts", false);
-        this.#tray.reveal(ids[0]!);
       },
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
@@ -556,8 +557,10 @@ export class IterbarBarElement extends ElementBase {
       this.commentMode = !this.#commentMode;
     });
     this.#inboxButton.addEventListener("click", () => {
-      if (this.#state.panel === "inbox" || this.#state.panel === "drafts") this.#closePanel(false);
-      else this.#openPanel("inbox", false);
+      const panel = this.#state.panel;
+      const inboxPanel = panel === "inbox" || panel === "drafts" ? panel : null;
+      if (inboxPanel && !this.#panel.hidden) this.#closePanel(false);
+      else this.#openPanel(inboxPanel ?? "inbox", false);
     });
     this.#inboxTab.addEventListener("click", () => this.#openPanel("inbox", false));
     this.#draftsTab.addEventListener("click", () => this.#openPanel("drafts", false));
@@ -785,6 +788,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   disconnectedCallback(): void {
+    this.#pendingPinReveal = null;
     // Leaving comment mode withdraws a screenshot still being taken (see #leavePicking).
     this.commentMode = false;
     this.#setCrosshair(false);
@@ -937,8 +941,10 @@ export class IterbarBarElement extends ElementBase {
     const focused = this.#root.activeElement;
     this.#composer.close();
     this.#followComposer(false);
+    this.#setVisiblePanel(this.#state.panel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
     this.#applyAwake();
+    this.#revealPendingPin();
   }
 
   /**
@@ -955,25 +961,57 @@ export class IterbarBarElement extends ElementBase {
     const visual = window.visualViewport;
     const offset = { left: visual?.offsetLeft ?? 0, top: visual?.offsetTop ?? 0 };
     const viewport = { width: visual?.width ?? window.innerWidth, height: visual?.height ?? window.innerHeight };
-    // It never outgrows what is visible, so none of it is cut off where panning cannot reach.
-    this.#composer.element.style.maxWidth = `${Math.max(0, viewport.width - 2 * BAR_MARGIN_PX)}px`;
-    this.#composer.element.style.maxHeight = `${Math.max(0, viewport.height - 2 * BAR_MARGIN_PX)}px`;
-    const box = this.#composer.element.getBoundingClientRect();
-    // The toolbar, and the panel above it when one is open, are kept clear.
-    const popover = !this.#panel.hidden && this.#panel.dataset.mode === "popover";
-    const barTop = Math.min(this.#logo.parentElement!.getBoundingClientRect().top, popover ? this.#panel.getBoundingClientRect().top : Infinity);
-    // An open sheet takes the right of the screen: the composer keeps to its left when it fits there. On a screen too
-    // narrow for both, it shows over the sheet (it is above it in the top layer), so the comment stays reachable.
-    if (!this.#panel.hidden && !popover) {
-      const room = this.#panel.getBoundingClientRect().left - offset.left - BAR_MARGIN_PX;
-      if (room >= box.width + BAR_MARGIN_PX) viewport.width = Math.min(viewport.width, room);
+    const composer = this.#composer.element;
+    const scrollTop = composer.scrollTop;
+    // Measure the full composer within the viewport before choosing how much space to give it.
+    composer.style.maxWidth = `${Math.max(0, viewport.width - 2 * BAR_MARGIN_PX)}px`;
+    composer.style.maxHeight = `${Math.max(0, viewport.height - 2 * BAR_MARGIN_PX)}px`;
+    let box = composer.getBoundingClientRect();
+    const gap = 8;
+    let minLeft = BAR_MARGIN_PX;
+    let barTop = this.#logo.parentElement!.getBoundingClientRect().top;
+    const selected = this.#state.panel;
+    if (selected) {
+      // Measure a temporarily hidden panel again. It can reappear if the viewport grows or the composer shrinks.
+      const wasHidden = this.#panel.hidden;
+      if (wasHidden) {
+        this.#panel.hidden = false;
+        this.#layout();
+        barTop = this.#logo.parentElement!.getBoundingClientRect().top;
+      }
+      const panel = this.#panel.getBoundingClientRect();
+      const leftEdge = panel.left - offset.left - gap;
+      const rightEdge = panel.right - offset.left + gap;
+      const boundary = Math.min(barTop, panel.top);
+      const room = boundary - offset.top - gap - BAR_MARGIN_PX;
+      const minimumHeight = 100;
+      if (leftEdge >= box.width + BAR_MARGIN_PX) {
+        viewport.width = Math.min(viewport.width, leftEdge + BAR_MARGIN_PX);
+      } else if (viewport.width - rightEdge >= box.width + BAR_MARGIN_PX) {
+        minLeft = Math.max(minLeft, rightEdge);
+      } else if (room >= Math.min(minimumHeight, box.height)) {
+        barTop = boundary;
+        if (room < box.height) {
+          composer.style.maxHeight = `${room}px`;
+          box = composer.getBoundingClientRect();
+        }
+      } else {
+        const focused = this.#root.activeElement;
+        this.#setVisiblePanel(null);
+        this.#layout();
+        barTop = this.#logo.parentElement!.getBoundingClientRect().top;
+        if (focused && this.#panel.contains(focused)) this.#panelButton(selected).focus();
+      }
+      if (wasHidden && !this.#panel.hidden) this.#setVisiblePanel(selected);
     }
     const reserved = Math.max(0, offset.top + viewport.height - barTop);
     const target = rect
       ? { left: rect.left - offset.left, top: rect.top - offset.top, width: rect.width, height: rect.height }
       : { left: viewport.width / 2 - box.width / 2, top: viewport.height / 3, width: 0, height: 0 };
-    const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + 8);
-    this.#composer.moveTo(left + offset.left, top + offset.top);
+    const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + gap);
+    this.#composer.moveTo(Math.max(minLeft, left) + offset.left, top + offset.top);
+    composer.scrollTop = scrollTop;
+    this.#revealPendingPin();
   }
 
   readonly #queuePlaceComposer = (): void => {
@@ -1459,13 +1497,13 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #togglePanel(panel: PanelName): void {
-    if (this.#state.panel === panel) this.#closePanel(false);
+    if (this.#state.panel === panel && !this.#panel.hidden) this.#closePanel(false);
     else this.#openPanel(panel, false);
   }
 
   #openPanel(panel: PanelName, focus: boolean): void {
     this.#saveState({ ...this.#state, panel });
-    if (focus) this.#panelClose.focus();
+    if (focus && !this.#panel.hidden) this.#panelClose.focus();
   }
 
   /** Closes the panel; with `refocus`, focus goes back to the toolbar button that opens it. */
@@ -1680,7 +1718,7 @@ export class IterbarBarElement extends ElementBase {
     this.#state = state;
     this.#applyState();
     try {
-      localStorage.setItem(barStateStorageKey(this.#project), formatBarState(state));
+      localStorage.setItem(barStateStorageKey(this.#project), formatBarState(this.#state));
     } catch {
       // Without storage the state simply is not remembered.
     }
@@ -1688,13 +1726,36 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #toggleKeys: string;
 
+  #setVisiblePanel(panel: PanelName | null): void {
+    this.#panel.hidden = panel === null;
+    for (const name of ["inbox", "variants", "settings", "agent"] as const) {
+      const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
+      this.#panelButton(name).setAttribute("aria-expanded", String(open));
+    }
+  }
+
+  #revealPendingPin(): void {
+    const reveal = this.#pendingPinReveal;
+    if (!reveal) return;
+    if (reveal.panel !== this.#state.panel) {
+      this.#pendingPinReveal = null;
+      return;
+    }
+    if (this.#panel.hidden) return;
+    this.#pendingPinReveal = null;
+    const focused = this.#root.activeElement;
+    const moveFocus = !focused || !this.#composer.element.contains(focused);
+    if (reveal.panel === "inbox") this.#threads.reveal(reveal.id, moveFocus);
+    else this.#tray.reveal(reveal.id, moveFocus);
+  }
+
   #applyState(): void {
     const { x, expanded, panel } = this.#state;
     this.#setPosition(x);
     this.#dock.toggleAttribute("data-expanded", expanded);
     this.#renderLogoTip();
     this.#agentHelp.agent = this.#state.agent;
-    this.#panel.hidden = panel === null;
+    this.#setVisiblePanel(panel);
     this.#panelTitle.textContent = panel ? PANEL_TITLES[panel] : "";
     // Inbox and drafts show their tabs instead of a title; the title stays for assistive technology.
     const tabbed = panel === "inbox" || panel === "drafts";
@@ -1715,18 +1776,15 @@ export class IterbarBarElement extends ElementBase {
     for (const box of [this.#dock, this.#composer.element]) box.dataset.theme = this.#state.theme;
     this.#pins.theme = this.#state.theme;
     this.#pins.visible = this.#state.pins;
-    // An open composer keeps clear of the panel, which may just have opened or closed.
-    if (this.#composer.open) this.#queuePlaceComposer();
     // Inbox, drafts and setup open as a full-height sheet on the right; variants as a popover above the toolbar.
     this.#panel.dataset.panel = panel ?? "";
     this.#panel.dataset.mode = panel === "variants" ? "popover" : "sheet";
     this.#connectionBox.hidden = panel !== "agent";
     if (panel === "variants") void this.#slots.refreshPages();
-    for (const name of ["inbox", "variants", "settings", "agent"] as const) {
-      const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
-      this.#panelButton(name).setAttribute("aria-expanded", String(open));
-    }
     this.#applyAwake();
+    // Resolve a newly opened panel and composer together before either is painted.
+    if (this.#composer.open) this.#placeComposer();
+    else this.#revealPendingPin();
   }
 
   /**
@@ -1857,6 +1915,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dock.style.setProperty("--ib-x", String(x));
     this.#dock.dataset.align = x > 2 / 3 ? "end" : "start";
     this.#layout();
+    if (this.#composer.open) this.#queuePlaceComposer();
   }
 
   /** Ends a press on the logo; a drag (`keep`) saves where it was dropped, as a position, so it fits other widths. */
