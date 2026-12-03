@@ -308,6 +308,7 @@ export class IterbarBarElement extends ElementBase {
   /** A drag just ended on the logo: the click its release makes must not expand or collapse the toolbar. */
   #swallowLogoClick = false;
   #project: string | null = null;
+  #pendingPinReveal: { panel: "inbox" | "drafts"; id: string } | null = null;
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
@@ -495,12 +496,12 @@ export class IterbarBarElement extends ElementBase {
         .filter((element) => !element.hidden && isRendered(element))
         .map((element) => element.getBoundingClientRect()),
       onOpen: (ids) => {
+        this.#pendingPinReveal = { panel: "inbox", id: ids[0]! };
         this.#openPanel("inbox", false);
-        this.#threads.reveal(ids[0]!);
       },
       onOpenDraft: (ids) => {
+        this.#pendingPinReveal = { panel: "drafts", id: ids[0]! };
         this.#openPanel("drafts", false);
-        this.#tray.reveal(ids[0]!);
       },
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
@@ -793,6 +794,7 @@ export class IterbarBarElement extends ElementBase {
     this.#hideTooltip();
     this.#watchUrl(false);
     this.#pins.detach();
+    this.#pendingPinReveal = null;
     this.#zoomObserver?.disconnect();
     this.#zoomObserver = null;
     this.#slots.detach();
@@ -911,6 +913,7 @@ export class IterbarBarElement extends ElementBase {
     this.#setVisiblePanel(this.#state.panel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
     this.#applyAwake();
+    this.#revealPendingPin();
   }
 
   /**
@@ -977,6 +980,7 @@ export class IterbarBarElement extends ElementBase {
     const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + gap);
     this.#composer.moveTo(Math.max(minLeft, left) + offset.left, top + offset.top);
     composer.scrollTop = scrollTop;
+    this.#revealPendingPin();
   }
 
   readonly #queuePlaceComposer = (): void => {
@@ -1699,6 +1703,19 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
+  #revealPendingPin(): void {
+    const reveal = this.#pendingPinReveal;
+    if (!reveal) return;
+    if (reveal.panel !== this.#state.panel) {
+      this.#pendingPinReveal = null;
+      return;
+    }
+    if (this.#panel.hidden) return;
+    this.#pendingPinReveal = null;
+    if (reveal.panel === "inbox") this.#threads.reveal(reveal.id);
+    else this.#tray.reveal(reveal.id);
+  }
+
   #applyState(): void {
     const { x, expanded, panel } = this.#state;
     this.#setPosition(x);
@@ -1733,7 +1750,8 @@ export class IterbarBarElement extends ElementBase {
     if (panel === "variants") void this.#slots.refreshPages();
     this.#applyAwake();
     // Resolve a newly opened panel and composer together before either is painted.
-    this.#placeComposer();
+    if (this.#composer.open) this.#placeComposer();
+    else this.#revealPendingPin();
   }
 
   /**
@@ -1744,6 +1762,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dock.style.setProperty("--ib-x", String(x));
     this.#dock.dataset.align = x > 2 / 3 ? "end" : "start";
     this.#layout();
+    if (this.#composer.open) this.#queuePlaceComposer();
   }
 
   /**
