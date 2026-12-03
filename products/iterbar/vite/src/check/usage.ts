@@ -217,6 +217,7 @@ function guardWatch(collector: CheckCollector, options: BuildOptions, resumed = 
   const guards = holder[WATCH_GUARDS] ??= new WeakMap<BuildOptions, WatchGuard>();
   let guard = guards.get(options);
   if (!guard) {
+    if (Object.isFrozen(options) && !options.watch) return options;
     const shared: WatchGuard = { active: new WeakSet(), resumed: new WeakSet() };
     let watch = options.watch;
     Object.defineProperty(options, "watch", {
@@ -376,6 +377,8 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
     name: "iterbar:check-graph",
+    // This graph has no compiler evidence for modules cached by another build.
+    shouldTransformCachedModule: { order: "pre", handler: () => true },
     buildStart: {
       order: "pre",
       handler() {

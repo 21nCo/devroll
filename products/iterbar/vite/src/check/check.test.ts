@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, BuildEnvironment, createBuilder, type InlineConfig, type Plugin, type PluginOption } from "vite";
+import { build, BuildEnvironment, createBuilder, type InlineConfig, type Plugin, type PluginOption, type Rollup } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
@@ -1343,6 +1344,41 @@ describe("iterbar check without the analysis", () => {
     const result = await check("react", [disabled, filter, iterbar()]);
     expect(result).toMatchObject({ passed: true, error: null });
     expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
+  it("analyses a module even when Rollup has cached its previous transform", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const require = createRequire(import.meta.url);
+    const { rollup } = createRequire(require.resolve("vite"))("rollup") as typeof Rollup;
+    const input = join(root, "src/App.tsx");
+    const previous = await rollup({
+      input,
+      plugins: [{ name: "seed-cache", transform: () => 'export const App = () => "cached";' }],
+    });
+    try {
+      const result = await check("react", [iterbar()], {
+        build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input, cache: previous.cache } },
+      });
+      expect(result).toMatchObject({ passed: true, error: null });
+      expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+    } finally {
+      await previous.close();
+    }
+  });
+
+  it("accepts a custom environment whose one-shot build options are frozen", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [iterbar()], {
+      build: {
+        ...BUILD,
+        createEnvironment(name, config) {
+          const environment = new BuildEnvironment(name, config);
+          Object.freeze(environment.config.build);
+          return environment;
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
   });
 
   it("keeps a builder's watch setting for ordinary builds after the check", async () => {
