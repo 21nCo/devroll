@@ -5,6 +5,10 @@
   It uses the tools of `iterbar mcp`; [iterbar/references/setup.md](iterbar/references/setup.md) shows how to put
   the command on `PATH` and register the server.
 
+If you're switching Claude Code to a project copy or link, move any existing `~/.claude/skills/iterbar` out of
+`~/.claude/skills/` first. Claude Code [loads the personal skill in preference to the project skill](https://code.claude.com/docs/en/skills#resolve-skills-that-share-a-name)
+when both have the same name.
+
 ## Install from the CLI
 
 Use the default user scope to reuse the same skill across your projects. From your project root, run
