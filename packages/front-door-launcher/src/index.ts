@@ -126,12 +126,12 @@ export function findNpmCli(options: {
  * package's metadata is found.
  */
 export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
-  // cmd /s /c removes the outer quotes; the inner quotes keep the expanded executable path intact.
   const windows = process.platform === "win32";
-  const expression = "JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS,process.cwd()])";
+  const expression = "'DEVROLL_NPM_ENV=' + JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS,process.env.DEVROLL_LAUNCHER_NPM_CWD])";
+  // Record the shell's directory before a Node preload can change it.
   const command = windows
-    ? `""%DEVROLL_LAUNCHER_NODE%" -p "${expression}""`
-    : `"$DEVROLL_LAUNCHER_NODE" -p '${expression}'`;
+    ? `set "DEVROLL_LAUNCHER_NPM_CWD=%CD%" & "%DEVROLL_LAUNCHER_NODE%" -p "${expression}"`
+    : `DEVROLL_LAUNCHER_NPM_CWD="$(pwd -P)" "$DEVROLL_LAUNCHER_NODE" -p "${expression}"`;
   const shell = windows ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh";
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
     `--script-shell=${shell}`, "--call", command];
@@ -220,9 +220,11 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   };
   const probe = await npmOutput(npmResolveArgs(config, version));
   if (probe.end.code !== 0 || probe.end.stoppedBy) return probe.end;
+  const prefix = "DEVROLL_NPM_ENV=";
+  const reported = probe.output.split(/\r?\n/u).findLast((line) => line.startsWith(prefix));
   let prepared: unknown;
   try {
-    prepared = JSON.parse(probe.output.trimEnd().split("\n").at(-1) ?? "");
+    prepared = JSON.parse(reported?.slice(prefix.length) ?? "");
   } catch {
     throw new LauncherError("could not read the environment prepared by npm");
   }
