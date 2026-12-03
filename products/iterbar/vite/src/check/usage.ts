@@ -369,8 +369,10 @@ function scopeCompilerTransforms(option: Rollup.InputPluginOption, collector: Ch
   return { ...option, transform: typeof transform === "function" ? handler : { ...transform, handler } };
 }
 
+const CHECK_BUILD_TRACKER = Symbol.for("@iterbar/vite/check-build-tracker");
+
 function isBuildTracker(plugin: Plugin): boolean {
-  return plugin.name === trackBuild.name;
+  return CHECK_BUILD_TRACKER in plugin;
 }
 
 const CHECK_GRAPH = Symbol.for("@iterbar/vite/check-graph");
@@ -415,7 +417,8 @@ export function trackExistingBuild(environment: BuildEnvironment, options: Rollu
   return graphOptions(collector, environment, options);
 }
 
-const trackBuild: Plugin = {
+const trackBuild: Plugin & { [CHECK_BUILD_TRACKER]: true } = {
+  [CHECK_BUILD_TRACKER]: true,
   name: "iterbar:check-build",
   options: {
     order: "pre",

@@ -1331,6 +1331,13 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("keeps a user plugin that shares the tracker name", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [{ ...addSecondVariant(), name: "iterbar:check-build" }, iterbar()]);
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
   it("lets later Rollup options hooks filter the plugin list by name", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const disabled = addSecondVariant();
