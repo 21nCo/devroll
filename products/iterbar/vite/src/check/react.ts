@@ -88,8 +88,10 @@ function exportedLocal(specifier: BabelTypes.ExportSpecifier): string {
 }
 
 function elementSlot(element: BabelTypes.JSXOpeningElement): string | null {
-  const attribute = element.attributes.find((entry) => attributeName(entry) === "slot") as BabelTypes.JSXAttribute | undefined;
-  const value = attribute?.value;
+  // A spread can replace any earlier slot. Only an explicit slot after it is known.
+  const index = lastIndex(element.attributes, (entry) => entry.type === "JSXSpreadAttribute" || attributeName(entry) === "slot");
+  const attribute = element.attributes[index];
+  const value = attribute?.type === "JSXAttribute" ? attribute.value : null;
   if (!value) return null;
   if (value.type === "StringLiteral") return value.value;
   if (value.type === "JSXExpressionContainer" && value.expression.type !== "JSXEmptyExpression") {
