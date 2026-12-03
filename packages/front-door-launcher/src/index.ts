@@ -1,11 +1,11 @@
 // The command of a front-door package (`iterbar`, `diffpanel`). It runs the product's command line, its CLI package, at
 // exactly the front door's version. A copy installed next to the front door, or in the caller's project, is loaded into
 // this same process, so it alone reads the terminal and stdin, gets every signal and sets the exit code. Otherwise npm
-// runs it, exactly as `npx <CLI package>@<version>` would, with this process's terminal and stdin, and this process
-// passes signals on and exits as it did. A front door depends on none of the CLI's packages, so importing it never
+// resolves or fetches the exact version, then this process starts its bin directly and forwards stop signals to it.
+// A front door depends on none of the CLI's packages, so importing it never
 // installs them. Each front door bundles this file into its own dist, so only node: modules here.
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -19,14 +19,11 @@ export interface LauncherConfig {
   /** Its command, such as `iterbar`; also the prefix of the launcher's own messages. */
   readonly cliBin: string;
   /**
-   * Set to the version for the CLI npm runs. Should npm run the launcher again instead (it takes a copy of the CLI
-   * nested in the project's tree for the request, then finds only the front door's command), the second launcher stops
-   * rather than start npm again, round and round.
+   * Set to the version for a CLI resolved through npm; also guards against a launcher accidentally re-entering itself.
    */
   readonly launchedEnv: string;
   /**
-   * Set to the folder the command ran in, for the CLI npm runs: `npm exec` starts it in an npm workspace package's own
-   * folder, and the CLI goes back to this one.
+   * Set to the caller's folder for a CLI resolved through npm.
    */
   readonly cwdEnv: string;
 }
@@ -122,60 +119,114 @@ export function findNpmCli(options: {
 }
 
 /**
- * The npm arguments that run the CLI at `version` with `args`, as `npx <CLI package>@<version>` does: npm finds or
- * fetches it (its cache, registry, workspace and offline settings apply as usual) and runs its command, which npm puts
- * first on the command's PATH. `--prefer-online` with `--no-prefer-offline` (which a prefer-offline setting would
+ * Ask npm to resolve or fetch the CLI and report the PATH it prepared, without asking its shell to run the CLI.
+ * npm applies its usual cache, registry, workspace and offline settings.
+ * `--prefer-online` with `--no-prefer-offline` (which a prefer-offline setting would
  * otherwise win over) makes npm check the registry's metadata, so a version published after npm last cached the
- * package's metadata is found. npm quotes the arguments after the command for its shell.
+ * package's metadata is found.
  */
-export function npmRunArgs(config: LauncherConfig, version: string, args: readonly string[]): string[] {
-  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`, "--", config.cliBin, ...args];
+export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
+  return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
+    "--", process.execPath, "-p", "JSON.stringify(process.env.PATH)"];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
 export class LauncherError extends Error {}
 
-/** The signals that stop the launcher; while npm runs the CLI, each is passed on to npm (SIGHUP as SIGTERM). */
+/** The signals that stop the launcher. */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
-/** How npm ended (its exit code, or the signal that ended it) and the stop signal this process got, if any. */
-export interface NpmEnd {
+/** How the child ended, and the stop signal this process got, if any. */
+interface ChildEnd {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   readonly stoppedBy?: NodeJS.Signals;
 }
 
-/** Runs the CLI at `version` through npm with `args` and this process's terminal and stdin, passing stop signals on. */
-export async function runWithNpm(config: LauncherConfig, version: string, args: readonly string[]): Promise<NpmEnd> {
-  const npmCli = findNpmCli();
-  const spec = `${config.cliPackage}@${version}`;
-  if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
-  // Without npm_execpath on macOS and Linux, `npm` from PATH is an executable script, started without a shell.
-  const argv = npmRunArgs(config, version, args);
-  const [command, commandArgs] = npmCli ? [process.execPath, [npmCli, ...argv]] : ["npm", argv];
-  const child = spawn(command, commandArgs, { stdio: "inherit", env: { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: process.cwd() } });
-  // npm passes SIGINT and SIGTERM on to the command it runs, but not SIGHUP: a hangup reaches npm as SIGTERM.
+async function waitForChild(child: ChildProcess, command: string): Promise<ChildEnd> {
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
+    // npm and the CLIs handle SIGTERM as a request to stop, including when the terminal hangs up.
     child.kill(signal === "SIGHUP" ? "SIGTERM" : signal);
   };
   for (const signal of STOP_SIGNALS) process.on(signal, pass);
   try {
     return await new Promise((resolve, reject) => {
-      child.once("error", (error) => reject(new LauncherError(`could not start npm: ${error.message}`)));
-      child.once("exit", (code, signal) => resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) }));
+      child.once("error", (error) => reject(new LauncherError(`could not start ${command}: ${error.message}`)));
+      child.once("close", (code, signal) => resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) }));
     });
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, pass);
   }
 }
 
+/** An exact CLI package returned by npm, with a bin file we can run ourselves. */
+function packageBin(config: LauncherConfig, version: string, dir: string): string | undefined {
+  const manifest = readManifest(path.join(dir, "package.json"), readFileSync);
+  if (!isCli(config, manifest, version)) return undefined;
+  const file = binFile(config, dir, manifest);
+  return file && statSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
+}
+
+async function runWithNpm(config: LauncherConfig, version: string, args: readonly string[], caller: string): Promise<ChildEnd> {
+  const npmCli = findNpmCli();
+  const spec = `${config.cliPackage}@${version}`;
+  if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
+  const env = { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: caller };
+  const npmOutput = async (argv: string[]) => {
+    const child = npmCli
+      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env })
+      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env });
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+    return { end: await waitForChild(child, "npm"), output };
+  };
+  const probe = await npmOutput(npmResolveArgs(config, version));
+  if (probe.end.code !== 0 || probe.end.stoppedBy) return probe.end;
+  let npmPath: unknown;
+  try {
+    npmPath = JSON.parse(probe.output.trimEnd().split("\n").at(-1) ?? "");
+  } catch {
+    throw new LauncherError("could not read the PATH prepared by npm");
+  }
+  if (typeof npmPath !== "string") throw new LauncherError("could not read the PATH prepared by npm");
+
+  let file: string | undefined;
+  for (const binDir of npmPath.split(path.delimiter)) {
+    if (path.isAbsolute(binDir) && path.basename(binDir) === ".bin" && path.basename(path.dirname(binDir)) === "node_modules") {
+      file = packageBin(config, version, path.join(binDir, "..", config.cliPackage));
+      if (file) break;
+    }
+  }
+  if (!file) {
+    // npm exec may accept a nested exact copy without putting that copy on PATH. Ask npm for its installed location.
+    const listing = await npmOutput(["ls", "--all", "--parseable", "--include-workspace-root", "--", spec]);
+    if (listing.end.signal || listing.end.stoppedBy) return listing.end;
+    for (const dir of listing.output.split(/\r?\n/u).filter(path.isAbsolute)) {
+      file = packageBin(config, version, dir);
+      if (file) break;
+    }
+  }
+  if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
+  const cli = spawn(process.execPath, [file, ...args], { cwd: caller, stdio: "inherit", env: { ...env, PATH: npmPath } });
+  return waitForChild(cli, config.cliBin);
+}
+
+/** npm exec starts an implicit workspace command at its package root. An npm run script keeps its package cwd. */
+function callerDirectory(): string {
+  const cwd = process.cwd();
+  const { INIT_CWD: initial, npm_command: command, npm_lifecycle_event: event } = process.env;
+  if (command !== "exec" || event !== "npx" || !initial || !path.isAbsolute(initial)) return cwd;
+  const relative = path.relative(cwd, initial);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
+  return statSync(initial, { throwIfNoEntry: false })?.isDirectory() ? initial : cwd;
+}
+
 /**
- * Ends this process as npm ended: with its exit code, or by the signal that ended it (128 + its number if it lives).
- * Stopped by a signal itself, it ends by that signal once npm has ended.
+ * Ends this process as the child ended. If it received a stop signal, it exits by that signal once the child ends.
  */
-function exitLike({ code, signal, stoppedBy }: NpmEnd): void {
+function exitLike({ code, signal, stoppedBy }: ChildEnd): void {
   if (stoppedBy !== undefined) signal = stoppedBy;
   if (signal === null) {
     process.exitCode = code ?? 1;
@@ -194,21 +245,22 @@ export async function run(config: LauncherConfig, manifestUrl: URL): Promise<voi
   const args = process.argv.slice(2);
   try {
     const version = ownVersion(config, manifestUrl);
+    const caller = callerDirectory();
     // The copy installed next to the front door, else one the caller's project has (the front door may be installed
     // globally), else npm's.
     const file = installedCli(config, version, manifestUrl)
-      ?? installedCli(config, version, pathToFileURL(path.join(process.cwd(), "package.json")));
+      ?? installedCli(config, version, pathToFileURL(path.join(caller, "package.json")));
     if (file !== undefined) {
+      if (caller !== process.cwd()) process.chdir(caller);
       process.argv = [process.argv[0] ?? process.execPath, file, ...args];
       await import(pathToFileURL(file).href);
       return;
     }
     const spec = `${config.cliPackage}@${version}`;
     if (process.env[config.launchedEnv] !== undefined) {
-      throw new LauncherError(`npm ran this command again instead of ${spec}: it found a copy nested in this project's `
-        + `node_modules, whose command it does not run. Install it in the project with: npm install --save-dev ${spec}`);
+      throw new LauncherError(`npm ran this command again instead of ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
     }
-    exitLike(await runWithNpm(config, version, args));
+    exitLike(await runWithNpm(config, version, args, caller));
   } catch (error) {
     process.stderr.write(`${error instanceof LauncherError ? `${config.cliBin}: ${error.message}` : String(error instanceof Error ? error.message : error)}\n`);
     process.exitCode = 1;

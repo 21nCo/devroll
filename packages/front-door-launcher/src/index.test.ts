@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { binFile as binFileOf, findNpmCli, installedCli as installedCliOf, npmRunArgs as npmRunArgsOf, type LauncherConfig, type Manifest } from "./index.js";
+import { binFile as binFileOf, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** A front door's command, set up as each front door sets up its own (whose tests check their constants). */
@@ -15,7 +15,6 @@ const config: LauncherConfig = { cliPackage: "@sample/cli", cliBin: "sample", la
 const version = "1.2.3";
 const binFile = (dir: string, manifest: Manifest) => binFileOf(config, dir, manifest);
 const installedCli = (cliVersion: string, from: string | URL) => installedCliOf(config, cliVersion, from);
-const npmRunArgs = (cliVersion: string, args: readonly string[]) => npmRunArgsOf(config, cliVersion, args);
 
 let temporary: string;
 /**
@@ -46,11 +45,11 @@ afterEach(async () => {
 });
 
 /** A stand-in @sample/cli in `<folder>/node_modules`, whose command prints its file and arguments as JSON. */
-async function fakeCli(folder: string, cliVersion: string): Promise<string> {
+async function fakeCli(folder: string, cliVersion: string, script = "process.stdout.write(JSON.stringify({ file: process.argv[1], args: process.argv.slice(2) }));\n"): Promise<string> {
   const dir = join(folder, "node_modules", "@sample", "cli");
   await mkdir(join(dir, "dist"), { recursive: true });
   await writeFile(join(dir, "package.json"), JSON.stringify({ name: "@sample/cli", version: cliVersion, type: "module", bin: { sample: "./dist/cli.js" }, exports: { "./package.json": "./package.json" } }));
-  await writeFile(join(dir, "dist", "cli.js"), "process.stdout.write(JSON.stringify({ file: process.argv[1], args: process.argv.slice(2) }));\n");
+  await writeFile(join(dir, "dist", "cli.js"), script);
   return join(dir, "dist", "cli.js");
 }
 
@@ -69,8 +68,8 @@ async function installCopy(folder: string): Promise<string> {
 
 /**
  * A stand-in npm, a fixed script set up by its environment: it logs every call's arguments, folder, pid, launcher
- * marker and launcher folder to FAKE_NPM_LOG. `exec` "runs" the CLI: it prints the arguments after the command as JSON
- * and exits with FAKE_CLI_EXIT (0 by default); with FAKE_NPM_MODE "fail" it fails as npm does when it cannot fetch,
+ * marker and launcher folder to FAKE_NPM_LOG. `exec` prints the PATH containing a stand-in npm cache's bin folder,
+ * and `ls` prints the installed location of a nested copy, if any. In "fail" mode it fails as npm does when it cannot fetch,
  * and with "hang" it records the stop signal it gets (after setting its handlers, before logging its call).
  */
 const FAKE_NPM = `const fs = require("node:fs");
@@ -92,10 +91,11 @@ if (mode === "fail") {
   process.stderr.write("npm error 404 Not Found\\n");
   process.exit(1);
 } else if (mode === "hang") {
-  setInterval(() => {}, 1000);
+  setTimeout(() => process.exit(98), 2500);
+} else if (process.argv[2] === "ls") {
+  process.stdout.write(process.env.FAKE_NESTED_CLI ?? "");
 } else {
-  process.stdout.write(JSON.stringify({ via: "npm", args: process.argv.slice(process.argv.indexOf("--") + 2) }));
-  process.exit(Number(process.env.FAKE_CLI_EXIT ?? 0));
+  process.stdout.write(JSON.stringify(process.env.FAKE_NPM_PATH));
 }
 `;
 
@@ -107,7 +107,10 @@ async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ env: No
   const npmCli = join(npmDir, "npm-cli.js");
   await writeFile(npmCli, FAKE_NPM);
   await writeFile(join(npmDir, "package.json"), JSON.stringify({ type: "commonjs" }));
-  return { env: { npm_execpath: npmCli, FAKE_NPM_LOG: log, FAKE_NPM_MODE: mode }, log };
+  return { env: {
+    npm_execpath: npmCli, FAKE_NPM_LOG: log, FAKE_NPM_MODE: mode,
+    FAKE_NPM_PATH: join(temporary, "npm-cache with spaces", "node_modules", ".bin"),
+  }, log };
 }
 
 /**
@@ -129,7 +132,24 @@ async function npmCalls(log: string): Promise<NpmCall[]> {
 
 /** Runs a command in `cwd`, by default the test's own folder, so no workspace package is the caller's. */
 function runBin(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string = temporary) {
-  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd });
+  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env: testEnv(env), cwd, timeout: 4000 });
+}
+
+async function stopLauncher(bin: string, env: NodeJS.ProcessEnv, ready: string, signal: NodeJS.Signals) {
+  const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv(env), stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("close", (code, endedBy) => resolve([code, endedBy])));
+  try {
+    for (let tries = 0; !existsSync(ready) && tries < 75; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(ready)).toBe(true);
+    expect(launcher.kill(signal)).toBe(true);
+    expect(await ended).toEqual([null, signal]);
+    expect(stderr).toBe("");
+  } finally {
+    if (launcher.exitCode === null && launcher.signalCode === null) launcher.kill();
+    await ended;
+  }
 }
 
 describe("binFile", () => {
@@ -183,8 +203,9 @@ describe("findNpmCli", () => {
 });
 
 describe("the front door's command", () => {
-  it("asks npm to run exactly its version of the CLI, as npx would", () => {
-    expect(npmRunArgs(version, ["mcp", "--root", "/a b"])).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@sample/cli@${version}`, "--", "sample", "mcp", "--root", "/a b"]);
+  it("asks npm to resolve the exact CLI version and print the resulting PATH", () => {
+    expect(npmResolveArgs(config, version)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline",
+      `--package=@sample/cli@${version}`, "--", process.execPath, "-p", "JSON.stringify(process.env.PATH)"]);
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -206,15 +227,17 @@ describe("the front door's command", () => {
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["mcp"] });
   });
 
-  it("runs this version through npm when no CLI is installed, or a different version is", async () => {
+  it("runs the CLI resolved by npm when a different version is installed", async () => {
     const bin = await installCopy(temporary);
     await fakeCli(temporary, "0.0.1");
     const { env: npmEnv, log } = await fakeNpm();
-    const result = runBin(bin, ["init", "--agent", "claude"], npmEnv);
+    const file = await fakeCli(join(temporary, "npm-cache with spaces"), version);
+    const args = ["init", "--root", "/a b", "$test", "a\"b"];
+    const result = runBin(bin, args, npmEnv);
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ via: "npm", args: ["init", "--agent", "claude"] });
+    expect(JSON.parse(result.stdout)).toEqual({ file, args });
     const calls = await npmCalls(log);
-    expect(calls.map((call) => call.args)).toEqual([npmRunArgs(version, ["init", "--agent", "claude"])]);
+    expect(calls.map((call) => call.args)).toEqual([npmResolveArgs(config, version)]);
     // In the caller's folder, where the project's npm config applies as it does to npx, marked as launched.
     expect(calls[0]!.cwd).toBe(temporary);
     expect(calls[0]!.launched).toBe(version);
@@ -222,10 +245,50 @@ describe("the front door's command", () => {
     expect(calls[0]!.launcherCwd).toBe(temporary);
   });
 
-  it("exits as the CLI npm ran did", async () => {
+  it("runs an exact nested CLI when npm resolves it without adding its bin to PATH", async () => {
+    const bin = await installCopy(temporary);
+    const dependency = join(temporary, "node_modules", "holder");
+    const file = await fakeCli(dependency, version);
+    const { env, log } = await fakeNpm();
+    const result = runBin(bin, ["validate", "review.json"], {
+      ...env,
+      FAKE_NPM_PATH: join(temporary, "node_modules", ".bin"),
+      FAKE_NESTED_CLI: join(dependency, "node_modules", "@sample", "cli"),
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ file, args: ["validate", "review.json"] });
+    expect((await npmCalls(log)).map(({ args }) => args)).toEqual([
+      npmResolveArgs(config, version), ["ls", "--all", "--parseable", "--include-workspace-root", "--", `@sample/cli@${version}`],
+    ]);
+  });
+
+  it.each([["exec", true], ["run-script", false]] as const)("uses the workspace subfolder only for npm exec (npm command %s)", async (command, usesSubfolder) => {
+    const workspace = join(temporary, "packages", "app");
+    const subfolder = join(workspace, "reviews");
+    await mkdir(subfolder, { recursive: true });
+    const bin = await installCopy(temporary);
+    // A script named npx also has npm_lifecycle_event=npx, but retains the workspace cwd.
+    const env = { npm_command: command, npm_lifecycle_event: "npx", INIT_CWD: subfolder };
+    const expected = usesSubfolder ? subfolder : workspace;
+    const script = "console.log(JSON.stringify({ cwd: process.cwd(), original: process.env.SAMPLE_LAUNCHER_CWD ?? null }));\n";
+    const { env: npmEnv, log } = await fakeNpm();
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, script);
+    const fetched = runBin(bin, ["validate", "review.json"], { ...npmEnv, ...env }, workspace);
+    expect(fetched.status).toBe(0);
+    expect(JSON.parse(fetched.stdout)).toEqual({ cwd: expected, original: expected });
+    expect((await npmCalls(log))[0]?.cwd).toBe(workspace);
+    await fakeCli(temporary, version, script);
+    const installed = runBin(bin, ["validate", "review.json"], env, workspace);
+    expect(installed.status).toBe(0);
+    expect(JSON.parse(installed.stdout)).toEqual({ cwd: expected, original: null });
+  });
+
+  it("exits with the resolved CLI's exit status", async () => {
     const bin = await installCopy(temporary);
     const { env: npmEnv } = await fakeNpm();
-    expect(runBin(bin, ["mcp"], { ...npmEnv, FAKE_CLI_EXIT: "3" }).status).toBe(3);
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, "process.exitCode = 3;\n");
+    expect(runBin(bin, ["mcp"], npmEnv).status).toBe(3);
   });
 
   it("exits as npm did when npm cannot fetch the CLI, with npm's message", async () => {
@@ -250,26 +313,29 @@ describe("the front door's command", () => {
   it.skipIf(process.platform === "win32").each([["SIGTERM", "SIGTERM"], ["SIGINT", "SIGINT"], ["SIGHUP", "SIGTERM"]] as const)("passes %s to npm (as %s) and then ends by it", async (sent, received) => {
     const bin = await installCopy(temporary);
     const { env: npmEnv, log } = await fakeNpm("hang");
-    const launcher = spawn(process.execPath, [bin, "mcp"], { cwd: temporary, env: testEnv(npmEnv), stdio: ["ignore", "pipe", "pipe"] });
-    let stderr = "";
-    launcher.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-    const fetchCall = async () => (existsSync(log) ? (await npmCalls(log)).find((call) => call.args[0] === "exec") : undefined);
-    while ((await fetchCall()) === undefined) await new Promise((resolve) => setTimeout(resolve, 20));
-    const pid = (await fetchCall())!.pid;
-    const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => launcher.once("exit", (code, signal) => resolve([code, signal])));
-    launcher.kill(sent);
-    expect(await ended).toEqual([null, sent]);
+    await stopLauncher(bin, npmEnv, log, sent);
     expect((await readFile(`${log}.signals`, "utf8")).trim()).toBe(received);
-    expect(stderr).toBe("");
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    for (let tries = 0; alive() && tries < 50; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(alive()).toBe(false);
+    const [call] = await npmCalls(log);
+    expect(() => process.kill(call!.pid, 0)).toThrow(/ESRCH/u);
+  });
+
+  it.skipIf(process.platform === "win32")("stops a CLI resolved by npm on SIGTERM sent only to the launcher", async () => {
+    const bin = await installCopy(temporary);
+    const { env } = await fakeNpm();
+    const ready = join(temporary, "cli-ready");
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, `
+import { appendFileSync, writeFileSync } from "node:fs";
+const ready = ${JSON.stringify(ready)};
+process.on("SIGTERM", () => {
+  appendFileSync(ready, "\\nSIGTERM");
+  process.exit(0);
+});
+writeFileSync(ready, String(process.pid));
+setTimeout(() => appendFileSync(ready, "\\nfinished"), 2500);
+`);
+    await stopLauncher(bin, env, ready, "SIGTERM");
+    const [pid, outcome] = (await readFile(ready, "utf8")).split("\n");
+    expect(outcome).toBe("SIGTERM");
+    expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/u);
   });
 });
