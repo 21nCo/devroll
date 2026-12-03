@@ -19,6 +19,13 @@ describe("Svelte scanning around closing script text", () => {
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
   });
 
+  it("requires the erased re-export to come from the Svelte package", () => {
+    const code = `${closingText}\nimport type { Variants } from "@iterbar/svelte"; export type { Thing } from "other-package";`;
+    expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([
+      { start: code.indexOf("</script>"), slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } },
+    ]);
+  });
+
   it("allows ambient declarations and bigint constants alongside uppercase closing text", () => {
     const code = `"</SCRIPT>";\n${typeReexport}\ndeclare const label: string; declare function format(): string; export default interface Props {} export const mask = 1n;`;
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
