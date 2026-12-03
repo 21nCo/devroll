@@ -169,11 +169,13 @@ export class DraftTray {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
           event.preventDefault();
           commit();
-        } else if (event.key === "Escape" && !event.isComposing) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.#stopEditing(draft.id);
         }
+      });
+      body.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.#stopEditing(draft.id);
       });
       save.addEventListener("click", commit);
       cancel.addEventListener("click", () => this.#stopEditing(draft.id));
