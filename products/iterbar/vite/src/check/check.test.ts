@@ -1318,20 +1318,29 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
-  it.each([false, true])("uses the plugins an app builder selects immediately before building (in place: %s)", async (inPlace) => {
+  it.each(["replace", "prepend", "remove"] as const)("uses the plugins an app builder selects immediately before building (%s)", async (selection) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const result = await check("react", [iterbar()], {
       builder: {
         async buildApp(builder) {
           const environment = builder.environments.client!;
-          if (inPlace) (environment.plugins as Plugin[]).unshift(addSecondVariant());
-          else environment.config.plugins = [addSecondVariant(), ...environment.config.plugins];
+          if (selection === "prepend") {
+            (environment.plugins as Plugin[]).unshift(addSecondVariant());
+          } else {
+            environment.config.plugins = [addSecondVariant(), ...environment.config.plugins];
+            if (selection === "remove") {
+              const plugins = environment.plugins as Plugin[];
+              await Promise.resolve();
+              plugins.splice(0, 1);
+            }
+          }
           await builder.build(environment);
         },
       },
     });
-    expect(result).toMatchObject({ passed: false, error: null });
-    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+    const removed = selection === "remove";
+    expect(result).toMatchObject({ passed: removed, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: removed ? ["a"] : ["a", "b"] }]);
   });
 
   it("keeps a user plugin that shares the tracker name", async () => {
@@ -1555,7 +1564,7 @@ describe("iterbar check without the analysis", () => {
     expect(shared?.watch).toEqual({});
   });
 
-  it.each([false, true])("preserves the factory receiver and a frozen plugin list (tracker omitted: %s)", async (omitTracker) => {
+  it("preserves the factory receiver and a frozen plugin list", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const frozenPlugins: Plugin = {
       name: "freeze-config-plugins",
@@ -1568,8 +1577,7 @@ describe("iterbar check without the analysis", () => {
         createEnvironment(name, config) {
           if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
           const environment = new BuildEnvironment(name, config);
-          const plugins = environment.plugins.filter((plugin) => !omitTracker || !(CHECK_BUILD_TRACKER in plugin));
-          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...environment.plugins]) });
           return environment;
         },
       },
@@ -1637,21 +1645,23 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
   });
 
-  it.each([false, true])("scopes a web worker component loaded by an early buildStart hook (fallback: %s)", async (useFallback) => {
+  it.each(["tracker", "fallback", "both"] as const)("scopes a web worker component loaded by an early buildStart hook (%s)", async (tracking) => {
     await write({
       ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
       "index.html": '<script type="module" src="/src/main.ts"></script>',
       "src/main.ts": 'import Worker from "./worker?worker"; new Worker();\n',
       "src/worker.ts": 'import { App } from "./App"; self.postMessage(App.name);\n',
     });
+    let removed: Rollup.InputPluginOption;
     const preload: Plugin = {
       name: "preload-worker-component",
       options: {
         order: "pre",
         handler(options) {
-          if (!useFallback) return;
+          if (tracking === "tracker") return;
           const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
-          return { ...options, plugins: plugins.filter((plugin) => !(plugin && CHECK_BUILD_TRACKER in plugin)) };
+          removed = plugins.find((plugin) => plugin && CHECK_BUILD_TRACKER in plugin);
+          return { ...options, plugins: plugins.filter((plugin) => plugin !== removed) };
         },
       },
       buildStart: {
@@ -1662,9 +1672,17 @@ describe("iterbar check without the analysis", () => {
         },
       },
     };
+    const restore: Plugin = {
+      name: "restore-worker-tracker",
+      options(options) {
+        if (tracking !== "both" || !removed) return;
+        const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+        return { ...options, plugins: [...plugins, removed] };
+      },
+    };
     const result = await check("react", [iterbar()], {
       worker: {
-        plugins: () => [react(), preload, iterbar()],
+        plugins: () => [react(), preload, iterbar(), restore],
         rollupOptions: { external: [/^@iterbar\//] },
       },
     });

@@ -100,6 +100,7 @@ export async function inCheck<T>(collector: CheckCollector, build: () => Promise
       if (owner && !owner.configs.has(this.getTopLevelConfig()) && !instrumentedEnvironments().has(this)) {
         // A child may use a builder that was initialized before the check began.
         trackEnvironment(owner, this);
+        if (!this.getTopLevelConfig().plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) prepareBuildPlugins(this);
         return this.plugins;
       }
       if (pluginProperty) {
@@ -186,9 +187,6 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   const collector = activeCheck();
   if (!collector || config.isWorker || collector.configs.has(config)) return;
   collector.configs.add(config);
-  // Custom environments can seal a plugin list copied from the resolved config.
-  Object.assign(config, { plugins: [trackBuild, ...config.plugins] });
-
   const build = config.build;
   const wrap = (create: typeof build.createEnvironment): typeof create => async function (this: typeof build, name, resolved) {
     const environment = await create.call(this, name, resolved);
@@ -248,20 +246,31 @@ function guardWatch(collector: CheckCollector, options: BuildOptions, resumed = 
   return options;
 }
 
+function isBuildStart(message: string, environment: BuildEnvironment): boolean {
+  const plain = stripVTControlCharacters(message);
+  return plain.startsWith("vite v")
+    && plain.endsWith(`building ${environment.name} environment for ${environment.config.mode}...`);
+}
+
 /** Vite 7 logs the build start before resolving its input options or choosing watch. */
 function guardResumedBuild(collector: CheckCollector, environment: BuildEnvironment): void {
   const { logger } = environment;
   const info = logger.info;
   logger.info = function (this: typeof logger, message, options) {
-    const plain = stripVTControlCharacters(message);
-    if (checkScope() === collector && plain.startsWith("vite v")
-      && plain.endsWith(`building ${environment.name} environment for ${environment.config.mode}...`)) {
+    if (checkScope() === collector && isBuildStart(message, environment)) {
       logger.info = info;
       // Vite selects the build path synchronously, before it can return control to a retry.
       guardWatch(collector, environment.config.build, true);
     }
     info.call(this, message, options);
   };
+}
+
+const preparingBuildPlugins = new WeakSet<BuildEnvironment>();
+
+function prepareBuildPlugins(environment: BuildEnvironment): void {
+  preparingBuildPlugins.add(environment);
+  queueMicrotask(() => preparingBuildPlugins.delete(environment));
 }
 
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
@@ -271,16 +280,6 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
 
   const original = Object.getOwnPropertyDescriptor(environment, "plugins");
   if (original?.configurable === false) {
-    // Leave the sealed property intact. A factory can use the tracker from the resolved config
-    // or provide its own mutable list. A frozen list can enroll through Iterbar's options hook.
-    const plugins = environment.plugins;
-    if (!plugins.some(isBuildTracker)) {
-      if (Object.isExtensible(plugins)) {
-        (plugins as Plugin[]).unshift(trackBuild);
-      } else if (!plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) {
-        throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
-      }
-    }
     const config = environment.config;
     let build = config.build;
     Object.defineProperty(config, "build", {
@@ -310,26 +309,9 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
         const owner = activeCheck();
         if (!owner) return plugins;
         guardWatch(owner, environment.config.build);
-        // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
         const worker = environment.getTopLevelConfig().isWorker;
-        if (Object.isExtensible(plugins)) {
-          // Keep the builder's array live so in-place plugin selection reaches Rollup.
-          const mutable = plugins as Plugin[];
-          const added = !mutable.some(isBuildTracker);
-          for (let index = mutable.length - 1; index >= 0; index -= 1) {
-            if (isBuildTracker(mutable[index]!)) mutable.splice(index, 1);
-          }
-          if (worker) mutable.push(trackBuild);
-          else mutable.unshift(trackBuild);
-          if (added) {
-            // Vite copies its Rollup list synchronously. Leave the caller's edits in the original list.
-            queueMicrotask(() => {
-              const index = mutable.indexOf(trackBuild);
-              if (index >= 0 && Object.isExtensible(mutable)) mutable.splice(index, 1);
-            });
-          }
-          return mutable;
-        }
+        if (!worker && !preparingBuildPlugins.has(environment)) return plugins;
+        // Let the worker tracker see changes from earlier options hooks.
         const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
         return worker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
       },
@@ -337,6 +319,30 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
   }
 
   if (environment.getTopLevelConfig().isWorker) return;
+
+  const { logger } = environment;
+  const info = logger.info;
+  logger.info = function (this: typeof logger, message, options) {
+    const owner = activeCheck();
+    if (owner && isBuildStart(message, environment)) {
+      if (Object.getOwnPropertyDescriptor(environment, "plugins")?.configurable === false) {
+        const plugins = environment.plugins;
+        if (!plugins.some(isBuildTracker) && Object.isExtensible(plugins)) {
+          const mutable = plugins as Plugin[];
+          mutable.unshift(trackBuild);
+          queueMicrotask(() => {
+            const index = mutable.indexOf(trackBuild);
+            if (index >= 0 && Object.isExtensible(mutable)) mutable.splice(index, 1);
+          });
+        } else if (!plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) {
+          throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
+        }
+      } else {
+        prepareBuildPlugins(environment);
+      }
+    }
+    info.call(this, message, options);
+  };
 
   const initialize = environment.init;
   environment.init = function () {
@@ -427,8 +433,7 @@ async function graphOptions(
     return;
   }
   if (activeCheck() !== collector) return;
-  const workerFallback = deferToTracker && environment.getTopLevelConfig().isWorker;
-  if (deferToTracker && !workerFallback) trackBuildCompletion(environment);
+  if (deferToTracker && !record.worker) trackBuildCompletion(environment);
   const transformed = new Set<string>();
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
@@ -454,7 +459,8 @@ async function graphOptions(
     },
   };
   const scoped = [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))];
-  if (workerFallback) {
+  if (record.worker) {
+    // Vite does not set isBuilt for workers. Register one completion hook with each graph.
     scoped.push({
       name: `iterbar:check-worker-completion:${randomUUID()}`,
       closeBundle: {
@@ -501,18 +507,6 @@ const trackBuild: Plugin & { [CHECK_BUILD_TRACKER]: true } = {
     // Some frameworks start generated builds with a private config, such as SvelteKit's service
     // worker. Prove their graph has no Iterbar usages without claiming any uncompiled usage is safe.
     if (collector.graphHasNoVariants(this, environment)) record.analyses.set(this.getModuleInfo, true);
-  },
-  closeBundle: {
-    order: "post",
-    sequential: true,
-    handler() {
-      const collector = activeCheck();
-      const environment = this.environment;
-      // Vite awaits its internal web-worker bundle, but does not set isBuilt on it.
-      if (collector && environment.mode === "build" && environment.getTopLevelConfig().isWorker) {
-        checkEnvironment(collector, environment).completed += 1;
-      }
-    },
   },
 };
 
