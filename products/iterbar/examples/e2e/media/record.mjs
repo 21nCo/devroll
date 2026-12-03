@@ -38,6 +38,16 @@ async function connect(preview, signal) {
   };
 }
 
+async function waitForFrame(ready, signal, message) {
+  try {
+    await wait(5_000, undefined, { signal: AbortSignal.any([signal, ready]) });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!ready.aborted) throw error;
+  }
+  if (!ready.aborted) throw new Error(message);
+}
+
 async function capturePage(page, preview, stage, signal) {
   const { daemon, send } = await connect(preview, signal);
   const frames = [];
@@ -52,22 +62,17 @@ async function capturePage(page, preview, stage, signal) {
   await expect(bar.locator("[data-role=status]")).toHaveText("Connected");
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
-  const firstFrame = new AbortController();
+  let frameReady = new AbortController();
+  let frameAfter = 0;
   await page.screencast.start({
     size: viewport,
     fps: videoFps,
     onFrame: ({ data, timestamp }) => {
-      if (!frames.length) firstFrame.abort();
       frames.push({ data, timestamp });
+      if (timestamp >= frameAfter) frameReady.abort();
     },
   });
-  try {
-    await wait(5_000, undefined, { signal: AbortSignal.any([signal, firstFrame.signal]) });
-  } catch (error) {
-    signal.throwIfAborted();
-    if (!firstFrame.signal.aborted) throw error;
-  }
-  if (!frames.length) throw new Error("Chromium did not start delivering screencast frames");
+  await waitForFrame(frameReady.signal, signal, "Chromium did not start delivering screencast frames");
   await wait(600, undefined, { signal });
 
   await commentButton.click();
@@ -99,19 +104,19 @@ async function capturePage(page, preview, stage, signal) {
   await expect(badge).toHaveText("In progress");
   await wait(500, undefined, { signal });
   await send(`${path}/replies`, { author: { kind: "agent", name: "Iterbar media script" }, text: reply });
-  const framesBeforeDone = frames.length;
   await send(`${path}/status`, { status: "done" });
   await expect(badge).toHaveText("Done");
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  const done = await shot(mediaNames[1]);
+  frameReady = new AbortController();
+  frameAfter = Date.now();
+  // A static document may not emit another frame until Chrome repaints.
+  await page.addStyleTag({ content: "html { background-color: rgb(254 254 254); }" });
+  await waitForFrame(frameReady.signal, signal, "Screencast did not deliver a frame of the Done state");
+  await shot(mediaNames[1]);
   await wait(900, undefined, { signal });
   await page.screencast.stop();
-  if (frames.length === framesBeforeDone) throw new Error("Screencast stopped delivering frames before the Done state");
-  // End on the verified Done view even if the last screencast frame was
-  // sampled while the UI was updating.
-  frames.push({ data: done, timestamp: frames.at(-1).timestamp + 1_000 / videoFps });
   return frames;
 }
 
