@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -60,13 +61,17 @@ async function daemonFetch(info: DaemonInfo, path: string, method = "GET"): Prom
   return fetch(`http://${info.host}:${info.port}${path}`, { method, headers: { authorization: bearerAuthorization(info.token) } });
 }
 
+async function listFeedback(info: DaemonInfo): Promise<Feedback[]> {
+  const response = await daemonFetch(info, "/feedback");
+  const { items } = parseMessage(feedbackListResponseSchema, await response.json(), "feedback list");
+  return items;
+}
+
 /** The stored item whose text is `text`, once the daemon has it. */
 async function storedItem(info: DaemonInfo, text: string): Promise<Feedback> {
   let found: Feedback | undefined;
   await expect.poll(async () => {
-    const response = await daemonFetch(info, "/feedback");
-    const { items } = parseMessage(feedbackListResponseSchema, await response.json(), "feedback list");
-    found = items.find((item) => item.text === text);
+    found = (await listFeedback(info)).find((item) => item.text === text);
     return found !== undefined;
   }, { timeout: 30_000 }).toBe(true);
   return found!;
@@ -92,9 +97,13 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 for (const app of APPS) {
   test.describe(app.name, () => {
     test("a comment carries the evidence of the window around its send, redacted and masked, and a removed one is not sent", async ({ page }) => {
-      const dev = await startVite(app, "dev");
       const root = await projectRoot(app);
-      const created: string[] = [];
+      const dev = await startVite(app, "dev");
+      const runId = randomUUID();
+      const singleText = `evidence: sent with it ${runId}`;
+      const draftText = `evidence: draft sent with it ${runId}`;
+      const removedText = `evidence: removed before sending ${runId}`;
+      const fixtureTexts = new Set([singleText, draftText, removedText]);
       let info: DaemonInfo | null = null;
       try {
         // The page's clock runs as usual; the test moves it forward once, to put events outside the window.
@@ -103,7 +112,9 @@ for (const app of APPS) {
         await page.routeWebSocket(`**${SOCKET_PATH}`, (socket) => socket.onMessage((message) => socket.send(message)));
         await page.goto(`${dev.origin}/`);
         await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
-        info = await daemonInfo(root);
+        const daemon = await daemonInfo(root);
+        expect(daemon).toMatchObject({ pid: dev.pid, projectRoot: root });
+        info = daemon;
 
         // Before the window: 40 s before the comment.
         await mark(page, "too-early");
@@ -132,13 +143,12 @@ for (const app of APPS) {
         const uncaughtMessage = `evidence: uncaught ${CREDENTIALS.authorization} evidence@example.test:7654322:8765433\n    at evidence (x:7654323:8765434)`;
         await page.addScriptTag({ content: `throw new Error(${JSON.stringify(uncaughtMessage)});` });
 
-        await pickAndWrite(page, "#hero", "evidence: sent with it");
+        await pickAndWrite(page, "#hero", singleText);
         const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/feedback");
         await bar(page, "[data-role=composer-text]").press("Control+Shift+Enter");
         // Inside the window too: within 5 s after sending.
         await mark(page, "just-after-sending");
-        const item = await storedItem(info, "evidence: sent with it");
-        created.push(item.id);
+        const item = await storedItem(info, singleText);
 
         const { file, text } = await evidenceOf(info, item);
         // catchfn's evidence events v1, oldest first, in a window from 30 s before sending to 5 s after.
@@ -181,7 +191,7 @@ for (const app of APPS) {
         expect(pageText).not.toMatch(/ann|765432|876543|evidence|example|@/);
         // The request that posted the comment held none of them either.
         const request = (await posted).postDataBuffer()?.toString("latin1") ?? "";
-        expect(request).toContain("evidence: sent with it");
+        expect(request).toContain(singleText);
         for (const raw of ["evidence: in the window", "evidence: signed in", "evidence: uncaught", "evidence: rejected", "example-evidence-token", "example-evidence-cookie"]) {
           expect(request).not.toContain(raw);
         }
@@ -214,9 +224,9 @@ for (const app of APPS) {
         // Drafts: the window opens when Send all is pressed, however long after the drafts were added, and a draft
         // whose evidence the user removes in the tray is stored without any.
         await page.keyboard.press("Escape");
-        await pickAndWrite(page, "#pricing", "evidence: draft sent with it");
+        await pickAndWrite(page, "#pricing", draftText);
         await bar(page, "[data-role=composer-text]").press("Control+Enter");
-        await pickAndWrite(page, "#hero", "evidence: removed before sending");
+        await pickAndWrite(page, "#hero", removedText);
         await bar(page, "[data-role=composer-text]").press("Control+Enter");
         await mark(page, "when-the-drafts-were-added");
         await page.keyboard.press("Escape");
@@ -235,19 +245,25 @@ for (const app of APPS) {
         await page.clock.setSystemTime(pressedAt + 6_000);
         await mark(page, "too-late");
 
-        const draft = await storedItem(info, "evidence: draft sent with it");
-        created.push(draft.id);
+        const draft = await storedItem(info, draftText);
+        const removed = await storedItem(info, removedText);
         const draftEvidence = await evidenceOf(info, draft);
         expect(draftEvidence.file.window.start).toBeGreaterThanOrEqual(pressedAt - 30_000);
         expect(draftEvidence.file.window.end - draftEvidence.file.window.start).toBe(35_000);
         expect(marks(draftEvidence.file)).toEqual(["just-before-send-all", "just-after-send-all"]);
-        const removed = await storedItem(info, "evidence: removed before sending");
-        created.push(removed.id);
         expect(removed.evidence).toBeNull();
       } finally {
-        // The example's store keeps nothing from this test.
-        for (const id of created) if (info) await daemonFetch(info, `/feedback/${id}`, "DELETE");
-        await dev.stop();
+        try {
+          // The batch may have stored comments that the test never reached.
+          if (info) {
+            const daemon = info;
+            const items = (await listFeedback(daemon)).filter((item) => fixtureTexts.has(item.text));
+            const responses = await Promise.all(items.map(({ id }) => daemonFetch(daemon, `/feedback/${id}`, "DELETE")));
+            for (const response of responses) expect(response.status).toBe(204);
+          }
+        } finally {
+          await dev.stop();
+        }
       }
     });
   });
