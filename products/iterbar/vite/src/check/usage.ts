@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { BuildEnvironment, type Plugin, type ResolvedConfig, type Rollup } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
@@ -32,73 +33,378 @@ export function describeUsage(usage: VariantsUsage): string {
   return usage.variants === null ? `${where}: ${usage.reason ?? "the variants cannot be read statically"}` : `${where}: ${usage.variants.join(", ")}`;
 }
 
-/**
- * Where one `iterbar check` collects the usages of the builds it requested. Only the plugin copies of those builds
- * find it ({@link checkCollectorOf}), and only while the check runs; any other build in the process has none, and
- * warns as usual.
- */
+interface CheckEnvironment {
+  readonly name: string;
+  readonly worker: boolean;
+  /** Calls through the check's app builder, including a call that has yet to reach Rollup. */
+  requested: number;
+  started: number;
+  /** One entry per Rollup invocation, even when the same environment builds several times. */
+  readonly analyses: Map<BuildGraphKey, boolean>;
+  completed: number;
+}
+
+/** Rollup shares this graph accessor across the plugin contexts of one invocation. */
+export type BuildGraphKey = Rollup.PluginContext["getModuleInfo"];
+
 export interface CheckCollector {
-  /** How many of the check's builds finished the Iterbar analysis; a build whose plugin never analysed counts for none. */
-  builds: number;
+  readonly configs: WeakSet<ResolvedConfig>;
+  readonly instrumented: WeakSet<BuildEnvironment>;
+  readonly initializing: Set<BuildEnvironment>;
+  readonly guardedOptions: WeakSet<BuildEnvironment["config"]["build"]>;
+  readonly environments: Map<BuildEnvironment, CheckEnvironment>;
   readonly usages: Map<string, VariantsUsage>;
-  /** Set when the check returns: a build that ends later (one a callback of the check's build starts) is not the check's. */
+  readonly graphs: WeakMap<BuildGraphKey, CheckEnvironment>;
+  readonly compilerGraph: AsyncLocalStorage<BuildGraphKey>;
+  readonly graphHasNoVariants: (context: Rollup.PluginContext, environment: BuildEnvironment) => boolean;
+  usedIterbar: boolean;
   closed: boolean;
 }
 
-/** The `api` field of the check's own plugin that holds its {@link CheckCollector}. */
-export const CHECK_API = "iterbarCheck";
-
-/** The async scope of each running check, process-wide so every plugin copy (the app's Vite config bundles its own) shares it. */
-const CHECKS = Symbol.for("@iterbar/vite/check-scope");
+/** The check entry point and an app's bundled copy of the plugin share the same async scope. */
+const CHECKS = Symbol.for("@iterbar/vite/check-builds");
 
 function checks(): AsyncLocalStorage<CheckCollector> {
   const holder = globalThis as { [CHECKS]?: AsyncLocalStorage<CheckCollector> };
   return (holder[CHECKS] ??= new AsyncLocalStorage<CheckCollector>());
 }
 
-/** Runs `build` (the check's builds) in the check's scope, which a build that one of its plugins starts inherits. */
-export function inCheck<T>(collector: CheckCollector, build: () => Promise<T>): Promise<T> {
-  return checks().run(collector, build);
+interface EnvironmentHook {
+  users: number;
+  restore(): void;
 }
 
-function isCollector(value: unknown): value is CheckCollector {
-  const candidate = value as Partial<CheckCollector> | null;
-  return typeof candidate === "object" && candidate !== null && typeof candidate.builds === "number" && candidate.usages instanceof Map;
-}
-
-function isOpen(value: unknown): value is CheckCollector {
-  return isCollector(value) && value.closed !== true;
-}
+const ENVIRONMENT_HOOK = Symbol.for("@iterbar/vite/check-environment-hook");
 
 /**
- * The collector of the running check that requested the build whose resolved plugins are `plugins`, or null for any
- * other build: the check's own plugin among them carries it in its `api`, and a build that a plugin of the check's
- * build starts with its own config (SvelteKit's client build) runs in the check's scope ({@link inCheck}). A check
- * that has returned is closed, and no build finds it, though a callback it scheduled still runs in its scope.
+ * A plugin can start vite.build() with an entirely different config and without Iterbar. Vite 7 initializes
+ * every standard build environment through this method, including those children. Scope the hook to the
+ * lifetime of the checks, and leave environments outside their async scopes alone.
  */
-export function checkCollectorOf(plugins: readonly { readonly api?: unknown }[]): CheckCollector | null {
-  for (const plugin of plugins) {
-    const collector = (plugin.api as Record<string, unknown> | undefined)?.[CHECK_API];
-    if (isCollector(collector)) return isOpen(collector) ? collector : null;
+export async function inCheck<T>(collector: CheckCollector, build: () => Promise<T>): Promise<T> {
+  const prototype = BuildEnvironment.prototype as BuildEnvironment & { [ENVIRONMENT_HOOK]?: EnvironmentHook };
+  let hook = prototype[ENVIRONMENT_HOOK];
+  if (!hook) {
+    const init = prototype.init;
+    const trackedInit = function (this: BuildEnvironment) {
+      const owner = activeCheck();
+      if (!owner || owner.instrumented.has(this)) return init.call(this);
+      trackEnvironment(owner, this);
+      return initializeEnvironment(owner, this, init);
+    };
+    prototype.init = trackedInit;
+    hook = prototype[ENVIRONMENT_HOOK] = {
+      users: 0,
+      restore() {
+        if (prototype.init === trackedInit) prototype.init = init;
+        delete prototype[ENVIRONMENT_HOOK];
+      },
+    };
   }
-  const scoped = checks().getStore();
-  return isOpen(scoped) ? scoped : null;
+  hook.users += 1;
+  try {
+    return await checks().run(collector, build);
+  } finally {
+    collector.closed = true;
+    hook.users -= 1;
+    if (hook.users === 0) hook.restore();
+  }
 }
 
-/** The parts of a resolved Vite config whose `build.watch` makes a build return a watcher before it compiles. */
-interface WatchedConfig {
-  readonly build: { watch?: unknown };
-  readonly environments: Readonly<Record<string, { readonly build: { watch?: unknown } }>>;
+/** A detached child keeps its analysis state after the scope stops accepting results. */
+function checkScope(): CheckCollector | undefined {
+  return checks().getStore();
+}
+
+export function activeCheck(): CheckCollector | null {
+  const collector = checkScope();
+  return collector && !collector.closed ? collector : null;
+}
+
+/** A completed check stops accepting findings, but its in-flight builds still need their own compiler state. */
+export function buildGraphKey(context?: Rollup.PluginContext): BuildGraphKey | undefined {
+  const collector = checkScope();
+  const key = context?.getModuleInfo ?? collector?.compilerGraph.getStore();
+  return key && collector?.graphs.has(key) ? key : undefined;
+}
+
+function checkEnvironment(collector: CheckCollector, environment: BuildEnvironment): CheckEnvironment {
+  let record = collector.environments.get(environment);
+  if (!record) {
+    record = {
+      name: environment.name,
+      worker: environment.getTopLevelConfig().isWorker,
+      requested: 0,
+      started: 0,
+      analyses: new Map(),
+      completed: 0,
+    };
+    collector.environments.set(environment, record);
+  }
+  return record;
+}
+
+export function requestBuild(collector: CheckCollector, environment: BuildEnvironment): void {
+  if (activeCheck() !== collector) return;
+  checkEnvironment(collector, environment).requested += 1;
+  trackEnvironment(collector, environment);
+  const build = guardWatch(collector, environment.config.build);
+  if (build.watch) throw new Error(`build.watch is enabled for the "${environment.name}" environment; iterbar check builds once`);
 }
 
 /**
- * Turns `build.watch` off, top-level and in every environment, for a build of a running check: one that a plugin of the
- * check's build starts with its own config inherits neither the check's plugin nor its watch setting, and a watching
- * build would return before it compiles and never end.
+ * Also cover Iterbar-enabled builds that use a custom environment factory or load another copy of Vite.
+ * Vite calls the factory after all configResolved hooks, even the asynchronous ones.
  */
-export function buildOnce(config: WatchedConfig): void {
-  config.build.watch = null;
-  for (const environment of Object.values(config.environments)) environment.build.watch = null;
+export function trackCheckBuilds(config: ResolvedConfig): void {
+  const collector = activeCheck();
+  if (!collector || config.isWorker || collector.configs.has(config)) return;
+  collector.configs.add(config);
+  // Custom environments can seal a plugin list copied from the resolved config.
+  Object.assign(config, { plugins: [trackBuild, ...config.plugins] });
+
+  const build = config.build;
+  const wrap = (create: typeof build.createEnvironment): typeof create => async function (this: typeof build, name, resolved) {
+    const environment = await create.call(this, name, resolved);
+    trackEnvironment(collector, environment);
+    return environment;
+  };
+  let factory = wrap(build.createEnvironment);
+  // Later configResolved hooks can replace or decorate the factory before Vite calls it.
+  Object.defineProperty(build, "createEnvironment", {
+    configurable: true,
+    enumerable: true,
+    get: () => factory,
+    set: (value: typeof factory) => { factory = wrap(value); },
+  });
+}
+
+type BuildOptions = BuildEnvironment["config"]["build"];
+
+interface DetachedWatch {
+  readonly collector: CheckCollector;
+  options?: BuildOptions;
+  releaseScheduled?: boolean;
+}
+
+const detachedWatches = new WeakMap<BuildEnvironment, DetachedWatch>();
+
+function guardWatch(collector: CheckCollector, options: BuildOptions, environment?: BuildEnvironment): BuildOptions {
+  const detached = environment ? detachedWatches.get(environment) : undefined;
+  const ownsWatch = detached
+    ? () => checkScope() === collector && detached.options === options
+    : () => activeCheck() === collector;
+  if (detached) {
+    if (checkScope() !== collector || detached.options === options) return options;
+  } else if (!ownsWatch() || collector.guardedOptions.has(options)) {
+    return options;
+  }
+
+  let watch = options.watch;
+  Object.defineProperty(options, "watch", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (!ownsWatch()) return watch;
+      if (environment && detached && !detached.releaseScheduled) {
+        detached.releaseScheduled = true;
+        // Vite reads watch and selects its build path synchronously. Release even if it
+        // rejects the input or output options before invoking any Rollup hooks.
+        queueMicrotask(() => {
+          detached.options = undefined;
+          if (detachedWatches.get(environment) === detached) detachedWatches.delete(environment);
+        });
+      }
+      return null;
+    },
+    set: (value: typeof watch) => { watch = value; },
+  });
+  if (detached) detached.options = options;
+  else collector.guardedOptions.add(options);
+  return options;
+}
+
+function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
+  if (activeCheck() !== collector || collector.instrumented.has(environment)) return;
+  collector.instrumented.add(environment);
+
+  const original = Object.getOwnPropertyDescriptor(environment, "plugins");
+  if (original?.configurable === false) {
+    // Leave the sealed property intact. A factory can use the tracker from the resolved config
+    // or provide its own mutable list. Watch is read from the current build settings either way.
+    const plugins = environment.plugins;
+    if (!plugins.some(isBuildTracker)) {
+      if (!Object.isExtensible(plugins)) throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
+      (plugins as Plugin[]).unshift(trackBuild);
+    }
+    const config = environment.config;
+    let build = config.build;
+    Object.defineProperty(config, "build", {
+      configurable: true,
+      enumerable: true,
+      get: () => guardWatch(collector, build, environment),
+      set: (value: typeof build) => { build = value; },
+    });
+  } else {
+    // Vite reads the current plugin list during build input setup, before choosing watch mode.
+    const prototype = Object.getPrototypeOf(environment) as object;
+    const readPlugins = original?.get ?? (original ? () => original.value : () => Reflect.get(prototype, "plugins", environment));
+    const writePlugins = original?.set ?? (original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined);
+    Object.defineProperty(environment, "plugins", {
+      configurable: true,
+      enumerable: original?.enumerable ?? false,
+      set: writePlugins,
+      get() {
+        const plugins = readPlugins.call(environment) as BuildEnvironment["plugins"];
+        const detached = detachedWatches.get(environment);
+        if (activeCheck() !== collector && (!detached || checkScope() !== collector)) return plugins;
+        guardWatch(collector, environment.config.build, environment);
+        if (collector.closed) return plugins;
+        const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
+        // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
+        return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
+      },
+    });
+  }
+
+  if (environment.getTopLevelConfig().isWorker) return;
+
+  const initialize = environment.init;
+  environment.init = function () {
+    return initializeEnvironment(collector, this, initialize);
+  };
+
+  // Vite sets isBuilt only after output and closeBundle finish. A detached build can finish analysis
+  // and leave other hooks pending when the app builder returns.
+  let built = environment.isBuilt;
+  Object.defineProperty(environment, "isBuilt", {
+    configurable: true,
+    enumerable: true,
+    get: () => built,
+    set: (value: boolean) => {
+      built = value;
+      if (value && activeCheck() === collector) checkEnvironment(collector, environment).completed += 1;
+    },
+  });
+}
+
+async function initializeEnvironment(collector: CheckCollector, environment: BuildEnvironment, initialize: BuildEnvironment["init"]): Promise<void> {
+  if (activeCheck() !== collector) return initialize.call(environment);
+  collector.initializing.add(environment);
+  await initialize.call(environment);
+  if (activeCheck() === collector) {
+    collector.initializing.delete(environment);
+  } else {
+    // Suppress watch only until the resumed child crosses Vite's watch decision.
+    detachedWatches.set(environment, { collector });
+  }
+}
+
+/** The framework APIs called inside these transforms do not receive the Rollup context. */
+function scopeCompilerTransforms(option: Rollup.InputPluginOption, collector: CheckCollector): Rollup.InputPluginOption {
+  if (!option) return option;
+  if (Array.isArray(option)) return option.map((plugin) => scopeCompilerTransforms(plugin, collector));
+  if ("then" in option) return option.then((plugins) => scopeCompilerTransforms(plugins, collector));
+  const transform = option.transform;
+  if (!transform || (option.name !== "vite:react-babel" && option.name !== "vite-plugin-svelte:compile")) return option;
+  const original = typeof transform === "function" ? transform : transform.handler;
+  const handler: typeof original = function (...args) {
+    return collector.compilerGraph.run(this.getModuleInfo, () => original.apply(this, args));
+  };
+  return { ...option, transform: typeof transform === "function" ? handler : { ...transform, handler } };
+}
+
+function isBuildTracker(plugin: Plugin): boolean {
+  return plugin.name === trackBuild.name;
+}
+
+const trackBuild: Plugin = {
+  name: "iterbar:check-build",
+  options: {
+    order: "pre",
+    handler(options) {
+      const environment = this.environment;
+      if (environment.mode !== "build") return;
+      const collector = activeCheck();
+      if (!collector) return;
+      checkEnvironment(collector, environment).started += 1;
+      // Earlier Rollup options hooks can extend the resolved list with nested or conditional plugins.
+      return { ...options, plugins: scopeCompilerTransforms(options.plugins, collector) };
+    },
+  },
+  buildStart() {
+    const collector = activeCheck();
+    const environment = this.environment;
+    if (!collector || environment.mode !== "build") return;
+    const record = checkEnvironment(collector, environment);
+    record.analyses.set(this.getModuleInfo, false);
+    collector.graphs.set(this.getModuleInfo, record);
+  },
+  buildEnd(error) {
+    const collector = activeCheck();
+    const environment = this.environment;
+    if (error || !collector || environment.mode !== "build") return;
+    const record = collector.graphs.get(this.getModuleInfo);
+    if (!record || record.requested > 0 || environment.getTopLevelConfig().plugins.some((plugin) => plugin.name === "iterbar")) return;
+
+    // Some frameworks start generated builds with a private config, such as SvelteKit's service
+    // worker. Prove their graph has no Iterbar usages without claiming any uncompiled usage is safe.
+    if (collector.graphHasNoVariants(this, environment)) record.analyses.set(this.getModuleInfo, true);
+  },
+  closeBundle: {
+    order: "post",
+    sequential: true,
+    handler() {
+      const collector = activeCheck();
+      const environment = this.environment;
+      // Vite awaits its internal web-worker bundle, but does not set isBuilt on it.
+      if (collector && environment.mode === "build" && environment.getTopLevelConfig().isWorker) {
+        checkEnvironment(collector, environment).completed += 1;
+      }
+    },
+  },
+};
+
+export interface CheckAnalysis {
+  readonly collector: CheckCollector;
+  complete(): boolean;
+}
+
+/** Capture ownership before asynchronous analysis, then recheck it when publishing. */
+export function checkAnalysis(context: Rollup.PluginContext): CheckAnalysis | undefined {
+  const collector = activeCheck();
+  const graph = context.getModuleInfo;
+  const record = collector?.graphs.get(graph);
+  if (!collector || !record) return;
+  return {
+    collector,
+    complete() {
+      if (activeCheck() !== collector) return false;
+      record.analyses.set(graph, true);
+      collector.usedIterbar = true;
+      return true;
+    },
+  };
+}
+
+export function buildCheckError(collector: CheckCollector): string | null {
+  const errors = new Set<string>();
+  for (const environment of collector.initializing) {
+    errors.add(`a child build's "${environment.name}" environment did not finish initialization before the check returned`);
+  }
+  for (const { name, worker, requested, started, analyses, completed } of collector.environments.values()) {
+    const owner = worker ? "the web worker's" : requested > 0 ? "the app's" : "a child build's";
+    const environment = `${owner} "${name}" environment`;
+    if (completed < Math.max(requested, started, analyses.size)) {
+      errors.add(`${environment} build did not finish before the check returned`);
+    } else if (analyses.size !== completed || [...analyses.values()].some((finished) => !finished)) {
+      errors.add(`${environment} did not use the Iterbar Vite plugin or did not finish its analysis; add iterbar() from @iterbar/vite to that environment's plugins`);
+    }
+  }
+  if (errors.size > 0) return [...errors].join(". ");
+  return collector.usedIterbar
+    ? null
+    : "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
 }
 
 /** An AST node as both Babel and ESTree (Svelte's parser) shape it, read only by `type` and named fields. */

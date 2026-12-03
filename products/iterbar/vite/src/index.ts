@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type { HtmlTagDescriptor, Plugin, ResolvedConfig, Rollup, ViteDevServer } from "vite";
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
-import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
+import { moduleGraph, VariantsAnalysis } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildOnce, checkCollectorOf } from "./check/usage.js";
+import { buildGraphKey, checkAnalysis, trackCheckBuilds, type BuildGraphKey } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -161,10 +161,21 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   /** The installed versions and the CLI's path, read once. */
   let aboutCache: IterbarAbout | null = null;
   const about = (): IterbarAbout => (aboutCache ??= readAbout(PLUGIN_FILE));
-  /** The build's analysis of Variants slots; see {@link VariantsAnalysis}. */
-  const analysis = new VariantsAnalysis();
+  // Ordinary builds keep watch history. Each checked Rollup build gets its own compiler state.
+  const ordinaryAnalysis = new VariantsAnalysis();
+  const scopedAnalyses = new WeakMap<BuildGraphKey, VariantsAnalysis>();
+  const buildAnalysis = (context?: Rollup.PluginContext) => {
+    const key = buildGraphKey(context);
+    if (!key) return ordinaryAnalysis;
+    let state = scopedAnalyses.get(key);
+    if (!state) {
+      state = new VariantsAnalysis();
+      scopedAnalyses.set(key, state);
+    }
+    return state;
+  };
   /** The code `@vitejs/plugin-react` compiles, which the analysis parses before it joins the plugin's Babel pass. */
-  const reactCode = reactCompiles((id) => analysis.reactFailed(id));
+  const reactCode = reactCompiles((id) => buildAnalysis().reactFailed(id));
   const building = (config: ResolvedConfig): boolean => config.command === "build";
   /**
    * Makes the analysis read each Svelte component a build compiles in the code `vite-plugin-svelte` passes to the Svelte
@@ -178,7 +189,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       if (!api || typeof api.compileSvelte !== "function") continue;
       const compile = api.compileSvelte as CompileSvelte;
       const read: CompileSvelte = (request, code, ...rest) => {
-        analysis.svelteComponent(code, request.id, sourceRootOf(config), svelteCompilerOf(config.root));
+        buildAnalysis().svelteComponent(code, request.id, sourceRootOf(config), svelteCompilerOf(config.root));
         return compile(request, code, ...rest);
       };
       api.compileSvelte = read;
@@ -209,7 +220,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
        */
       reactBabel(babel: ReactBabelOptions, context: { id: string }, config: ResolvedConfig) {
         if (building(config)) {
-          if (analysis.reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root))) reactCode.join(context.id);
+          if (buildAnalysis().reactBabel(babel, context.id, reactCode.codeOf(context.id), reactParse(config.root))) reactCode.join(context.id);
           return;
         }
         if (!stampsSources(config)) return;
@@ -228,9 +239,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
-      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
-      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
+      trackCheckBuilds(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
@@ -276,7 +285,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       handler(code, id) {
         const config = this.environment.getTopLevelConfig();
         if (building(config)) {
-          analysis.transform(code, id, sourceRootOf(config), () => svelteCompilerOf(config.root));
+          buildAnalysis(this).transform(code, id, sourceRootOf(config), () => svelteCompilerOf(config.root));
           return null;
         }
         if (!id.endsWith(".svelte") || !stampsSources(config)) return null;
@@ -355,22 +364,11 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       });
     },
 
-    async buildEnd() {
-      const config = this.environment.getTopLevelConfig();
-      if (!building(config)) return;
-      const graph: ModuleGraph = {
-        ids: this.getModuleIds(),
-        importsOf: (id) => {
-          const info = this.getModuleInfo(id);
-          return info ? [...info.importedIds, ...info.dynamicallyImportedIds] : [];
-        },
-        astOf: (id) => this.getModuleInfo(id)?.ast ?? null,
-        codeOf: (id) => this.getModuleInfo(id)?.code ?? null,
-        isExternal: (id) => this.getModuleInfo(id)?.isExternal ?? false,
-        resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
-        builtins: this.environment.config.resolve.builtins,
-      };
-      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
+    async buildEnd(error) {
+      const environment = this.environment;
+      if (environment.mode !== "build") return;
+      const config = environment.getTopLevelConfig();
+      await buildAnalysis(this).finish(sourceRootOf(config), moduleGraph(this, environment), (message) => this.warn(message), environment.name, error ? undefined : checkAnalysis(this));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

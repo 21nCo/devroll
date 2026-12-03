@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, type InlineConfig, type PluginOption } from "vite";
+import { build, BuildEnvironment, createBuilder, type InlineConfig, type Plugin, type PluginOption } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
 import { VariantsAnalysis } from "./analysis.js";
 import { runCheck, type CheckResult } from "./index.js";
+import { activeCheck, type CheckCollector } from "./usage.js";
 
 // Each fixture is a small app in a temporary folder that resolves this package's React, Svelte and their Vite plugins.
 // `@iterbar/react` and `@iterbar/svelte` stay external: the analysis reads the app's source, not theirs.
@@ -152,6 +153,18 @@ async function check(framework: "react" | "svelte", plugins: PluginOption[] = [i
 /** The usages without their columns and framework, to compare. */
 function found(result: CheckResult): { file: string; line: number; slot: string | null; variants: readonly string[] | null; reason: string | null }[] {
   return result.usages.map(({ file, line, slot, variants, reason }) => ({ file, line, slot, variants, reason }));
+}
+
+function addSecondVariant(): Plugin {
+  return {
+    name: "add-second-app-variant",
+    transform: {
+      order: "pre",
+      handler(code, id) {
+        if (id === join(root, "src/App.tsx")) return code.replace("a: A", "a: A, b: B");
+      },
+    },
+  };
 }
 
 function reactApp(app: string): Record<string, string> {
@@ -1208,6 +1221,177 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  it("requires the client and SSR environments of an app builder to be analysed separately", async () => {
+    const config: InlineConfig = {
+      builder: {
+        async buildApp(builder) {
+          await builder.build(builder.environments.client!);
+          await builder.build(builder.environments.ssr!);
+        },
+      },
+      environments: { ssr: { build: { rollupOptions: { input: join(root, "src/server.ts") } } } },
+    };
+    const app = (variants: string) => reactApp(
+      `${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ ${variants} }} />;\n`,
+    );
+    await write({ ...app("a: A, b: B"), "src/server.ts": "export const value = 1;\n" });
+    const missingClient = await check("react", [{ ...iterbar(), applyToEnvironment: (env) => env.name === "ssr" }], config);
+    expect(missingClient).toMatchObject({ passed: false, error: expect.stringContaining('"client" environment'), usages: [] });
+
+    const leftovers = await check("react", [iterbar()], config);
+    expect(leftovers).toMatchObject({ passed: false, error: null });
+    expect(leftovers.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+
+    await write(app("a: A"));
+    const clean = await check("react", [iterbar()], config);
+    expect(clean).toMatchObject({ passed: true, error: null, leftovers: [] });
+  });
+
+  it("checks only the environments that buildApp actually builds", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [{ ...iterbar(), applyToEnvironment: (env) => env.name === "client" }], {
+      builder: { async buildApp(builder) { await builder.build(builder.environments.client!); } },
+    });
+    expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
+  });
+
+  it("keeps concurrent environments' compiler analysis independent", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    let reached!: () => void;
+    const atClientEnd = new Promise<void>((resolve) => { reached = resolve; });
+    let release!: () => void;
+    const finishClient = new Promise<void>((resolve) => { release = resolve; });
+    const clientFirst: Plugin = {
+      name: "check-different-code-in-each-environment",
+      transform: {
+        order: "pre",
+        handler(code, id) {
+          if (this.environment.name === "ssr" && id === join(root, "src/App.tsx")) return code.replace("a: A, b: B", "a: A");
+        },
+      },
+      buildEnd: {
+        order: "pre",
+        sequential: true,
+        async handler(error) {
+          if (this.environment.name !== "client" || error) return;
+          reached();
+          await finishClient;
+        },
+      },
+    };
+    const result = await check("react", [clientFirst, iterbar()], {
+      builder: {
+        async buildApp(builder) {
+          const client = builder.build(builder.environments.client!);
+          try {
+            await Promise.race([atClientEnd, client.then(() => { throw new Error("client did not reach buildEnd"); })]);
+            await builder.build(builder.environments.ssr!);
+          } finally {
+            release();
+            await client;
+          }
+        },
+      },
+      environments: { ssr: { build: { rollupOptions: { input: join(root, "src/App.tsx") } } } },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it("uses the plugins an app builder selects immediately before building", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [iterbar()], {
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          environment.config.plugins = [addSecondVariant(), ...environment.config.plugins];
+          await builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it("keeps a builder's watch setting for ordinary builds after the check", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    let rebuild: (() => ReturnType<typeof build>) | undefined;
+    const result = await check("react", [iterbar()], {
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          environment.config.build.watch = {};
+          await builder.build(environment);
+          rebuild = () => builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    const output = await rebuild!();
+    try {
+      expect(output).toHaveProperty("close");
+    } finally {
+      if ("close" in output) await output.close();
+    }
+  });
+
+  it("preserves the factory receiver and an environment's own plugin list", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const frozenPlugins: Plugin = {
+      name: "freeze-config-plugins",
+      configResolved: { order: "pre", handler(config) { Object.freeze(config.plugins); } },
+    };
+    const result = await check("react", [frozenPlugins, iterbar()], {
+      build: {
+        ...BUILD,
+        outDir: "custom-output",
+        createEnvironment(name, config) {
+          if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
+          const environment = new BuildEnvironment(name, config);
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...environment.plugins]) });
+          return environment;
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it("requires Iterbar even if an app builder only delegates to a private child build", async () => {
+    await write({ "src/child.ts": "export const child = true;\n" });
+    const result = await check("react", [], {
+      builder: {
+        async buildApp(builder) {
+          for (const name of Object.keys(builder.environments)) delete builder.environments[name];
+          await build({
+            root, configFile: false, logLevel: "silent",
+            build: { ...BUILD, rollupOptions: { input: join(root, "src/child.ts") } },
+          });
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
+  it("checks a browser app with a Vite-bundled web worker", async () => {
+    await write({
+      "index.html": '<script type="module" src="/src/main.ts"></script>',
+      "src/main.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": "self.postMessage('ready');\n",
+    });
+    const workerOptions: Plugin = {
+      name: "conditional-worker-plugins",
+      options: {
+        order: "pre",
+        handler(options) {
+          return { ...options, plugins: [options.plugins, null, Promise.resolve([false])] };
+        },
+      },
+    };
+    const result = await check("react", [iterbar()], { worker: { plugins: () => [workerOptions] } });
+    expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
+  });
+
   it("fails when the build fails", async () => {
     await write(reactApp("export const App = () => <p>;\n"));
     const result = await check("react");
@@ -1216,23 +1400,31 @@ describe("iterbar check without the analysis", () => {
 });
 
 describe("iterbar check next to other builds in the process", () => {
-  /** A check of an app without iterbar() that waits in its build until `other` (a build of the same app) has ended. */
-  async function checkAround(other: () => Promise<string>): Promise<{ result: CheckResult; warnings: string }> {
+  /** A check paused before publishing analysis while another build of the same app runs. */
+  async function checkAround(other: () => Promise<string>, plugins: PluginOption[] = []): Promise<{ result: CheckResult; warnings: string }> {
     let started!: () => void;
     const paused = new Promise<void>((resolve) => { started = resolve; });
     let release!: () => void;
     const resumed = new Promise<void>((resolve) => { release = resolve; });
     const pause: PluginOption = {
       name: "pause",
-      async buildStart() {
-        started();
-        await resumed;
+      buildEnd: {
+        order: "pre",
+        sequential: true,
+        async handler() {
+          started();
+          await resumed;
+        },
       },
     };
-    const checking = runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), pause], build: BUILD } });
-    await paused;
-    const warnings = await other().finally(release);
-    return { result: await checking, warnings };
+    const checking = check("react", [...plugins, pause]);
+    try {
+      await Promise.race([paused, checking.then((result) => { throw new Error(result.report); })]);
+      const warnings = await other().finally(release);
+      return { result: await checking, warnings };
+    } finally {
+      release();
+    }
   }
 
   it("fails a check whose build has no iterbar() while another build with iterbar() runs", async () => {
@@ -1242,30 +1434,66 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result).toMatchObject({ passed: false, usages: [], error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  function emptyEntry(): InlineConfig {
+    return { build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input: join(root, "src/empty.ts") } } };
+  }
+
+  async function writeChildSlot(extraImport = ""): Promise<void> {
+    await write({
+      ...reactApp(`${extraImport}${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`),
+      "src/empty.ts": "export const empty = true;\n",
+    });
+  }
+
   it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
-    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    await writeChildSlot();
     const secondary: PluginOption = {
       name: "secondary-build",
       async closeBundle() {
         await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD });
       },
     };
-    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
     expect(result).toMatchObject({ passed: false, error: null });
     expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
   });
 
+  it.each([
+    { entry: "index.html", problem: '"client" environment did not use the Iterbar Vite plugin' },
+    { entry: "src/empty.ts", problem: null },
+  ])("analyses a child with a private config and $entry input", async ({ entry, problem }) => {
+    await writeChildSlot();
+    const secondary: PluginOption = {
+      name: "child-with-private-config",
+      async closeBundle() {
+        await build({
+          root, configFile: false, logLevel: "silent", plugins: [react()],
+          build: { ...BUILD, rollupOptions: { ...BUILD.rollupOptions, input: join(root, entry) } },
+        });
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: problem === null, error: problem && expect.stringContaining(problem) });
+  });
+
   it("waits for a build that a plugin of the check's build starts with build.watch, which builds once", async () => {
-    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
+    await writeChildSlot();
     const outputs: unknown[] = [];
+    const restoreWatch: PluginOption = {
+      name: "restore-watch-after-resolution",
+      async configResolved(config) {
+        await Promise.resolve();
+        config.environments.client!.build.watch = {};
+      },
+    };
     const secondary: PluginOption = {
       name: "secondary-watch-build",
       async closeBundle() {
-        outputs.push(await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: { ...BUILD, watch: {} } }));
+        outputs.push(await build({ root, configFile: false, logLevel: "silent", plugins: [react(), iterbar(), restoreWatch], build: { ...BUILD, watch: {} } }));
       },
     };
     try {
-      const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), secondary], build: BUILD } });
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
       expect(result).toMatchObject({ passed: false, error: null });
       expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
       // A watching build returns a watcher (with `close`) before it compiles; a build that ran once returns its output.
@@ -1273,6 +1501,185 @@ describe("iterbar check next to other builds in the process", () => {
       expect(outputs[0]).not.toHaveProperty("close");
     } finally {
       for (const output of outputs) await (output as { close?: () => Promise<void> }).close?.();
+    }
+  });
+
+  it("cannot fall back to watch if custom environment initialization replaces the build options", async () => {
+    await writeChildSlot();
+    class WatchEnvironment extends BuildEnvironment {
+      override async init() {
+        this.config.build = { ...this.config.build, watch: {} };
+      }
+    }
+    const replaceFactory: Plugin = {
+      name: "replace-resolved-factory",
+      async configResolved(config) {
+        await Promise.resolve();
+        config.build.createEnvironment = (name, resolved) => new WatchEnvironment(name, resolved);
+      },
+    };
+    const secondary: PluginOption = {
+      name: "child-with-custom-environment",
+      async closeBundle() {
+        const output = await build({
+          root, configFile: false, logLevel: "silent", plugins: [react(), iterbar(), replaceFactory],
+          build: BUILD,
+        });
+        if ("close" in output) {
+          await output.close();
+          throw new Error("child returned a watcher");
+        }
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it.each([
+    { firstBuild: "succeeds", invalidOutput: false, expectedWatch: [false, true] },
+    { firstBuild: "rejects before Rollup", invalidOutput: true, expectedWatch: [true] },
+  ])("keeps a resumed child to one build when its first build $firstBuild", async ({ invalidOutput, expectedWatch }) => {
+    await writeChildSlot();
+    let reached!: () => void;
+    const initializing = new Promise<void>((resolve) => { reached = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    class PausedEnvironment extends BuildEnvironment {
+      override async init() {
+        this.config.build = { ...this.config.build, watch: {} };
+        reached();
+        await resumed;
+      }
+    }
+    let child: Promise<boolean[]> | undefined;
+    const secondary: Plugin = {
+      name: "detach-child-during-initialization",
+      async closeBundle() {
+        child = createBuilder({
+          root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()],
+          build: { ...BUILD, createEnvironment: (name, config) => new PausedEnvironment(name, config) },
+        }, true).then(async (builder) => {
+          const watched: boolean[] = [];
+          const environment = builder.environments.client!;
+          if (invalidOutput) {
+            const rollup = environment.config.build.rollupOptions;
+            const output = rollup.output;
+            rollup.output = { file: join(root, "invalid.js") };
+            try {
+              await expect(builder.build(environment)).rejects.toThrow("rollupOptions.output.file");
+            } finally {
+              rollup.output = output;
+            }
+          }
+          for (let attempt = 0; attempt < expectedWatch.length; attempt += 1) {
+            const output = await builder.build(environment);
+            const watching = "close" in output;
+            watched.push(watching);
+            if (watching) await output.close();
+          }
+          return watched;
+        });
+        await Promise.race([initializing, child.then(() => { throw new Error("child did not enter initialization"); })]);
+      },
+    };
+    let watched: boolean[] | undefined;
+    try {
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
+      expect(result).toMatchObject({
+        passed: false,
+        error: expect.stringContaining("did not finish initialization before the check returned"),
+        usages: [],
+      });
+    } finally {
+      release();
+      watched = await child;
+    }
+    expect(watched).toEqual(expectedWatch);
+  });
+
+  it("reports a detached child that reached Rollup but has yet to start analysis", async () => {
+    await writeChildSlot();
+    let reached!: () => void;
+    const inOptions = new Promise<void>((resolve) => { reached = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    const pause: Plugin = {
+      name: "pause-child-options",
+      options: {
+        order: "pre",
+        async handler() {
+          reached();
+          await resumed;
+        },
+      },
+    };
+    let child: Promise<string> | undefined;
+    const secondary: Plugin = {
+      name: "detach-child-in-options",
+      async closeBundle() {
+        child = plainBuildWarnings([pause, react(), iterbar()]);
+        await Promise.race([inOptions, child.then(() => { throw new Error("child did not reach options"); })]);
+      },
+    };
+    try {
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
+      expect(result).toMatchObject({
+        passed: false,
+        error: expect.stringContaining("child build's \"client\" environment build did not finish"),
+        usages: [],
+      });
+    } finally {
+      release();
+      await child;
+    }
+  });
+
+  it("reports a child that is still resolving during analysis and leaves its warning with that build", async () => {
+    await writeChildSlot('import "virtual:pause-analysis";\n');
+    let resolving!: () => void;
+    const entered = new Promise<void>((resolve) => { resolving = resolve; });
+    let release!: () => void;
+    const resumed = new Promise<void>((resolve) => { release = resolve; });
+    let analysing = false;
+    const pause: PluginOption = {
+      name: "pause-child-analysis",
+      async resolveId(id) {
+        if (id !== "virtual:pause-analysis") return;
+        if (analysing) {
+          resolving();
+          await resumed;
+        }
+        return "\0virtual:pause-analysis";
+      },
+      load(id) {
+        if (id === "\0virtual:pause-analysis") return "console.log('pause analysis');";
+      },
+      buildEnd: { order: "pre", handler() { analysing = true; } },
+    };
+
+    let child: Promise<string> | undefined;
+    let collector: CheckCollector | null = null;
+    const secondary: PluginOption = {
+      name: "detach-child-during-analysis",
+      async closeBundle() {
+        collector = activeCheck();
+        child = plainBuildWarnings([react(), iterbar(), pause]);
+        await Promise.race([entered, child.then(() => { throw new Error("child did not pause during analysis"); })]);
+      },
+    };
+    try {
+      const result = await check("react", [iterbar(), secondary], emptyEntry());
+      expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not finish before the check returned"), usages: [] });
+      expect(collector).toMatchObject({ closed: true });
+      const before = structuredClone(result);
+      release();
+      expect(await child).toContain("pricing: a, b");
+      expect(result).toEqual(before);
+      expect(collector).toMatchObject({ usages: new Map() });
+    } finally {
+      release();
+      await child;
     }
   });
 
@@ -1297,6 +1704,15 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result).toEqual(before);
     expect(result).toMatchObject({ passed: false, error: null });
     expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a", "b"], reason: null }]);
+  });
+
+  it("keeps concurrent analysis separate even when both builds reuse the same Iterbar plugin", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const shared = iterbar();
+    const { result, warnings } = await checkAround(() => plainBuildWarnings([addSecondVariant(), react(), shared]), [shared]);
+    expect(warnings).toContain("pricing: a, b");
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(found(result)).toEqual([{ file: "src/App.tsx", line: 4, slot: "pricing", variants: ["a"], reason: null }]);
   });
 
   it("leaves another build's usages to that build, which still warns about them", async () => {
