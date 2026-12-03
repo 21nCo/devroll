@@ -906,6 +906,7 @@ export class IterbarBarElement extends ElementBase {
     const focused = this.#root.activeElement;
     this.#composer.close();
     this.#followComposer(false);
+    this.#setVisiblePanel(this.#state.panel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
     this.#applyAwake();
   }
@@ -927,21 +928,40 @@ export class IterbarBarElement extends ElementBase {
     // It never outgrows what is visible, so none of it is cut off where panning cannot reach.
     this.#composer.element.style.maxWidth = `${Math.max(0, viewport.width - 2 * BAR_MARGIN_PX)}px`;
     this.#composer.element.style.maxHeight = `${Math.max(0, viewport.height - 2 * BAR_MARGIN_PX)}px`;
-    const box = this.#composer.element.getBoundingClientRect();
+    let box = this.#composer.element.getBoundingClientRect();
     // The toolbar, and the panel above it when one is open, are kept clear.
-    const popover = !this.#panel.hidden && this.#panel.dataset.mode === "popover";
-    const barTop = Math.min(this.#logo.parentElement!.getBoundingClientRect().top, popover ? this.#panel.getBoundingClientRect().top : Infinity);
-    // An open sheet takes the right of the screen: the composer keeps to its left when it fits there. On a screen too
-    // narrow for both, it shows over the sheet (it is above it in the top layer), so the comment stays reachable.
-    if (!this.#panel.hidden && !popover) {
-      const room = this.#panel.getBoundingClientRect().left - offset.left - BAR_MARGIN_PX;
-      if (room >= box.width + BAR_MARGIN_PX) viewport.width = Math.min(viewport.width, room);
+    const gap = 8;
+    let barTop = this.#logo.parentElement!.getBoundingClientRect().top;
+    if (!this.#panel.hidden) {
+      const panel = this.#panel.getBoundingClientRect();
+      const beside = panel.left - offset.left - gap;
+      if (this.#panel.dataset.mode === "sheet" && beside >= box.width + BAR_MARGIN_PX) {
+        viewport.width = Math.min(viewport.width, beside + BAR_MARGIN_PX);
+      } else {
+        const boundary = Math.min(barTop, panel.top);
+        const room = boundary - offset.top - gap - BAR_MARGIN_PX;
+        // Leave enough of the scrollport to use the text area and reach the actions by scrolling.
+        const minimumHeight = 100;
+        if (room < Math.min(minimumHeight, box.height)) {
+          const focused = this.#root.activeElement;
+          const selected = this.#state.panel;
+          // Keep the selected panel in state so closing the composer restores it without resetting either surface.
+          this.#setVisiblePanel(null);
+          if (selected && focused && this.#panel.contains(focused)) this.#panelButton(selected).focus();
+        } else {
+          barTop = boundary;
+          if (room < box.height) {
+            this.#composer.element.style.maxHeight = `${room}px`;
+            box = this.#composer.element.getBoundingClientRect();
+          }
+        }
+      }
     }
     const reserved = Math.max(0, offset.top + viewport.height - barTop);
     const target = rect
       ? { left: rect.left - offset.left, top: rect.top - offset.top, width: rect.width, height: rect.height }
       : { left: viewport.width / 2 - box.width / 2, top: viewport.height / 3, width: 0, height: 0 };
-    const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + 8);
+    const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + gap);
     this.#composer.moveTo(left + offset.left, top + offset.top);
   }
 
@@ -1434,7 +1454,7 @@ export class IterbarBarElement extends ElementBase {
 
   #openPanel(panel: PanelName, focus: boolean): void {
     this.#saveState({ ...this.#state, panel });
-    if (focus) this.#panelClose.focus();
+    if (focus && !this.#panel.hidden) this.#panelClose.focus();
   }
 
   /** Closes the panel; with `refocus`, focus goes back to the toolbar button that opens it. */
@@ -1657,13 +1677,21 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #toggleKeys: string;
 
+  #setVisiblePanel(panel: PanelName | null): void {
+    this.#panel.hidden = panel === null;
+    for (const name of ["inbox", "variants", "settings", "agent"] as const) {
+      const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
+      this.#panelButton(name).setAttribute("aria-expanded", String(open));
+    }
+  }
+
   #applyState(): void {
     const { x, expanded, panel } = this.#state;
     this.#setPosition(x);
     this.#dock.toggleAttribute("data-expanded", expanded);
     this.#renderLogoTip();
     this.#agentHelp.agent = this.#state.agent;
-    this.#panel.hidden = panel === null;
+    this.#setVisiblePanel(panel);
     this.#panelTitle.textContent = panel ? PANEL_TITLES[panel] : "";
     // Inbox and drafts show their tabs instead of a title; the title stays for assistive technology.
     const tabbed = panel === "inbox" || panel === "drafts";
@@ -1684,18 +1712,14 @@ export class IterbarBarElement extends ElementBase {
     for (const box of [this.#dock, this.#composer.element]) box.dataset.theme = this.#state.theme;
     this.#pins.theme = this.#state.theme;
     this.#pins.visible = this.#state.pins;
-    // An open composer keeps clear of the panel, which may just have opened or closed.
-    if (this.#composer.open) this.#queuePlaceComposer();
     // Inbox, drafts and setup open as a full-height sheet on the right; variants as a popover above the toolbar.
     this.#panel.dataset.panel = panel ?? "";
     this.#panel.dataset.mode = panel === "variants" ? "popover" : "sheet";
     this.#connectionBox.hidden = panel !== "agent";
     if (panel === "variants") void this.#slots.refreshPages();
-    for (const name of ["inbox", "variants", "settings", "agent"] as const) {
-      const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
-      this.#panelButton(name).setAttribute("aria-expanded", String(open));
-    }
     this.#applyAwake();
+    // Resolve a newly opened panel and composer together before either is painted.
+    this.#placeComposer();
   }
 
   /**
