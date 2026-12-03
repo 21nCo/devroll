@@ -78,6 +78,7 @@ export class SlotRegistry {
 export class KeyedSerializer {
   readonly #tails = new Map<string, Promise<unknown>>();
 
+  /** Returns this operation's own result and lets the next operation run even if this one fails. */
   run<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.#tails.get(key) ?? Promise.resolve();
     const result = previous.then(operation);
@@ -161,6 +162,7 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
   return allow.length ? { kind: "method_not_allowed", allow } : { kind: "not_found" };
 }
 
+/** Reads a parameter from the matched route, treating an absent value as a missing resource. */
 function param(context: RouteContext, name: string): string {
   const value = context.params[name];
   if (value === undefined) throw notFound();
@@ -263,6 +265,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     sendJson(context.response, 200, feedback, context.headers);
   },
 
+  /** Changes one item's status in sequence and emits an event only when the status actually changes. */
   async setStatus(context) {
     const { status } = await readJson(context.request, statusRequestSchema, "status request");
     const feedbackId = param(context, "feedbackId");
@@ -285,6 +288,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     sendEmpty(context.response, 204, context.headers);
   },
 
+  /** Reports the outcome of a bulk delete and emits an event for each item removed, even on partial failure. */
   async deleteAllFeedback(context) {
     const { deleted, failed, leftover } = await context.store.deleteAll();
     // Every delete that happened is announced, even when another item could not be deleted.
@@ -314,6 +318,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     context.response.once("finish", () => context.shutdown());
   },
 
+  /** Stores and publishes only current slot reports, without their page-local descriptions. */
   async reportSlots(context) {
     // Descriptions are for the page's own Variants popover; the daemon keeps each page's slots and variants without them,
     // so every kept report (and its event) stays small.
@@ -326,13 +331,20 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     sendEmpty(context.response, 204, context.headers);
   },
 
-  async listSlots(context) {
-    const body: SlotListResponse = { schemaVersion: SCHEMA_VERSION, pages: context.slots.list() };
-    sendJson(context.response, 200, body, context.headers);
+  /** Sends the current snapshot synchronously and reports write failures through the route promise. */
+  listSlots(context) {
+    try {
+      const body: SlotListResponse = { schemaVersion: SCHEMA_VERSION, pages: context.slots.list() };
+      sendJson(context.response, 200, body, context.headers);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
   },
 
-  async events() {
-    throw new DaemonHttpError(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" });
+  /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
+  events() {
+    return Promise.reject(new DaemonHttpError(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" }));
   },
 };
 

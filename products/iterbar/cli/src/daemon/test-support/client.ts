@@ -76,19 +76,19 @@ export async function multipart(parts: MultipartParts): Promise<{ body: Buffer; 
 export class EventClient {
   readonly socket: WebSocket;
   readonly #events: DaemonEvent[] = [];
-  readonly #waiters: Array<() => void> = [];
+  readonly #waiters = new Set<() => void>();
   readonly closed: Promise<{ code: number; reason: string }>;
 
   constructor(socket: WebSocket) {
     this.socket = socket;
     socket.on("message", (data) => {
       this.#events.push(parseMessageJson(daemonEventSchema, String(data), "daemon event"));
-      for (const waiter of this.#waiters.splice(0)) waiter();
+      for (const waiter of this.#waiters) waiter();
     });
     this.closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve({ code, reason: String(reason) })));
   }
 
-  /** The next event, failing after `timeoutMs`. */
+  /** Takes the next queued event or waits until the original deadline. */
   async next(timeoutMs = 2000): Promise<DaemonEvent> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -96,12 +96,15 @@ export class EventClient {
       if (event) return event;
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error("No daemon event arrived");
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, remaining);
-        this.#waiters.push(() => {
+      // A notification wakes every caller. Recheck the queue and original deadline if another caller took the event.
+      await new Promise<void>((resolve) => { // NOSONAR (typescript:S9382)
+        const finish = () => {
+          this.#waiters.delete(finish);
           clearTimeout(timer);
           resolve();
-        });
+        };
+        const timer = setTimeout(finish, remaining);
+        this.#waiters.add(finish);
       });
     }
   }
