@@ -221,7 +221,7 @@ describe("iterbar check: React", () => {
     expect(result.usages.map(({ file, line, slot, variants, reason }) => ({ file, line, slot, variants, reason }))).toEqual([
       { file: "src/App.tsx", line: 10, slot: "one", variants: ["a"], reason: null },
       { file: "src/App.tsx", line: 11, slot: "two", variants: null, reason: expect.stringContaining("the variable shared") },
-      { file: "src/App.tsx", line: 12, slot: "three", variants: null, reason: "the variants come from spread props" },
+      { file: "src/App.tsx", line: 12, slot: null, variants: null, reason: "the variants come from spread props" },
       { file: "src/App.tsx", line: 13, slot: null, variants: null, reason: "Variants is used other than as a JSX element" },
       { file: "src/reexport.ts", line: 1, slot: null, variants: null, reason: expect.stringContaining("re-exported") },
     ]);

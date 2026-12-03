@@ -17,6 +17,8 @@ it("reports the last explicit slot unless a later spread can replace it", () => 
         <Variants slot="old" {...props} variants={{ a: 1, b: 2 }} />
         <Variants slot="old" slot={name} variants={{ a: 1, b: 2 }} />
         <Variants slot="old" variants={{ a: 1, b: 2 }} {...props} />
+        <Variants slot="pricing" {...{ id: "sample" }} variants={{ a: 1, b: 2 }} />
+        <Variants slot="old" {...{ ["slot"]: name }} variants={{ a: 1, b: 2 }} />
       </>;
     }
   `, {
@@ -32,5 +34,7 @@ it("reports the last explicit slot unless a later spread can replace it", () => 
     { slot: null, variants: ["a", "b"], reason: null },
     { slot: null, variants: ["a", "b"], reason: null },
     { slot: null, variants: null, reason: "spread props may replace the variants" },
+    { slot: "pricing", variants: ["a", "b"], reason: null },
+    { slot: null, variants: ["a", "b"], reason: null },
   ]);
 });

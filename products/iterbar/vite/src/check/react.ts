@@ -87,9 +87,17 @@ function exportedLocal(specifier: BabelTypes.ExportSpecifier): string {
   return local.type === "Identifier" ? local.name : local.value;
 }
 
+function spreadMaySetSlot(attribute: BabelTypes.JSXSpreadAttribute): boolean {
+  const argument = unwrapExpression(attribute.argument as unknown as Node);
+  if (argument.type !== "ObjectExpression") return true;
+  const keys = objectVariants(argument);
+  return "reason" in keys || keys.variants.includes("slot");
+}
+
 function elementSlot(element: BabelTypes.JSXOpeningElement): string | null {
-  // A spread can replace any earlier slot. Only an explicit slot after it is known.
-  const index = lastIndex(element.attributes, (entry) => entry.type === "JSXSpreadAttribute" || attributeName(entry) === "slot");
+  const index = lastIndex(element.attributes, (entry) => entry.type === "JSXSpreadAttribute"
+    ? spreadMaySetSlot(entry)
+    : attributeName(entry) === "slot");
   const attribute = element.attributes[index];
   const value = attribute?.type === "JSXAttribute" ? attribute.value : null;
   if (!value) return null;
