@@ -1222,16 +1222,36 @@ describe("iterbar check without the analysis", () => {
     expect(compile).not.toHaveBeenCalled();
   });
 
-  it("handles an earlier rejecting config hook when the SvelteKit guard returns its diagnostic", async () => {
-    const earlier: Plugin = {
-      name: "reject-config",
-      async configResolved() {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        throw new Error("the earlier config hook rejected");
+  it.each(["async", "sync"] as const)("reports a %s config hook error before diagnosing SvelteKit", async (kind) => {
+    const failing: Plugin = {
+      name: "fail-config",
+      configResolved: kind === "async"
+        ? { order: "pre", async handler() { throw new Error("the async config hook failed"); } }
+        : { order: "post", handler() { throw new Error("the sync config hook failed"); } },
+    };
+    const result = await check("react", [failing, { name: "vite-plugin-sveltekit-compile", writeBundle() {} }]);
+    expect(result).toMatchObject({ passed: false, error: `the build failed: the ${kind} config hook failed` });
+  });
+
+  it.each([false, true])("reports an uncovered Vite worker build (worker uses Iterbar: %s)", async (workerUsesIterbar) => {
+    await write({
+      ...reactApp("export const App = () => <p>ready</p>;\n"),
+      "index.html": '<script type="module" src="/src/main.ts"></script>',
+      "src/main.ts": 'import Worker from "./worker?worker"; new Worker();\n',
+      "src/worker.ts": 'import { Slot } from "./worker-slot"; self.postMessage(Slot.name);\n',
+      "src/worker-slot.tsx": `${REACT_HEADER}export const Slot = () => <Variants slot="worker" default="a" variants={{ a: A, b: B }} />;\n`,
+    });
+    const workerPlugins = vi.fn(() => [react(), ...(workerUsesIterbar ? [iterbar()] : [])]);
+    const worker: Plugin = {
+      name: "configure-worker",
+      config: {
+        order: "post",
+        handler: () => ({ worker: { plugins: workerPlugins, rollupOptions: { external: BUILD.rollupOptions.external } } }),
       },
     };
-    const result = await check("react", [earlier, { name: "vite-plugin-sveltekit-compile", writeBundle() {} }]);
-    expect(result).toMatchObject({ passed: false, error: "SvelteKit's client build isn't covered by iterbar check yet" });
+    const result = await check("react", [iterbar(), worker]);
+    expect(workerPlugins).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet", usages: [] });
   });
 });
 
@@ -1318,6 +1338,32 @@ describe("iterbar check with a Vite app builder", () => {
     } finally {
       release();
       await server;
+    }
+  });
+
+  it("leaves a saved builder's later watch build outside the check", async () => {
+    await writeApp();
+    let rebuild: (() => ReturnType<typeof build>) | undefined;
+    const result = await check("react", [iterbar()], {
+      ...config(),
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          const buildAgain = builder.build;
+          await builder.build(environment);
+          rebuild = () => {
+            environment.config.build.watch = {};
+            return buildAgain(environment);
+          };
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    const output = await rebuild!();
+    try {
+      expect(output).toHaveProperty("close");
+    } finally {
+      if ("close" in output) await output.close();
     }
   });
 

@@ -48,6 +48,7 @@ export interface CheckCollector {
   /** How many of the check's builds finished the Iterbar analysis; a build whose plugin never analysed counts for none. */
   builds: number;
   pending: number;
+  uncoveredWorker: boolean;
   failure?: { cause: unknown };
   readonly usages: Map<string, VariantsUsage>;
   /** Set when the check returns: a build that ends later (one a callback of the check's build starts) is not the check's. */
@@ -73,6 +74,12 @@ const CHECK_BUILD = Symbol.for("@iterbar/vite/check-build-request");
 function checkBuilds(): AsyncLocalStorage<CheckBuild> {
   const holder = globalThis as { [CHECK_BUILD]?: AsyncLocalStorage<CheckBuild> };
   return (holder[CHECK_BUILD] ??= new AsyncLocalStorage<CheckBuild>());
+}
+
+/** The check-owned config's worker factory is called when Vite starts its own worker subbuild. */
+export function noteUncoveredWorker(collector: CheckCollector): void {
+  const request = checkBuilds().getStore();
+  if (request?.collector === collector && !request.closed && !collector.closed) collector.uncoveredWorker = true;
 }
 
 export async function runCheckBuild<T>(collector: CheckCollector, environment: BuildEnvironment, build: () => Promise<T>): Promise<T> {

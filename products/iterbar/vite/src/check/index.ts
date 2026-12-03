@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { createBuilder, type InlineConfig, type Plugin } from "vite";
-import { describeUsage, isLeftover, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, noteUncoveredWorker, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
@@ -43,7 +43,7 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
   if (error !== null) return `iterbar check failed: ${error}\n`;
   if (leftovers.length === 0) {
     return usages.length === 0
-      ? "iterbar check passed: the build has no Variants slots.\n"
+      ? "iterbar check passed: the checked builds have no Variants slots.\n"
       : `iterbar check passed: ${plural(usages.length, "Variants usage")}, each with a single variant.\n`;
   }
   const lines = leftovers.map((usage) => `  ${describeUsage(usage)}`);
@@ -52,7 +52,7 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
     + "Choose a winner for each slot in the Iterbar bar and let your agent collapse it to that variant.\n";
 }
 
-class UnsupportedSvelteKitBuild extends Error {}
+class UncoveredBuild extends Error {}
 
 /**
  * The check's own plugin identifies its Rollup graph and clears watch in this config.
@@ -69,10 +69,18 @@ function checkPlugin(collector: CheckCollector): Plugin {
     configEnvironment(_name, environment) {
       if (environment.build) environment.build.watch = null;
     },
-    configResolved(config) {
-      if (config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) {
-        return Promise.reject(new UnsupportedSvelteKitBuild("SvelteKit's client build isn't covered by iterbar check yet"));
-      }
+    configResolved: {
+      order: "post",
+      handler(config) {
+        const worker = config.worker;
+        config.worker = {
+          ...worker,
+          plugins(bundleChain) {
+            noteUncoveredWorker(collector);
+            return worker.plugins(bundleChain);
+          },
+        };
+      },
     },
     options: {
       order: "pre",
@@ -96,7 +104,7 @@ function checkPlugin(collector: CheckCollector): Plugin {
  * ran the Iterbar plugin: the check fails closed.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const collector: CheckCollector = { builds: 0, pending: 0, usages: new Map(), closed: false };
+  const collector: CheckCollector = { builds: 0, pending: 0, uncoveredWorker: false, usages: new Map(), closed: false };
   let error: string | null = null;
   try {
     const builder = await createBuilder({
@@ -107,29 +115,40 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
       ...(options.mode === undefined ? {} : { mode: options.mode }),
     }, null);
-    const build = builder.build.bind(builder);
-    builder.build = (environment) => {
+    if (builder.config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) {
+      throw new UncoveredBuild("SvelteKit's client build isn't covered by iterbar check yet");
+    }
+    const build = builder.build;
+    const checkedBuild: typeof build = (environment) => {
+      if (collector.closed) return build.call(builder, environment);
       const requested = runCheckBuild(collector, environment, async () => {
         // A late config hook can restore watch. Reject it before Vite can start a watcher.
         if (environment.config.build.watch) {
           throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
         }
-        return build(environment);
+        return build.call(builder, environment);
       });
       // Keep an unawaited build rejection from terminating the process.
       void requested.catch(() => {});
       return requested;
     };
-    await builder.buildApp();
+    builder.build = checkedBuild;
+    try {
+      await builder.buildApp();
+    } finally {
+      if (builder.build === checkedBuild) builder.build = build;
+    }
     if (collector.failure) {
       throw collector.failure.cause;
     } else if (collector.pending > 0) {
       error = "the app builder returned before all requested builds finished";
+    } else if (collector.uncoveredWorker) {
+      error = "Vite's worker build isn't covered by iterbar check yet";
     } else if (collector.builds === 0) {
       error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
     }
   } catch (cause) {
-    error = cause instanceof UnsupportedSvelteKitBuild
+    error = cause instanceof UncoveredBuild
       ? cause.message
       : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {

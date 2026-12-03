@@ -133,9 +133,9 @@ re-enables watch causes an error before that build starts. The check takes
 results from its own Vite builder. A plugin that starts another builder
 keeps that build's ordinary warnings and watch settings.
 
-Stock SvelteKit starts its client build through a separate builder.
-`iterbar check` reports that it cannot check a SvelteKit app until it can
-cover that client build.
+Stock SvelteKit starts its client build through a separate builder. Vite
+also runs a separate build for bundled web workers. `iterbar check` reports
+an error when either of those builds is needed.
 
 `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
