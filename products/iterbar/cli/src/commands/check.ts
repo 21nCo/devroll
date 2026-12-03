@@ -52,8 +52,11 @@ function parseArgs(args: readonly string[]): ParsedArgs {
     if (equals === -1) {
       index += 1;
       value = args[index];
+      if (value === "-h" || value === "--help") return { help: true };
     } else value = arg.slice(equals + 1);
-    if (!value) throw new Error(`${flag} needs a value`);
+    if (!value || (equals === -1 && value.startsWith("-") && value !== "-")) {
+      throw new Error(`${flag} needs a value`);
+    }
     if (parsed[field] !== undefined) throw new Error(`${flag} was given more than once`);
     parsed[field] = value;
   }
