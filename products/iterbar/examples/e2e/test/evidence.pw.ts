@@ -125,6 +125,7 @@ test("captures the composer, completed thread and video from a caller-started pr
       const { stdout } = await run("ffmpeg", [
         "-nostdin", "-v", "error", "-i", join(output, "comment-to-done.webm"), "-f", "framemd5", "-",
       ], { timeout: 15_000, killSignal: "SIGKILL" });
+      expect(stdout).toMatch(/^#tb 0: 1\/50$/m);
       const frameHashes = stdout.split("\n").filter((line) => line && !line.startsWith("#"))
         .map((line) => line.split(",").at(-1)?.trim());
       expect(new Set(frameHashes).size).toBeGreaterThan(1);

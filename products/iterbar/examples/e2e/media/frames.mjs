@@ -1,6 +1,6 @@
 import { videoFps } from "./encode.mjs";
 
-export async function finishScreencast(page, frames, donePath) {
+export async function finishScreencast(page, frames, donePath, doneElapsedMs) {
   await page.screencast.stop();
 
   // Keep the last frame in each output tick. Timestamp gaps preserve pauses
@@ -18,6 +18,7 @@ export async function finishScreencast(page, frames, donePath) {
   // Chromium can assign a fresh timestamp to a reused compositor frame.
   // End with the screenshot taken after the caller verified the Done state.
   const done = await page.screenshot({ path: donePath, quality: 92, animations: "disabled", caret: "hide" });
-  sequence.push([sequence.at(-1)[0] + 1, done]);
+  const doneTick = Math.max(sequence.at(-1)[0] + 1, Math.round(doneElapsedMs * videoFps / 1_000));
+  sequence.push([doneTick, done]);
   return sequence;
 }

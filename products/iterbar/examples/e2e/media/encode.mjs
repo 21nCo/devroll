@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-export const videoFps = 25;
+export const videoFps = 50;
 
 async function ffmpeg(args, signal, timeout) {
   signal.throwIfAborted();
@@ -26,14 +26,20 @@ export async function checkEncoder(signal) {
 
 export async function encodeVideo(directory, frames, output, signal) {
   const manifest = join(directory, "frames.ffconcat");
-  const entries = frames.flatMap(({ name, hold }) => [`file '${name}'`, `duration ${hold}`]);
+  // The concat demuxer requires safe mode off for per-file options. Accept
+  // only the numbered JPEG names this recorder writes into its private stage.
+  const frameEntry = (name) => {
+    if (!/^frame-\d+\.jpg$/.test(name)) throw new Error("Unexpected capture frame filename");
+    return [`file '${name}'`, `option framerate ${videoFps}`];
+  };
+  const entries = frames.flatMap(({ name, hold }) => [...frameEntry(name), `duration ${hold}`]);
   const duration = frames.reduce((total, { hold }) => total + hold, 0);
   // FFmpeg needs a following timestamp to keep the last frame for its full hold.
-  entries.push(`file '${frames.at(-1).name}'`);
+  entries.push(...frameEntry(frames.at(-1).name));
   await writeFile(manifest, ["ffconcat version 1.0", ...entries, ""].join("\n"));
   await ffmpeg([
     "-loglevel", "error",
-    "-f", "concat", "-safe", "1", "-i", manifest,
+    "-f", "concat", "-safe", "0", "-i", manifest,
     "-t", duration.toFixed(2), "-vf", `fps=${videoFps},format=yuv420p`,
     "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2", output,
   ], signal, 20_000);
