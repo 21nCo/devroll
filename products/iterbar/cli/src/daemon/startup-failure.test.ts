@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { daemonInfoSchema, parseMessageJson, type DaemonInfo } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
@@ -17,6 +17,9 @@ const faults = vi.hoisted(() => ({
   removeDaemonFile: false,
   /** Fail the next feedback record write: an unexpected error inside a request. */
   writeRecord: false,
+  /** Refuse the optional marker allocation and record whether daemon.json already exists. */
+  markerFailure: null as "ENOSPC" | "EDQUOT" | null,
+  publishedBeforeMarker: false,
 }));
 
 vi.mock("../store/files.js", async (importOriginal) => {
@@ -24,6 +27,14 @@ vi.mock("../store/files.js", async (importOriginal) => {
   const exists = (path: string) => access(path).then(() => true, () => false);
   return {
     ...actual,
+    async createFileAtomic(...args: Parameters<typeof actual.createFileAtomic>) {
+      const [, target] = args;
+      if (faults.markerFailure && basename(target) === "store-id") {
+        faults.publishedBeforeMarker = await exists(join(dirname(target), "daemon.json"));
+        throw Object.assign(new Error("Test marker allocation failed"), { code: faults.markerFailure });
+      }
+      return actual.createFileAtomic(...args);
+    },
     async syncDirectory(directory: string) {
       if (faults.syncAfterPublication && await exists(join(directory, "daemon.json"))) {
         faults.syncAfterPublication = false;
@@ -63,6 +74,8 @@ beforeEach(async () => {
   faults.syncAfterPublication = false;
   faults.removeDaemonFile = false;
   faults.writeRecord = false;
+  faults.markerFailure = null;
+  faults.publishedBeforeMarker = false;
 });
 
 afterEach(async () => {
@@ -104,6 +117,32 @@ async function publishedToken(): Promise<string | null> {
     return null;
   }
 }
+
+it.each(["ENOSPC", "EDQUOT"] as const)("serves and clears an older store when marker allocation fails with %s", async (code) => {
+  const original = await start();
+  const form = await multipart({ feedback: chooseVariantDraft });
+  expect((await send(original.info, {
+    method: "POST", path: "/feedback", headers: { ...bearer(original.info.token), ...form.headers }, body: form.body,
+  })).status).toBe(201);
+  await original.close();
+  const marker = join(iterbarPaths(root).directory, "store-id");
+  await rm(marker);
+
+  faults.markerFailure = code;
+  const daemon = await start();
+  expect(faults.publishedBeforeMarker).toBe(true);
+  expect(await publishedToken()).toBe(daemon.info.token);
+  await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const headers = bearer(daemon.info.token);
+  const info = await send(daemon.info, { method: "GET", path: "/info", headers });
+  expect(info.status).toBe(200);
+  expect(JSON.parse(info.text)).not.toHaveProperty("storeIdentity");
+  const cleared = await send(daemon.info, { method: "DELETE", path: "/feedback", headers });
+  expect(cleared.status).toBe(200);
+  expect(JSON.parse(cleared.text)).toMatchObject({ deleted: 1, failed: 0, leftover: 0 });
+  expect(reported).toEqual([]);
+});
 
 describe("a start that fails after daemon.json is published", () => {
   it("removes the daemon.json it published and releases the store", async () => {

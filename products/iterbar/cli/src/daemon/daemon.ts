@@ -12,7 +12,7 @@ import {
   tokenFromWebSocketProtocols,
   type DaemonInfo,
 } from "@iterbar/core";
-import { openFeedbackStore, type FeedbackStore } from "../store/index.js";
+import { openLockedFeedbackStore, type FeedbackStore } from "../store/store.js";
 import { authorize, authorizePreflight, isPreflight, OriginAllowList } from "./access.js";
 import { removeDaemonFile, writeDaemonFile } from "./daemon-file.js";
 import { EventHub } from "./events.js";
@@ -147,7 +147,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
       // Ignored, as above.
     }
   };
-  const store = await openFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
+  const store = await openLockedFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
   const token = randomBytes(32).toString("hex");
   const origins = new OriginAllowList();
   const slots = new SlotRegistry();
@@ -158,6 +158,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   // The port is known once the server listens; no request is handled before then.
   const policy: { port: number; token: string; origins: OriginAllowList } = { port: 0, token, origins };
   let daemon: Daemon | undefined;
+  let startup: Promise<void> | undefined;
   // Set before daemon.json is published: a request can arrive as soon as another process reads that file, before
   // the daemon object exists.
   let info: DaemonInfo | undefined;
@@ -174,6 +175,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
       const decision = authorize(request.headers, tokenFromAuthorization(request.headers.authorization), policy);
       cors = decision.headers;
       if (!decision.allowed) throw decision.error;
+      // Clients can read daemon.json before the optional marker is ready. Serve the store only after adoption settles.
+      if (!daemon && startup) await startup.catch(() => { throw shuttingDown(); });
       if (daemon?.isClosing) throw shuttingDown();
       const url = requestUrl(request);
       const route = url ? matchRoute(request.method ?? "", url.pathname) : { kind: "not_found" as const };
@@ -233,7 +236,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
       projectRoot: store.paths.projectRoot,
       startedAt: new Date().toISOString(),
     }, "daemon info");
-    await writeDaemonFile(store.paths, info);
+    startup = writeDaemonFile(store.paths, info).then(() => store.initializeIdentity());
+    await startup;
     daemon = new Daemon(info, server, store, events, upgrades);
     return daemon;
   } catch (error) {

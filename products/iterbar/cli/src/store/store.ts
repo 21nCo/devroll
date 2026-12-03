@@ -307,7 +307,7 @@ function matchesListQuery(feedback: Feedback, filter: FeedbackListQuery, since: 
 
 class FileFeedbackStore implements FeedbackStore {
   readonly paths: IterbarPaths;
-  /** A null generation needs recovery after a clear. Undefined means the store opened without one. */
+  /** A null generation needs recovery. Undefined means the marker is unavailable for reasons other than capacity. */
   #generation: StoreGeneration | null | undefined;
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
@@ -316,9 +316,8 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   #closing: Promise<void> | undefined;
 
-  constructor(paths: IterbarPaths, generation: StoreGeneration | undefined, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
+  constructor(paths: IterbarPaths, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
     this.paths = paths;
-    this.#generation = generation;
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
@@ -326,6 +325,26 @@ class FileFeedbackStore implements FeedbackStore {
 
   get identity(): string | undefined {
     return this.#generation?.identity;
+  }
+
+  /** Adopts the optional marker after any required startup files have been allocated. */
+  initializeIdentity(): Promise<void> {
+    return this.#exclusive(async () => {
+      this.#generation = await openStoreIdentity(this.paths).catch((error: unknown) => {
+        switch (errnoCode(error)) {
+          // Retry on a later clear, after feedback deletion may have freed capacity.
+          case "ENOSPC":
+          case "EDQUOT":
+            return null;
+          // A marker can belong to a previous owner even when the rest of the store is writable.
+          case "EACCES":
+          case "EPERM":
+            return undefined;
+          default:
+            throw error;
+        }
+      });
+    });
   }
 
   get #root(): string {
@@ -698,6 +717,18 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
  * process owns the store. The project root must exist.
  */
 export async function openFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FeedbackStore> {
+  const store = await openLockedFeedbackStore(projectRoot, options);
+  try {
+    await store.initializeIdentity();
+    return store;
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
+}
+
+/** @internal Opens the store under its lock before the daemon publishes its required startup file. */
+export async function openLockedFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FileFeedbackStore> {
   const paths = iterbarPaths(projectRoot);
   try {
     await ensureDirectory(paths.directory);
@@ -715,13 +746,8 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   try {
     const clock = new StoreClock(options.now);
     await sweep(paths, clock);
-    const generation = await openStoreIdentity(paths).catch((error: unknown) => {
-      // An old marker can belong to a previous owner even when the rest of the store is writable.
-      if (errnoCode(error) === "EACCES" || errnoCode(error) === "EPERM") return undefined;
-      throw error;
-    });
     await lock.confirmAcquired();
-    return new FileFeedbackStore(paths, generation, lock, clock, options);
+    return new FileFeedbackStore(paths, lock, clock, options);
   } catch (error) {
     await lock.release();
     throw error;
