@@ -44,6 +44,14 @@ for (const constrained of [false, true]) {
 
     await expect(panel).toBeHidden();
     await expect(help).toHaveAttribute("aria-expanded", "false");
+    await help.click();
+    await expect(panel).toBeHidden();
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await expect(panel).toBeVisible();
+    await expect(help).toHaveAttribute("aria-expanded", "true");
+    await expect(text).toHaveValue(comment);
+    await page.setViewportSize({ width: 280, height: 420 });
+    await expect(panel).toBeHidden();
     await inBar(page, "[data-role=composer-draft]").click();
     await expect(composer).toBeHidden();
     await expect(panel).toBeVisible();

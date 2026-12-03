@@ -551,8 +551,10 @@ export class IterbarBarElement extends ElementBase {
       this.commentMode = !this.#commentMode;
     });
     this.#inboxButton.addEventListener("click", () => {
-      if (this.#state.panel === "inbox" || this.#state.panel === "drafts") this.#closePanel(false);
-      else this.#openPanel("inbox", false);
+      const panel = this.#state.panel;
+      const inboxPanel = panel === "inbox" || panel === "drafts" ? panel : null;
+      if (inboxPanel && !this.#panel.hidden) this.#closePanel(false);
+      else this.#openPanel(inboxPanel ?? "inbox", false);
     });
     this.#inboxTab.addEventListener("click", () => this.#openPanel("inbox", false));
     this.#draftsTab.addEventListener("click", () => this.#openPanel("drafts", false));
@@ -925,44 +927,56 @@ export class IterbarBarElement extends ElementBase {
     const visual = window.visualViewport;
     const offset = { left: visual?.offsetLeft ?? 0, top: visual?.offsetTop ?? 0 };
     const viewport = { width: visual?.width ?? window.innerWidth, height: visual?.height ?? window.innerHeight };
-    // It never outgrows what is visible, so none of it is cut off where panning cannot reach.
-    this.#composer.element.style.maxWidth = `${Math.max(0, viewport.width - 2 * BAR_MARGIN_PX)}px`;
-    this.#composer.element.style.maxHeight = `${Math.max(0, viewport.height - 2 * BAR_MARGIN_PX)}px`;
-    let box = this.#composer.element.getBoundingClientRect();
-    // The toolbar, and the panel above it when one is open, are kept clear.
+    const composer = this.#composer.element;
+    const scrollTop = composer.scrollTop;
+    // Measure the full composer within the viewport before choosing how much space to give it.
+    composer.style.maxWidth = `${Math.max(0, viewport.width - 2 * BAR_MARGIN_PX)}px`;
+    composer.style.maxHeight = `${Math.max(0, viewport.height - 2 * BAR_MARGIN_PX)}px`;
+    let box = composer.getBoundingClientRect();
     const gap = 8;
+    let minLeft = BAR_MARGIN_PX;
     let barTop = this.#logo.parentElement!.getBoundingClientRect().top;
-    if (!this.#panel.hidden) {
-      const panel = this.#panel.getBoundingClientRect();
-      const beside = panel.left - offset.left - gap;
-      if (this.#panel.dataset.mode === "sheet" && beside >= box.width + BAR_MARGIN_PX) {
-        viewport.width = Math.min(viewport.width, beside + BAR_MARGIN_PX);
-      } else {
-        const boundary = Math.min(barTop, panel.top);
-        const room = boundary - offset.top - gap - BAR_MARGIN_PX;
-        // Leave enough of the scrollport to use the text area and reach the actions by scrolling.
-        const minimumHeight = 100;
-        if (room < Math.min(minimumHeight, box.height)) {
-          const focused = this.#root.activeElement;
-          const selected = this.#state.panel;
-          // Keep the selected panel in state so closing the composer restores it without resetting either surface.
-          this.#setVisiblePanel(null);
-          if (selected && focused && this.#panel.contains(focused)) this.#panelButton(selected).focus();
-        } else {
-          barTop = boundary;
-          if (room < box.height) {
-            this.#composer.element.style.maxHeight = `${room}px`;
-            box = this.#composer.element.getBoundingClientRect();
-          }
-        }
+    const selected = this.#state.panel;
+    if (selected) {
+      // Measure a temporarily hidden panel again. It can reappear if the viewport grows or the composer shrinks.
+      const wasHidden = this.#panel.hidden;
+      if (wasHidden) {
+        this.#panel.hidden = false;
+        this.#layout();
+        barTop = this.#logo.parentElement!.getBoundingClientRect().top;
       }
+      const panel = this.#panel.getBoundingClientRect();
+      const leftEdge = panel.left - offset.left - gap;
+      const rightEdge = panel.right - offset.left + gap;
+      const boundary = Math.min(barTop, panel.top);
+      const room = boundary - offset.top - gap - BAR_MARGIN_PX;
+      const minimumHeight = 100;
+      if (leftEdge >= box.width + BAR_MARGIN_PX) {
+        viewport.width = Math.min(viewport.width, leftEdge + BAR_MARGIN_PX);
+      } else if (viewport.width - rightEdge >= box.width + BAR_MARGIN_PX) {
+        minLeft = Math.max(minLeft, rightEdge);
+      } else if (room >= Math.min(minimumHeight, box.height)) {
+        barTop = boundary;
+        if (room < box.height) {
+          composer.style.maxHeight = `${room}px`;
+          box = composer.getBoundingClientRect();
+        }
+      } else {
+        const focused = this.#root.activeElement;
+        this.#setVisiblePanel(null);
+        this.#layout();
+        barTop = this.#logo.parentElement!.getBoundingClientRect().top;
+        if (focused && this.#panel.contains(focused)) this.#panelButton(selected).focus();
+      }
+      if (wasHidden && !this.#panel.hidden) this.#setVisiblePanel(selected);
     }
     const reserved = Math.max(0, offset.top + viewport.height - barTop);
     const target = rect
       ? { left: rect.left - offset.left, top: rect.top - offset.top, width: rect.width, height: rect.height }
       : { left: viewport.width / 2 - box.width / 2, top: viewport.height / 3, width: 0, height: 0 };
     const { left, top } = anchorPopover(target, { width: box.width, height: box.height }, viewport, reserved + gap);
-    this.#composer.moveTo(left + offset.left, top + offset.top);
+    this.#composer.moveTo(Math.max(minLeft, left) + offset.left, top + offset.top);
+    composer.scrollTop = scrollTop;
   }
 
   readonly #queuePlaceComposer = (): void => {
@@ -1448,7 +1462,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #togglePanel(panel: PanelName): void {
-    if (this.#state.panel === panel) this.#closePanel(false);
+    if (this.#state.panel === panel && !this.#panel.hidden) this.#closePanel(false);
     else this.#openPanel(panel, false);
   }
 
