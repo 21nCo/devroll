@@ -1338,6 +1338,22 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("leaves a matching user plugin name available to Rollup options hooks", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const transform = { ...addSecondVariant(), name: "iterbar:check-build" };
+    const removeFirst: Plugin = {
+      name: "filter-first-match",
+      options(options) {
+        const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
+        const match = plugins.find((plugin) => plugin && "name" in plugin && plugin.name === transform.name);
+        return { ...options, plugins: plugins.filter((plugin) => plugin !== match) };
+      },
+    };
+    const result = await check("react", [transform, removeFirst, iterbar()]);
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
   it("forwards a custom environment's inherited plugin setter", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     class SelectableEnvironment extends BuildEnvironment {
@@ -1506,6 +1522,30 @@ describe("iterbar check without the analysis", () => {
           const plugins = environment.plugins.filter((plugin) => !omitTracker || plugin.name !== "iterbar:check-build");
           Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
           return environment;
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
+  it("enrolls a build after a custom builder replaces its plugin list", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const result = await check("react", [iterbar()], {
+      build: {
+        ...BUILD,
+        createEnvironment(name, config) {
+          const environment = new BuildEnvironment(name, config);
+          Object.defineProperty(environment, "plugins", { value: environment.plugins, writable: true });
+          return environment;
+        },
+      },
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          const plugins = environment.plugins.filter((plugin) => plugin.name !== "iterbar:check-build");
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
+          await builder.build(environment);
         },
       },
     });
