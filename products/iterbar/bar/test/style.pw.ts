@@ -253,7 +253,7 @@ test("small muted text and links keep 4.5:1 contrast in both themes", async ({ p
   }
 });
 
-test("pressed Comment keeps its colours and contrast on hover in both themes", async ({ page, openFixture }) => {
+test("pressed Comment keeps its colours and contrast on hover in each palette", async ({ page, openFixture }) => {
   await openFixture();
   await mountBar(page);
   const button = inBar(page, "[data-role=comment]");
@@ -266,12 +266,24 @@ test("pressed Comment keeps its colours and contrast on hover in both themes", a
     const fill = glyph.fill.toLowerCase() === "currentcolor" ? glyph.color : glyph.fill;
     return { text: style.color, icon: fill, background: style.backgroundColor };
   });
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
+  const palettes = [
+    { name: "light", colorScheme: "light", theme: "auto" },
+    { name: "system dark", colorScheme: "dark", theme: "auto" },
+    { name: "explicit dark", colorScheme: "light", theme: "dark" },
+  ] as const;
+  for (const { name, colorScheme, theme } of palettes) {
+    await page.emulateMedia({ colorScheme });
+    if (theme === "dark") {
+      await openPanel(page, "settings");
+      await inBar(page, "[data-role=settings-theme] [data-value=dark]").click();
+      await expect(inBar(page, ".dock")).toHaveAttribute("data-theme", "dark");
+      await inBar(page, "[data-role=settings-toggle]").click();
+    }
+    await expect(button).toHaveAttribute("aria-pressed", "true");
     await page.mouse.move(0, 0);
     const pressed = await colours();
     await button.hover();
-    expect(await colours(), scheme).toEqual(pressed);
+    expect(await colours(), name).toEqual(pressed);
 
     const contrast = await button.evaluate((element, colours) => {
       // Include the hover brightness filter in the displayed contrast.
@@ -296,8 +308,8 @@ test("pressed Comment keeps its colours and contrast on hover in both themes", a
       };
       return { text: ratio(colours.text), icon: ratio(colours.icon) };
     }, pressed);
-    expect(contrast.text, `text, ${scheme}`).toBeGreaterThanOrEqual(4.5);
-    expect(contrast.icon, `icon, ${scheme}`).toBeGreaterThanOrEqual(3);
+    expect(contrast.text, `text, ${name}`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast.icon, `icon, ${name}`).toBeGreaterThanOrEqual(3);
   }
 });
 
