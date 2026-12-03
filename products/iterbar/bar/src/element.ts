@@ -259,6 +259,12 @@ interface Draft {
   evidence: boolean;
 }
 
+function draftStorageWarning(count: number): string {
+  return count > 0
+    ? `${count} may already be stored; check the inbox before sending ${count === 1 ? "it" : "them"} again.`
+    : "";
+}
+
 /**
  * `<iterbar-bar>`: the Iterbar dev bar, a toolbar docked at the bottom of the page. Give it the daemon's URL and token
  * through the `daemonUrl` and `token` properties (or the `daemon-url` and `token` attributes); without them it still
@@ -1229,7 +1235,8 @@ export class IterbarBarElement extends ElementBase {
     const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
     this.#batchEvidence = batchEvidence;
     const previousStore = this.#batchStore;
-    const retrying = submitted.some((draft) => draft.batchId !== null || draft.possiblyStoredBatchId !== null);
+    const previouslyUnconfirmed = submitted.filter((draft) => draft.possiblyStoredBatchId !== null).length;
+    const retrying = previouslyUnconfirmed > 0 || submitted.some((draft) => draft.batchId !== null);
     if (this.#project !== null || previousStore?.key !== key || previousStore.identity == null) {
       this.#renderDrafts();
       const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => undefined);
@@ -1238,8 +1245,9 @@ export class IterbarBarElement extends ElementBase {
         evidence?.remove();
         this.#batchEvidence = null;
         this.#sendingBatch = false;
-        this.#batchError = changed ? "The daemon changed before sending. Try Send all again."
+        const reason = changed ? "The daemon changed before sending. Try Send all again."
           : "Could not verify the feedback store. Try Send all again.";
+        this.#batchError = [reason, draftStorageWarning(previouslyUnconfirmed)].filter(Boolean).join(" ");
         this.#renderDrafts();
         return;
       }
@@ -1325,7 +1333,7 @@ export class IterbarBarElement extends ElementBase {
     const where = storeChanged ? " in a new batch" : ungrouped ? "" : " in the same batch";
     const notSent = [
       refused ? `${refused} of ${submitted.length} not sent; Send all tries ${refused === 1 ? "it" : "them"} again${where}.` : "",
-      unconfirmed ? `${unconfirmed} may already be stored; check the inbox before sending ${unconfirmed === 1 ? "it" : "them"} again.` : "",
+      draftStorageWarning(unconfirmed),
     ].filter(Boolean).join(" ");
     const old = ungrouped
       ? "The daemon is older than the draft tray, so the comments were filed one by one, not as a batch. Restart the dev server to update it."

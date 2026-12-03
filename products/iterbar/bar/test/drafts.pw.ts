@@ -345,6 +345,13 @@ test("a stale-identity 409 starts a new batch and preserves a warning after a pa
   expect(daemon.posts).toHaveLength(1);
   expect(daemon.items.map((item) => item.text)).toEqual(["Possibly stored"]);
 
+  daemon.failInfo = true;
+  await send.click();
+  await expect(error).toContainText("Could not verify the feedback store");
+  await expect(error).toContainText("1 may already be stored");
+  expect(daemon.posts).toHaveLength(1);
+  daemon.failInfo = false;
+
   daemon.failFeedback = 409;
   await send.click();
   await expect(inBar(page, ".draft .composer-error")).toContainText("The store is locked");
