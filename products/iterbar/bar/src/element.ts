@@ -1530,7 +1530,7 @@ export class IterbarBarElement extends ElementBase {
   /** Shows the crosshair on the page while this bar is picking. */
   #setCrosshair(on: boolean): void {
     if (on) {
-      this.#removeCrosshair ??= installCrosshair(this.ownerDocument);
+      this.#removeCrosshair ??= installCrosshair(document);
     } else {
       this.#removeCrosshair?.();
       this.#removeCrosshair = null;
