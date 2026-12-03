@@ -131,6 +131,15 @@ export class DraftTray {
     return true;
   }
 
+  /** Cancels the edit if Escape started on one of the active editor's controls. */
+  cancelEditFrom(target: EventTarget | undefined): boolean {
+    const editing = this.#editing;
+    if (!editing || !(target instanceof Element) || !this.element.contains(target) ||
+      !target.closest("[data-role=draft-text], [data-role=draft-cancel], [data-role=draft-save]")) return false;
+    this.#stopEditing(editing.id);
+    return true;
+  }
+
   /** Leaves the edit without saving; focus goes back to the draft's Edit button. */
   #stopEditing(id: string): void {
     this.#editing = null;
@@ -169,11 +178,13 @@ export class DraftTray {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
           event.preventDefault();
           commit();
-        } else if (event.key === "Escape" && !event.isComposing) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.#stopEditing(draft.id);
         }
+      });
+      body.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.#stopEditing(draft.id);
       });
       save.addEventListener("click", commit);
       cancel.addEventListener("click", () => this.#stopEditing(draft.id));

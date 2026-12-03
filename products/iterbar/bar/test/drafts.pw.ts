@@ -225,23 +225,55 @@ test("a custom element with an unusual labels property can still be picked", asy
   await expect(inBar(page, "[data-role=composer-target]")).toHaveText("On “Odd one”");
 });
 
-test("Escape while editing a draft in comment mode cancels the edit and keeps comment mode", async ({ page, openFixture, fixtureServer }) => {
-  const daemon = await fakeDaemon(page, fixtureServer.origin);
-  await open(page, openFixture, daemon.url, daemon.token);
-  await inBar(page, "[data-role=comment]").click();
-  await draft(page, "card", "Original");
-  await openPanel(page, "drafts");
-  await inBar(page, "[data-role=draft-edit]").click();
-  await inBar(page, "[data-role=draft-text]").fill("Changed, then abandoned");
-  await page.keyboard.press("Escape");
-  await expect(inBar(page, "[data-role=draft-text]")).toHaveCount(0);
-  await expect(inBar(page, ".draft-text")).toHaveText("Original");
-  await expect(inBar(page, "[data-role=draft-edit]")).toBeFocused();
-  await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "true");
-  // From any other control in the tray, Escape leaves comment mode as usual.
-  await page.keyboard.press("Escape");
-  await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "false");
-});
+for (const commentMode of [true, false]) {
+  test(`Escape cancels a draft edit from any editor control with comment mode ${commentMode ? "on" : "off"}`, async ({ page, openFixture, fixtureServer }) => {
+    const daemon = await fakeDaemon(page, fixtureServer.origin);
+    await open(page, openFixture, daemon.url, daemon.token);
+    const commentButton = inBar(page, "[data-role=comment]");
+    await commentButton.click();
+    await draft(page, "suggest", "Another draft");
+    await draft(page, "card", "Original");
+    if (!commentMode) await page.keyboard.press("Escape");
+    await openPanel(page, "drafts");
+    if (commentMode) {
+      await page.evaluate(() => {
+        document.addEventListener("keydown", (event) => {
+          const target = event.composedPath()[0];
+          if (event.key === "Escape" && target instanceof Element &&
+            target.matches("[data-role=draft-text], [data-role=draft-cancel], [data-role=draft-save]")) {
+            event.stopPropagation();
+          }
+        }, { capture: true });
+      });
+    }
+    const row = inBar(page, ".draft").nth(1);
+    const edit = row.locator("[data-role=draft-edit]");
+    const area = row.locator("[data-role=draft-text]");
+    const controls = [area, row.locator("[data-role=draft-cancel]"), row.locator("[data-role=draft-save]")];
+
+    for (const [tabCount, control] of controls.entries()) {
+      await edit.click();
+      await expect(area).toBeFocused();
+      await area.fill("Changed, then abandoned");
+      for (let tab = 0; tab < tabCount; tab++) await page.keyboard.press("Tab");
+      await expect(control).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(area).toHaveCount(0);
+      await expect(row.locator(".draft-text")).toHaveText("Original");
+      await expect(edit).toBeFocused();
+      await expect(inBar(page, "[data-section=drafts]")).toBeVisible();
+      await expect(commentButton).toHaveAttribute("aria-pressed", String(commentMode));
+    }
+
+    // Escape resumes its usual behavior once the edit has closed.
+    await page.keyboard.press("Escape");
+    if (commentMode) {
+      await expect(commentButton).toHaveAttribute("aria-pressed", "false");
+    } else {
+      await expect(inBar(page, "[data-section=drafts]")).toBeHidden();
+    }
+  });
+}
 
 test("with a draft waiting, the collapsed toolbar shows only its logo, and clicking it brings Drafts back", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
