@@ -1,0 +1,19 @@
+products/iterbar/bar/test/comment.pw.ts
+  s_412d6b51234f99::t_514b3a848c3483 1264-1271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67a8fa92b686c94b3df37381df7f073aac849f26",
+  "prompts": {},
+  "sessions": {
+    "s_412d6b51234f99": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c5f-7de3-7240-b96d-69592b9e5de2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
