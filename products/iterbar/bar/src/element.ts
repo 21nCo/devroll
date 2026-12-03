@@ -463,12 +463,7 @@ export class IterbarBarElement extends ElementBase {
         }
         await this.#startDaemon(current);
       },
-      deleteAll: async () => {
-        const store = this.#batchStore;
-        const result = await this.#requireConnection().deleteAll();
-        if (result.deleted > 0 && this.#batchStore === store) this.#batchStore = null;
-        return result;
-      },
+      deleteAll: () => this.#requireConnection().deleteAll(),
       clearDrafts: () => {
         if (this.#sendingBatch) return 0;
         const before = this.#drafts.length;
@@ -1232,13 +1227,13 @@ export class IterbarBarElement extends ElementBase {
     const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
     this.#batchEvidence = batchEvidence;
     const previousStore = this.#batchStore;
-    if (previousStore?.key !== key || previousStore.identity === null) {
+    const previousIdentity = previousStore?.identity ?? null;
+    const verifyingRetry = this.#project !== null && submitted.some((draft) => draft.batchId !== null || draft.mayBeStored);
+    if (previousStore?.key !== key || previousIdentity === null || verifyingRetry) {
       this.#renderDrafts();
       const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => undefined);
       const changed = this.#connection !== connection;
-      const verifyingRetry = previousStore && previousStore.key !== key && previousStore.identity !== null
-        && this.#project !== null && submitted.some((draft) => draft.batchId !== null);
-      if (changed || (identity === undefined && verifyingRetry)) {
+      if (changed || (identity === undefined && verifyingRetry && previousIdentity !== null)) {
         evidence?.remove();
         this.#batchEvidence = null;
         this.#sendingBatch = false;
@@ -1249,8 +1244,8 @@ export class IterbarBarElement extends ElementBase {
       }
       // The authenticated identity survives a restart and distinguishes a replacement store at the same path.
       // Without a project or a verified match, credentials identify the store as before.
-      const sameStore = previousStore && (previousStore.key === key
-        || (this.#project !== null && typeof identity === "string" && identity === previousStore.identity));
+      const sameStore = previousStore && (this.#project !== null && previousIdentity !== null
+        ? identity === previousIdentity : previousStore.key === key);
       if (!sameStore) {
         this.#batches.clear();
         for (const draft of this.#drafts) {

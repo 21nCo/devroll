@@ -21,6 +21,7 @@ export interface FakeDaemon {
   failSlots: boolean;
   failInfo: boolean;
   holdInfo: Promise<void> | null;
+  storeIdentity: string | null;
   /**
    * Every `POST /feedback`: the parsed draft, the screenshot and evidence parts' bytes, if sent, and when it arrived
    * (`Date.now()`, before any hold).
@@ -68,6 +69,8 @@ export async function fakeDaemon(
   const port = nextPort++;
   const url = `http://127.0.0.1:${port}`;
   const cors = { "access-control-allow-origin": origin };
+  const projectRoot = options.projectRoot ?? "/work/shop";
+  const feedbackDirectory = options.feedbackDirectory ?? `${projectRoot}/.iterbar/feedback`;
   const daemon: FakeDaemon = {
     url,
     token: FAKE_TOKEN,
@@ -79,6 +82,7 @@ export async function fakeDaemon(
     failSlots: false,
     failInfo: false,
     holdInfo: null,
+    storeIdentity: options.storeIdentity === undefined ? feedbackDirectory : options.storeIdentity,
     posts: [],
     failFeedback: null,
     holdFeedback: null,
@@ -168,6 +172,7 @@ export async function fakeDaemon(
     }
     if (request.method() === "DELETE" && path === "/feedback") {
       const deleted = daemon.items.length;
+      if (deleted > 0 && daemon.storeIdentity !== null) daemon.storeIdentity += "-reset";
       for (const item of daemon.items) daemon.send({ schemaVersion: SCHEMA_VERSION, type: "feedback.deleted", feedbackId: item.id });
       daemon.items = [];
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, deleted, failed: 0, leftover: 0 }) });
@@ -179,14 +184,12 @@ export async function fakeDaemon(
         await route.fulfill({ status: 503, headers: cors });
         return;
       }
-      const projectRoot = options.projectRoot ?? "/work/shop";
-      const feedbackDirectory = options.feedbackDirectory ?? `${projectRoot}/.iterbar/feedback`;
       await route.fulfill({
         status: 200, headers: cors, contentType: "application/json",
         body: JSON.stringify({
           schemaVersion: SCHEMA_VERSION, pid: 4242, startedAt: "2026-01-01T00:00:00.000Z",
           projectRoot, feedbackDirectory,
-          storeIdentity: options.storeIdentity === null ? undefined : options.storeIdentity ?? feedbackDirectory,
+          storeIdentity: daemon.storeIdentity ?? undefined,
         }),
       });
       return;

@@ -234,7 +234,7 @@ for (const scenario of [
     const restarted = await fakeDaemon(page, fixtureServer.origin, sameStore ? first.items : [], {
       projectRoot: root,
       storeIdentity: sameStore || scenario === "no project" || scenario === "cleared feedback"
-        ? "test-original-store" : "test-other-store",
+        ? first.storeIdentity : "test-other-store",
     });
     await mountBar(page, { daemonUrl: restarted.url, token: restarted.token, project });
     await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");

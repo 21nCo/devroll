@@ -191,6 +191,9 @@ describe("feedback API", () => {
     const cleared = await call(daemon, "/feedback", { method: "DELETE" });
     expect(cleared.status).toBe(200);
     expect(await cleared.json()).toEqual({ schemaVersion: 2, deleted: 2, failed: 0, leftover: 0 });
+    const clearedInfo = await (await call(daemon, "/info")).json();
+    expect(clearedInfo.storeIdentity).toEqual(expect.any(String));
+    expect(clearedInfo.storeIdentity).not.toBe(info.storeIdentity);
     expect(await storedItems()).toEqual([]);
     expect((await client.next()).type).toBe("feedback.created");
     expect((await client.next()).type).toBe("feedback.created");

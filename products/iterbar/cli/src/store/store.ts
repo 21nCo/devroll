@@ -131,9 +131,20 @@ async function ensureGitignore(paths: IterbarPaths): Promise<void> {
   }
 }
 
+function storeMarkerPath(paths: IterbarPaths): string {
+  return join(paths.directory, "store-id");
+}
+
+async function identifyStore(paths: IterbarPaths, marker: string): Promise<string> {
+  // A directory replacement must get a new identity even if it contains a copy of this marker.
+  const directory = await realpath(paths.directory);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  return createHash("sha256").update(marker).update(`${dev}:${ino}:${directory}`).digest("hex");
+}
+
 /** Creates the identity under the store lock. An invalid existing marker cannot verify a store match. */
 async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefined> {
-  const path = join(paths.directory, "store-id");
+  const path = storeMarkerPath(paths);
   const existing = await lstat(path).catch((error: unknown) => {
     if (errnoCode(error) === "ENOENT") return null;
     throw error;
@@ -144,10 +155,7 @@ async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefine
   }
   const marker = await readFile(path, "utf8");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(marker)) return undefined;
-  // A directory replacement must get a new identity even if it contains a copy of this marker.
-  const directory = await realpath(paths.directory);
-  const { dev, ino } = await stat(directory, { bigint: true });
-  return createHash("sha256").update(marker).update(`${dev}:${ino}:${directory}`).digest("hex");
+  return identifyStore(paths, marker);
 }
 
 /** Whether `path` is a directory (empty or not); `false` when it does not exist. */
@@ -259,7 +267,7 @@ function matchesListQuery(feedback: Feedback, filter: FeedbackListQuery, since: 
 
 class FileFeedbackStore implements FeedbackStore {
   readonly paths: IterbarPaths;
-  readonly identity: string | undefined;
+  #identity: string | undefined;
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
@@ -269,10 +277,14 @@ class FileFeedbackStore implements FeedbackStore {
 
   constructor(paths: IterbarPaths, identity: string | undefined, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
     this.paths = paths;
-    this.identity = identity;
+    this.#identity = identity;
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
+  }
+
+  get identity(): string | undefined {
+    return this.#identity;
   }
 
   get #root(): string {
@@ -498,8 +510,16 @@ class FileFeedbackStore implements FeedbackStore {
     return this.#exclusive(async () => {
       const deleted: string[] = [];
       const failed: string[] = [];
-      for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
-        if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
+      const entries = (await listDirectory(this.paths.feedbackDirectory))
+        .filter((entry) => entry.isDirectory() && isSafeId(entry.name));
+      if (entries.length > 0) {
+        // Invalidate old batches before changing their data, including retries in tabs that miss delete events.
+        const marker = randomUUID();
+        const identity = await identifyStore(this.paths, marker);
+        await writeFileAtomic(this.paths.tmpDirectory, storeMarkerPath(this.paths), marker);
+        this.#identity = identity;
+      }
+      for (const entry of entries) {
         try {
           await this.#delete(entry.name);
           deleted.push(entry.name);
