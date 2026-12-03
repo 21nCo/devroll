@@ -188,18 +188,16 @@ function typeOnly(declaration: Node, specifier: Node | null): boolean {
 }
 
 function erasedExport(statement: Node): boolean {
-  if (statement.type === "ExportAllDeclaration") return typeOnly(statement, null);
-  if (statement.type !== "ExportNamedDeclaration") return false;
-  if (typeOnly(statement, null)) return true;
-  const specifiers = statement.specifiers as Node[];
-  return specifiers.length > 0 && specifiers.every((specifier) => typeOnly(statement, specifier));
+  // A value export with inline type specifiers can emit an empty runtime edge in verbatim module syntax.
+  return (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") && typeOnly(statement, null);
 }
 
 function staticConstant(declaration: Node): boolean {
   if (!isNode(declaration.id) || declaration.id.type !== "Identifier" || !isNode(declaration.init)) return false;
   const value = unwrapExpression(declaration.init);
   return literalString(value) !== null ||
-    (value.type === "Literal" && (value.value === null || typeof value.value === "number" || typeof value.value === "boolean"));
+    (value.type === "Literal" && (value.value === null || typeof value.value === "number" ||
+      typeof value.value === "boolean" || typeof value.value === "bigint"));
 }
 
 /** Proves the exception without interpreting runtime code, which can load the package through arbitrary aliases. */
@@ -211,11 +209,13 @@ function hasStaticTypeReexports(ast: AST.Root): boolean {
       continue;
     }
     if (statement.type === "ImportDeclaration" && statement.importKind === "type") continue;
-    const declaration = statement.type === "ExportNamedDeclaration" && isNode(statement.declaration) ? statement.declaration : statement;
-    if (declaration.type === "TSTypeAliasDeclaration" || declaration.type === "TSInterfaceDeclaration" || declaration.type === "EmptyStatement") continue;
+    const exported = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration";
+    const declaration = exported && isNode(statement.declaration) ? statement.declaration : statement;
+    if (declaration.type === "TSTypeAliasDeclaration" || declaration.type === "TSInterfaceDeclaration" ||
+      declaration.type === "TSDeclareFunction" || declaration.type === "EmptyStatement") continue;
     if (declaration.type === "ExpressionStatement" && literalString(declaration.expression as Node) !== null) continue;
-    if (declaration.type === "VariableDeclaration" && declaration.kind === "const" &&
-      (declaration.declarations as Node[]).every(staticConstant)) continue;
+    if (declaration.type === "VariableDeclaration" && (declaration.declare === true ||
+      (declaration.kind === "const" && (declaration.declarations as Node[]).every(staticConstant)))) continue;
     return false;
   }
   return reexportsPackage;

@@ -8,7 +8,6 @@ const closingText = 'export const html = "</script>";';
 describe("Svelte scanning around closing script text", () => {
   it.each([
     typeReexport,
-    'export { type Variants } from "@iterbar/svelte";',
     'export type * as Iterbar from "@iterbar/svelte";',
   ])("ignores an erased type re-export in a static TypeScript module: %s", (reexport) => {
     const code = `${closingText}\n${reexport}\n// </script >`;
@@ -20,9 +19,15 @@ describe("Svelte scanning around closing script text", () => {
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
   });
 
+  it("allows ambient declarations and bigint constants alongside uppercase closing text", () => {
+    const code = `"</SCRIPT>";\n${typeReexport}\ndeclare const label: string; declare function format(): string; export default interface Props {} export const mask = 1n;`;
+    expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
+  });
+
   it.each([
     'export { Variants as Slot } from "@iterbar/svelte";',
     'export { VariantsProvider as Provider } from "@iterbar/svelte";',
+    'export { type Variants as Inline } from "@iterbar/svelte";',
     'import { Variants as Unused } from "@iterbar/svelte";',
     'export const load = () => import("@iterbar/svelte");',
     'const pkg = "@iterbar/svelte"; export const load = () => import(/* @vite-ignore */ pkg);',
