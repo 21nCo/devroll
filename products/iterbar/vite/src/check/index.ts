@@ -85,25 +85,51 @@ function checkPlugin(collector: CheckCollector): Plugin {
 }
 
 interface WorkerObservation {
-  readonly worker: ResolvedConfig["worker"];
-  readonly factory: ResolvedConfig["worker"]["plugins"];
+  readonly view: ResolvedConfig["worker"];
   restore(): void;
 }
 
 function observeWorkerBuilds(collector: CheckCollector, config: ResolvedConfig): WorkerObservation {
   const worker = config.worker;
-  const original = worker.plugins;
-  const factory: typeof original = (bundleChain) => {
+  type Factory = typeof worker.plugins;
+  let override: Factory | undefined;
+  let original = worker.plugins;
+  const observe = (factory: Factory): Factory => (bundleChain) => {
     noteUncoveredWorker(collector, config);
-    return original(bundleChain);
+    return factory(bundleChain);
   };
-  worker.plugins = factory;
+  let factory = observe(original);
+  const view: ResolvedConfig["worker"] = {
+    get format() {
+      return worker.format;
+    },
+    set format(format) {
+      worker.format = format;
+    },
+    get rollupOptions() {
+      return worker.rollupOptions;
+    },
+    set rollupOptions(rollupOptions) {
+      worker.rollupOptions = rollupOptions;
+    },
+    get plugins() {
+      const current = override ?? worker.plugins;
+      if (current !== original) {
+        original = current;
+        factory = observe(current);
+      }
+      return factory;
+    },
+    set plugins(plugins) {
+      override = plugins;
+    },
+  };
+  config.worker = view;
   return {
-    worker,
-    factory,
+    view,
     restore() {
-      if (worker.plugins === factory) worker.plugins = original;
-      if (config.worker !== worker && config.worker.plugins === factory) config.worker.plugins = original;
+      if (config.worker !== view) return;
+      config.worker = override && override !== worker.plugins ? { ...worker, plugins: override } : worker;
     },
   };
 }
@@ -144,9 +170,8 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
         // Vite awaits configResolved hooks before returning the builder.
         for (const config of workerConfigs) {
           const observation = workerObservations.get(config);
-          if (observation?.worker === config.worker && observation.factory === config.worker.plugins) continue;
+          if (observation?.view === config.worker) continue;
           observation?.restore();
-          workerObservations.delete(config);
           workerObservations.set(config, observeWorkerBuilds(collector, config));
         }
         return build.call(builder, environment);
@@ -176,7 +201,7 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
     collector.closed = true;
-    for (const observation of [...workerObservations.values()].reverse()) observation.restore();
+    for (const observation of workerObservations.values()) observation.restore();
   }
   const usages = [...collector.usages.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);

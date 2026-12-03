@@ -1274,7 +1274,7 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet", usages: [] });
   });
 
-  it("ignores a worker in a separate build that reuses the checked inline config", async () => {
+  it.each([false, true])("ignores a worker in a separate build that reuses the checked inline config (shared options: %s)", async (shareWorker) => {
     await write({
       ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
       "worker.html": '<script type="module" src="/src/worker-entry.ts"></script>',
@@ -1283,8 +1283,13 @@ describe("iterbar check without the analysis", () => {
     });
     const workerPlugins = vi.fn(() => []);
     let startedChild = false;
+    let parentWorker: ResolvedConfig["worker"];
     const secondary: Plugin = {
       name: "separate-worker-build",
+      configResolved(config) {
+        if (!startedChild) parentWorker = config.worker;
+        else if (shareWorker) config.worker = parentWorker;
+      },
       async closeBundle() {
         if (startedChild) return;
         startedChild = true;
@@ -1307,14 +1312,18 @@ describe("iterbar check without the analysis", () => {
       "src/worker.ts": 'import("./worker-message").then(({ message }) => self.postMessage(message));\n',
       "src/worker-message.ts": 'export const message = "ready";\n',
     });
+    let resolved: ResolvedConfig;
     let worker: ResolvedConfig["worker"];
     const workerFormat: Plugin = {
       name: "enable-worker-code-splitting",
       configResolved(config) {
+        resolved = config;
         worker = config.worker;
       },
       buildStart() {
         worker.format = "es";
+        const { plugins } = worker;
+        resolved.worker.plugins = (bundleChain) => plugins(bundleChain);
       },
     };
     const result = await check("react", [iterbar(), workerFormat]);
@@ -1365,6 +1374,38 @@ describe("iterbar check with a Vite app builder", () => {
       },
     });
     expect(result).toMatchObject({ passed: false, error: "Vite's worker build isn't covered by iterbar check yet" });
+  });
+
+  it("restores the original factory when sequential requests share worker options", async () => {
+    await writeApp();
+    let shared: ResolvedConfig["worker"] | undefined;
+    let factory: ResolvedConfig["worker"]["plugins"] | undefined;
+    const usedConfigs: ResolvedConfig[] = [];
+    const shareWorker: Plugin = {
+      name: "share-worker-options",
+      configResolved(resolved) {
+        shared ??= resolved.worker;
+        factory ??= shared.plugins;
+        resolved.worker = shared;
+      },
+    };
+    const result = await check("react", [iterbar(), shareWorker], {
+      ...config(),
+      builder: {
+        async buildApp(builder) {
+          const client = builder.environments.client!;
+          const ssr = builder.environments.ssr!;
+          usedConfigs.push(client.getTopLevelConfig(), ssr.getTopLevelConfig());
+          await builder.build(client);
+          await builder.build(ssr);
+          await builder.build(client);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(usedConfigs[0]).not.toBe(usedConfigs[1]);
+    expect(shared?.plugins).toBe(factory);
+    for (const resolved of usedConfigs) expect(resolved.worker).toBe(shared);
   });
 
   it("rejects watch set by a late environment config hook before a build starts", async () => {
