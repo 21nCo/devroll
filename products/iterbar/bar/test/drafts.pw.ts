@@ -18,10 +18,12 @@ const PAGE_HTML = `
   <img data-testid="logo" alt="Company logo" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
 </section>`;
 
-async function open(page: Page, openFixture: (path?: string) => Promise<void>, daemonUrl: string, token: string): Promise<void> {
+async function open(
+  page: Page, openFixture: (path?: string) => Promise<void>, daemonUrl: string, token: string, project?: string,
+): Promise<void> {
   await openFixture();
   await page.evaluate((html) => document.querySelector("main")!.insertAdjacentHTML("afterbegin", html), PAGE_HTML);
-  await mountBar(page, { daemonUrl, token });
+  await mountBar(page, { daemonUrl, token, project });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
 }
 
@@ -187,6 +189,44 @@ test("a draft withdrawn after a failed send no longer counts toward its batch", 
   await inBar(page, "[data-role=drafts-send]").click();
   await expect.poll(() => daemon.posts.length).toBe(1);
   expect(daemon.posts[0]!.draft).toMatchObject({ text: "A", batchIndex: 0, batchSize: 1 });
+});
+
+test("a draft retry keeps its batch and storage warning after a same-project restart", async ({ page, openFixture, fixtureServer }) => {
+  const first = await fakeDaemon(page, fixtureServer.origin);
+  const project = "/test/shop";
+  await open(page, openFixture, first.url, first.token, project);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "First");
+  await draft(page, "card", "Second");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+
+  first.failFeedbackAfterStore = 500;
+  const send = inBar(page, "[data-role=drafts-send]");
+  const error = inBar(page, "[data-role=drafts-error]");
+  await send.click();
+  await expect(error).toContainText("2 may already be stored");
+  const firstAttempt = first.posts[1]!.draft;
+  expect(firstAttempt).toMatchObject({ text: "Second", batchIndex: 1, batchSize: 2 });
+  expect(firstAttempt.batchId).toMatch(/^batch-/);
+  await inBar(page, ".draft").first().locator("[data-role=draft-remove]").click();
+
+  const restarted = await fakeDaemon(page, fixtureServer.origin, first.items);
+  await mountBar(page, { daemonUrl: restarted.url, token: restarted.token, project });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await expect.poll(() => restarted.sockets.length).toBe(1);
+
+  restarted.failFeedback = 409;
+  await send.click();
+  // This refusal stored nothing, so the warning can only come from the previous attempt.
+  await expect(error).toContainText("1 may already be stored");
+  restarted.failFeedback = null;
+  await send.click();
+  await expect.poll(() => restarted.posts.length).toBe(1);
+  expect(restarted.posts[0]!.draft).toMatchObject({
+    text: "Second", batchId: firstAttempt.batchId, batchIndex: 1, batchSize: 2,
+  });
+  await expect(inBar(page, ".draft")).toHaveCount(0);
 });
 
 test("a draft that may already be stored still counts toward its batch when withdrawn", async ({ page, openFixture, fixtureServer }) => {

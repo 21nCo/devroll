@@ -374,7 +374,7 @@ export class IterbarBarElement extends ElementBase {
    */
   readonly #batches = new Map<string, { next: number; size: number }>();
   #sendingBatch = false;
-  /** The daemon (origin and token) the tray's batches were sent to. */
+  /** The project store (or daemon connection if no project was given) the tray's batches were sent to. */
   #batchStore: string | null = null;
   #batchError: string | null = null;
   #daemonUrl: string | null = null;
@@ -609,6 +609,7 @@ export class IterbarBarElement extends ElementBase {
       this.#state = readStoredState(this.#project);
       this.#threads.filter = this.#state.filter;
       this.#applyState();
+      this.#queueReconnect();
     }
   }
 
@@ -1555,20 +1556,9 @@ export class IterbarBarElement extends ElementBase {
   #reconnect(): void {
     const parsed = parseDaemonConfig(this.#daemonUrl, this.#token);
     const key = connectionKey(this.#daemonUrl, this.#token);
-    if (this.#connection && key === this.#connectionKey) return;
-    this.#connection?.stop();
-    this.#connection = null;
-    // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
-    if (key !== this.#connectionKey) {
-      this.#threads.clear();
-      // The page list came from the old daemon (or none): drop it, and any answer still on its way.
-      this.#slots.resetPages();
-    }
-    this.#connectionKey = key;
     if (parsed.ok) {
-      // A batch lives in one daemon's store: drafts waiting to be retried start a new batch with another daemon. The
-      // daemon is compared as parsed (its origin and token), so a URL written differently is still the same one.
-      const store = JSON.stringify([parsed.config.url, parsed.config.token]);
+      // The daemon can restart with a new origin and token while still writing to the same project store.
+      const store = this.#project === null ? key : JSON.stringify([this.#project]);
       if (this.#batchStore !== null && store !== this.#batchStore) {
         this.#batches.clear();
         for (const draft of this.#drafts) {
@@ -1579,6 +1569,16 @@ export class IterbarBarElement extends ElementBase {
       }
       this.#batchStore = store;
     }
+    if (this.#connection && key === this.#connectionKey) return;
+    this.#connection?.stop();
+    this.#connection = null;
+    // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
+    if (key !== this.#connectionKey) {
+      this.#threads.clear();
+      // The page list came from the old daemon (or none): drop it, and any answer still on its way.
+      this.#slots.resetPages();
+    }
+    this.#connectionKey = key;
     // Whatever the settings showed or were about to do concerned the earlier daemon (also when there is none now).
     this.#settings.resetForConnection();
     if (!parsed.ok) {
