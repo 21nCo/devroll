@@ -6,6 +6,7 @@ import type { StoreLock } from "@iterbar/core";
  */
 export type IterbarStoreErrorCode =
   | "store_locked"
+  | "store_changed"
   | "lock_lost"
   | "store_closed"
   | "not_found"
@@ -15,6 +16,7 @@ export type IterbarStoreErrorCode =
 
 const storeErrorCodes: ReadonlySet<string> = new Set<IterbarStoreErrorCode>([
   "store_locked",
+  "store_changed",
   "lock_lost",
   "store_closed",
   "not_found",

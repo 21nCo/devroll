@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { legacyUpgrade, parseMessage, upgradeMessage, withLegacyUpgrade } from "./errors.js";
-import { feedbackKindSchema, feedbackSchema, feedbackStatusSchema, replyAuthorSchema } from "./feedback.js";
+import { feedbackKindSchema, feedbackSchema, feedbackStatusSchema, feedbackStoreIdentitySchema, replyAuthorSchema } from "./feedback.js";
 import { slotReportSchema } from "./registry.js";
 import {
   absolutePathSchema,
@@ -150,7 +150,7 @@ export const daemonStatusSchema = z.object({
   /** The folder that holds the feedback: deleting all data empties it. */
   feedbackDirectory: absolutePathSchema,
   /** The feedback store's identity across daemon restarts. Older daemons omit it. */
-  storeIdentity: z.string().min(1).max(128).optional(),
+  storeIdentity: feedbackStoreIdentitySchema.optional(),
 });
 
 export const daemonErrorCodeSchema = z.enum([
@@ -161,6 +161,7 @@ export const daemonErrorCodeSchema = z.enum([
   "unsupported_schema_version",
   "payload_too_large",
   "store_locked",
+  "store_changed",
   "internal",
 ]);
 

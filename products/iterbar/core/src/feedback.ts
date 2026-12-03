@@ -148,14 +148,23 @@ const chooseVariantFields = {
   choice: activeVariantSchema,
 };
 
+export const feedbackStoreIdentitySchema = z.string().min(1).max(128);
+
+const draftFields = {
+  ...contentFields,
+  evidenceWindow: evidenceWindowSchema.nullable(),
+  /** Reject the draft if the daemon's feedback store changed after the sender verified it. */
+  expectedStoreIdentity: feedbackStoreIdentitySchema.optional(),
+};
+
 /**
  * Bar -> daemon: a new feedback item before the daemon assigns ids and status. Sent as the
  * `feedback` part of a multipart `POST /feedback`, with optional `screenshot` (image/png) and
  * `evidence` (application/json) file parts. `evidenceWindow` describes the `evidence` part.
  */
 export const feedbackDraftSchema = z.discriminatedUnion("kind", [
-  z.object({ ...contentFields, ...commentFields, evidenceWindow: evidenceWindowSchema.nullable() }),
-  z.object({ ...contentFields, ...chooseVariantFields, evidenceWindow: evidenceWindowSchema.nullable() }),
+  z.object({ ...draftFields, ...commentFields }),
+  z.object({ ...draftFields, ...chooseVariantFields }),
 ]);
 
 const recordFields = {

@@ -406,7 +406,7 @@ class FileFeedbackStore implements FeedbackStore {
 
   async create(draft: FeedbackDraft, files: FeedbackFiles = {}): Promise<Feedback> {
     this.#assertOpen();
-    const { evidenceWindow, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
+    const { evidenceWindow, expectedStoreIdentity, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
     const screenshotData = files.screenshot == null ? null : checkScreenshot(files.screenshot);
     const evidenceData = files.evidence == null ? null : checkEvidence(files.evidence);
     if (screenshotData && content.screenshotUnavailableReason !== null) {
@@ -417,6 +417,9 @@ class FileFeedbackStore implements FeedbackStore {
     }
 
     return this.#exclusive(async () => {
+      if (expectedStoreIdentity !== undefined && expectedStoreIdentity !== this.#identity) {
+        throw new IterbarStoreError("store_changed", "The feedback store changed. Try Send all again.");
+      }
       const created = this.#clock.tick();
       const id = formatId("feedback", created);
       const timestamp = formatTimestamp(created);
@@ -512,7 +515,7 @@ class FileFeedbackStore implements FeedbackStore {
       const failed: string[] = [];
       const entries = (await listDirectory(this.paths.feedbackDirectory))
         .filter((entry) => entry.isDirectory() && isSafeId(entry.name));
-      if (entries.length > 0) {
+      if (entries.length > 0 && this.#identity !== undefined) {
         // Invalidate old batches before changing their data, including retries in tabs that miss delete events.
         const marker = randomUUID();
         const identity = await identifyStore(this.paths, marker);

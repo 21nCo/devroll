@@ -1115,7 +1115,7 @@ export class IterbarBarElement extends ElementBase {
 
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
-    batch: { readonly id: string; readonly size: number; readonly index: number } | null,
+    batch: { readonly id: string; readonly size: number; readonly index: number; readonly expectedStoreIdentity?: string } | null,
   ): FeedbackDraft {
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -1126,7 +1126,9 @@ export class IterbarBarElement extends ElementBase {
       activeVariants: [...pick.activeVariants],
       screenshotUnavailableReason: screenshot.ok ? null : screenshot.reason,
       evidenceWindow: evidence ? evidence.window : null,
-      ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
+      ...(batch ? {
+        batchId: batch.id, batchSize: batch.size, batchIndex: batch.index, expectedStoreIdentity: batch.expectedStoreIdentity,
+      } : {}),
     };
   }
 
@@ -1274,6 +1276,7 @@ export class IterbarBarElement extends ElementBase {
     }
     this.#batches.set(batchId, batch);
     const size = batch.size;
+    const expectedStoreIdentity = this.#project === null ? undefined : this.#batchStore?.identity ?? undefined;
     let ungrouped = false;
     let sent = 0;
     for (const draft of submitted) {
@@ -1286,7 +1289,7 @@ export class IterbarBarElement extends ElementBase {
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
         const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
-          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
+          { id: batchId, size, index: draft.batchIndex!, expectedStoreIdentity }), screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.
         if (feedback.batchId !== batchId) ungrouped = true;
         if (this.#connection === connection) this.#threads.merge(feedback);

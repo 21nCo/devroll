@@ -194,6 +194,11 @@ describe("feedback API", () => {
     const clearedInfo = await (await call(daemon, "/info")).json();
     expect(clearedInfo.storeIdentity).toEqual(expect.any(String));
     expect(clearedInfo.storeIdentity).not.toBe(info.storeIdentity);
+    const stale = await create(daemon, {
+      feedback: { ...commentDraft, evidenceWindow: null, expectedStoreIdentity: info.storeIdentity as string },
+    });
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.text)).toMatchObject({ error: { code: "store_changed" } });
     expect(await storedItems()).toEqual([]);
     expect((await client.next()).type).toBe("feedback.created");
     expect((await client.next()).type).toBe("feedback.created");
@@ -203,6 +208,17 @@ describe("feedback API", () => {
     const stopped = await call(daemon, "/shutdown", { method: "POST" });
     expect(stopped.status).toBe(202);
     await daemon.closed;
+  });
+
+  it("deletes feedback when the store marker is unusable", async () => {
+    await mkdir(join(iterbarPaths(root).directory, "store-id"), { recursive: true });
+    const daemon = await start();
+    expect(await (await call(daemon, "/info")).json()).not.toHaveProperty("storeIdentity");
+    const posted = await create(daemon, { feedback: { ...commentDraft, evidenceWindow: null } });
+    expect(posted.status).toBe(201);
+    const cleared = await call(daemon, "/feedback", { method: "DELETE" });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({ deleted: 1 });
   });
 
   it("identifies the same linked store across restarts and distinguishes a replaced or copied store", async () => {

@@ -75,6 +75,8 @@ export function toHttpError(error: unknown): DaemonHttpError | null {
         return invalidRequest(error.message);
       case "payload_too_large":
         return payloadTooLarge(error.message);
+      case "store_changed":
+        return new DaemonHttpError(409, "store_changed", error.message);
       case "store_locked":
       case "lock_lost":
         return new DaemonHttpError(503, "store_locked", error.message);
