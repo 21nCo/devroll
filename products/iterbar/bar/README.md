@@ -74,9 +74,9 @@ rather than `event.target` (the bar itself).
   `history.replaceState`, keeping every other parameter and the fragment. The
   bar also reports the page's slots to the daemon (`POST /slots`) under the
   page URL without its fragment or `iterbar` parameter.
-- **Comment mode**: the Comment button (or **C** anywhere outside a text
-  field) sets `commentMode` and dispatches the `iterbar-comment-mode` event
-  (bubbling and composed). See below.
+- **Comment mode**: the Comment button or the [configured shortcut](#layout-keyboard-and-styling)
+  (**C** by default outside text fields) sets `commentMode` and dispatches
+  the `iterbar-comment-mode` event (bubbling and composed).
 - **Draft tray**: comments picked and written but kept in the page (in
   memory, for this tab) until **Send all** posts them, in order, as one batch.
   Each draft can be edited or removed first, and hovering one outlines its
