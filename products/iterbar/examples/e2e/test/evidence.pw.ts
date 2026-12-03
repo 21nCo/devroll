@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { openFeedbackStore } from "@iterbar/cli/store";
 import { expect, test, type Page } from "@playwright/test";
 import {
   bearerAuthorization,
@@ -29,9 +30,6 @@ const CREDENTIALS = { authorization: ["Bearer", "example-evidence-token"].join("
 const FAILING_PATH = "/__evidence/";
 /** The body of every failed response, which no attachment may hold. */
 const RESPONSE_BODY = "example-evidence-response-body";
-/** Bounds each phase of fixture cleanup even when the daemon stops answering. */
-const CLEANUP_REQUEST_TIMEOUT_MS = 5_000;
-const FEEDBACK_POST_TIMEOUT_MS = 15_000;
 /** A WebSocket the page opens that this test answers itself: it echoes what it is sent. */
 const SOCKET_PATH = "/__evidence-socket";
 
@@ -60,56 +58,34 @@ async function daemonInfo(projectDirectory: string): Promise<DaemonInfo> {
   return parseMessage(daemonInfoSchema, JSON.parse(text), "daemon info");
 }
 
-async function daemonFetch(info: DaemonInfo, path: string, method = "GET", signal?: AbortSignal): Promise<Response> {
-  return fetch(`http://${info.host}:${info.port}${path}`, { method, signal, headers: { authorization: bearerAuthorization(info.token) } });
+async function daemonFetch(info: DaemonInfo, path: string): Promise<Response> {
+  return fetch(`http://${info.host}:${info.port}${path}`, { headers: { authorization: bearerAuthorization(info.token) } });
 }
 
-async function listFeedback(info: DaemonInfo, signal?: AbortSignal): Promise<Feedback[]> {
-  const response = await daemonFetch(info, "/feedback", "GET", signal);
+async function listFeedback(info: DaemonInfo): Promise<Feedback[]> {
+  const response = await daemonFetch(info, "/feedback");
   const { items } = parseMessage(feedbackListResponseSchema, await response.json(), "feedback list");
   return items;
 }
 
-/** Keep accepted writes visible to cleanup even if the page no longer waits for their responses. */
-async function trackFeedbackPosts(page: Page, info: DaemonInfo): Promise<() => Promise<void>> {
-  let stopping = false;
-  const pending = new Set<Promise<unknown>>();
-  await page.route(`http://${info.host}:${info.port}/feedback`, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    if (stopping) return route.abort();
-    const forwarded = route.fetch({ timeout: FEEDBACK_POST_TIMEOUT_MS });
-    pending.add(forwarded);
-    try {
-      const response = await forwarded.catch(() => undefined);
-      if (response) await route.fulfill({ response });
-      else await route.abort();
-    } finally {
-      pending.delete(forwarded);
-    }
-  });
-  return async () => {
-    stopping = true;
-    await Promise.allSettled(pending);
-  };
-}
-
-async function cleanFeedback(info: DaemonInfo, fixtureTexts: ReadonlySet<string>, knownIds: ReadonlySet<string>): Promise<void> {
-  const ids = new Set(knownIds);
-  const failures: unknown[] = [];
+async function cleanFeedback(root: string, fixtureTexts: ReadonlySet<string>, knownIds: ReadonlySet<string>): Promise<void> {
+  // The dev server has exited. Acquire the store's single-writer lock before removing records.
+  const store = await openFeedbackStore(root);
   try {
-    // A partial send may have stored items that the test never reached.
-    const items = await listFeedback(info, AbortSignal.timeout(CLEANUP_REQUEST_TIMEOUT_MS));
-    for (const item of items) if (fixtureTexts.has(item.text)) ids.add(item.id);
-  } catch (error) {
-    failures.push(error);
+    const ids = new Set(knownIds);
+    const failures: unknown[] = [];
+    try {
+      const items = await store.list();
+      for (const item of items) if (fixtureTexts.has(item.text)) ids.add(item.id);
+    } catch (error) {
+      failures.push(error);
+    }
+    const results = await Promise.allSettled([...ids].map((id) => store.delete(id)));
+    for (const result of results) if (result.status === "rejected") failures.push(result.reason);
+    if (failures.length) throw new AggregateError(failures, "Could not clean up Iterbar evidence feedback");
+  } finally {
+    await store.close();
   }
-  const signal = AbortSignal.timeout(CLEANUP_REQUEST_TIMEOUT_MS);
-  const results = await Promise.allSettled([...ids].map(async (id) => {
-    const response = await daemonFetch(info, `/feedback/${id}`, "DELETE", signal);
-    expect(response.status).toBe(204);
-  }));
-  for (const result of results) if (result.status === "rejected") failures.push(result.reason);
-  if (failures.length) throw new AggregateError(failures, "Could not clean up Iterbar evidence feedback");
 }
 
 /** The stored item whose text is `text`, once the daemon has it. */
@@ -142,7 +118,7 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
 interface EvidenceRun {
   root: string;
   dev: ViteProcess;
-  trackOwnedDaemon(info: DaemonInfo): Promise<void>;
+  verifyDaemon(info: DaemonInfo): void;
   knownIds: Set<string>;
   singleText: string;
   draftText: string;
@@ -151,17 +127,19 @@ interface EvidenceRun {
 
 for (const app of APPS) {
   const evidenceTest = test.extend<{ run: EvidenceRun }>({
-    run: [async ({ page }, use) => {
+    // Playwright reads fixture dependencies from the destructuring pattern, so an empty one is required here.
+    // eslint-disable-next-line no-empty-pattern
+    run: [async ({}, use) => {
       const root = await projectRoot(app);
       const runId = randomUUID();
       const dev = await startVite(app, "dev");
-      let ownedDaemon: { info: DaemonInfo; stopPosts: () => Promise<void> } | undefined;
+      let verifiedDaemon = false;
       const run: EvidenceRun = {
         root,
         dev,
-        async trackOwnedDaemon(candidate) {
-          expect(candidate).toMatchObject({ pid: dev.pid, projectRoot: root });
-          ownedDaemon = { info: candidate, stopPosts: await trackFeedbackPosts(page, candidate) };
+        verifyDaemon(info) {
+          expect(info).toMatchObject({ pid: dev.pid, projectRoot: root });
+          verifiedDaemon = true;
         },
         knownIds: new Set(),
         singleText: `evidence: sent with it ${runId}`,
@@ -171,14 +149,11 @@ for (const app of APPS) {
       try {
         await use(run);
       } finally {
-        try {
-          if (ownedDaemon) {
-            await ownedDaemon.stopPosts();
-            const fixtureTexts = new Set([run.singleText, run.draftText, run.removedText]);
-            await cleanFeedback(ownedDaemon.info, fixtureTexts, run.knownIds);
-          }
-        } finally {
-          await dev.stop();
+        // Once Vite exits, the daemon cannot land another POST after the cleanup listing.
+        await dev.stop();
+        if (verifiedDaemon) {
+          const fixtureTexts = new Set([run.singleText, run.draftText, run.removedText]);
+          await cleanFeedback(root, fixtureTexts, run.knownIds);
         }
       }
     }, { timeout: 90_000 }],
@@ -194,7 +169,7 @@ for (const app of APPS) {
       await page.goto(`${dev.origin}/`);
       await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
       const info = await daemonInfo(root);
-      await run.trackOwnedDaemon(info);
+      run.verifyDaemon(info);
 
       // Before the window: 40 s before the comment.
       await mark(page, "too-early");
