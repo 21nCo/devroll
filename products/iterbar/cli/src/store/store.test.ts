@@ -11,7 +11,7 @@ import { chooseVariantDraft, commentDraft, EVIDENCE, PNG, temporaryProject } fro
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
-  return { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+  return { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename), rm: vi.fn(actual.rm) };
 });
 
 let root: string;
@@ -303,13 +303,18 @@ describe("records", () => {
     } finally {
       allocation.mockReset();
     }
+    const later = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    expect(await store.deleteAll()).toEqual({ deleted: [later.id], failed: [], leftover: [] });
+    expect(store.identity).toEqual(expect.any(String));
+    expect(store.identity).not.toBe(previous);
     const reopened = await reopen(store);
-    expect(reopened.identity).toEqual(expect.any(String));
-    expect(reopened.identity).not.toBe(previous);
+    expect(reopened.identity).toBe(store.identity);
   });
 
   it("clears feedback even when the store marker cannot be moved", async () => {
     const store = await open();
+    const previous = store.identity;
+    expect(previous).toEqual(expect.any(String));
     const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
     const marker = join(store.paths.directory, "store-id");
     const { rename } = await vi.importActual<typeof fs>("node:fs/promises");
@@ -318,10 +323,35 @@ describe("records", () => {
       : rename(source, destination));
     try {
       expect(await store.deleteAll()).toEqual({ deleted: [item.id], failed: [], leftover: [] });
+      expect(store.identity).toEqual(expect.any(String));
+      expect(store.identity).not.toBe(previous);
+      expect(await readdir(store.paths.feedbackDirectory)).toEqual([]);
+    } finally {
+      move.mockReset();
+    }
+    const reopened = await reopen(store);
+    expect(reopened.identity).toBe(store.identity);
+    await expect(reopened.create({ ...commentDraft, expectedStoreIdentity: previous }, { screenshot: PNG, evidence: EVIDENCE }))
+      .rejects.toMatchObject({ code: "store_changed" });
+  });
+
+  it("still removes records when the store marker can neither be moved nor removed", async () => {
+    const store = await open();
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const marker = join(store.paths.directory, "store-id");
+    const actual = await vi.importActual<typeof fs>("node:fs/promises");
+    const denied = Object.assign(new Error("Test marker cannot change"), { code: "EACCES" });
+    const move = vi.mocked(fs.rename).mockImplementation((source, destination) => source === marker
+      ? Promise.reject(denied) : actual.rename(source, destination));
+    const remove = vi.mocked(fs.rm).mockImplementation((path, options) => path === marker
+      ? Promise.reject(denied) : actual.rm(path, options));
+    try {
+      expect(await store.deleteAll()).toEqual({ deleted: [item.id], failed: [], leftover: [] });
       expect(store.identity).toBeUndefined();
       expect(await readdir(store.paths.feedbackDirectory)).toEqual([]);
     } finally {
       move.mockReset();
+      remove.mockReset();
     }
   });
 

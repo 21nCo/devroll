@@ -147,6 +147,17 @@ async function moveStoreMarker(paths: IterbarPaths, from: string, to: string): P
   return true;
 }
 
+async function retireStoreMarker(paths: IterbarPaths, active: string, retired: string): Promise<"moved" | "removed" | undefined> {
+  if (await moveStoreMarker(paths, active, retired)) return "moved";
+  try {
+    await rm(active, { force: true });
+  } catch {
+    return undefined;
+  }
+  await syncDirectory(paths.directory).catch(() => undefined);
+  return "removed";
+}
+
 interface StoreGeneration {
   readonly marker: string;
   readonly identity: string;
@@ -296,7 +307,8 @@ function matchesListQuery(feedback: Feedback, filter: FeedbackListQuery, since: 
 
 class FileFeedbackStore implements FeedbackStore {
   readonly paths: IterbarPaths;
-  #generation: StoreGeneration | undefined;
+  /** A null generation needs recovery after a clear. Undefined means the store opened without one. */
+  #generation: StoreGeneration | null | undefined;
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
@@ -544,12 +556,12 @@ class FileFeedbackStore implements FeedbackStore {
       const failed: string[] = [];
       const entries = (await listDirectory(this.paths.feedbackDirectory))
         .filter((entry) => entry.isDirectory() && isSafeId(entry.name));
-      const previous = entries.length > 0 ? this.#generation : undefined;
+      const previous = entries.length > 0 || this.#generation === null ? this.#generation : undefined;
       const markerPath = storeMarkerPath(this.paths);
       const retiredPath = `${markerPath}.retired`;
       // A restart only recognizes the active marker. Move it aside before deleting records, even on a full disk.
-      let retired = previous !== undefined && await moveStoreMarker(this.paths, markerPath, retiredPath);
-      let untouched = previous !== undefined;
+      let retirement = previous === undefined ? undefined : await retireStoreMarker(this.paths, markerPath, retiredPath);
+      let untouched = previous != null;
       for (const entry of entries) {
         const path = feedbackRecordPath(this.#root, entry.name);
         const before = untouched ? await recordStamp(path) : undefined;
@@ -574,17 +586,21 @@ class FileFeedbackStore implements FeedbackStore {
         }
       }
       if (deleted.length > 0) await syncDirectory(this.paths.feedbackDirectory).catch(() => undefined);
-      if (previous) {
+      if (previous !== undefined) {
         const allUntouched = untouched && failed.length === entries.length;
-        if (allUntouched && retired) {
+        if (allUntouched && previous && retirement) {
           const original = await identifyStore(this.paths, previous.marker).catch(() => undefined);
-          if (original?.identity === previous.identity) await moveStoreMarker(this.paths, retiredPath, markerPath);
+          if (original?.identity === previous.identity) {
+            if (retirement === "moved") await moveStoreMarker(this.paths, retiredPath, markerPath);
+            else await createFileAtomic(this.paths.tmpDirectory, markerPath, previous.marker).catch(() => undefined);
+          }
         }
-        // If the marker move needed space, try again now that the deletions may have freed some.
-        if (!retired && !allUntouched) retired = await moveStoreMarker(this.paths, markerPath, retiredPath);
+        // If retiring the marker failed, try again now that the deletions may have freed space.
+        if (!retirement && !allUntouched) retirement = await retireStoreMarker(this.paths, markerPath, retiredPath);
         // Only allocate a new marker after deletion. Fall back to an unidentified store if the fence is unavailable.
-        this.#generation = retired || allUntouched ? await openStoreIdentity(this.paths).catch(() => undefined) : undefined;
-        if (retired) await rm(retiredPath, { force: true }).catch(() => undefined);
+        const generation = retirement || allUntouched ? await openStoreIdentity(this.paths).catch(() => undefined) : undefined;
+        this.#generation = generation ?? null;
+        if (retirement === "moved") await rm(retiredPath, { force: true }).catch(() => undefined);
       }
       return { deleted, failed, leftover };
     });
