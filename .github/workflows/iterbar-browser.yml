@@ -44,6 +44,11 @@ jobs:
         env:
           CI: "true"
         run: pnpm --filter @iterbar/examples-e2e test:browser
+      - name: Verify packed React and SvelteKit browser consumers
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          CI: "true"
+        run: node scripts/verify-iterbar-browser-consumer.mjs
       - name: Keep the Playwright report of a failed run
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
