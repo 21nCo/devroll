@@ -454,6 +454,42 @@ describe("engineStackStyle", () => {
     expect(maskOne(leak())).toMatchObject({ stack: MASKED });
   });
 
+  it.each([
+    { when: "before", installedBeforeProbe: true, expectedReads: 0 },
+    { when: "during", installedBeforeProbe: false, expectedReads: 1 },
+  ])("fails closed when a formatter is installed $when probing", ({ installedBeforeProbe, expectedReads }) => {
+    let constructions = 0;
+    let stackReads = 0;
+    class ProbeError {
+      constructor() {
+        constructions += 1;
+      }
+
+      get stack(): string {
+        stackReads += 1;
+        installFormatter();
+        return "probe@fixture.js:1:2";
+      }
+    }
+    const installFormatter = (): void => {
+      Object.defineProperty(ProbeError, "prepareStackTrace", { configurable: true, value: () => "fixture stack" });
+    };
+
+    if (installedBeforeProbe) installFormatter();
+    resetEngineStackStyle();
+    vi.stubGlobal("Error", ProbeError);
+    let style: ReturnType<typeof engineStackStyle>;
+    try {
+      style = engineStackStyle();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(style).toBeNull();
+    expect(constructions).toBe(expectedReads);
+    expect(stackReads).toBe(expectedReads);
+  });
+
   const formatters: Record<string, () => void> = {
     "an empty stack": () => {
       Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: () => "" });
@@ -479,7 +515,7 @@ describe("engineStackStyle", () => {
   };
 
   for (const [name, install] of Object.entries(formatters)) {
-    it(`fails closed when a formatter writes ${name} at probe time, and an at-sign line of a native V8 stack is masked`, () => {
+    it(`fails closed with a formatter for ${name} at probe time, and an at-sign line of a native V8 stack is masked`, () => {
       removeFormatters();
       install();
       resetEngineStackStyle();
