@@ -152,13 +152,22 @@ function attributeValue(attribute: AST.Attribute): Node | "text" | null {
 
 /**
  * The `Variants` uses of a script module (`.js`, `.ts`, `.svelte.ts`) that names `@iterbar/svelte`, read as the module
- * script of a component, with offsets in the module's own code. Null when it does not parse. Code that spells
- * `</script` would end that script early and hide what follows, so it is one usage that fails closed.
+ * script of a component, with offsets in the module's own code. Null when it does not parse. A closing script tag
+ * in the source fails closed unless the module has an erased type re-export and only static or erased statements.
  */
 export function svelteScriptVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): Found[] | null {
-  const close = code.search(/<\/script/i);
-  if (close >= 0) return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
   const open = `<script module${typescript ? ' lang="ts"' : ""}>`;
+  const close = code.search(/<\/script/i);
+  if (close >= 0) {
+    if (typescript) {
+      // Svelte finds the closing tag before parsing JavaScript. Change its case in the parser input so the
+      // whole module is parsed. This preserves token boundaries and cannot change a package name we match.
+      const escaped = code.replace(/<\/script(?=\s*>)/g, "</scripT");
+      const ast = parseComponent(parser, `${open}${escaped}</script>`, filename);
+      if (ast && hasStaticTypeReexports(ast)) return [];
+    }
+    return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
+  }
   const found = svelteVariants(parser, `${open}${code}</script>`, filename);
   return found?.map((usage) => ({ ...usage, start: Math.max(0, usage.start - open.length) })) ?? null;
 }
@@ -178,6 +187,42 @@ function typeOnly(declaration: Node, specifier: Node | null): boolean {
   return declaration.exportKind === "type" || specifier?.exportKind === "type";
 }
 
+function erasedExport(statement: Node): boolean {
+  // A value export with inline type specifiers can emit an empty runtime edge in verbatim module syntax.
+  return (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") && typeOnly(statement, null);
+}
+
+function staticConstant(declaration: Node): boolean {
+  if (!isNode(declaration.id) || declaration.id.type !== "Identifier" || !isNode(declaration.init)) return false;
+  const value = unwrapExpression(declaration.init);
+  return literalString(value) !== null ||
+    (value.type === "Literal" && (value.value === null || typeof value.value === "number" ||
+      typeof value.value === "boolean" || typeof value.value === "bigint"));
+}
+
+/** Proves the exception without interpreting runtime code, which can load the package through arbitrary aliases. */
+function hasStaticTypeReexports(ast: AST.Root): boolean {
+  let reexportsPackage = false;
+  for (const statement of (ast.module?.content.body ?? []) as unknown as Node[]) {
+    if (erasedExport(statement)) {
+      reexportsPackage ||= isNode(statement.source) && literalString(statement.source) === SVELTE_PACKAGE;
+      continue;
+    }
+    if (statement.type === "ImportDeclaration" && statement.importKind === "type") continue;
+    const exported = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration";
+    const declaration = exported && isNode(statement.declaration) ? statement.declaration : statement;
+    const ambient = declaration.declare === true &&
+      ["VariableDeclaration", "ClassDeclaration", "TSModuleDeclaration", "TSEnumDeclaration"].includes(declaration.type);
+    if (declaration.type === "TSTypeAliasDeclaration" || declaration.type === "TSInterfaceDeclaration" ||
+      declaration.type === "TSDeclareFunction" || declaration.type === "EmptyStatement" || ambient) continue;
+    if (declaration.type === "ExpressionStatement" && literalString(declaration.expression as Node) !== null) continue;
+    if (declaration.type === "VariableDeclaration" && declaration.kind === "const" &&
+      (declaration.declarations as Node[]).every(staticConstant)) continue;
+    return false;
+  }
+  return reexportsPackage;
+}
+
 /**
  * The `Variants` uses of a Svelte component, as the Svelte compiler's parser reads it: every `<Variants>` element with
  * the variants its attributes spell out, and every other use of `Variants` (`<svelte:component this={Variants}>`, a
@@ -186,13 +231,16 @@ function typeOnly(declaration: Node, specifier: Node | null): boolean {
  * on it.
  */
 export function svelteVariants(parser: SvelteParser, code: string, filename: string): Found[] | null {
-  let ast: AST.Root;
+  const ast = parseComponent(parser, code, filename);
+  return ast === null ? null : variantsIn(ast, code);
+}
+
+function parseComponent(parser: SvelteParser, code: string, filename: string): AST.Root | null {
   try {
-    ast = parser.parse(code, { filename, modern: true });
+    return parser.parse(code, { filename, modern: true });
   } catch {
     return null;
   }
-  return variantsIn(ast, code);
 }
 
 /** {@link svelteVariants} of a parsed component (or of a script module as its module script) and its code. */
