@@ -636,7 +636,6 @@ export class IterbarBarElement extends ElementBase {
     const valid = typeof value === "string" && (value === "" || COMMENT_SHORTCUT_LETTER.test(value));
     this.#commentShortcut = valid ? value : DEFAULT_COMMENT_SHORTCUT;
     this.#updateCommentShortcut();
-    if (this.isConnected && this.#state.panel === "settings") this.#renderSettings(false);
   }
 
   /**
@@ -870,6 +869,7 @@ export class IterbarBarElement extends ElementBase {
     if (shortcut) this.#comment.setAttribute("aria-keyshortcuts", shortcut);
     else this.#comment.removeAttribute("aria-keyshortcuts");
     tip(this.#comment, "Comment", shortcut, "Pick an element and write a comment on it. Esc leaves.");
+    this.#settings.commentShortcut = shortcut;
     if (this.#tooltipFor === this.#comment) this.#showTooltip(this.#comment);
   }
 
@@ -1379,7 +1379,6 @@ export class IterbarBarElement extends ElementBase {
     this.#settings.render({
       values: { x, theme, shortcuts, screenshots, pins },
       connected: this.#connectionKind === "connected",
-      commentShortcut: this.#comment.dataset.tipKeys ?? null,
       connectionLabel: STATUS_TEXT[this.#connectionKind],
       threadCount: this.#threads.threads.length,
       draftCount: this.#drafts.length,

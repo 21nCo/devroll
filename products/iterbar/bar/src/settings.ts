@@ -60,7 +60,6 @@ export interface SettingsOptions {
 /** What the bar knows when the sheet renders. */
 export interface SettingsContext {
   readonly values: SettingsValues;
-  readonly commentShortcut: string | null;
   readonly connected: boolean;
   readonly connectionLabel: string;
   readonly threadCount: number;
@@ -136,6 +135,7 @@ export class SettingsPanel {
   readonly #daemon = h("div", { class: "settings-group", "data-role": "settings-daemon" });
   readonly #updates = h("div", { class: "settings-group", "data-role": "settings-updates" });
   readonly #toolbar = h("div", { class: "settings-group", "data-role": "settings-toolbar" });
+  readonly #shortcutDetail = h("span", { class: "muted settings-detail" });
   readonly #data = h("div", { class: "settings-group", "data-role": "settings-data" });
   /** How the last action went. */
   readonly #status = h("p", { class: "settings-status", role: "status", "data-role": "settings-message", hidden: true });
@@ -170,6 +170,12 @@ export class SettingsPanel {
       section("Updates", this.#updates),
       section("Toolbar", this.#toolbar),
       section("Data", this.#data));
+  }
+
+  /** Uses the same key as the Comment tooltip. An empty string leaves only the toolbar shortcut. */
+  set commentShortcut(shortcut: string) {
+    this.#shortcutDetail.textContent = shortcut ? `${shortcut} for comment mode, Ctrl/Cmd+. to show or hide the toolbar.`
+      : "Ctrl/Cmd+. shows or hides the toolbar.";
   }
 
   /** Renders with what the bar knows now; `refreshInfo` asks the daemon for its process and store again. */
@@ -500,21 +506,19 @@ export class SettingsPanel {
       });
       return h("div", { class: "settings-row" }, h("span", { class: "settings-label" }, label), group);
     };
-    const toggle = (label: string, detail: string, role: string, checked: boolean, set: (value: boolean) => void) => {
+    const toggle = (label: string, detail: string | HTMLElement, role: string, checked: boolean, set: (value: boolean) => void) => {
       const input = h("input", { type: "checkbox", "data-role": role });
       input.checked = checked;
       input.addEventListener("change", () => set(input.checked));
-      return h("label", { class: "settings-toggle" }, input, h("span", {}, h("span", { class: "settings-label" }, label), h("span", { class: "muted settings-detail" }, detail)));
+      const description = typeof detail === "string" ? h("span", { class: "muted settings-detail" }, detail) : detail;
+      return h("label", { class: "settings-toggle" }, input, h("span", {}, h("span", { class: "settings-label" }, label), description));
     };
     const nearest = POSITIONS.reduce((best, each) => (Math.abs(each.x - values.x) < Math.abs(best.x - values.x) ? each : best));
     this.#toolbar.replaceChildren(
       choice("Position", "settings-position", POSITIONS.map((each) => ({ label: each.label, value: each.x })), Math.abs(nearest.x - values.x) < 0.01 ? nearest.x : -1,
         (x) => this.#options.onChange({ x })),
       choice("Colours", "settings-theme", THEMES, values.theme, (theme) => this.#options.onChange({ theme })),
-      toggle("Keyboard shortcuts",
-        context.commentShortcut ? `${context.commentShortcut} for comment mode, Ctrl/Cmd+. to show or hide the toolbar.`
-          : "Ctrl/Cmd+. shows or hides the toolbar.",
-        "settings-shortcuts", values.shortcuts,
+      toggle("Keyboard shortcuts", this.#shortcutDetail, "settings-shortcuts", values.shortcuts,
         (shortcuts) => this.#options.onChange({ shortcuts })),
       toggle("Screenshots", "Each comment takes a screenshot of its element for your agent.", "settings-screenshots", values.screenshots,
         (screenshots) => this.#options.onChange({ screenshots })),
