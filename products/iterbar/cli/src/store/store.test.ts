@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
 import { chmod, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -7,6 +8,11 @@ import { attachmentPath, feedbackRecordPath, iterbarPaths } from "@iterbar/core/
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openFeedbackStore, type FeedbackStore, type OpenFeedbackStoreOptions } from "./store.js";
 import { chooseVariantDraft, commentDraft, EVIDENCE, PNG, temporaryProject } from "./test-support/helpers.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+});
 
 let root: string;
 let cleanup: () => Promise<void>;
@@ -279,6 +285,44 @@ describe("records", () => {
     expect(await readdir(iterbarPaths(root).feedbackDirectory)).toEqual([]);
     await expect(store.get(item.id)).rejects.toMatchObject({ code: "not_found" });
     await expect(store.delete(item.id)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("clears feedback even when a full disk refuses marker allocation", async () => {
+    const store = await open();
+    const previous = store.identity;
+    expect(previous).toEqual(expect.any(String));
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const { open: openFile } = await vi.importActual<typeof fs>("node:fs/promises");
+    const allocation = vi.mocked(fs.open).mockImplementation((...args) => args[1] === "wx"
+      ? Promise.reject(Object.assign(new Error("Test disk is full"), { code: "ENOSPC" }))
+      : openFile(...args));
+    try {
+      expect(await store.deleteAll()).toEqual({ deleted: [item.id], failed: [], leftover: [] });
+      expect(store.identity).toBeUndefined();
+      expect(await readdir(store.paths.feedbackDirectory)).toEqual([]);
+    } finally {
+      allocation.mockReset();
+    }
+    const reopened = await reopen(store);
+    expect(reopened.identity).toEqual(expect.any(String));
+    expect(reopened.identity).not.toBe(previous);
+  });
+
+  it("clears feedback even when the store marker cannot be moved", async () => {
+    const store = await open();
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const marker = join(store.paths.directory, "store-id");
+    const { rename } = await vi.importActual<typeof fs>("node:fs/promises");
+    const move = vi.mocked(fs.rename).mockImplementation((source, destination) => source === marker
+      ? Promise.reject(Object.assign(new Error("Test disk is full"), { code: "ENOSPC" }))
+      : rename(source, destination));
+    try {
+      expect(await store.deleteAll()).toEqual({ deleted: [item.id], failed: [], leftover: [] });
+      expect(store.identity).toBeUndefined();
+      expect(await readdir(store.paths.feedbackDirectory)).toEqual([]);
+    } finally {
+      move.mockReset();
+    }
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

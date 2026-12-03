@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -133,6 +133,18 @@ async function ensureGitignore(paths: IterbarPaths): Promise<void> {
 
 function storeMarkerPath(paths: IterbarPaths): string {
   return join(paths.directory, "store-id");
+}
+
+/** Moves a marker within the store directory without allocating a new file. */
+async function moveStoreMarker(paths: IterbarPaths, from: string, to: string): Promise<boolean> {
+  try {
+    await rename(from, to);
+  } catch {
+    return false;
+  }
+  // If the flush fails, continue deletion as before the store had a generation fence.
+  await syncDirectory(paths.directory).catch(() => undefined);
+  return true;
 }
 
 interface StoreGeneration {
@@ -532,14 +544,12 @@ class FileFeedbackStore implements FeedbackStore {
       const failed: string[] = [];
       const entries = (await listDirectory(this.paths.feedbackDirectory))
         .filter((entry) => entry.isDirectory() && isSafeId(entry.name));
-      const previous = this.#generation;
-      let generation = previous;
-      if (entries.length > 0 && previous) {
-        // Persist the write fence before changing any record, so a restart cannot reuse the old generation.
-        generation = await identifyStore(this.paths, randomUUID());
-        await writeFileAtomic(this.paths.tmpDirectory, storeMarkerPath(this.paths), generation.marker);
-      }
-      let untouched = generation !== previous;
+      const previous = entries.length > 0 ? this.#generation : undefined;
+      const markerPath = storeMarkerPath(this.paths);
+      const retiredPath = `${markerPath}.retired`;
+      // A restart only recognizes the active marker. Move it aside before deleting records, even on a full disk.
+      let retired = previous !== undefined && await moveStoreMarker(this.paths, markerPath, retiredPath);
+      let untouched = previous !== undefined;
       for (const entry of entries) {
         const path = feedbackRecordPath(this.#root, entry.name);
         const before = untouched ? await recordStamp(path) : undefined;
@@ -552,21 +562,6 @@ class FileFeedbackStore implements FeedbackStore {
           untouched = before !== undefined && before === await recordStamp(path);
         }
       }
-      if (untouched && previous && failed.length === entries.length) {
-        const original = await identifyStore(this.paths, previous.marker).catch(() => undefined);
-        if (original?.identity === previous.identity) {
-          const markerPath = storeMarkerPath(this.paths);
-          try {
-            await writeFileAtomic(this.paths.tmpDirectory, markerPath, previous.marker);
-            generation = previous;
-          } catch {
-            // A failed directory flush can follow a successful rename. Use the marker actually on disk.
-            if (await readFile(markerPath, "utf8").catch(() => undefined) === previous.marker) generation = previous;
-          }
-        }
-      }
-      // POSTs are serialized behind this operation. GET /info never sees a provisional generation.
-      this.#generation = generation;
       // Items whose record went but whose folder (attachments) could not be removed: deleted, yet files remain. One
       // more try now; the next start's sweep removes what is still there.
       const leftover: string[] = [];
@@ -579,6 +574,18 @@ class FileFeedbackStore implements FeedbackStore {
         }
       }
       if (deleted.length > 0) await syncDirectory(this.paths.feedbackDirectory).catch(() => undefined);
+      if (previous) {
+        const allUntouched = untouched && failed.length === entries.length;
+        if (allUntouched && retired) {
+          const original = await identifyStore(this.paths, previous.marker).catch(() => undefined);
+          if (original?.identity === previous.identity) await moveStoreMarker(this.paths, retiredPath, markerPath);
+        }
+        // If the marker move needed space, try again now that the deletions may have freed some.
+        if (!retired && !allUntouched) retired = await moveStoreMarker(this.paths, markerPath, retiredPath);
+        // Only allocate a new marker after deletion. Fall back to an unidentified store if the fence is unavailable.
+        this.#generation = retired || allUntouched ? await openStoreIdentity(this.paths).catch(() => undefined) : undefined;
+        if (retired) await rm(retiredPath, { force: true }).catch(() => undefined);
+      }
       return { deleted, failed, leftover };
     });
   }
