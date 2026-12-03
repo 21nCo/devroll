@@ -333,13 +333,16 @@ test("a wrapped toolbar keeps its drop position at 280 px", async ({ page, openF
   await expect(inBar(page, ".dock")).toHaveAttribute("data-dragging", "");
   const drop = (await toolbar.boundingBox())!;
   expect(drop.height).toBeGreaterThan(collapsed.height * 1.5);
-  expect((await logo.boundingBox())!.x).toBeGreaterThan(start.x + 8);
+  const dropLogoX = (await logo.boundingBox())!.x;
+  expect(dropLogoX).toBeGreaterThan(start.x + 8);
   await page.mouse.up();
   expect(Math.abs((await toolbar.boundingBox())!.x - drop.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await logo.boundingBox())!.x - dropLogoX)).toBeLessThanOrEqual(1);
 
   await page.mouse.move(5, 5);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(Math.abs((await toolbar.boundingBox())!.x - drop.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await logo.boundingBox())!.x - dropLogoX)).toBeLessThanOrEqual(1);
   await expect(logo).toHaveAttribute("aria-expanded", "true");
 });
 
