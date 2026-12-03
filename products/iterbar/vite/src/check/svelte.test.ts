@@ -6,15 +6,28 @@ const typeReexport = 'export type { Variants } from "@iterbar/svelte";';
 const closingText = 'export const html = "</script>";';
 
 describe("Svelte scanning around closing script text", () => {
-  it("ignores an erased type re-export in a TypeScript module", () => {
-    const code = `${closingText}\n${typeReexport}\n// </script >`;
+  it.each([
+    typeReexport,
+    'export { type Variants } from "@iterbar/svelte";',
+    'export type * as Iterbar from "@iterbar/svelte";',
+  ])("ignores an erased type re-export in a static TypeScript module: %s", (reexport) => {
+    const code = `${closingText}\n${reexport}\n// </script >`;
+    expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
+  });
+
+  it("allows erased imports and declarations alongside the re-export", () => {
+    const code = `"</script>";\n${typeReexport}\nimport type { Variants as Local } from "@iterbar/svelte"; export type LocalVariants = Local;`;
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([]);
   });
 
   it.each([
     'export { Variants as Slot } from "@iterbar/svelte";',
     'export { VariantsProvider as Provider } from "@iterbar/svelte";',
+    'import { Variants as Unused } from "@iterbar/svelte";',
     'export const load = () => import("@iterbar/svelte");',
+    'const pkg = "@iterbar/svelte"; export const load = () => import(/* @vite-ignore */ pkg);',
+    'const get = process["get" + "BuiltinModule"]; export const load = (module: string, factory: string, name: string) => get(module)[factory](import.meta.url)(name).Variants;',
+    'const handlers = [() => 1] as const; export const initial = handlers[0]();',
   ])("keeps the closing-tag warning with a runtime edge: %s", (runtime) => {
     const code = `${closingText}\n${typeReexport}\n${runtime}`;
     expect(svelteScriptVariants({ parse }, code, "ui.ts", true)).toEqual([

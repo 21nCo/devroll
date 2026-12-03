@@ -153,7 +153,7 @@ function attributeValue(attribute: AST.Attribute): Node | "text" | null {
 /**
  * The `Variants` uses of a script module (`.js`, `.ts`, `.svelte.ts`) that names `@iterbar/svelte`, read as the module
  * script of a component, with offsets in the module's own code. Null when it does not parse. A closing script tag
- * in the source fails closed unless the module's only uses of the package are erased type re-exports.
+ * in the source fails closed unless the module has an erased type re-export and only static or erased statements.
  */
 export function svelteScriptVariants(parser: SvelteParser, code: string, filename: string, typescript: boolean): Found[] | null {
   const open = `<script module${typescript ? ' lang="ts"' : ""}>`;
@@ -164,11 +164,7 @@ export function svelteScriptVariants(parser: SvelteParser, code: string, filenam
       // whole module is parsed. This preserves token boundaries and cannot change a package name we match.
       const escaped = code.replace(/<\/script(?=\s*>)/g, "</scripT");
       const ast = parseComponent(parser, `${open}${escaped}</script>`, filename);
-      const declarations = ((ast?.module?.content.body ?? []) as unknown as Node[])
-        .filter((statement) => isNode(statement.source) && statement.source.value === SVELTE_PACKAGE);
-      if (ast && declarations.length > 0 && declarations.every((statement) =>
-        (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") && typeOnly(statement, null))
-        && variantsIn(ast, code).length === 0) return [];
+      if (ast && hasStaticTypeReexports(ast)) return [];
     }
     return [{ start: close, slot: null, variants: { reason: "the module's code contains </script>, so its Variants cannot be checked" } }];
   }
@@ -189,6 +185,40 @@ export function builtScriptVariants(program: unknown, code: string): Found[] | n
 /** Whether an export of `@iterbar/svelte` or of a local name is erased as a type: `export type { … }`, `{ type … }`. */
 function typeOnly(declaration: Node, specifier: Node | null): boolean {
   return declaration.exportKind === "type" || specifier?.exportKind === "type";
+}
+
+function erasedExport(statement: Node): boolean {
+  if (statement.type === "ExportAllDeclaration") return typeOnly(statement, null);
+  if (statement.type !== "ExportNamedDeclaration") return false;
+  if (typeOnly(statement, null)) return true;
+  const specifiers = statement.specifiers as Node[];
+  return specifiers.length > 0 && specifiers.every((specifier) => typeOnly(statement, specifier));
+}
+
+function staticConstant(declaration: Node): boolean {
+  if (!isNode(declaration.id) || declaration.id.type !== "Identifier" || !isNode(declaration.init)) return false;
+  const value = unwrapExpression(declaration.init);
+  return literalString(value) !== null ||
+    (value.type === "Literal" && (value.value === null || typeof value.value === "number" || typeof value.value === "boolean"));
+}
+
+/** Proves the exception without interpreting runtime code, which can load the package through arbitrary aliases. */
+function hasStaticTypeReexports(ast: AST.Root): boolean {
+  let reexportsPackage = false;
+  for (const statement of (ast.module?.content.body ?? []) as unknown as Node[]) {
+    if (erasedExport(statement)) {
+      reexportsPackage ||= isNode(statement.source) && literalString(statement.source) === SVELTE_PACKAGE;
+      continue;
+    }
+    if (statement.type === "ImportDeclaration" && statement.importKind === "type") continue;
+    const declaration = statement.type === "ExportNamedDeclaration" && isNode(statement.declaration) ? statement.declaration : statement;
+    if (declaration.type === "TSTypeAliasDeclaration" || declaration.type === "TSInterfaceDeclaration" || declaration.type === "EmptyStatement") continue;
+    if (declaration.type === "ExpressionStatement" && literalString(declaration.expression as Node) !== null) continue;
+    if (declaration.type === "VariableDeclaration" && declaration.kind === "const" &&
+      (declaration.declarations as Node[]).every(staticConstant)) continue;
+    return false;
+  }
+  return reexportsPackage;
 }
 
 /**
