@@ -394,7 +394,9 @@ Removing the element closes the stream and cancels every timer.
   storage under `iterbar:toolbar:<project>` when the bar is given a `project`
   (the Vite plugin passes the project's root), or `iterbar:toolbar` for the
   whole origin otherwise. The toolbar and panel take pointer events only
-  where they are drawn.
+  where they are drawn. When updating a mounted bar, leave out `project` to
+  retain its current project. Pass `project: null` when the new daemon
+  serves another store and there is no project path to supply.
 - Every toolbar control has an accessible name and a tooltip, shown on hover
   (after a short delay) and on keyboard focus: a short label, its shortcut
   where there is one, and for some a line that explains it.

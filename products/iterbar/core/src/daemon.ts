@@ -149,6 +149,8 @@ export const daemonStatusSchema = z.object({
   projectRoot: absolutePathSchema,
   /** The folder that holds the feedback: deleting all data empties it. */
   feedbackDirectory: absolutePathSchema,
+  /** The feedback store's identity across daemon restarts. Older daemons omit it. */
+  storeIdentity: z.string().min(1).max(128).optional(),
 });
 
 export const daemonErrorCodeSchema = z.enum([

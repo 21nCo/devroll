@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -81,6 +81,8 @@ export interface OpenFeedbackStoreOptions {
 /** Feedback, replies, status changes and attachments under a project's `.iterbar/`, owned by this process. */
 export interface FeedbackStore {
   readonly paths: IterbarPaths;
+  /** Stable for the lifetime of this .iterbar store, across daemon restarts. */
+  readonly identity: string | undefined;
   /** Items matching every given filter, oldest first. `since` keeps items with `updatedAt >= since`. */
   list(query?: FeedbackListQuery): Promise<Feedback[]>;
   /** One item; throws `not_found` when it does not exist. */
@@ -127,6 +129,22 @@ async function ensureGitignore(paths: IterbarPaths): Promise<void> {
       if (errnoCode(error) !== "ENOENT" || attempt >= 3) throw error;
     }
   }
+}
+
+/** Creates the identity under the store lock. An invalid existing marker cannot verify a store match. */
+async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefined> {
+  const path = join(paths.directory, "store-id");
+  const existing = await lstat(path).catch((error: unknown) => {
+    if (errnoCode(error) === "ENOENT") return null;
+    throw error;
+  });
+  if (existing && (!existing.isFile() || existing.size !== 36)) return undefined;
+  if (!existing) {
+    const identity = randomUUID();
+    if (await createFileAtomic(paths.tmpDirectory, path, identity)) return identity;
+  }
+  const identity = await readFile(path, "utf8");
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(identity) ? identity : undefined;
 }
 
 /** Whether `path` is a directory (empty or not); `false` when it does not exist. */
@@ -238,6 +256,7 @@ function matchesListQuery(feedback: Feedback, filter: FeedbackListQuery, since: 
 
 class FileFeedbackStore implements FeedbackStore {
   readonly paths: IterbarPaths;
+  readonly identity: string | undefined;
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
@@ -245,8 +264,9 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   #closing: Promise<void> | undefined;
 
-  constructor(paths: IterbarPaths, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
+  constructor(paths: IterbarPaths, identity: string | undefined, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
     this.paths = paths;
+    this.identity = identity;
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
@@ -609,8 +629,9 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   try {
     const clock = new StoreClock(options.now);
     await sweep(paths, clock);
+    const identity = await openStoreIdentity(paths);
     await lock.confirmAcquired();
-    return new FileFeedbackStore(paths, lock, clock, options);
+    return new FileFeedbackStore(paths, identity, lock, clock, options);
   } catch (error) {
     await lock.release();
     throw error;

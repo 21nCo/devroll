@@ -380,8 +380,8 @@ export class IterbarBarElement extends ElementBase {
    */
   readonly #batches = new Map<string, { next: number; size: number }>();
   #sendingBatch = false;
-  /** The daemon (origin and token) the tray's batches were sent to. */
-  #batchStore: string | null = null;
+  /** The connection and authenticated store identity for the tray's current batch. */
+  #batchStore: { key: string; identity: string | null } | null = null;
   #batchError: string | null = null;
   #daemonUrl: string | null = null;
   #token: string | null = null;
@@ -1210,13 +1210,46 @@ export class IterbarBarElement extends ElementBase {
   async #sendAll(): Promise<void> {
     if (this.#sendingBatch || this.#drafts.length === 0) return;
     const connection = this.#connection;
+    const key = this.#connectionKey;
     const problem = this.#sendProblem(this.#drafts[0]!.pick);
-    if (!connection || problem) {
+    if (!connection || key === null || problem) {
       this.#batchError = problem;
       this.#renderDrafts();
       return;
     }
     const submitted = [...this.#drafts];
+    this.#sendingBatch = true;
+    this.#batchError = null;
+    // Anchor the evidence window to the button press, before any request to identify the store.
+    const evidence = this.#evidence && submitted.some((draft) => draft.evidence)
+      ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
+      : null;
+    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
+    this.#batchEvidence = batchEvidence;
+    const previousStore = this.#batchStore;
+    if (previousStore?.key !== key || previousStore.identity === null) {
+      this.#renderDrafts();
+      const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => null);
+      if (this.#connection !== connection) {
+        evidence?.remove();
+        this.#batchEvidence = null;
+        this.#sendingBatch = false;
+        this.#batchError = "The daemon changed before sending. Try Send all again.";
+        this.#renderDrafts();
+        return;
+      }
+      // The authenticated identity survives a restart and distinguishes a replacement store at the same path.
+      // Without a project or a verified match, credentials identify the store as before.
+      if (previousStore && previousStore.key !== key && (!this.#project || identity === null || identity !== previousStore.identity)) {
+        this.#batches.clear();
+        for (const draft of this.#drafts) {
+          draft.batchId = null;
+          draft.batchIndex = null;
+          draft.mayBeStored = false;
+        }
+      }
+      this.#batchStore = { key, identity };
+    }
     let batchId = submitted.find((draft) => draft.batchId !== null)?.batchId ?? localId("batch");
     // Drafts new to the batch take places after every one it has given out (stored, failed and kept, or withdrawn),
     // and count toward its size, which a withdrawn draft no longer does.
@@ -1236,14 +1269,6 @@ export class IterbarBarElement extends ElementBase {
     this.#batches.set(batchId, batch);
     const size = batch.size;
     let ungrouped = false;
-    this.#sendingBatch = true;
-    this.#batchError = null;
-    // The batch's evidence window is anchored now, when Send all is pressed; every draft that keeps its evidence gets it.
-    const evidence = this.#evidence && submitted.some((draft) => draft.evidence)
-      ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
-      : null;
-    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
-    this.#batchEvidence = batchEvidence;
     let sent = 0;
     for (const draft of submitted) {
       draft.state = "sending";
@@ -1264,8 +1289,7 @@ export class IterbarBarElement extends ElementBase {
       } catch (error) {
         draft.state = "failed";
         draft.error = (error as Error).message;
-        // Only for this attempt's batch: switching to another daemon meanwhile has taken the draft out of it, while a
-        // reconnection to the same daemon leaves it there, where the comment may be stored.
+        // The next Send all checks the store before using this attempt's batch or storage warning again.
         if (error instanceof DaemonRequestError && error.mayBeStored && draft.batchId === batchId) {
           draft.mayBeStored = true;
         }
@@ -1634,20 +1658,6 @@ export class IterbarBarElement extends ElementBase {
       this.#slots.resetPages();
     }
     this.#connectionKey = key;
-    if (parsed.ok) {
-      // A batch lives in one daemon's store: drafts waiting to be retried start a new batch with another daemon. The
-      // daemon is compared as parsed (its origin and token), so a URL written differently is still the same one.
-      const store = JSON.stringify([parsed.config.url, parsed.config.token]);
-      if (this.#batchStore !== null && store !== this.#batchStore) {
-        this.#batches.clear();
-        for (const draft of this.#drafts) {
-          draft.batchId = null;
-          draft.batchIndex = null;
-          draft.mayBeStored = false;
-        }
-      }
-      this.#batchStore = store;
-    }
     // Whatever the settings showed or were about to do concerned the earlier daemon (also when there is none now).
     this.#settings.resetForConnection();
     if (!parsed.ok) {

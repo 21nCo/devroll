@@ -1,5 +1,6 @@
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { join } from "node:path";
 import {
   daemonInfoSchema,
   feedbackSchema,
@@ -185,6 +186,7 @@ describe("feedback API", () => {
     expect(info).toEqual({
       schemaVersion: 2, pid: process.pid, startedAt: daemon.info.startedAt, projectRoot: daemon.info.projectRoot,
       feedbackDirectory: iterbarPaths(daemon.info.projectRoot).feedbackDirectory,
+      storeIdentity: expect.any(String),
     });
     const cleared = await call(daemon, "/feedback", { method: "DELETE" });
     expect(cleared.status).toBe(200);
@@ -198,6 +200,33 @@ describe("feedback API", () => {
     const stopped = await call(daemon, "/shutdown", { method: "POST" });
     expect(stopped.status).toBe(202);
     await daemon.closed;
+  });
+
+  it("identifies the same linked store across restarts and a new store at the same path", async () => {
+    const link = join(root, "linked-project");
+    await symlink(root, link, "junction");
+    const daemon = await startDaemon({ projectRoot: link, onError: (error) => unexpected.push(error) });
+    running.push(daemon);
+    const info = await call(daemon, "/info");
+    expect(info.status).toBe(200);
+    const linked = await info.json();
+    expect(linked).toMatchObject({
+      projectRoot: link,
+      storeIdentity: expect.any(String),
+    });
+    const posted = await create(daemon, { feedback: { ...commentDraft, evidenceWindow: null } });
+    expect(posted.status).toBe(201);
+    await daemon.close();
+    const restarted = await start();
+    const verified = await (await call(restarted, "/info")).json();
+    expect(verified.storeIdentity).toBe(linked.storeIdentity);
+    await restarted.close();
+    await rename(iterbarPaths(root).directory, join(root, "retired-store"));
+    const replacement = await start();
+    const replaced = await (await call(replacement, "/info")).json();
+    expect(replaced.feedbackDirectory).toBe(verified.feedbackDirectory);
+    expect(replaced.storeIdentity).toEqual(expect.any(String));
+    expect(replaced.storeIdentity).not.toBe(linked.storeIdentity);
   });
 
   // Moves tens of MiB through the daemon.

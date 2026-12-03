@@ -56,7 +56,12 @@ export async function fakeDaemon(
   page: Page,
   origin: string,
   items: Feedback[] = [],
-  options: { readonly socket?: boolean } = {},
+  options: {
+    readonly socket?: boolean;
+    readonly projectRoot?: string;
+    readonly feedbackDirectory?: string;
+    readonly storeIdentity?: string;
+  } = {},
 ): Promise<FakeDaemon> {
   const port = nextPort++;
   const url = `http://127.0.0.1:${port}`;
@@ -163,9 +168,14 @@ export async function fakeDaemon(
       return;
     }
     if (request.method() === "GET" && path === "/info") {
+      const projectRoot = options.projectRoot ?? "/work/shop";
+      const feedbackDirectory = options.feedbackDirectory ?? `${projectRoot}/.iterbar/feedback`;
       await route.fulfill({
         status: 200, headers: cors, contentType: "application/json",
-        body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, pid: 4242, startedAt: "2026-01-01T00:00:00.000Z", projectRoot: "/work/shop", feedbackDirectory: "/work/shop/.iterbar/feedback" }),
+        body: JSON.stringify({
+          schemaVersion: SCHEMA_VERSION, pid: 4242, startedAt: "2026-01-01T00:00:00.000Z",
+          projectRoot, feedbackDirectory, storeIdentity: options.storeIdentity ?? feedbackDirectory,
+        }),
       });
       return;
     }
