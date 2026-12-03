@@ -80,9 +80,7 @@ function checkPlugin(): Plugin {
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
   const collector: CheckCollector = {
     configs: new WeakSet(),
-    instrumented: new WeakSet(),
     initializing: new Set(),
-    guardedOptions: new WeakSet(),
     environments: new Map(),
     usages: new Map(),
     graphs: new WeakMap(),

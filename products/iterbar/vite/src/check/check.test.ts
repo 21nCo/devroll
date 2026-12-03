@@ -1255,6 +1255,23 @@ describe("iterbar check without the analysis", () => {
     expect(result).toMatchObject({ passed: true, error: null, leftovers: [] });
   });
 
+  it("scopes a component loaded by an early buildStart hook to the checked build", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const preload: Plugin = {
+      name: "preload-component",
+      buildStart: {
+        order: "pre",
+        sequential: true,
+        async handler() {
+          await this.load({ id: join(root, "src/App.tsx") });
+        },
+      },
+    };
+    const result = await check("react", [preload, iterbar()]);
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
   it("keeps concurrent environments' compiler analysis independent", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`));
     let reached!: () => void;
@@ -1333,6 +1350,35 @@ describe("iterbar check without the analysis", () => {
     } finally {
       if ("close" in output) await output.close();
     }
+  });
+
+  it("suppresses watch for both checks when they share effective build options", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    let shared: BuildEnvironment["config"]["build"] | undefined;
+    const shareOptions: Plugin = {
+      name: "share-build-options",
+      configResolved(config) {
+        const client = config.environments.client!;
+        if (!shared) {
+          shared = client.build;
+          shared.watch = {};
+        }
+        client.build = shared;
+      },
+    };
+    const result = await check("react", [iterbar(), shareOptions], {
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          await builder.build(environment);
+          const nested = await check("react", [iterbar(), shareOptions]);
+          if (!nested.passed) throw new Error(nested.report);
+          await builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(shared?.watch).toEqual({});
   });
 
   it("preserves the factory receiver and an environment's own plugin list", async () => {
@@ -1445,6 +1491,22 @@ describe("iterbar check next to other builds in the process", () => {
     });
   }
 
+  it("collects an awaited child build from a builder created before the check", async () => {
+    await writeChildSlot();
+    const child = await createBuilder({
+      root, configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: BUILD,
+    }, true);
+    const secondary: Plugin = {
+      name: "use-existing-builder",
+      async closeBundle() {
+        await child.build(child.environments.client!);
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+  });
+
   it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
     await writeChildSlot();
     const secondary: PluginOption = {
@@ -1537,9 +1599,10 @@ describe("iterbar check next to other builds in the process", () => {
   });
 
   it.each([
-    { firstBuild: "succeeds", invalidOutput: false, expectedWatch: [false, true] },
-    { firstBuild: "rejects before Rollup", invalidOutput: true, expectedWatch: [true] },
-  ])("keeps a resumed child to one build when its first build $firstBuild", async ({ invalidOutput, expectedWatch }) => {
+    { firstBuild: "succeeds", failure: null, expectedWatch: [false, true] },
+    { firstBuild: "rejects its output before Rollup", failure: "output", expectedWatch: [true] },
+    { firstBuild: "rejects its input before reading the plugins", failure: "input", expectedWatch: [true] },
+  ])("keeps a resumed child to one build when its first build $firstBuild", async ({ failure, expectedWatch }) => {
     await writeChildSlot();
     let reached!: () => void;
     const initializing = new Promise<void>((resolve) => { reached = resolve; });
@@ -1562,14 +1625,18 @@ describe("iterbar check next to other builds in the process", () => {
         }, true).then(async (builder) => {
           const watched: boolean[] = [];
           const environment = builder.environments.client!;
-          if (invalidOutput) {
-            const rollup = environment.config.build.rollupOptions;
-            const output = rollup.output;
-            rollup.output = { file: join(root, "invalid.js") };
+          if (failure) {
+            const options = environment.config.build;
+            const { rollupOptions, cssCodeSplit } = options;
+            options.rollupOptions = failure === "output"
+              ? { ...rollupOptions, output: { file: join(root, "invalid.js") } }
+              : { ...rollupOptions, input: join(root, "invalid.css") };
+            if (failure === "input") options.cssCodeSplit = false;
             try {
-              await expect(builder.build(environment)).rejects.toThrow("rollupOptions.output.file");
+              await expect(builder.build(environment)).rejects.toThrow(failure === "output" ? "rollupOptions.output.file" : "should not include CSS files");
             } finally {
-              rollup.output = output;
+              options.rollupOptions = rollupOptions;
+              options.cssCodeSplit = cssCodeSplit;
             }
           }
           for (let attempt = 0; attempt < expectedWatch.length; attempt += 1) {
