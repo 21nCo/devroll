@@ -251,8 +251,10 @@ interface Draft {
   /** The batch a Send all first tried it in, and its place there; kept while it is not sent, so a retry stays put. */
   batchId: string | null;
   batchIndex: number | null;
-  /** A send of it failed in a way that may have stored it anyway, so it may already count toward its batch. */
+  /** A send may have stored it in its current batch even though it failed. */
   mayBeStored: boolean;
+  /** A rollover left a possible copy in an earlier batch, which the user should check for before retrying. */
+  mayBeStoredInEarlierBatch: boolean;
   /**
    * Whether it goes with evidence: the window opens when Send all is pressed (see #sendAll). `false` once the user
    * removed it, or turned the bar's evidence off.
@@ -1142,7 +1144,8 @@ export class IterbarBarElement extends ElementBase {
     // Whether the draft keeps its evidence; the window itself opens when Send all sends it.
     const evidence = this.#composer.evidence.attached;
     this.#drafts.push({
-      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, evidence,
+      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
+      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
@@ -1220,9 +1223,14 @@ export class IterbarBarElement extends ElementBase {
     let batch = this.#batches.get(batchId) ?? { next: 0, size: 0 };
     // The protocol numbers a batch's comments below 1,000; one that would pass that starts afresh.
     if (batch.next + submitted.filter((draft) => draft.batchIndex === null).length > MAX_BATCH) {
+      this.#batches.delete(batchId);
       batchId = localId("batch");
       batch = { next: 0, size: 0 };
-      for (const draft of submitted) draft.batchIndex = null;
+      for (const draft of submitted) {
+        draft.batchIndex = null;
+        draft.mayBeStoredInEarlierBatch ||= draft.mayBeStored;
+        draft.mayBeStored = false;
+      }
     }
     for (const draft of submitted) {
       draft.batchId = batchId;
@@ -1283,7 +1291,9 @@ export class IterbarBarElement extends ElementBase {
       }
     }
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.
-    const unconfirmed = submitted.filter((draft) => draft.state === "failed" && draft.mayBeStored).length;
+    const unconfirmed = submitted.filter((draft) =>
+      draft.state === "failed" && (draft.mayBeStored || draft.mayBeStoredInEarlierBatch)
+    ).length;
     const refused = failed - unconfirmed;
     const where = ungrouped ? "" : " in the same batch";
     const notSent = [
@@ -1629,6 +1639,7 @@ export class IterbarBarElement extends ElementBase {
           draft.batchId = null;
           draft.batchIndex = null;
           draft.mayBeStored = false;
+          draft.mayBeStoredInEarlierBatch = false;
         }
       }
       this.#batchStore = store;
