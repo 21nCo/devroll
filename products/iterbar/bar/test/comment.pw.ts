@@ -1260,26 +1260,36 @@ test("a drawing's copy is checked only while its capture is current: a withdrawa
   await page.evaluate(() => {
     (window as unknown as { readDelay: number }).readDelay = 0.5;
   });
-  // The page records the longest it goes without running a timer while the capture works.
-  await page.evaluate(() => {
-    const state = window as unknown as { longestStall: number; stallTimer: number };
-    state.longestStall = 0;
-    let last = performance.now();
-    state.stallTimer = window.setInterval(() => {
-      state.longestStall = Math.max(state.longestStall, performance.now() - last);
-      last = performance.now();
-    }, 5);
+  // Count the copy's work between timer turns. Time spent waiting for the runner adds no reads.
+  const sampler = await page.evaluateHandle(() => {
+    const state = window as unknown as { work: Record<string, { reads: number }> };
+    const reads = () => state.work.w?.reads ?? 0;
+    let previous = 0;
+    let largestBatch = 0;
+    const sample = () => {
+      const current = reads();
+      largestBatch = Math.max(largestBatch, current - previous);
+      previous = current;
+    };
+    const timer = window.setInterval(sample, 5);
+    return {
+      sampled: () => previous,
+      stop: () => {
+        window.clearInterval(timer);
+        sample();
+        return largestBatch;
+      },
+    };
   });
   await pick("w");
-  await expect.poll(async () => (await work(page)).work.w?.reads ?? 0, { timeout: 15_000 }).toBeGreaterThan(50);
+  await expect.poll(async () => {
+    const reads = await sampler.evaluate((sample) => sample.sampled());
+    return reads > 50 && reads < 4_000;
+  }, { timeout: 15_000 }).toBe(true);
   await inBar(page, "[data-role=composer-cancel]").click();
   const atCancel = (await work(page)).work.w!.reads;
-  const longestStall = await page.evaluate(() => {
-    const state = window as unknown as { longestStall: number; stallTimer: number };
-    window.clearInterval(state.stallTimer);
-    return state.longestStall;
-  });
-  expect(longestStall).toBeLessThan(100);
+  // Two hundred reads would spend at least 100 ms in the fixture's style delay alone.
+  expect(await sampler.evaluate((sample) => sample.stop())).toBeLessThan(200);
   // The frame the copy was checked in goes as soon as the check reaches its next element.
   await expect.poll(async () => (await work(page)).frames, { intervals: [10], timeout: 200 }).toBe(0);
   await page.waitForTimeout(300);

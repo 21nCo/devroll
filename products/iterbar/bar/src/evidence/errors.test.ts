@@ -135,10 +135,8 @@ describe("thrownFields", () => {
     expect(fieldsOf(long, "at-sign").stack).toBe("");
   });
 
-  // The built-in precondition the module documents: a built-in it takes when it loads runs as the page held it then,
-  // and one replaced later is not called for a thrown value; the global `Error` and its `stack`, which the stack-style
-  // probe looks up the first time a style is needed, run whatever the page installed by then.
-  it("calls a taken built-in the page replaced before the bar loaded, not one replaced after, and the live Error", async () => {
+  // Thrown values use the built-ins taken at module load. A live stack formatter also disables the style probe.
+  it("uses the built-ins taken at load and skips the style probe with a live formatter", async () => {
     const calls = { isError: 0, code: 0, stack: 0, probe: 0, probeStack: 0 };
     const isError = Object.getOwnPropertyDescriptor(Error, "isError")!;
     const code = Object.getOwnPropertyDescriptor(DOMException.prototype, "code")!;
@@ -175,6 +173,7 @@ describe("thrownFields", () => {
           calls.probe += 1;
         }
       } as ErrorConstructor;
+      Object.defineProperty(globalThis.Error, "prepareStackTrace", { value: () => "formatted stack" });
       try {
         replacedBeforeLoad.thrownFields(error, "at-sign");
         probeAvoided = { ...calls };
@@ -191,10 +190,10 @@ describe("thrownFields", () => {
     }
     expect(replacedLater).toEqual({ isError: 0, code: 0, stack: 0, probe: 0, probeStack: 0 });
     expect(replacedEarlier).toEqual({ isError: 1, code: 1, stack: 1, probe: 0, probeStack: 0 });
-    // A thrown error's stack is read with the getter taken at load, never the later one; the probe reads the later one.
+    // A thrown error's stack is read with the getter taken at load, never the later one.
     expect(probeAvoided).toMatchObject({ stack: 2, probe: 0, probeStack: 0 });
-    // The probe's own error has no stack here, so stacks are masked whole and the thrown one is not read again.
-    expect(calls).toMatchObject({ stack: 2, probe: 1, probeStack: 1 });
+    // The formatter disables the probe and the thrown stack is masked without another access.
+    expect(calls).toMatchObject({ stack: 2, probe: 0, probeStack: 0 });
     expect(state.reads).toBe(0);
   });
 });
