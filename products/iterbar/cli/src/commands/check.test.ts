@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runCheckCommand, type ViteCheckModule } from "./check.js";
+import { CHECK_USAGE, runCheckCommand, type ViteCheckModule } from "./check.js";
 
 /** The built command line; the package's build runs before its tests. */
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
@@ -82,6 +82,36 @@ describe("iterbar check", () => {
         throw new Error("never loaded");
       })).toBe(2);
       expect(refused.out.stderr).toContain("Usage: iterbar check");
+    }
+  });
+
+  it("recognizes flags after a separated option", async () => {
+    const argsAndFlags = [
+      [["--root", "--mode", "production"], "--root"],
+      [["--config", "--mode=staging"], "--config"],
+      [["--mode", "--unknown"], "--mode"],
+      [["--mode", "-x"], "--mode"],
+    ] as const;
+    const load = async () => { throw new Error("unexpected check load"); };
+    for (const [args, flag] of argsAndFlags) {
+      const refused = io();
+      expect(await runCheckCommand(args, refused.io, load)).toBe(2);
+      const error = `${flag} needs a value (use ${flag}=<value> for one that starts with "-")`;
+      expect(refused.out).toEqual({ stdout: "", stderr: `iterbar check: ${error}\n\n${CHECK_USAGE}` });
+    }
+    for (const help of ["--help", "-h"]) {
+      const requested = io();
+      expect(await runCheckCommand(["--config", help], requested.io, load)).toBe(0);
+      expect(requested.out.stderr).toBe("");
+      expect(requested.out.stdout).toContain("Usage: iterbar check");
+      expect(requested.out.stdout).toContain("--config=-vite.config.ts");
+    }
+    for (const [args, mode] of [[["--mode=--help"], "--help"], [["--mode", "-"], "-"]] as const) {
+      const accepted = io();
+      expect(await runCheckCommand(args, accepted.io, async () => ({
+        runCheck: async (options) => ({ passed: true, report: options.mode ?? "" }),
+      }))).toBe(0);
+      expect(accepted.out).toEqual({ stdout: mode, stderr: "" });
     }
   });
 
