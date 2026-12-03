@@ -87,6 +87,15 @@ describe("the shipped Iterbar skill", () => {
         },
       },
       {
+        name: "accepts a fresh explicit restore after declining the same winner",
+        clauses: [
+          [2, "A later unhandled reply that explicitly instructs you to restore the same unambiguous winner after a recorded decline also starts a fresh decision, even with no outstanding question"],
+          [2, "Use that reply's ID and time to rank it"],
+          [2, "An acknowledgement, a bare yes to the closed question, or a reply already handled leaves the recorded decision intact"],
+          [4, "Ask whether to restore the chosen one unless a fresh explicit restore instruction under rule 2 already authorizes it"],
+        ],
+      },
+      {
         name: "answers live questions and keeps corrections sent during replacement actionable",
         clauses: [
           [3, "A replacement record on a resolved item ends only the recorded decision"],
@@ -117,7 +126,7 @@ describe("the shipped Iterbar skill", () => {
         clauses: [
           [4, "resolve the older decision as replaced without restoring it or editing its code"],
           [4, "Compare them also before starting an older unclaimed decision"],
-          [4, "After the user's explicit yes, restore it directly from its existing code"],
+          [4, "With that fresh instruction or the user's explicit yes to your question, restore the chosen variant directly from its existing code after the usual rechecks and claim"],
         ],
         verify({ rule }) {
           expectOrder(rule(4), ["Before recovering a claim, check for a completed replacement", "finish the interrupted collapse"]);

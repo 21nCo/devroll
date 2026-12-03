@@ -217,9 +217,13 @@ replace an earlier decision only under this section, after application.
    an **actionable** choice has an unambiguous decision, is neither withdrawn, declined nor resent as a non-choice,
    and is `open` or `working` on that decision, `needs-info` with an unhandled deciding reply, or `done`
    with a later unhandled reply that unambiguously changes the intended winner or explicitly answers
-   an outstanding question about it. Rank a `working` choice's unambiguous, unhandled correction even
-   when its claim still names the previous decision. Do not fall back to an older choice while the
-   latest correction awaits a safe claim.
+   an outstanding question about it. A later unhandled reply that explicitly instructs you to restore
+   the same unambiguous winner after a recorded decline also starts a fresh decision, even with no
+   outstanding question. Use that reply's ID and time to rank it. An acknowledgement, a bare yes to
+   the closed question, or a reply already handled leaves the recorded decision intact.
+   Rank a `working` choice's unambiguous, unhandled correction even when its claim still names
+   the previous decision. Do not fall back to an older choice while the latest correction awaits
+   a safe claim.
    An agent-replaced `resolved` item follows the same fresh-decision rule, using its replacement
    record to identify which earlier decision ended. Read the applied history before taking up a new decision on a finished item (rule 4).
    An ambiguous or missing answer remains pending. A claimed decision that already has an applied
@@ -299,10 +303,12 @@ replace an earlier decision only under this section, after application.
    protection for any actionable or pending choice. Record it as hand-collapsed, and replace no
    older choices on its account. After safe cleanup, use rule 6's final reply and status check to
    finish this exact satisfied choice.
-   If it keeps a different variant, explain what the user is already seeing and ask whether to
-   restore the chosen one. This includes an older choice still open after a hand collapse. After the user's explicit
-   yes, restore it directly from its existing code. If that code is unavailable, ask rather than
-   reconstructing it. Keep each variant at its own path and under its existing name.
+   If it keeps a different variant, explain what the user is already seeing. Ask whether to restore
+   the chosen one unless a fresh explicit restore instruction under rule 2 already authorizes it.
+   This includes an older choice still open after a hand collapse. With that fresh instruction or
+   the user's explicit yes to your question, restore the chosen variant directly from its existing
+   code after the usual rechecks and claim. If that code is unavailable, ask rather than reconstructing it.
+   Keep each variant at its own path and under its existing name.
 
 5. **Recheck before each change.** For the slot, look up both kinds again, using the same actionable
    definition as rule 2. Then read the item itself last, with `get_feedback` and
