@@ -17,9 +17,11 @@ try {
     throw new Error("Usage: pnpm capture:media http://127.0.0.1:<port>/ <new-output-directory>");
   }
   const signal = AbortSignal.any([interruption.signal, deadline]);
-  checkPublisher();
   const { record } = await import("./record.mjs");
-  await stageMedia(folder, signal, (stage) => record(preview, stage, signal));
+  await stageMedia(folder, signal, async (stage) => {
+    await checkPublisher(stage);
+    await record(preview, stage, signal);
+  });
   console.log(`Wrote ${mediaNames.join(", ")} to ${resolve(folder)}`);
 } catch (error) {
   const reason = interruption.signal.reason ?? (deadline.aborted ? new Error(`Capture timed out after ${timeout / 1000} seconds`) : error);

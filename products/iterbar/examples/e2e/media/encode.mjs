@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
+export const videoFps = 25;
 
 async function ffmpeg(args, signal, timeout) {
   signal.throwIfAborted();
@@ -33,7 +34,7 @@ export async function encodeVideo(directory, frames, output, signal) {
   await ffmpeg([
     "-loglevel", "error",
     "-f", "concat", "-safe", "1", "-i", manifest,
-    "-t", duration.toFixed(2), "-vf", "fps=25,format=yuv420p",
+    "-t", duration.toFixed(2), "-vf", `fps=${videoFps},format=yuv420p`,
     "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2", output,
   ], signal, 20_000);
 }

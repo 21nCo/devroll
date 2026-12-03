@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,9 +21,16 @@ function requirePublished(result) {
   if (result.status !== 0) throw new Error(result.stderr.trim() || `Media publisher failed (${result.status ?? result.signal})`);
 }
 
-export function checkPublisher() {
+export async function checkPublisher(stage) {
   if (!["darwin", "linux"].includes(process.platform)) throw new Error("Media capture requires macOS or Linux");
-  requirePublished(publisher(["--check"]));
+  const probe = await mkdtemp(join(stage, ".rename-"));
+  try {
+    const source = join(probe, "source");
+    await mkdir(source);
+    requirePublished(publisher([source, join(probe, "destination")]));
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
 }
 
 export async function stageMedia(outputDirectory, signal, capture) {

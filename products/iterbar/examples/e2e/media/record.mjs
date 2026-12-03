@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
-import { checkEncoder, encodeVideo } from "./encode.mjs";
+import { checkEncoder, encodeVideo, videoFps } from "./encode.mjs";
 import { mediaNames } from "./runner.mjs";
 
 const viewport = { width: 1200, height: 750 };
@@ -52,9 +52,22 @@ async function capturePage(page, preview, stage, signal) {
   await expect(bar.locator("[data-role=status]")).toHaveText("Connected");
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
+  const firstFrame = new AbortController();
   await page.screencast.start({
-    size: viewport, fps: 15, onFrame: ({ data, timestamp }) => { frames.push({ data, timestamp }); },
+    size: viewport,
+    fps: videoFps,
+    onFrame: ({ data, timestamp }) => {
+      if (!frames.length) firstFrame.abort();
+      frames.push({ data, timestamp });
+    },
   });
+  try {
+    await wait(5_000, undefined, { signal: AbortSignal.any([signal, firstFrame.signal]) });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!firstFrame.signal.aborted) throw error;
+  }
+  if (!frames.length) throw new Error("Chromium did not start delivering screencast frames");
   await wait(600, undefined, { signal });
 
   await commentButton.click();
@@ -124,16 +137,23 @@ export async function record(preview, stage, signal) {
     signal.removeEventListener("abort", onAbort);
     await close();
   }
-  if (!frames.length) throw new Error("Chromium did not provide any screencast frames");
+  // Keep the last frame in each output tick so closely spaced frames do not
+  // extend the video. Timestamp gaps still preserve pauses on a static page.
+  const sampled = new Map();
+  const start = frames[0].timestamp;
+  for (const { data, timestamp } of frames) {
+    sampled.set(Math.max(0, Math.round((timestamp - start) * videoFps / 1_000)), data);
+  }
+  const sequence = [...sampled.entries()].sort(([left], [right]) => left - right);
   const directory = join(stage, "frames");
   await mkdir(directory);
   const manifest = [];
-  for (const [index, frame] of frames.entries()) {
+  for (const [index, [tick, data]] of sequence.entries()) {
     signal.throwIfAborted();
     const name = `frame-${index}.jpg`;
-    await writeFile(join(directory, name), frame.data);
-    const next = frames[index + 1];
-    const hold = next ? Math.max(1 / 25, (next.timestamp - frame.timestamp) / 1000) : 0.9;
+    await writeFile(join(directory, name), data);
+    const nextTick = sequence[index + 1]?.[0];
+    const hold = nextTick === undefined ? 0.92 : (nextTick - tick) / videoFps;
     manifest.push({ name, hold });
   }
   await encodeVideo(directory, manifest, join(stage, mediaNames[2]), signal);

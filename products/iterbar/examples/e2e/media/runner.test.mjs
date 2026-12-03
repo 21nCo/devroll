@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mediaNames, stageMedia } from "./runner.mjs";
+import { checkPublisher, mediaNames, stageMedia } from "./runner.mjs";
 
 async function fixture(t) {
   const parent = await mkdtemp(join(tmpdir(), "iterbar-media-test-"));
@@ -17,6 +17,7 @@ const nativePublisher = { skip: !["darwin", "linux"].includes(process.platform) 
 test("publishes every file after capture completes", nativePublisher, async (t) => {
   const { output, parent } = await fixture(t);
   await stageMedia(output, new AbortController().signal, async (stage) => {
+    await checkPublisher(stage);
     await writeMedia(stage);
     assert.ok(!(await readdir(parent)).includes("media"));
   });

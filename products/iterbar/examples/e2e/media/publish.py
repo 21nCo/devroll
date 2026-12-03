@@ -9,9 +9,6 @@ libc = ctypes.CDLL(None, use_errno=True)
 mac = sys.platform == "darwin"
 rename = libc.renamex_np if mac else libc.renameat2
 
-if sys.argv[1:] == ["--check"]:
-    sys.exit(0)
-
 source, destination = (os.fsencode(arg) for arg in sys.argv[1:])
 if mac:
     result = rename(source, destination, 4)  # RENAME_EXCL
