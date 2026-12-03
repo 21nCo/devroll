@@ -29,6 +29,13 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build audited native dependencies
         run: pnpm -r rebuild esbuild better-sqlite3
+      - name: Verify cold CLI launch with npm 11.19.1
+        env:
+          FRONT_DOOR_TEST_REAL_NPM: "1"
+        run: |
+          npm install --prefix "$RUNNER_TEMP/front-door-npm" npm@11.19.1 --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          export FRONT_DOOR_TEST_NPM_CLI="$RUNNER_TEMP/front-door-npm/node_modules/npm/bin/npm-cli.js"
+          pnpm --filter @devroll/front-door-launcher exec vitest run src/index.test.ts --maxWorkers=2 --minWorkers=1
       - name: Lint, typecheck, test, build and verify packed packages
         env:
           # Iterbar CLI tests rebuild output used by other workspace tests.
