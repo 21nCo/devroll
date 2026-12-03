@@ -119,7 +119,7 @@ export function findNpmCli(options: {
 }
 
 /**
- * Ask npm to resolve or fetch the CLI and report the PATH it prepared, without asking its shell to run the CLI.
+ * Ask npm to resolve or fetch the CLI and report the environment it prepared, without asking its shell to run the CLI.
  * npm applies its usual cache, registry, workspace and offline settings.
  * `--prefer-online` with `--no-prefer-offline` (which a prefer-offline setting would
  * otherwise win over) makes npm check the registry's metadata, so a version published after npm last cached the
@@ -128,9 +128,10 @@ export function findNpmCli(options: {
 export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
   // cmd /s /c removes the outer quotes; the inner quotes keep the expanded executable path intact.
   const windows = process.platform === "win32";
+  const expression = "JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS])";
   const command = windows
-    ? '""%DEVROLL_LAUNCHER_NODE%" -p "JSON.stringify(process.env.PATH)""'
-    : `"$DEVROLL_LAUNCHER_NODE" -p 'JSON.stringify(process.env.PATH)'`;
+    ? `""%DEVROLL_LAUNCHER_NODE%" -p "${expression}""`
+    : `"$DEVROLL_LAUNCHER_NODE" -p '${expression}'`;
   const shell = windows ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh";
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
     `--script-shell=${shell}`, "--call", command];
@@ -219,13 +220,17 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   };
   const probe = await npmOutput(npmResolveArgs(config, version));
   if (probe.end.code !== 0 || probe.end.stoppedBy) return probe.end;
-  let npmPath: unknown;
+  let prepared: unknown;
   try {
-    npmPath = JSON.parse(probe.output.trimEnd().split("\n").at(-1) ?? "");
+    prepared = JSON.parse(probe.output.trimEnd().split("\n").at(-1) ?? "");
   } catch {
-    throw new LauncherError("could not read the PATH prepared by npm");
+    throw new LauncherError("could not read the environment prepared by npm");
   }
-  if (typeof npmPath !== "string") throw new LauncherError("could not read the PATH prepared by npm");
+  if (!Array.isArray(prepared) || typeof prepared[0] !== "string"
+    || (prepared[1] !== null && typeof prepared[1] !== "string")) {
+    throw new LauncherError("could not read the environment prepared by npm");
+  }
+  const [npmPath, nodeOptions]: [string, string | null] = [prepared[0], prepared[1]];
 
   let file: string | undefined;
   for (const binDir of npmPath.split(path.delimiter)) {
@@ -236,34 +241,16 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   }
   if (!file) {
     // npm exec can use a nested or aliased package without exposing its canonical path.
-    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root",
-      "--include=prod", "--include=dev", "--include=optional", "--include=peer"]);
+    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--no-link",
+      "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"]);
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
     file = listedPackageBin(config, version, listing.output);
   }
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
-  const cli = spawn(process.execPath, [file, ...args], { cwd: caller, stdio: "inherit", env: { ...env, PATH: npmPath } });
+  const cli = spawn(process.execPath, [file, ...args], {
+    cwd: caller, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions ?? undefined },
+  });
   return waitForChild(cli, config.cliBin);
-}
-
-/** npm exec starts an implicit workspace command at its package root. An npm run script keeps its package cwd. */
-function callerDirectory(config: LauncherConfig): string {
-  const cwd = process.cwd();
-  const {
-    INIT_CWD: initial, npm_command: command, npm_lifecycle_event: event, npm_lifecycle_script: script,
-    npm_package_json: manifest, npm_config_local_prefix: prefix,
-  } = process.env;
-  if (command !== "exec" || event !== "npx" || script !== config.cliBin) return cwd;
-  if (!manifest || !path.isAbsolute(manifest) || path.relative(cwd, path.dirname(manifest)) !== "") return cwd;
-  if (prefix && path.relative(cwd, prefix) === "") return cwd;
-  if (!initial || !path.isAbsolute(initial)) return cwd;
-  const relative = path.relative(cwd, initial);
-  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
-  if (!statSync(initial, { throwIfNoEntry: false })?.isDirectory()) return cwd;
-  for (let folder = initial; path.relative(cwd, folder) !== ""; folder = path.dirname(folder)) {
-    if (existsSync(path.join(folder, "package.json"))) return cwd;
-  }
-  return initial;
 }
 
 /**
@@ -288,13 +275,12 @@ export async function run(config: LauncherConfig, manifestUrl: URL): Promise<voi
   const args = process.argv.slice(2);
   try {
     const version = ownVersion(config, manifestUrl);
-    const caller = callerDirectory(config);
+    const caller = process.cwd();
     // The copy installed next to the front door, else one the caller's project has (the front door may be installed
     // globally), else npm's.
     const file = installedCli(config, version, manifestUrl)
       ?? installedCli(config, version, pathToFileURL(path.join(caller, "package.json")));
     if (file !== undefined) {
-      if (caller !== process.cwd()) process.chdir(caller);
       process.argv = [process.argv[0] ?? process.execPath, file, ...args];
       await import(pathToFileURL(file).href);
       return;
