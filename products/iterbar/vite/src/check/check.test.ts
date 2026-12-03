@@ -1338,6 +1338,35 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
+  it("forwards a custom environment's inherited plugin setter", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    class SelectableEnvironment extends BuildEnvironment {
+      override get plugins(): BuildEnvironment["plugins"] {
+        return this.config.plugins;
+      }
+      override set plugins(plugins: BuildEnvironment["plugins"]) {
+        this.config.plugins = plugins;
+      }
+    }
+    let selected: SelectableEnvironment | undefined;
+    const result = await check("react", [iterbar()], {
+      build: { ...BUILD, createEnvironment: (name, config) => new SelectableEnvironment(name, config) },
+      builder: {
+        async buildApp(builder) {
+          const environment = builder.environments.client!;
+          if (!(environment instanceof SelectableEnvironment)) throw new Error("unexpected environment type");
+          environment.plugins = [addSecondVariant(), ...environment.plugins];
+          selected = environment;
+          await builder.build(environment);
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
+    selected!.plugins = [];
+    expect(selected!.plugins).toEqual([]);
+  });
+
   it("lets later Rollup options hooks filter the plugin list by name", async () => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const disabled = addSecondVariant();
@@ -1461,7 +1490,7 @@ describe("iterbar check without the analysis", () => {
     expect(shared?.watch).toEqual({});
   });
 
-  it("preserves the factory receiver and an environment's own plugin list", async () => {
+  it.each([false, true])("preserves the factory receiver and a frozen plugin list (tracker omitted: %s)", async (omitTracker) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const frozenPlugins: Plugin = {
       name: "freeze-config-plugins",
@@ -1474,7 +1503,8 @@ describe("iterbar check without the analysis", () => {
         createEnvironment(name, config) {
           if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
           const environment = new BuildEnvironment(name, config);
-          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...environment.plugins]) });
+          const plugins = environment.plugins.filter((plugin) => !omitTracker || plugin.name !== "iterbar:check-build");
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
           return environment;
         },
       },

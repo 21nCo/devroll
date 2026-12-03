@@ -74,11 +74,13 @@ interface EnvironmentHook {
 }
 
 const ENVIRONMENT_HOOK = Symbol.for("@iterbar/vite/check-environment-hook");
-const INSTRUMENTED = Symbol.for("@iterbar/vite/check-instrumented-environments");
+const INSTRUMENTED = Symbol.for("@iterbar/vite/check-environment-trackers");
+export const CHECK_ANALYSIS_PLUGIN = Symbol.for("@iterbar/vite/check-analysis-plugin");
 
-function instrumentedEnvironments(): WeakSet<BuildEnvironment> {
-  const holder = globalThis as { [INSTRUMENTED]?: WeakSet<BuildEnvironment> };
-  return holder[INSTRUMENTED] ??= new WeakSet<BuildEnvironment>();
+/** Whether an instrumented environment has the dedicated tracker in its plugin list. */
+function instrumentedEnvironments(): WeakMap<BuildEnvironment, boolean> {
+  const holder = globalThis as { [INSTRUMENTED]?: WeakMap<BuildEnvironment, boolean> };
+  return holder[INSTRUMENTED] ??= new WeakMap<BuildEnvironment, boolean>();
 }
 
 /**
@@ -265,7 +267,7 @@ function guardResumedBuild(collector: CheckCollector, environment: BuildEnvironm
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
   const instrumented = instrumentedEnvironments();
   if (activeCheck() !== collector || instrumented.has(environment)) return;
-  instrumented.add(environment);
+  instrumented.set(environment, true);
 
   const original = Object.getOwnPropertyDescriptor(environment, "plugins");
   if (original?.configurable === false) {
@@ -273,8 +275,15 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
     // or provide its own mutable list. Watch is read from the current build settings either way.
     const plugins = environment.plugins;
     if (!plugins.some(isBuildTracker)) {
-      if (!Object.isExtensible(plugins)) throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
-      (plugins as Plugin[]).unshift(trackBuild);
+      if (Object.isExtensible(plugins)) {
+        (plugins as Plugin[]).unshift(trackBuild);
+      } else {
+        if (!plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) {
+          throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
+        }
+        // Iterbar's own options hook can enroll this build without editing the list.
+        instrumented.set(environment, false);
+      }
     }
     const config = environment.config;
     let build = config.build;
@@ -290,8 +299,12 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
   } else {
     // Vite reads the current plugin list during build input setup, before choosing watch mode.
     const prototype = Object.getPrototypeOf(environment) as object;
+    let descriptor = original;
+    for (let current: object | null = prototype; current && !descriptor; current = Object.getPrototypeOf(current) as object | null) {
+      descriptor = Object.getOwnPropertyDescriptor(current, "plugins");
+    }
     const readPlugins = original?.get ?? (original ? () => original.value : () => Reflect.get(prototype, "plugins", environment));
-    const writePlugins = original?.set ?? (original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined);
+    const writePlugins = descriptor?.set ?? (original?.writable ? (value: BuildEnvironment["plugins"]) => { original.value = value; } : undefined);
     Object.defineProperty(environment, "plugins", {
       configurable: true,
       enumerable: original?.enumerable ?? false,
@@ -409,10 +422,10 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
   return { ...options, cache: false, plugins: [graph, ...plugins.map((plugin) => scopeCompilerTransforms(plugin, collector))] };
 }
 
-/** A custom child environment created outside the check can supply its own fixed plugin list. */
+/** A custom environment can supply its own fixed plugin list, with or without the tracker. */
 export function trackExistingBuild(environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions | undefined {
   const collector = activeCheck();
-  if (!collector || instrumentedEnvironments().has(environment)) return;
+  if (!collector || instrumentedEnvironments().get(environment)) return;
   trackBuildCompletion(environment);
   return graphOptions(collector, environment, options);
 }
@@ -436,7 +449,7 @@ const trackBuild: Plugin & { [CHECK_BUILD_TRACKER]: true } = {
     const environment = this.environment;
     if (error || !collector || environment.mode !== "build") return;
     const record = collector.graphs.get(this.getModuleInfo);
-    if (!record || record.requested > 0 || environment.getTopLevelConfig().plugins.some((plugin) => plugin.name === "iterbar")) return;
+    if (!record || record.requested > 0 || environment.getTopLevelConfig().plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) return;
 
     // Some frameworks start generated builds with a private config, such as SvelteKit's service
     // worker. Prove their graph has no Iterbar usages without claiming any uncompiled usage is safe.

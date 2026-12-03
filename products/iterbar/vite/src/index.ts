@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, Rollup, ViteDevServer }
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { moduleGraph, VariantsAnalysis } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildGraphKey, checkAnalysis, trackCheckBuilds, trackExistingBuild, type BuildGraphKey } from "./check/usage.js";
+import { buildGraphKey, CHECK_ANALYSIS_PLUGIN, checkAnalysis, trackCheckBuilds, trackExistingBuild, type BuildGraphKey } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -205,7 +205,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     return state.closing;
   };
 
-  return {
+  const plugin: Plugin & { [CHECK_ANALYSIS_PLUGIN]: true } = {
+    [CHECK_ANALYSIS_PLUGIN]: true,
     name: "iterbar",
     // Before Vite's resolver, which would resolve `@iterbar/vite/client` to the package's empty module.
     enforce: "pre",
@@ -386,6 +387,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       if (state) await closeServer(key, state);
     },
   };
+  return plugin;
 }
 
 export default iterbar;
