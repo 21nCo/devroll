@@ -125,9 +125,11 @@ export function findNpmCli(options: {
  * otherwise win over) makes npm check the registry's metadata, so a version published after npm last cached the
  * package's metadata is found.
  */
-export function npmResolveArgs(config: LauncherConfig, version: string): string[] {
+export function npmResolveArgs(config: LauncherConfig, version: string, execPath = process.execPath): string[] {
+  // npm quotes arguments for its script shell, but uses the first token verbatim as the command.
+  const command = process.platform === "win32" ? `"${execPath}"` : `'${execPath.replaceAll("'", "'\"'\"'")}'`;
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
-    "--", process.execPath, "-p", "JSON.stringify(process.env.PATH)"];
+    "--", command, "-p", "JSON.stringify(process.env.PATH)"];
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -147,6 +149,8 @@ async function waitForChild(child: ChildProcess, command: string): Promise<Child
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
+    // Windows console events reach the child too. Forwarding them with kill would terminate it abruptly.
+    if (process.platform === "win32" && signal !== "SIGTERM") return;
     // npm and the CLIs handle SIGTERM as a request to stop, including when the terminal hangs up.
     child.kill(signal === "SIGHUP" ? "SIGTERM" : signal);
   };
@@ -167,6 +171,32 @@ function packageBin(config: LauncherConfig, version: string, dir: string): strin
   if (!isCli(config, manifest, version)) return undefined;
   const file = binFile(config, dir, manifest);
   return file && statSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
+}
+
+interface NpmTree {
+  readonly version?: string;
+  readonly path?: string;
+  readonly dependencies?: Record<string, NpmTree>;
+}
+
+/** Check installed package paths from npm's inventory, including packages installed under aliases. */
+function listedPackageBin(config: LauncherConfig, version: string, output: string): string | undefined {
+  let tree: NpmTree;
+  try {
+    tree = JSON.parse(output);
+  } catch {
+    return undefined;
+  }
+  const queue = [tree];
+  for (const node of queue) {
+    if (!node || typeof node !== "object") continue;
+    if (node.version === version && typeof node.path === "string" && path.isAbsolute(node.path)) {
+      const file = packageBin(config, version, node.path);
+      if (file) return file;
+    }
+    for (const dependency of Object.values(node.dependencies ?? {})) queue.push(dependency);
+  }
+  return undefined;
 }
 
 async function runWithNpm(config: LauncherConfig, version: string, args: readonly string[], caller: string): Promise<ChildEnd> {
@@ -200,13 +230,10 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     }
   }
   if (!file) {
-    // npm exec may accept a nested exact copy without putting that copy on PATH. Ask npm for its installed location.
-    const listing = await npmOutput(["ls", "--all", "--parseable", "--include-workspace-root", "--", spec]);
+    // npm exec can use a nested or aliased package without exposing its canonical path.
+    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--include-workspace-root"]);
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
-    for (const dir of listing.output.split(/\r?\n/u).filter(path.isAbsolute)) {
-      file = packageBin(config, version, dir);
-      if (file) break;
-    }
+    file = listedPackageBin(config, version, listing.output);
   }
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
   const cli = spawn(process.execPath, [file, ...args], { cwd: caller, stdio: "inherit", env: { ...env, PATH: npmPath } });
@@ -214,13 +241,23 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
 }
 
 /** npm exec starts an implicit workspace command at its package root. An npm run script keeps its package cwd. */
-function callerDirectory(): string {
+function callerDirectory(config: LauncherConfig): string {
   const cwd = process.cwd();
-  const { INIT_CWD: initial, npm_command: command, npm_lifecycle_event: event } = process.env;
-  if (command !== "exec" || event !== "npx" || !initial || !path.isAbsolute(initial)) return cwd;
+  const {
+    INIT_CWD: initial, npm_command: command, npm_lifecycle_event: event, npm_lifecycle_script: script,
+    npm_package_json: manifest, npm_config_local_prefix: prefix,
+  } = process.env;
+  if (command !== "exec" || event !== "npx" || script !== config.cliBin) return cwd;
+  if (!manifest || !path.isAbsolute(manifest) || path.relative(cwd, path.dirname(manifest)) !== "") return cwd;
+  if (prefix && path.relative(cwd, prefix) === "") return cwd;
+  if (!initial || !path.isAbsolute(initial)) return cwd;
   const relative = path.relative(cwd, initial);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
-  return statSync(initial, { throwIfNoEntry: false })?.isDirectory() ? initial : cwd;
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
+  if (!statSync(initial, { throwIfNoEntry: false })?.isDirectory()) return cwd;
+  for (let folder = initial; path.relative(cwd, folder) !== ""; folder = path.dirname(folder)) {
+    if (existsSync(path.join(folder, "package.json"))) return cwd;
+  }
+  return initial;
 }
 
 /**
@@ -245,7 +282,7 @@ export async function run(config: LauncherConfig, manifestUrl: URL): Promise<voi
   const args = process.argv.slice(2);
   try {
     const version = ownVersion(config, manifestUrl);
-    const caller = callerDirectory();
+    const caller = callerDirectory(config);
     // The copy installed next to the front door, else one the caller's project has (the front door may be installed
     // globally), else npm's.
     const file = installedCli(config, version, manifestUrl)
