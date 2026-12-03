@@ -1,0 +1,19 @@
+products/iterbar/examples/e2e/test/evidence.pw.ts
+  s_002648ccb486a8::t_74987b89baca45 14,32-33,62-63,66-67,72-90,118-127,129-130,133-141,143-155,157-168,170-173,175-189,191-195,197-203,205-218,220-238,240-308
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e9880005c285687b067cbb2a71991334c246024f",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
