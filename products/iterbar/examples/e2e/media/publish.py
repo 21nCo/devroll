@@ -6,12 +6,17 @@ import os
 import sys
 
 libc = ctypes.CDLL(None, use_errno=True)
-source, destination = (os.fsencode(arg) for arg in sys.argv[1:])
-if sys.platform == "darwin":
-    result = libc.renamex_np(source, destination, 4)  # RENAME_EXCL
-else:
-    result = libc.renameat2(-100, source, -100, destination, 1)  # AT_FDCWD, RENAME_NOREPLACE
+mac = sys.platform == "darwin"
+rename = libc.renamex_np if mac else libc.renameat2
 
+if sys.argv[1:] == ["--check"]:
+    sys.exit(0)
+
+source, destination = (os.fsencode(arg) for arg in sys.argv[1:])
+if mac:
+    result = rename(source, destination, 4)  # RENAME_EXCL
+else:
+    result = rename(-100, source, -100, destination, 1)  # AT_FDCWD, RENAME_NOREPLACE
 if result != 0:
     error = ctypes.get_errno()
     if error == errno.EEXIST:

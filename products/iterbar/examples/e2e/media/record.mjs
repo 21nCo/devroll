@@ -1,9 +1,10 @@
 /* global CSS, document */
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
-import { encodeVideo } from "./encode.mjs";
+import { checkEncoder, encodeVideo } from "./encode.mjs";
 import { mediaNames } from "./runner.mjs";
 
 const viewport = { width: 1200, height: 750 };
@@ -37,13 +38,10 @@ async function connect(preview, signal) {
   };
 }
 
-async function capturePage(page, preview, directory, signal) {
+async function capturePage(page, preview, stage, signal) {
   const { daemon, send } = await connect(preview, signal);
   const frames = [];
-  const frame = async (name, hold) => {
-    await page.screenshot({ path: join(directory, name), quality: 92, animations: "disabled", caret: "hide" });
-    frames.push({ name, hold });
-  };
+  const shot = (name) => page.screenshot({ path: join(stage, name), quality: 92, animations: "disabled", caret: "hide" });
   const bar = page.locator("iterbar-bar");
   const loaded = await page.goto(preview.href, { waitUntil: "domcontentloaded" });
   if (!loaded?.ok() || page.url() !== preview.href) throw new Error("Could not open the React example at the preview URL");
@@ -54,13 +52,17 @@ async function capturePage(page, preview, directory, signal) {
   await expect(bar.locator("[data-role=status]")).toHaveText("Connected");
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
-  await frame("preview.jpg", 0.7);
+  await page.screencast.start({
+    size: viewport, fps: 15, onFrame: ({ data, timestamp }) => { frames.push({ data, timestamp }); },
+  });
+  await wait(600, undefined, { signal });
 
   await commentButton.click();
   await page.locator("#hero").click();
   await bar.locator("[data-role=composer-evidence]").uncheck();
   await bar.locator("[data-role=composer-text]").fill(comment);
-  await frame(mediaNames[0], 1.2);
+  await shot(mediaNames[0]);
+  await wait(900, undefined, { signal });
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.url() === new URL("/feedback", daemon).href && response.request().method() === "POST"),
     bar.locator("[data-role=composer-send]").click(),
@@ -78,25 +80,26 @@ async function capturePage(page, preview, directory, signal) {
   await thread.locator("summary").click();
   const badge = thread.locator(".badge");
   await expect(badge).toHaveText("Open");
-  await frame("open.jpg", 0.7);
+  await wait(500, undefined, { signal });
   const path = `/feedback/${encodeURIComponent(created.id)}`;
   await send(`${path}/status`, { status: "working" });
   await expect(badge).toHaveText("In progress");
-  await frame("working.jpg", 0.7);
+  await wait(500, undefined, { signal });
   await send(`${path}/replies`, { author: { kind: "agent", name: "Iterbar media script" }, text: reply });
   await send(`${path}/status`, { status: "done" });
   await expect(badge).toHaveText("Done");
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  await frame(mediaNames[1], 1.6);
+  await shot(mediaNames[1]);
+  await wait(900, undefined, { signal });
+  await page.screencast.stop();
   return frames;
 }
 
 export async function record(preview, stage, signal) {
   signal.throwIfAborted();
-  const directory = join(stage, "frames");
-  await mkdir(directory);
+  await checkEncoder(signal);
   const browser = await chromium.launch({
     timeout: 15_000,
     handleSIGHUP: false,
@@ -116,12 +119,23 @@ export async function record(preview, stage, signal) {
     });
     context.setDefaultTimeout(10_000);
     const page = await context.newPage();
-    frames = await capturePage(page, preview, directory, signal);
+    frames = await capturePage(page, preview, stage, signal);
   } finally {
     signal.removeEventListener("abort", onAbort);
     await close();
   }
-  await encodeVideo(directory, frames, join(stage, mediaNames[2]), signal);
-  for (const name of mediaNames.slice(0, 2)) await copyFile(join(directory, name), join(stage, name));
+  if (!frames.length) throw new Error("Chromium did not provide any screencast frames");
+  const directory = join(stage, "frames");
+  await mkdir(directory);
+  const manifest = [];
+  for (const [index, frame] of frames.entries()) {
+    signal.throwIfAborted();
+    const name = `frame-${index}.jpg`;
+    await writeFile(join(directory, name), frame.data);
+    const next = frames[index + 1];
+    const hold = next ? Math.max(1 / 25, (next.timestamp - frame.timestamp) / 1000) : 0.9;
+    manifest.push({ name, hold });
+  }
+  await encodeVideo(directory, manifest, join(stage, mediaNames[2]), signal);
   await rm(directory, { recursive: true });
 }

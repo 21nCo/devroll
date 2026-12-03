@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { mediaNames, stageMedia } from "./runner.mjs";
+import { checkPublisher, mediaNames, stageMedia } from "./runner.mjs";
 
 const exitCodes = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 const timeout = 75_000;
@@ -17,6 +17,7 @@ try {
     throw new Error("Usage: pnpm capture:media http://127.0.0.1:<port>/ <new-output-directory>");
   }
   const signal = AbortSignal.any([interruption.signal, deadline]);
+  checkPublisher();
   const { record } = await import("./record.mjs");
   await stageMedia(folder, signal, (stage) => record(preview, stage, signal));
   console.log(`Wrote ${mediaNames.join(", ")} to ${resolve(folder)}`);

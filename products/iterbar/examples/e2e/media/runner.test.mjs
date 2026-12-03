@@ -12,8 +12,9 @@ async function fixture(t) {
 }
 
 const writeMedia = (stage) => Promise.all(mediaNames.map((name) => writeFile(join(stage, name), "test fixture")));
+const nativePublisher = { skip: !["darwin", "linux"].includes(process.platform) };
 
-test("publishes every file after capture completes", async (t) => {
+test("publishes every file after capture completes", nativePublisher, async (t) => {
   const { output, parent } = await fixture(t);
   await stageMedia(output, new AbortController().signal, async (stage) => {
     await writeMedia(stage);
@@ -37,7 +38,7 @@ test("discards staged media when capture fails or is interrupted", async (t) => 
   }
 });
 
-test("preserves an output directory claimed during capture", async (t) => {
+test("preserves an output directory claimed during capture", nativePublisher, async (t) => {
   const { output, parent } = await fixture(t);
   await assert.rejects(stageMedia(output, new AbortController().signal, async (stage) => {
     await writeMedia(stage);
