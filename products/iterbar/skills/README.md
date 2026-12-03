@@ -15,11 +15,12 @@ Use project scope to keep the skill with one project, for example when sharing a
 team. Run one of these commands from that project's root:
 
 ```bash
-npx iterbar init --agent claude --scope project # copies to .claude/skills/iterbar
-npx iterbar init --agent cursor --scope project # copies to .cursor/skills/iterbar
+npx iterbar init --agent claude --scope project
+npx iterbar init --agent cursor --scope project
 ```
 
-For Codex, `iterbar init` always installs into `${CODEX_HOME:-$HOME/.codex}/skills/iterbar`, including when
+Claude Code uses `.claude/skills/iterbar` and Cursor uses `.cursor/skills/iterbar`. For Codex,
+`iterbar init` always installs into `${CODEX_HOME:-$HOME/.codex}/skills/iterbar`, including when
 you pass `--agent all --scope project`.
 
 ## Link a Devroll checkout
@@ -29,17 +30,18 @@ can read `SKILL.md` and its references, and edits take effect in the linked skil
 destination `iterbar` entry is absent. Follow the [setup guide](iterbar/references/setup.md) to register the MCP
 server separately.
 
-To use the checkout's skill only in this Devroll worktree with Claude Code, run from the Devroll root:
+To use the checkout's skill in this Devroll worktree with Claude Code, run from the Devroll root:
 
 ```bash
 mkdir -p .claude/skills
 ln -s ../../products/iterbar/skills/iterbar .claude/skills/iterbar
 ```
 
-The relative target is resolved from `.claude/skills/`, so it stays valid if you move the checkout. To link from
-a different project's root, use the same destination and an absolute target pointing to the source directory in
-your Devroll checkout. For a team installation in a separate repository, use the CLI's project copy so each
-checkout has the skill files.
+The relative target is resolved from `.claude/skills/`, so it stays valid if you move the checkout. For a local-only
+link, add `/.claude/skills/iterbar` to the file shown by `git rev-parse --git-path info/exclude`. To link from a
+different project's root, use the same destination and an absolute target pointing to the source directory in
+your Devroll checkout. For a team installation in a separate repository, run the CLI's project copy in each
+checkout or commit the copied skill directory, including its references.
 
 Use a user-level link when you want sessions in multiple projects to follow the same Devroll checkout. Run the
 following from the Devroll root.
