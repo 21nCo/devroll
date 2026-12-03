@@ -134,9 +134,9 @@ is a crosshair over page controls in comment mode. Stronger important cursor
 rules and cursor styles inside a shadow root can still take precedence. On
 browsers without constructed stylesheets, a strict style policy can limit
 the crosshair to areas that use the page root's cursor. The temporary rule
-lasts until the last picking bar leaves comment mode or is removed. The
-composer then opens as a small popover next to the
-picked element: below it, or above it when there is no room below. It names
+lasts until the last picking bar leaves comment mode or is removed.
+Picking an element opens the composer in a small popover below it, or above
+it when there is no room below. The composer names
 the element readably, by its accessible name or a short excerpt of its text
 and the source file and line when known (`On “Suggestions” · AskBox.svelte:45`),
 with the full source location and the selector in its tooltip. Picking another element keeps the typed text, Cancel
