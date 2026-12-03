@@ -102,7 +102,9 @@ export async function inCheck<T>(collector: CheckCollector, build: () => Promise
         trackEnvironment(owner, this);
         const plugins = this.plugins;
         if (plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) return plugins;
-        return [trackBuild, ...plugins];
+        if (!Object.isExtensible(plugins)) return [...plugins, trackBuild];
+        addTrackerForSnapshot(plugins as Plugin[], false);
+        return plugins;
       }
       if (pluginProperty) {
         return (pluginProperty.get ? pluginProperty.get.call(this) : pluginProperty.value) as BuildEnvironment["plugins"];
@@ -274,6 +276,15 @@ function prepareBuildPlugins(environment: BuildEnvironment): void {
   queueMicrotask(() => preparingBuildPlugins.delete(environment));
 }
 
+function addTrackerForSnapshot(plugins: Plugin[], first: boolean): void {
+  if (first) plugins.unshift(trackBuild);
+  else plugins.push(trackBuild);
+  queueMicrotask(() => {
+    const index = plugins.indexOf(trackBuild);
+    if (index >= 0 && Object.isExtensible(plugins)) plugins.splice(index, 1);
+  });
+}
+
 function trackEnvironment(collector: CheckCollector, environment: BuildEnvironment): void {
   const instrumented = instrumentedEnvironments();
   if (activeCheck() !== collector || instrumented.has(environment)) return;
@@ -329,12 +340,7 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
       if (Object.getOwnPropertyDescriptor(environment, "plugins")?.configurable === false) {
         const plugins = environment.plugins;
         if (!plugins.some(isBuildTracker) && Object.isExtensible(plugins)) {
-          const mutable = plugins as Plugin[];
-          mutable.unshift(trackBuild);
-          queueMicrotask(() => {
-            const index = mutable.indexOf(trackBuild);
-            if (index >= 0 && Object.isExtensible(mutable)) mutable.splice(index, 1);
-          });
+          addTrackerForSnapshot(plugins as Plugin[], true);
         } else if (!plugins.some((plugin) => isBuildTracker(plugin) || CHECK_ANALYSIS_PLUGIN in plugin)) {
           throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
         }

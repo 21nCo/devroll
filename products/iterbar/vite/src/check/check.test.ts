@@ -1788,6 +1788,27 @@ describe("iterbar check next to other builds in the process", () => {
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
   });
 
+  it("preserves an in-place plugin addition on first access to a pre-created child", async () => {
+    await writeChildSlot();
+    const child = await createBuilder({ root, configFile: false, logLevel: "silent", ...emptyEntry() }, true);
+    const secondary: Plugin = {
+      name: "extend-pre-created-child",
+      async closeBundle() {
+        const environment = child.environments.client!;
+        (environment.plugins as Plugin[]).push({
+          name: "add-iterbar-import",
+          transform(code, id) {
+            if (id === join(root, "src/empty.ts")) return code + '\nimport { Variants } from "@iterbar/react"; console.log(Variants);';
+          },
+        });
+        await child.build(environment);
+      },
+    };
+    const result = await check("react", [iterbar(), secondary], emptyEntry());
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("did not use the Iterbar Vite plugin") });
+  });
+
+
 
   it("collects a build that a plugin of the check's build starts with its own config, as SvelteKit's client build", async () => {
     await writeChildSlot();
