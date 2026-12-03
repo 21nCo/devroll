@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { createBuilder, type InlineConfig, type Plugin } from "vite";
-import { describeUsage, isLeftover, registerCheckGraph, runCheckBuild, type CheckCollector, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, registerCheckGraph, runCheckBuild, startCheckGraph, type CheckCollector, type VariantsUsage } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
@@ -52,6 +52,8 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
     + "Choose a winner for each slot in the Iterbar bar and let your agent collapse it to that variant.\n";
 }
 
+class UnsupportedSvelteKitBuild extends Error {}
+
 /**
  * The check's own plugin identifies its Rollup graph and clears watch in this config.
  * Vite's config merge skips a null inline watch value, so clear it in the config hooks instead.
@@ -69,8 +71,14 @@ function checkPlugin(collector: CheckCollector): Plugin {
     },
     configResolved(config) {
       if (config.getSortedPlugins("writeBundle").some((plugin) => plugin.name === "vite-plugin-sveltekit-compile")) {
-        throw new Error("SvelteKit's client build isn't covered by iterbar check yet");
+        return Promise.reject(new UnsupportedSvelteKitBuild("SvelteKit's client build isn't covered by iterbar check yet"));
       }
+    },
+    options: {
+      order: "pre",
+      handler() {
+        startCheckGraph(collector, this.environment);
+      },
     },
     buildStart: {
       order: "pre",
@@ -121,7 +129,9 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
     }
   } catch (cause) {
-    error = `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    error = cause instanceof UnsupportedSvelteKitBuild
+      ? cause.message
+      : `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
     collector.closed = true;
   }

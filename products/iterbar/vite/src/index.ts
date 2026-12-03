@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "v
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { checkCollectorOf } from "./check/usage.js";
+import { checkAnalysisOf } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -368,7 +368,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         builtins: this.environment.config.resolve.builtins,
       };
       await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name,
-        checkCollectorOf(this.environment, this.getModuleInfo));
+        checkAnalysisOf(this.environment, this.getModuleInfo));
     },
 
     // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.

@@ -7,7 +7,7 @@ import type { ReactParse } from "./babel.js";
 import { sourcePath, type SourceRoot } from "../source/location.js";
 import { REACT_PACKAGE, reactVariantsPlugin } from "./react.js";
 import { SVELTE_PACKAGE, builtScriptVariants, svelteScriptVariants, svelteUsages, svelteVariants, type SvelteParser } from "./svelte.js";
-import { describeUsage, isLeftover, literalString, usageKey, type CheckCollector, type Node, type VariantsUsage } from "./usage.js";
+import { describeUsage, isLeftover, literalString, mergeUsage, usageKey, type Node, type VariantsUsage } from "./usage.js";
 
 type BabelPlugin = (babel: { readonly types: typeof BabelTypes }) => PluginObj<PluginPass>;
 
@@ -57,13 +57,6 @@ const SCRIPT = /\.[cm]?[jt]sx?$/;
 const NOT_CODE_QUERY = /[?&](?:raw|url|inline)(?:[&=]|$)/;
 
 const PACKAGES: readonly string[] = [REACT_PACKAGE, SVELTE_PACKAGE];
-
-/** One usage of a location: the union of every compiled module's usage there (a file compiled with two queries). */
-function merge(a: VariantsUsage | undefined, b: VariantsUsage): VariantsUsage {
-  if (!a || a.variants === null) return a ?? b;
-  if (b.variants === null) return b;
-  return { ...a, variants: [...new Set([...a.variants, ...b.variants])] };
-}
 
 /** Whether module `id` is a file in a `node_modules` directory. */
 function inNodeModules(id: string): boolean {
@@ -609,10 +602,13 @@ export class VariantsAnalysis {
    * installation and under any name, must have been read by an analysis through that package's own name, or it fails
    * closed, and so does one that imports a third-party module or an external dependency loading either package, or one
    * whose manifests cannot be read. The packages' own modules (in a workspace, outside `node_modules`) are not the
-   * project's. The `iterbar check` that requested the build (its `collector`) then collects the usages of the graph's
+   * project's. The `iterbar check` that requested the build then collects the usages of the graph's
    * modules; any other build warns about each leftover it did not warn about in its last build.
    */
-  async finish(root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "", collector: CheckCollector | null = null): Promise<void> {
+  async finish(
+    root: SourceRoot, graph: ModuleGraph, warn: (message: string) => void, environment = "",
+    collect?: (usages: ReadonlyMap<string, VariantsUsage>) => boolean,
+  ): Promise<void> {
     for (const [id, file] of this.#pending) {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);
     }
@@ -622,7 +618,7 @@ export class VariantsAnalysis {
     const ids = [...graph.ids];
     const thirdParty = this.#thirdPartyLoads(ids, root, graph);
     const usages = new Map<string, VariantsUsage>();
-    const add = (usage: VariantsUsage) => usages.set(usageKey(usage), merge(usages.get(usageKey(usage)), usage));
+    const add = (usage: VariantsUsage) => usages.set(usageKey(usage), mergeUsage(usages.get(usageKey(usage)), usage));
     for (const id of ids) {
       const file = analysisPath(root, id);
       if (file === null || graph.isExternal(id) || this.packageOf(id) !== null) continue;
@@ -639,12 +635,7 @@ export class VariantsAnalysis {
         if (bundled !== undefined) add(dependencyUsage(file, this.#label(imported, root), bundled));
       }
     }
-    if (collector && !collector.closed) {
-      for (const usage of usages.values()) collector.usages.set(usageKey(usage), merge(collector.usages.get(usageKey(usage)), usage));
-      // Counted only now that its analysis finished, so a plugin that never analyses a build cannot pass the check.
-      collector.builds += 1;
-      return;
-    }
+    if (collect?.(usages)) return;
     const leftovers = [...usages.values()].filter(isLeftover);
     const warned = this.#warned.get(environment) ?? new Set();
     this.#warned.set(environment, new Set(leftovers.map(usageKey)));

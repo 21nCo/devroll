@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
-import { build, type InlineConfig, type PluginOption } from "vite";
+import { build, type InlineConfig, type Plugin, type PluginOption, type Rollup } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
@@ -1217,8 +1218,126 @@ describe("iterbar check without the analysis", () => {
   it("rejects a stock SvelteKit build before its client build can run", async () => {
     const compile = vi.fn();
     const result = await check("react", [{ name: "vite-plugin-sveltekit-compile", writeBundle: compile }]);
-    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("SvelteKit's client build isn't covered") });
+    expect(result).toMatchObject({ passed: false, error: "SvelteKit's client build isn't covered by iterbar check yet" });
     expect(compile).not.toHaveBeenCalled();
+  });
+
+  it("handles an earlier rejecting config hook when the SvelteKit guard returns its diagnostic", async () => {
+    const earlier: Plugin = {
+      name: "reject-config",
+      async configResolved() {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        throw new Error("the earlier config hook rejected");
+      },
+    };
+    const result = await check("react", [earlier, { name: "vite-plugin-sveltekit-compile", writeBundle() {} }]);
+    expect(result).toMatchObject({ passed: false, error: "SvelteKit's client build isn't covered by iterbar check yet" });
+  });
+});
+
+describe("iterbar check with a Vite app builder", () => {
+  const config = (): InlineConfig => ({
+    builder: {},
+    environments: { ssr: { build: { rollupOptions: { input: join(root, "src/server.ts") } } } },
+  });
+
+  const writeApp = () => write({
+    ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`),
+    "src/server.ts": "export const ready = true;\n",
+  });
+
+  it("collects usage when Vite's app builder builds both configured environments", async () => {
+    await writeApp();
+    const built: string[] = [];
+    const record: Plugin = { name: "record-build", buildEnd() { built.push(this.environment.name); } };
+    const result = await check("react", [iterbar(), record], config());
+    expect(built).toEqual(["client", "ssr"]);
+    expect(result).toMatchObject({ passed: true, error: null, usages: [{ slot: "pricing", variants: ["a"] }] });
+  });
+
+  it("rejects watch set by a late environment config hook before a build starts", async () => {
+    await writeApp();
+    const started = vi.fn();
+    const watch: Plugin = {
+      name: "restore-watch",
+      configEnvironment: { order: "post", handler() { return { build: { watch: {} } }; } },
+      buildStart: started,
+    };
+    const result = await check("react", [iterbar(), watch], config());
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("build.watch is still on for the client build") });
+    expect(started).not.toHaveBeenCalled();
+  });
+
+  it("fails when the app builder catches a requested build's failure", async () => {
+    await writeApp();
+    const broken: Plugin = {
+      name: "broken-server-build",
+      buildStart() {
+        if (this.environment.name === "ssr") throw new Error("server build failed");
+      },
+    };
+    const result = await check("react", [iterbar(), broken], {
+      ...config(),
+      builder: {
+        async buildApp(builder) {
+          await builder.build(builder.environments.client!);
+          await builder.build(builder.environments.ssr!).catch(() => {});
+        },
+      },
+    });
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("server build failed") });
+  });
+
+  it("fails when the app builder returns with a requested build still running", async () => {
+    await writeApp();
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const reached = new Promise<void>((resolve) => { started = resolve; });
+    let server: Promise<unknown> | undefined;
+    const pause: Plugin = {
+      name: "pause-server-build",
+      async buildStart() {
+        if (this.environment.name !== "ssr") return;
+        started();
+        await waiting;
+      },
+    };
+    try {
+      const result = await check("react", [iterbar(), pause], {
+        ...config(),
+        builder: {
+          async buildApp(builder) {
+            await builder.build(builder.environments.client!);
+            server = builder.build(builder.environments.ssr!);
+            await Promise.race([reached, server]);
+          },
+        },
+      });
+      expect(result).toMatchObject({ passed: false, error: "the app builder returned before all requested builds finished" });
+    } finally {
+      release();
+      await server;
+    }
+  });
+
+  it("rejects an auxiliary Rollup invocation that forwards the check's plugins", async () => {
+    await write({
+      ...reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A, b: B }} />;\n`),
+      "src/server.ts": "export const ready = true;\n",
+    });
+    const { rollup } = createRequire(import.meta.resolve("vite"))("rollup") as typeof Rollup;
+    const secondary: Plugin = {
+      name: "secondary-rollup",
+      async options(options) {
+        if (!Array.isArray(options.plugins)) throw new Error("expected Vite's Rollup plugin list");
+        const plugins = options.plugins.filter((plugin) => !plugin || !("name" in plugin) || plugin.name !== "secondary-rollup");
+        const child = await rollup({ ...options, input: join(root, "src/server.ts"), plugins });
+        await child.close();
+      },
+    };
+    const result = await check("react", [iterbar(), secondary]);
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("more than one Rollup graph"), usages: [] });
   });
 });
 

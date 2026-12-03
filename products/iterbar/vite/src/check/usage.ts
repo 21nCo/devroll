@@ -27,6 +27,13 @@ export function usageKey(usage: Pick<VariantsUsage, "file" | "line" | "column">)
   return `${usage.file}:${usage.line}:${usage.column}`;
 }
 
+/** The union of usages at one location, which can be compiled in multiple environments or with different queries. */
+export function mergeUsage(a: VariantsUsage | undefined, b: VariantsUsage): VariantsUsage {
+  if (!a || a.variants === null) return a ?? b;
+  if (b.variants === null) return b;
+  return { ...a, variants: [...new Set([...a.variants, ...b.variants])] };
+}
+
 /** `src/App.tsx:12:5 pricing: v1, v2` or `src/App.tsx:12:5 (slot not a literal): the variants are a function call`. */
 export function describeUsage(usage: VariantsUsage): string {
   const where = `${usageKey(usage)} ${usage.slot ?? "(slot not a literal)"}`;
@@ -35,8 +42,7 @@ export function describeUsage(usage: VariantsUsage): string {
 
 /**
  * Where one `iterbar check` collects the usages of the builds it requested. Only the plugin copies of those builds
- * find it ({@link checkCollectorOf}), and only while the check runs; any other build in the process has none, and
- * warns as usual.
+ * contribute to it, and only while the check runs. Other builds warn as usual.
  */
 export interface CheckCollector {
   /** How many of the check's builds finished the Iterbar analysis; a build whose plugin never analysed counts for none. */
@@ -53,7 +59,11 @@ type GraphKey = Rollup.PluginContext["getModuleInfo"];
 interface CheckBuild {
   readonly collector: CheckCollector;
   readonly environment: BuildEnvironment;
+  readonly usages: Map<string, VariantsUsage>;
   graph?: GraphKey;
+  started: boolean;
+  analysed: boolean;
+  ambiguity?: Error;
   closed: boolean;
 }
 
@@ -66,10 +76,16 @@ function checkBuilds(): AsyncLocalStorage<CheckBuild> {
 }
 
 export async function runCheckBuild<T>(collector: CheckCollector, environment: BuildEnvironment, build: () => Promise<T>): Promise<T> {
-  const request: CheckBuild = { collector, environment, closed: false };
+  const request: CheckBuild = { collector, environment, usages: new Map(), started: false, analysed: false, closed: false };
   collector.pending += 1;
   try {
-    return await checkBuilds().run(request, build);
+    const result = await checkBuilds().run(request, build);
+    if (request.ambiguity) throw request.ambiguity;
+    if (request.analysed && !collector.closed) {
+      for (const [key, usage] of request.usages) collector.usages.set(key, mergeUsage(collector.usages.get(key), usage));
+      collector.builds += 1;
+    }
+    return result;
   } catch (cause) {
     collector.failure ??= { cause };
     throw cause;
@@ -79,20 +95,42 @@ export async function runCheckBuild<T>(collector: CheckCollector, environment: B
   }
 }
 
+function openRequest(environment: Environment): CheckBuild | undefined {
+  const request = checkBuilds().getStore();
+  if (request?.environment === environment && !request.closed && !request.collector.closed) return request;
+}
+
+function ambiguousGraph(request: CheckBuild): never {
+  request.ambiguity ??= new Error(`more than one Rollup graph used the check's "${request.environment.name}" build request`);
+  throw request.ambiguity;
+}
+
+/** A Rollup invocation can forward the check's wrapped plugins to another invocation. Reject that ambiguity. */
+export function startCheckGraph(collector: CheckCollector, environment: Environment): void {
+  const request = openRequest(environment);
+  if (request?.collector !== collector) return;
+  if (request.started) ambiguousGraph(request);
+  request.started = true;
+}
+
 /** The plugin passed in the check's own config binds the requested environment to its Rollup graph. */
 export function registerCheckGraph(collector: CheckCollector, environment: Environment, graph: GraphKey): void {
-  const request = checkBuilds().getStore();
-  if (request?.collector === collector && request.environment === environment && !request.closed && !collector.closed) {
-    request.graph ??= graph;
-  }
+  const request = openRequest(environment);
+  if (request?.collector !== collector) return;
+  if (request.graph && request.graph !== graph) ambiguousGraph(request);
+  request.graph = graph;
 }
 
 /** A separate builder can inherit the async context, but cannot publish into this request's graph. */
-export function checkCollectorOf(environment: Environment, graph: GraphKey): CheckCollector | null {
-  const request = checkBuilds().getStore();
-  return request?.environment === environment && request.graph === graph && !request.closed && !request.collector.closed
-    ? request.collector
-    : null;
+export function checkAnalysisOf(environment: Environment, graph: GraphKey): ((usages: ReadonlyMap<string, VariantsUsage>) => boolean) | undefined {
+  const request = openRequest(environment);
+  if (request?.graph !== graph) return;
+  return (usages) => {
+    if (request.closed || request.collector.closed || request.ambiguity) return false;
+    for (const [key, usage] of usages) request.usages.set(key, mergeUsage(request.usages.get(key), usage));
+    request.analysed = true;
+    return true;
+  };
 }
 
 /** An AST node as both Babel and ESTree (Svelte's parser) shape it, read only by `type` and named fields. */

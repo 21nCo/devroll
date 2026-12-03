@@ -229,6 +229,7 @@ before any edit, whether a choice can be applied:
      tests, search for the deleted variants' names, and run `npx iterbar check` in the app's folder: it lists every
      slot that still has more than one variant (a `variants` object it cannot read statically counts as more than
      one), and the collapsed slot must no longer be among them. Other slots it lists are the user's to choose; leave
-     them. Then `reply` with what was kept and removed, and `set_status` `done`.
+     them. In a stock SvelteKit app, skip `iterbar check` and mention in your reply that the check cannot yet analyse
+     the SvelteKit client build. Then `reply` with what was kept and removed, and `set_status` `done`.
 
 Never collapse a slot without an explicit choice from the user.
