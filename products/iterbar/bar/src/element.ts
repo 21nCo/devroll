@@ -1687,7 +1687,7 @@ export class IterbarBarElement extends ElementBase {
     this.#state = state;
     this.#applyState();
     try {
-      localStorage.setItem(barStateStorageKey(this.#project), formatBarState(state));
+      localStorage.setItem(barStateStorageKey(this.#project), formatBarState(this.#state));
     } catch {
       // Without storage the state simply is not remembered.
     }
@@ -1712,8 +1712,10 @@ export class IterbarBarElement extends ElementBase {
     }
     if (this.#panel.hidden) return;
     this.#pendingPinReveal = null;
-    if (reveal.panel === "inbox") this.#threads.reveal(reveal.id);
-    else this.#tray.reveal(reveal.id);
+    const focused = this.#root.activeElement;
+    const moveFocus = !focused || !this.#composer.element.contains(focused);
+    if (reveal.panel === "inbox") this.#threads.reveal(reveal.id, moveFocus);
+    else this.#tray.reveal(reveal.id, moveFocus);
   }
 
   #applyState(): void {
@@ -1762,7 +1764,6 @@ export class IterbarBarElement extends ElementBase {
     this.#dock.style.setProperty("--ib-x", String(x));
     this.#dock.dataset.align = x > 2 / 3 ? "end" : "start";
     this.#layout();
-    if (this.#composer.open) this.#queuePlaceComposer();
   }
 
   /**
@@ -1883,6 +1884,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dock.style.setProperty("--ib-x", String(x));
     this.#dock.dataset.align = x > 2 / 3 ? "end" : "start";
     this.#layout();
+    if (this.#composer.open) this.#queuePlaceComposer();
   }
 
   /** Ends a press on the logo; a drag (`keep`) saves where it was dropped, as a position, so it fits other widths. */

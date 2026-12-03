@@ -342,7 +342,7 @@ export class ThreadsPanel {
    * Shows a thread: lists it (switching to a filter that has it, and paging to it), opens it, scrolls it into view and
    * highlights it briefly. Returns whether the thread is held.
    */
-  reveal(id: string): boolean {
+  reveal(id: string, moveFocus = true): boolean {
     const item = this.#state.get(id);
     if (!item || this.#hiddenByDelete(id)) return false;
     if (!inFilter(item.status, this.#filter)) {
@@ -359,7 +359,7 @@ export class ThreadsPanel {
     row.element.scrollIntoView({ block: "nearest" });
     row.element.toggleAttribute("data-revealed", true);
     setTimeout(() => row.element.removeAttribute("data-revealed"), 1600);
-    row.element.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+    if (moveFocus) row.element.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
     return true;
   }
 
