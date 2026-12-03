@@ -17,6 +17,8 @@ export type { BarConfigResponse } from "./endpoint.js";
 export type { IterbarAbout, PackageUpdate, UpdatesResponse } from "./about.js";
 
 export interface IterbarPluginOptions {
+  /** The bare letter that toggles comment mode (defaults to `c`); an empty string disables this shortcut. */
+  readonly commentShortcut?: string;
   /**
    * The project whose `.iterbar/` store the daemon serves; relative to Vite's root. Defaults to Vite's root. Use the
    * directory your coding agent runs `iterbar mcp` in, so both reach the same daemon.
@@ -58,7 +60,8 @@ function withBase(base: string, path: string): string {
  * The client module: mounts the bar once the dev server has answered with the daemon's URL and token. `project` is the
  * project's root folder: the bar keeps its place per project and fills it into "Use with your agent".
  */
-function clientModule(configUrl: string, updatesUrl: string, project: string): string {
+function clientModule(configUrl: string, updatesUrl: string, project: string, commentShortcut?: string): string {
+  const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
   return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
 
 async function readConfig() {
@@ -91,7 +94,7 @@ function devServer(about) {
 if (typeof document !== "undefined") {
   // Not awaited at the top level, so an app that imports this module never waits on it to start.
   void readConfig().then(({ daemonUrl, token, about }) =>
-    mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)}, devServer: devServer(about) }));
+    mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption} devServer: devServer(about) }));
 }
 `;
 }
@@ -127,6 +130,11 @@ interface ServerState {
  * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
+  const { commentShortcut } = options;
+  if (commentShortcut !== undefined
+    && (typeof commentShortcut !== "string" || (commentShortcut !== "" && !/^\p{L}$/u.test(commentShortcut)))) {
+    throw new TypeError("Iterbar: commentShortcut must be a single letter or an empty string.");
+  }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
   /**
    * Each resolved config's own store: the dev server it belongs to, and the plugin hooks its environments run, decide
@@ -247,7 +255,10 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         const config = this.environment.getTopLevelConfig();
         if (building(config)) return null;
         if (id === RESOLVED_CLIENT_ID) {
-          return clientModule(withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH), resolve(config.root, options.projectRoot ?? "."));
+          return clientModule(
+            withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut,
+          );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {
           throw new Error(`Iterbar: ${id} is in an Iterbar store, which the dev server does not serve`);

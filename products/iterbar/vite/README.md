@@ -18,6 +18,10 @@ export default defineConfig({
 That is all a Vite single-page app needs: the plugin adds the bar's client
 module to every HTML page Vite serves (`transformIndexHtml`).
 
+Use `iterbar({ commentShortcut: "m" })` to change the Comment shortcut from
+**C** to **M**. Set `commentShortcut` to `""` to disable the bare shortcut and
+leave the key to the page.
+
 SvelteKit renders its own HTML, so import the client from
 `src/hooks.client.ts` as well:
 

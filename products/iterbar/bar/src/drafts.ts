@@ -40,7 +40,7 @@ export class DraftTray {
   readonly #options: DraftTrayOptions;
   readonly #list = h("ol", { class: "drafts", "aria-label": "Drafts", "data-role": "drafts" });
   readonly #empty = h("p", { class: "muted empty", "data-role": "drafts-empty" },
-    "No drafts. Press Comment (or C), pick an element and choose Add draft. Drafts stay in this tab until you send them.");
+    "No drafts. Press Comment, pick an element and choose Add draft. Drafts stay in this tab until you send them.");
   readonly #error = h("p", { class: "composer-error", role: "alert", "data-role": "drafts-error", hidden: true });
   readonly #sendAll = h("button", { type: "button", class: "primary", "data-role": "drafts-send" }, "Send all");
   readonly #footer = h("div", { class: "drafts-footer", hidden: true }, h("div", { class: "composer-actions" }, h("span", { class: "spacer" }), this.#sendAll));
