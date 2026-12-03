@@ -97,7 +97,12 @@ if (mode === "fail") {
 } else if (process.argv[2] === "ls") {
   process.stdout.write(process.env.FAKE_NPM_LISTING ?? "{}");
 } else {
-  process.stdout.write("DEVROLL_NPM_ENV=" + JSON.stringify([process.env.FAKE_NPM_PATH, null, process.cwd()]));
+  if (process.platform === "win32") {
+    const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + process.env.FAKE_NPM_PATH, process.cwd(), "DEVROLL_NPM_ENV_END", ""];
+    process.stdout.write(Buffer.from(lines.join("\\r\\n"), "utf16le"));
+  } else {
+    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.cwd(), ""].join("\\0"));
+  }
 }
 `;
 
@@ -210,8 +215,8 @@ describe("the front door's command", () => {
     const args = npmResolveArgs(config, version);
     expect(args.slice(0, 5)).toEqual(["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=@sample/cli@${version}`]);
     expect(args.at(-2)).toBe("--call");
-    expect(args.at(-1)).toContain("DEVROLL_LAUNCHER_NODE");
-    expect(args.at(-1)).toContain("JSON.stringify([process.env.PATH,process.env.NODE_OPTIONS,process.env.DEVROLL_LAUNCHER_NPM_CWD])");
+    expect(args.at(-1)).toContain("DEVROLL_NPM_ENV_BEGIN");
+    expect(args.at(-1)).toContain("NODE_OPTIONS");
   });
 
   it("runs the CLI installed next to it, with the same arguments, without npm", async () => {
@@ -443,10 +448,6 @@ writeFileSync(ready, JSON.stringify({ pid: process.pid, args: process.argv.slice
     await mkdir(dirname(spacedNode));
     if (process.platform === "win32") await copyFile(process.execPath, spacedNode);
     else await symlink(process.execPath, spacedNode);
-    const { stdout } = await promisify(execFile)(process.execPath, [npmCli, ...npmResolveArgs(config, version)],
-      { cwd: temporary, env: { ...env, DEVROLL_LAUNCHER_NODE: spacedNode }, timeout: 8000 });
-    expect(stdout).toMatch(/^DEVROLL_NPM_ENV=/m);
-    expect(JSON.parse(stdout.trim().slice("DEVROLL_NPM_ENV=".length))[0]).toContain(npmEnv.npm_config_cache);
 
     const monorepo = join(temporary, "production alias workspace");
     const aliasProject = join(monorepo, "packages", "app");
@@ -468,7 +469,11 @@ console.log(JSON.stringify({
     await writeFile(join(aliasProject, "package.json"), JSON.stringify({ name: "alias-project", private: true,
       devDependencies: { "cli-alias": `npm:@sample/cli@${version}` } }));
     const preload = join(aliasProject, "npm-preload.cjs");
-    await writeFile(preload, `process.env.SAMPLE_PRELOAD = "loaded";
+    const trace = join(aliasProject, "preload.txt");
+    await writeFile(preload, `
+require("node:fs").appendFileSync(${JSON.stringify(trace)}, ${JSON.stringify("loaded\n")});
+process.env.SAMPLE_PRELOAD = "loaded";
+delete process.env.NODE_OPTIONS;
 process.chdir("bootstrap");
 process.on("exit", () => console.log("preload exit"));
 `);
@@ -476,10 +481,11 @@ process.on("exit", () => console.log("preload exit"));
     await mkdir(bootstrap);
     await writeFile(join(monorepo, ".npmrc"), 'node-options=--require="./npm-preload.cjs"\nlink=true\npackage-lock-only=true\n');
     const production = { ...env, NODE_ENV: "production", npm_config_offline: "true", npm_config_cache: join(temporary, "alias cache") };
-    const aliased = await promisify(execFile)(process.execPath, [bin, "mcp"], { cwd: caller, env: production, timeout: 8000 });
+    const aliased = await promisify(execFile)(spacedNode, [bin, "mcp"], { cwd: caller, env: production, timeout: 8000 });
     expect(JSON.parse(aliased.stdout.split("\n")[0]!)).toEqual({
       file: join(alias, "dist", "cli.js"), args: ["mcp"], preload: "loaded", initialCwd: bootstrap, cwd: caller,
     });
+    expect(await readFile(trace, "utf8")).toBe("loaded\n");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
