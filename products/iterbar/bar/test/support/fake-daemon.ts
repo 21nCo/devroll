@@ -124,11 +124,17 @@ export async function fakeDaemon(
     if (request.method() === "POST" && path === "/feedback") {
       const receivedAt = Date.now();
       if (daemon.holdFeedback) await daemon.holdFeedback;
-      const fail = async (status: number): Promise<void> => {
-        const error = FEEDBACK_ERRORS[status] ?? { code: status < 500 ? "invalid_request" : "internal", message: `Failed with ${status}` };
+      const fail = async (status: number, error = FEEDBACK_ERRORS[status] ?? {
+        code: status < 500 ? "invalid_request" : "internal", message: `Failed with ${status}`,
+      }): Promise<void> => {
         await route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error }) });
       };
       const post = daemon.failFeedback === null ? { ...(await readFeedbackPost(request)), receivedAt } : null;
+      const expectedIdentity = post?.draft.expectedStoreIdentity;
+      if (expectedIdentity !== undefined && expectedIdentity !== daemon.storeIdentity) {
+        await fail(409, { code: "store_changed", message: "The feedback store changed. Try Send all again." });
+        return;
+      }
       const refusal = post === null ? daemon.failFeedback : refusalFor(daemon, post.draft);
       if (refusal !== null || post === null) {
         await fail(refusal ?? 409);

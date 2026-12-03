@@ -250,8 +250,8 @@ interface Draft {
   /** The batch a Send all first tried it in, and its place there; kept while it is not sent, so a retry stays put. */
   batchId: string | null;
   batchIndex: number | null;
-  /** A send of it failed in a way that may have stored it anyway, so it may already count toward its batch. */
-  mayBeStored: boolean;
+  /** A send may have stored this draft. Remember the attempted batch even after assigning a new one. */
+  possiblyStoredBatchId: string | null;
   /**
    * Whether it goes with evidence: the window opens when Send all is pressed (see #sendAll). `false` once the user
    * removed it, or turned the bar's evidence off.
@@ -380,8 +380,8 @@ export class IterbarBarElement extends ElementBase {
    */
   readonly #batches = new Map<string, { next: number; size: number }>();
   #sendingBatch = false;
-  /** The connection and authenticated store identity for the tray's current batch. */
-  #batchStore: { key: string; identity: string | null } | null = null;
+  /** The current batch's connection. A null identity means absent, and undefined means the lookup failed. */
+  #batchStore: { key: string; identity: string | null | undefined } | null = null;
   #batchError: string | null = null;
   #daemonUrl: string | null = null;
   #token: string | null = null;
@@ -1147,7 +1147,7 @@ export class IterbarBarElement extends ElementBase {
     // Whether the draft keeps its evidence; the window itself opens when Send all sends it.
     const evidence = this.#composer.evidence.attached;
     this.#drafts.push({
-      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, evidence,
+      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null, possiblyStoredBatchId: null, evidence,
     });
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
@@ -1169,7 +1169,7 @@ export class IterbarBarElement extends ElementBase {
       // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
       // One that may be stored already still counts: the batch may hold it.
       const batch = this.#batches.get(draft!.batchId);
-      if (batch && !draft!.mayBeStored) batch.size -= 1;
+      if (batch && draft!.possiblyStoredBatchId !== draft!.batchId) batch.size -= 1;
       if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
     }
     this.#picker.mark(null);
@@ -1229,14 +1229,12 @@ export class IterbarBarElement extends ElementBase {
     const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
     this.#batchEvidence = batchEvidence;
     const previousStore = this.#batchStore;
-    const previousIdentity = previousStore?.identity ?? null;
-    const namedProject = this.#project !== null;
-    const verifyingRetry = namedProject && submitted.some((draft) => draft.batchId !== null || draft.mayBeStored);
-    if (namedProject || previousStore?.key !== key || previousIdentity === null) {
+    const retrying = submitted.some((draft) => draft.batchId !== null || draft.possiblyStoredBatchId !== null);
+    if (this.#project !== null || previousStore?.key !== key || previousStore.identity == null) {
       this.#renderDrafts();
       const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => undefined);
       const changed = this.#connection !== connection;
-      if (changed || (identity === undefined && verifyingRetry && previousIdentity !== null)) {
+      if (changed || (identity === undefined && this.#project !== null && retrying)) {
         evidence?.remove();
         this.#batchEvidence = null;
         this.#sendingBatch = false;
@@ -1245,19 +1243,18 @@ export class IterbarBarElement extends ElementBase {
         this.#renderDrafts();
         return;
       }
-      // The authenticated identity survives a restart and distinguishes a replacement store at the same path.
-      // Without a project or a verified match, credentials identify the store as before.
-      const sameStore = previousStore && (this.#project !== null && previousIdentity !== null
-        ? identity === previousIdentity : previousStore.key === key);
+      // Without a project, or when both lookups confirmed a legacy daemon, use the connection credentials.
+      const sameStore = previousStore && (this.#project === null || (previousStore.identity === null && identity === null)
+        ? previousStore.key === key
+        : identity != null && identity === previousStore.identity);
       if (!sameStore) {
         this.#batches.clear();
         for (const draft of this.#drafts) {
           draft.batchId = null;
           draft.batchIndex = null;
-          draft.mayBeStored = false;
         }
       }
-      this.#batchStore = { key, identity: identity ?? null };
+      this.#batchStore = { key, identity };
     }
     let batchId = submitted.find((draft) => draft.batchId !== null)?.batchId ?? localId("batch");
     // Drafts new to the batch take places after every one it has given out (stored, failed and kept, or withdrawn),
@@ -1301,9 +1298,9 @@ export class IterbarBarElement extends ElementBase {
         draft.state = "failed";
         draft.error = (error as Error).message;
         if (error instanceof DaemonRequestError && error.code === "store_changed") storeChanged = true;
-        // The next Send all checks the store before using this attempt's batch or storage warning again.
+        // Even if the next send needs a new batch, this attempt could still have left a record.
         if (error instanceof DaemonRequestError && error.mayBeStored && draft.batchId === batchId) {
-          draft.mayBeStored = true;
+          draft.possiblyStoredBatchId = batchId;
         }
       }
     }
@@ -1320,11 +1317,10 @@ export class IterbarBarElement extends ElementBase {
         if (draft.batchId !== batchId) continue;
         draft.batchId = null;
         draft.batchIndex = null;
-        if (storeChanged) draft.mayBeStored = false;
       }
     }
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.
-    const unconfirmed = submitted.filter((draft) => draft.state === "failed" && draft.mayBeStored).length;
+    const unconfirmed = submitted.filter((draft) => draft.state === "failed" && draft.possiblyStoredBatchId !== null).length;
     const refused = failed - unconfirmed;
     const where = storeChanged ? " in a new batch" : ungrouped ? "" : " in the same batch";
     const notSent = [
@@ -1662,7 +1658,7 @@ export class IterbarBarElement extends ElementBase {
   #reconnect(): void {
     const parsed = parseDaemonConfig(this.#daemonUrl, this.#token);
     const key = connectionKey(this.#daemonUrl, this.#token);
-    if (parsed.ok && this.#batchStore && key !== this.#batchStore.key && (this.#project === null || this.#batchStore.identity === null)) {
+    if (parsed.ok && this.#batchStore && key !== this.#batchStore.key && (this.#project === null || this.#batchStore.identity == null)) {
       // Without a project or identity the old connection cannot be used for a future retry, even after switching back.
       this.#batchStore = null;
     }

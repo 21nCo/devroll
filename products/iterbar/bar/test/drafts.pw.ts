@@ -256,8 +256,8 @@ for (const scenario of [
     }
     retryDaemon.failFeedback = 409;
     await send.click();
-    // This refusal stored nothing, so the warning can only come from the previous attempt.
-    await expect(error).toContainText(sameStore ? "1 may already be stored" : "1 of 1 not sent");
+    // A fresh batch still carries the warning from the previous attempt until its record can be ruled out.
+    await expect(error).toContainText("1 may already be stored");
     retryDaemon.failFeedback = null;
     await send.click();
     await expect.poll(() => retryDaemon.posts.length).toBe(priorPosts + 1);
@@ -272,6 +272,90 @@ for (const scenario of [
     }
   });
 }
+
+test("a failed first store lookup never verifies old batch positions after a clear", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin, [comment("Earlier feedback")]);
+  await open(page, openFixture, daemon.url, daemon.token, "/work/shop");
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "First");
+  await draft(page, "card", "Second");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+
+  const send = inBar(page, "[data-role=drafts-send]");
+  const error = inBar(page, "[data-role=drafts-error]");
+  daemon.failInfo = true;
+  daemon.failFeedbackText = "Second";
+  await send.click();
+  await expect(error).toContainText("1 of 2 not sent");
+  const firstAttempt = daemon.posts[0]!.draft;
+  expect(firstAttempt).toMatchObject({ text: "First", batchIndex: 0, batchSize: 2 });
+  expect(firstAttempt.expectedStoreIdentity).toBeUndefined();
+
+  daemon.failFeedbackText = null;
+  await send.click();
+  await expect(error).toContainText("Could not verify the feedback store");
+  expect(daemon.posts).toHaveLength(1);
+
+  daemon.failInfo = false;
+  await openPanel(page, "settings");
+  await inBar(page, "[data-role=data-delete]").click();
+  await inBar(page, "[data-role=data-delete-confirm]").click();
+  await expect(inBar(page, "[data-role=settings-message]")).toHaveText("Deleted 1 item.");
+  await openPanel(page, "drafts");
+  await send.click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const retry = daemon.posts[1]!.draft;
+  expect(retry).toMatchObject({ text: "Second", batchIndex: 0, batchSize: 1, expectedStoreIdentity: daemon.storeIdentity });
+  expect(retry.batchId).not.toBe(firstAttempt.batchId);
+});
+
+test("a stale-identity 409 starts a new batch and preserves a warning after a partial clear", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin, [comment("Other feedback")]);
+  await open(page, openFixture, daemon.url, daemon.token, "/work/shop");
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "Possibly stored");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+
+  const send = inBar(page, "[data-role=drafts-send]");
+  const error = inBar(page, "[data-role=drafts-error]");
+  daemon.failFeedbackAfterStore = 500;
+  await send.click();
+  await expect(error).toContainText("1 may already be stored");
+  const firstAttempt = daemon.posts[0]!.draft;
+  daemon.failFeedbackAfterStore = null;
+
+  let release!: () => void;
+  daemon.holdFeedback = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    const posting = page.waitForRequest((request) => request.url() === `${daemon.url}/feedback` && request.method() === "POST");
+    await send.click();
+    await posting;
+    // Another tab clears the other item after verification, but the uncertain record survives.
+    daemon.items = daemon.items.filter((item) => item.text === "Possibly stored");
+    daemon.storeIdentity = "test-partial-clear";
+  } finally {
+    daemon.holdFeedback = null;
+    release();
+  }
+
+  await expect(inBar(page, ".draft .composer-error")).toContainText("The feedback store changed");
+  await expect(error).toContainText("1 may already be stored");
+  expect(daemon.posts).toHaveLength(1);
+  expect(daemon.items.map((item) => item.text)).toEqual(["Possibly stored"]);
+
+  daemon.failFeedback = 409;
+  await send.click();
+  await expect(inBar(page, ".draft .composer-error")).toContainText("The store is locked");
+  await expect(error).toContainText("1 may already be stored");
+  daemon.failFeedback = null;
+  await send.click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const retry = daemon.posts[1]!.draft;
+  expect(retry).toMatchObject({ batchIndex: 0, batchSize: 1, expectedStoreIdentity: daemon.storeIdentity });
+  expect(retry.batchId).not.toBe(firstAttempt.batchId);
+});
 
 test("a fresh batch uses the new generation after clearing feedback", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin, [comment("Saved feedback")]);
