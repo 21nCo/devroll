@@ -94,29 +94,25 @@ function hasStackFormatter(): boolean {
  * installed before or while the probe's stack was written. Stacks are then masked whole.
  */
 export function engineStackStyle(): StackStyle | null {
-  if (engineStyle === undefined) {
-    try {
-      // Reading the probe's stack can invoke an installed formatter.
-      if (hasStackFormatter()) {
-        engineStyle = null;
-        return engineStyle;
-      }
-      const stack: unknown = new Error(PROBE).stack;
-      // Check again in case a formatter appeared while the probe was written.
-      if (hasStackFormatter() || typeof stack !== "string" || stack.length === 0) {
-        engineStyle = null;
-      } else if (stack.startsWith(`Error: ${PROBE}`)) {
-        engineStyle = "v8";
-      } else {
-        const lineEnd = stack.indexOf("\n");
-        const topFrame = lineEnd === -1 ? stack : stack.slice(0, lineEnd);
-        engineStyle = !stack.includes(PROBE) && scanStackLocations(topFrame, 1).locations.length === 1 ? "at-sign" : null;
-      }
-    } catch {
-      engineStyle = null;
-    }
+  if (engineStyle !== undefined) return engineStyle;
+  try {
+    engineStyle = probeStackStyle();
+  } catch {
+    engineStyle = null;
   }
   return engineStyle;
+}
+
+function probeStackStyle(): StackStyle | null {
+  // Reading the probe's stack can invoke an installed formatter.
+  if (hasStackFormatter()) return null;
+  const stack: unknown = new Error(PROBE).stack;
+  // Check again in case a formatter appeared while the probe was written.
+  if (hasStackFormatter() || typeof stack !== "string" || stack.length === 0) return null;
+  if (stack.startsWith(`Error: ${PROBE}`)) return "v8";
+  const lineEnd = stack.indexOf("\n");
+  const topFrame = lineEnd === -1 ? stack : stack.slice(0, lineEnd);
+  return !stack.includes(PROBE) && scanStackLocations(topFrame, 1).locations.length === 1 ? "at-sign" : null;
 }
 
 /** Forgets the engine style {@link engineStackStyle} has read, so the next call probes again. For tests only. */
