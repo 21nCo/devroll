@@ -37,11 +37,18 @@ mkdir -p .claude/skills
 ln -s ../../products/iterbar/skills/iterbar .claude/skills/iterbar
 ```
 
-The relative target is resolved from `.claude/skills/`, so it stays valid if you move the checkout. For a local-only
-link, add `/.claude/skills/iterbar` to the file shown by `git rev-parse --git-path info/exclude`. To link from a
-different project's root, use the same destination and an absolute target pointing to the source directory in
-your Devroll checkout. For a team installation in a separate repository, run the CLI's project copy in each
-checkout or commit the copied skill directory, including its references.
+The relative target is resolved from `.claude/skills/`, so it stays valid if you move the checkout. To ignore the
+local symlink while allowing real skill directories to be committed, add these two lines to the file shown by
+`git rev-parse --git-path info/exclude`:
+
+```gitignore
+/.claude/skills/iterbar
+!/.claude/skills/iterbar/
+```
+
+To link from a different project's root, use the same destination and an absolute target pointing to the source
+directory in your Devroll checkout. For a team installation in a separate repository, run the CLI's project copy
+in each checkout or commit the copied skill directory, including its references.
 
 Use a user-level link when you want sessions in multiple projects to follow the same Devroll checkout. Run the
 following from the Devroll root.
