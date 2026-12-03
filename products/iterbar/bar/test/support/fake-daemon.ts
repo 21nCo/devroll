@@ -19,6 +19,8 @@ export interface FakeDaemon {
   shutdowns: number;
   /** When true, `GET /slots` fails with a 500. */
   failSlots: boolean;
+  failInfo: boolean;
+  holdInfo: Promise<void> | null;
   /**
    * Every `POST /feedback`: the parsed draft, the screenshot and evidence parts' bytes, if sent, and when it arrived
    * (`Date.now()`, before any hold).
@@ -60,7 +62,7 @@ export async function fakeDaemon(
     readonly socket?: boolean;
     readonly projectRoot?: string;
     readonly feedbackDirectory?: string;
-    readonly storeIdentity?: string;
+    readonly storeIdentity?: string | null;
   } = {},
 ): Promise<FakeDaemon> {
   const port = nextPort++;
@@ -75,6 +77,8 @@ export async function fakeDaemon(
     slotReports: [],
     shutdowns: 0,
     failSlots: false,
+    failInfo: false,
+    holdInfo: null,
     posts: [],
     failFeedback: null,
     holdFeedback: null,
@@ -168,13 +172,19 @@ export async function fakeDaemon(
       return;
     }
     if (request.method() === "GET" && path === "/info") {
+      if (daemon.holdInfo) await daemon.holdInfo;
+      if (daemon.failInfo) {
+        await route.fulfill({ status: 503, headers: cors });
+        return;
+      }
       const projectRoot = options.projectRoot ?? "/work/shop";
       const feedbackDirectory = options.feedbackDirectory ?? `${projectRoot}/.iterbar/feedback`;
       await route.fulfill({
         status: 200, headers: cors, contentType: "application/json",
         body: JSON.stringify({
           schemaVersion: SCHEMA_VERSION, pid: 4242, startedAt: "2026-01-01T00:00:00.000Z",
-          projectRoot, feedbackDirectory, storeIdentity: options.storeIdentity ?? feedbackDirectory,
+          projectRoot, feedbackDirectory,
+          storeIdentity: options.storeIdentity === null ? undefined : options.storeIdentity ?? feedbackDirectory,
         }),
       });
       return;

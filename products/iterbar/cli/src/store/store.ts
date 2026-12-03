@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -140,11 +140,12 @@ async function openStoreIdentity(paths: IterbarPaths): Promise<string | undefine
   });
   if (existing && (!existing.isFile() || existing.size !== 36)) return undefined;
   if (!existing) {
-    const identity = randomUUID();
-    if (await createFileAtomic(paths.tmpDirectory, path, identity)) return identity;
+    await createFileAtomic(paths.tmpDirectory, path, randomUUID());
   }
-  const identity = await readFile(path, "utf8");
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(identity) ? identity : undefined;
+  const marker = await readFile(path, "utf8");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(marker)) return undefined;
+  // Linked paths agree on one identity. A copy of the marker in a different store directory does not.
+  return createHash("sha256").update(marker).update(await realpath(paths.directory)).digest("hex");
 }
 
 /** Whether `path` is a directory (empty or not); `false` when it does not exist. */

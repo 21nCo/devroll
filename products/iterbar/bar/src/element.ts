@@ -1229,18 +1229,24 @@ export class IterbarBarElement extends ElementBase {
     const previousStore = this.#batchStore;
     if (previousStore?.key !== key || previousStore.identity === null) {
       this.#renderDrafts();
-      const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => null);
-      if (this.#connection !== connection) {
+      const identity = await connection.info().then((info) => info.storeIdentity ?? null, () => undefined);
+      const changed = this.#connection !== connection;
+      const verifyingRetry = previousStore && previousStore.key !== key && previousStore.identity !== null
+        && this.#project !== null && submitted.some((draft) => draft.batchId !== null);
+      if (changed || (identity === undefined && verifyingRetry)) {
         evidence?.remove();
         this.#batchEvidence = null;
         this.#sendingBatch = false;
-        this.#batchError = "The daemon changed before sending. Try Send all again.";
+        this.#batchError = changed ? "The daemon changed before sending. Try Send all again."
+          : "Could not verify the feedback store. Try Send all again.";
         this.#renderDrafts();
         return;
       }
       // The authenticated identity survives a restart and distinguishes a replacement store at the same path.
       // Without a project or a verified match, credentials identify the store as before.
-      if (previousStore && previousStore.key !== key && (!this.#project || identity === null || identity !== previousStore.identity)) {
+      const sameStore = previousStore && (previousStore.key === key
+        || (this.#project !== null && typeof identity === "string" && identity === previousStore.identity));
+      if (!sameStore && this.#batches.size > 0) {
         this.#batches.clear();
         for (const draft of this.#drafts) {
           draft.batchId = null;
@@ -1248,7 +1254,7 @@ export class IterbarBarElement extends ElementBase {
           draft.mayBeStored = false;
         }
       }
-      this.#batchStore = { key, identity };
+      this.#batchStore = { key, identity: identity ?? null };
     }
     let batchId = submitted.find((draft) => draft.batchId !== null)?.batchId ?? localId("batch");
     // Drafts new to the batch take places after every one it has given out (stored, failed and kept, or withdrawn),
@@ -1648,6 +1654,10 @@ export class IterbarBarElement extends ElementBase {
   #reconnect(): void {
     const parsed = parseDaemonConfig(this.#daemonUrl, this.#token);
     const key = connectionKey(this.#daemonUrl, this.#token);
+    if (parsed.ok && this.#batchStore && key !== this.#batchStore.key && (this.#project === null || this.#batchStore.identity === null)) {
+      // Without a project or identity the old connection cannot be used for a future retry, even after switching back.
+      this.#batchStore = null;
+    }
     if (this.#connection && key === this.#connectionKey) return;
     this.#connection?.stop();
     this.#connection = null;

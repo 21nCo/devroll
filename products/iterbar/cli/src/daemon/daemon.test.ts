@@ -1,4 +1,4 @@
-import { readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import {
@@ -202,7 +202,7 @@ describe("feedback API", () => {
     await daemon.closed;
   });
 
-  it("identifies the same linked store across restarts and a new store at the same path", async () => {
+  it("identifies the same linked store across restarts and distinguishes a replaced or copied store", async () => {
     const link = join(root, "linked-project");
     await symlink(root, link, "junction");
     const daemon = await startDaemon({ projectRoot: link, onError: (error) => unexpected.push(error) });
@@ -221,6 +221,14 @@ describe("feedback API", () => {
     const verified = await (await call(restarted, "/info")).json();
     expect(verified.storeIdentity).toBe(linked.storeIdentity);
     await restarted.close();
+    const copyRoot = join(root, "copy");
+    await mkdir(iterbarPaths(copyRoot).directory, { recursive: true });
+    await copyFile(join(iterbarPaths(root).directory, "store-id"), join(iterbarPaths(copyRoot).directory, "store-id"));
+    const copied = await startDaemon({ projectRoot: copyRoot, onError: (error) => unexpected.push(error) });
+    running.push(copied);
+    const copiedInfo = await (await call(copied, "/info")).json();
+    expect(copiedInfo.storeIdentity).toEqual(expect.any(String));
+    expect(copiedInfo.storeIdentity).not.toBe(linked.storeIdentity);
     await rename(iterbarPaths(root).directory, join(root, "retired-store"));
     const replacement = await start();
     const replaced = await (await call(replacement, "/info")).json();

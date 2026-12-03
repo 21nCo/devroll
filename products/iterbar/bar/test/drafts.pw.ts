@@ -191,14 +191,19 @@ test("a draft withdrawn after a failed send no longer counts toward its batch", 
   expect(daemon.posts[0]!.draft).toMatchObject({ text: "A", batchIndex: 0, batchSize: 1 });
 });
 
-for (const scenario of ["known project", "late project alias", "different project", "recreated store"] as const) {
+for (const scenario of [
+  "known project", "late project alias", "different project", "recreated store", "legacy round trip", "no project",
+] as const) {
   test(`a draft retry uses the right batch after reconnection (${scenario})`, async ({ page, openFixture, fixtureServer }) => {
-    const first = await fakeDaemon(page, fixtureServer.origin, [], scenario === "late project alias"
-      ? { projectRoot: "/linked/shop", feedbackDirectory: "/work/shop/.iterbar/feedback" } : {});
-    const sameStore = scenario !== "different project" && scenario !== "recreated store";
+    const first = await fakeDaemon(page, fixtureServer.origin, [], {
+      projectRoot: scenario === "late project alias" ? "/linked/shop" : undefined,
+      storeIdentity: scenario === "legacy round trip" ? null : "test-original-store",
+    });
+    const sameStore = scenario === "known project" || scenario === "late project alias";
     const root = scenario === "different project" ? "/work/other" : "/work/shop";
-    const project = scenario === "late project alias" ? "/linked/shop" : root;
-    await open(page, openFixture, first.url, first.token, scenario === "known project" ? project : undefined);
+    const project = scenario === "no project" ? undefined : scenario === "late project alias" ? "/linked/shop" : root;
+    const startsNamed = scenario === "known project" || scenario === "legacy round trip";
+    await open(page, openFixture, first.url, first.token, startsNamed ? project : undefined);
     await inBar(page, "[data-role=comment]").click();
     await draft(page, "suggest", "First");
     await draft(page, "card", "Second");
@@ -215,32 +220,71 @@ for (const scenario of ["known project", "late project alias", "different projec
     expect(firstAttempt.batchId).toMatch(/^batch-/);
     await inBar(page, ".draft").first().locator("[data-role=draft-remove]").click();
 
-    if (scenario !== "known project") {
+    if (!startsNamed && project !== undefined) {
       await mountBar(page, { daemonUrl: first.url, token: first.token, project });
       await openPanel(page, "drafts");
     }
     const restarted = await fakeDaemon(page, fixtureServer.origin, sameStore ? first.items : [], {
       projectRoot: root,
-      storeIdentity: scenario === "recreated store" ? "test-recreated-store" : undefined,
+      storeIdentity: sameStore || scenario === "no project" ? "test-original-store" : "test-other-store",
     });
     await mountBar(page, { daemonUrl: restarted.url, token: restarted.token, project });
     await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
     await expect.poll(() => restarted.sockets.length).toBe(1);
+    const retryDaemon = scenario === "legacy round trip" ? first : restarted;
+    if (retryDaemon === first) {
+      await mountBar(page, { daemonUrl: first.url, token: first.token, project });
+      await expect.poll(() => [first.closedSockets.length, first.sockets.length]).toEqual([1, 1]);
+      first.failFeedbackAfterStore = null;
+    }
 
-    restarted.failFeedback = 409;
+    const priorPosts = retryDaemon.posts.length;
+    if (scenario === "known project") {
+      retryDaemon.failInfo = true;
+      await send.click();
+      await expect(error).toContainText("Could not verify the feedback store");
+      expect(retryDaemon.posts).toHaveLength(priorPosts);
+      retryDaemon.failInfo = false;
+    }
+    retryDaemon.failFeedback = 409;
     await send.click();
     // This refusal stored nothing, so the warning can only come from the previous attempt.
     await expect(error).toContainText(sameStore ? "1 may already be stored" : "1 of 1 not sent");
-    restarted.failFeedback = null;
+    retryDaemon.failFeedback = null;
     await send.click();
-    await expect.poll(() => restarted.posts.length).toBe(1);
-    const retry = restarted.posts[0]!.draft;
+    await expect.poll(() => retryDaemon.posts.length).toBe(priorPosts + 1);
+    const retry = retryDaemon.posts[priorPosts]!.draft;
     expect(retry).toMatchObject({ text: "Second", batchIndex: sameStore ? 1 : 0, batchSize: sameStore ? 2 : 1 });
     if (sameStore) expect(retry.batchId).toBe(firstAttempt.batchId);
     else expect(retry.batchId).not.toBe(firstAttempt.batchId);
     await expect(inBar(page, ".draft")).toHaveCount(0);
   });
 }
+
+test("a connection replaced during the store lookup leaves the draft ready to retry", async ({ page, openFixture, fixtureServer }) => {
+  const first = await fakeDaemon(page, fixtureServer.origin);
+  const replacement = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, first.url, first.token, "/work/shop");
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "Keep this draft");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+
+  let release!: () => void;
+  first.holdInfo = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    const infoRequest = page.waitForRequest(`${first.url}/info`);
+    await inBar(page, "[data-role=drafts-send]").click();
+    await infoRequest;
+    await mountBar(page, { daemonUrl: replacement.url, token: replacement.token, project: "/work/shop" });
+    await expect(inBar(page, "[data-role=drafts-error]")).toContainText("The daemon changed before sending");
+    await expect(inBar(page, ".draft")).toHaveCount(1);
+    expect(first.posts).toHaveLength(0);
+    expect(replacement.posts).toHaveLength(0);
+  } finally {
+    release();
+  }
+});
 
 test("a draft that may already be stored still counts toward its batch when withdrawn", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
