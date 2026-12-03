@@ -512,7 +512,8 @@ export class IterbarBarElement extends ElementBase {
         // A draft being edited in the tray takes Escape itself, to cancel the edit.
         const path = event.composedPath();
         const target = path[0];
-        if (path.includes(this.#tray.element) && target instanceof Element && target.matches("[data-role=draft-text]")) return false;
+        if (path.includes(this.#tray.element) && target instanceof Element &&
+          target.matches("[data-role=draft-text], [data-role=draft-cancel], [data-role=draft-save]")) return false;
         this.commentMode = false;
         return true;
       },
