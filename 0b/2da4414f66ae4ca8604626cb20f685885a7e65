@@ -1,0 +1,30 @@
+products/iterbar/vite/src/check/svelte.ts
+  s_002648ccb486a8::t_7bc042bcdae19c 214-215,217,219-220
+products/iterbar/vite/src/check/svelte.test.ts
+  s_002648ccb486a8::t_7bc042bcdae19c 28-35,45
+  s_f9e111a98d2db9::t_29526c83027dd5 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b2da4414f66ae4ca8604626cb20f685885a7e65",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_f9e111a98d2db9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d2c-a9fb-7823-8690-2f217b26785c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
