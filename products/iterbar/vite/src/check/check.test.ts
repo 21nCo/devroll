@@ -18,6 +18,8 @@ import { activeCheck, type CheckCollector } from "./usage.js";
 // Each test runs whole production builds; the first one in a worker also loads Babel and the Svelte compiler.
 vi.setConfig({ testTimeout: 90_000 });
 
+const CHECK_BUILD_TRACKER = Symbol.for("@iterbar/vite/check-build-tracker");
+
 let root: string;
 
 beforeEach(async () => {
@@ -1338,7 +1340,7 @@ describe("iterbar check without the analysis", () => {
     expect(result.leftovers).toMatchObject([{ slot: "pricing", variants: ["a", "b"] }]);
   });
 
-  it("leaves a matching user plugin name available to Rollup options hooks", async () => {
+  it.each([false, true])("leaves a matching user plugin name available to Rollup options hooks (frozen list: %s)", async (fixedList) => {
     await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
     const transform = { ...addSecondVariant(), name: "iterbar:check-build" };
     const removeFirst: Plugin = {
@@ -1349,7 +1351,16 @@ describe("iterbar check without the analysis", () => {
         return { ...options, plugins: plugins.filter((plugin) => plugin !== match) };
       },
     };
-    const result = await check("react", [transform, removeFirst, iterbar()]);
+    const result = await check("react", fixedList ? [removeFirst, iterbar()] : [transform, removeFirst, iterbar()], {
+      build: fixedList ? {
+        ...BUILD,
+        createEnvironment(name, config) {
+          const environment = new BuildEnvironment(name, config);
+          Object.defineProperty(environment, "plugins", { value: Object.freeze([...environment.plugins, transform]) });
+          return environment;
+        },
+      } : BUILD,
+    });
     expect(result).toMatchObject({ passed: true, error: null });
     expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
   });
@@ -1394,6 +1405,22 @@ describe("iterbar check without the analysis", () => {
       },
     };
     const result = await check("react", [disabled, filter, iterbar()]);
+    expect(result).toMatchObject({ passed: true, error: null });
+    expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
+  });
+
+  it("tracks a build once when an options hook wraps plugins in a promise", async () => {
+    await write(reactApp(`${REACT_HEADER}export const App = () => <Variants slot="pricing" default="a" variants={{ a: A }} />;\n`));
+    const wrapPlugins: Plugin = {
+      name: "promise-wrapped-plugins",
+      options: {
+        order: "pre",
+        handler(options) {
+          return { ...options, plugins: Promise.resolve(options.plugins) };
+        },
+      },
+    };
+    const result = await check("react", [wrapPlugins, iterbar()]);
     expect(result).toMatchObject({ passed: true, error: null });
     expect(result.usages).toMatchObject([{ slot: "pricing", variants: ["a"] }]);
   });
@@ -1519,7 +1546,7 @@ describe("iterbar check without the analysis", () => {
         createEnvironment(name, config) {
           if (this.outDir !== "custom-output") throw new Error("wrong factory receiver");
           const environment = new BuildEnvironment(name, config);
-          const plugins = environment.plugins.filter((plugin) => !omitTracker || plugin.name !== "iterbar:check-build");
+          const plugins = environment.plugins.filter((plugin) => !omitTracker || !(CHECK_BUILD_TRACKER in plugin));
           Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
           return environment;
         },
@@ -1543,7 +1570,7 @@ describe("iterbar check without the analysis", () => {
       builder: {
         async buildApp(builder) {
           const environment = builder.environments.client!;
-          const plugins = environment.plugins.filter((plugin) => plugin.name !== "iterbar:check-build");
+          const plugins = environment.plugins.filter((plugin) => !(CHECK_BUILD_TRACKER in plugin));
           Object.defineProperty(environment, "plugins", { value: Object.freeze([addSecondVariant(), ...plugins]) });
           await builder.build(environment);
         },

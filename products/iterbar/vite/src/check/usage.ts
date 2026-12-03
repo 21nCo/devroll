@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { BuildEnvironment, type Plugin, type ResolvedConfig, type Rollup } from "vite";
 
@@ -186,7 +187,7 @@ export function trackCheckBuilds(config: ResolvedConfig): void {
   if (!collector || config.isWorker || collector.configs.has(config)) return;
   collector.configs.add(config);
   // Custom environments can seal a plugin list copied from the resolved config.
-  Object.assign(config, { plugins: [namedTracker(config.plugins), ...config.plugins] });
+  Object.assign(config, { plugins: [trackBuild, ...config.plugins] });
 
   const build = config.build;
   const wrap = (create: typeof build.createEnvironment): typeof create => async function (this: typeof build, name, resolved) {
@@ -275,7 +276,7 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
     const plugins = environment.plugins;
     if (!plugins.some(isBuildTracker)) {
       if (Object.isExtensible(plugins)) {
-        (plugins as Plugin[]).unshift(namedTracker(plugins));
+        (plugins as Plugin[]).unshift(trackBuild);
       } else if (!plugins.some((plugin) => CHECK_ANALYSIS_PLUGIN in plugin)) {
         throw new Error(`cannot track the "${environment.name}" environment's immutable plugin list`);
       }
@@ -310,9 +311,8 @@ function trackEnvironment(collector: CheckCollector, environment: BuildEnvironme
         if (!owner) return plugins;
         guardWatch(owner, environment.config.build);
         const userPlugins = plugins.filter((plugin) => !isBuildTracker(plugin));
-        const tracker = namedTracker(userPlugins);
         // Vite sets isBuilt on app environments. Its internal worker bundles use the last closeBundle hook.
-        return environment.getTopLevelConfig().isWorker ? [...userPlugins, tracker] : [tracker, ...userPlugins];
+        return environment.getTopLevelConfig().isWorker ? [...userPlugins, trackBuild] : [trackBuild, ...userPlugins];
       },
     });
   }
@@ -380,28 +380,42 @@ function scopeCompilerTransforms(option: Rollup.InputPluginOption, collector: Ch
 
 const CHECK_BUILD_TRACKER = Symbol.for("@iterbar/vite/check-build-tracker");
 
-function isBuildTracker(plugin: Rollup.InputPluginOption): boolean {
-  if (Array.isArray(plugin)) return plugin.some(isBuildTracker);
-  return Boolean(plugin && CHECK_BUILD_TRACKER in plugin);
+function isBuildTracker(plugin: Plugin): boolean {
+  return CHECK_BUILD_TRACKER in plugin;
 }
 
-function namedTracker(plugins: readonly Plugin[]): Plugin {
-  const usedNames = new Set(plugins.map((plugin) => plugin.name));
-  let name = trackBuild.name;
-  for (let suffix = 1; usedNames.has(name); suffix += 1) name = `${trackBuild.name}-${suffix}`;
-  return name === trackBuild.name ? trackBuild : { ...trackBuild, name };
+async function hasPluginMarker(option: Rollup.InputPluginOption, marker: symbol): Promise<boolean> {
+  const plugin = await option;
+  if (!plugin) return false;
+  if (!Array.isArray(plugin)) return marker in plugin;
+  for (const entry of plugin) {
+    if (await hasPluginMarker(entry, marker)) return true;
+  }
+  return false;
 }
 
 const CHECK_GRAPH = Symbol.for("@iterbar/vite/check-graph");
 
-function graphOptions(collector: CheckCollector, environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions | undefined {
+async function graphOptions(
+  collector: CheckCollector,
+  environment: BuildEnvironment,
+  options: Rollup.InputOptions,
+  deferToTracker = false,
+): Promise<Rollup.InputOptions | undefined> {
   const plugins = Array.isArray(options.plugins) ? options.plugins : [options.plugins];
-  if (plugins.some((plugin) => plugin && CHECK_GRAPH in plugin)) return;
-  checkEnvironment(collector, environment).started += 1;
+  const record = checkEnvironment(collector, environment);
+  // A promised plugin list can outlive the check, so count the attempt before inspecting it.
+  record.started += 1;
+  if ((deferToTracker && await hasPluginMarker(plugins, CHECK_BUILD_TRACKER)) || await hasPluginMarker(plugins, CHECK_GRAPH)) {
+    record.started -= 1;
+    return;
+  }
+  if (activeCheck() !== collector) return;
+  if (deferToTracker) trackBuildCompletion(environment);
   const transformed = new Set<string>();
   const graph: Rollup.Plugin & { [CHECK_GRAPH]: true } = {
     [CHECK_GRAPH]: true,
-    name: "iterbar:check-graph",
+    name: `iterbar:check-graph:${randomUUID()}`,
     shouldTransformCachedModule: { order: "pre", handler: () => true },
     transform(_code, id) {
       transformed.add(id);
@@ -427,16 +441,15 @@ function graphOptions(collector: CheckCollector, environment: BuildEnvironment, 
 }
 
 /** A custom environment can supply its own fixed plugin list, with or without the tracker. */
-export function trackExistingBuild(environment: BuildEnvironment, options: Rollup.InputOptions): Rollup.InputOptions | undefined {
+export function trackExistingBuild(environment: BuildEnvironment, options: Rollup.InputOptions): Promise<Rollup.InputOptions | undefined> | undefined {
   const collector = activeCheck();
-  if (!collector || isBuildTracker(options.plugins)) return;
-  trackBuildCompletion(environment);
-  return graphOptions(collector, environment, options);
+  if (collector) return graphOptions(collector, environment, options, true);
 }
 
 const trackBuild: Plugin & { [CHECK_BUILD_TRACKER]: true } = {
   [CHECK_BUILD_TRACKER]: true,
-  name: "iterbar:check-build",
+  // A user options hook can select its own plugins by name, even in a frozen list.
+  name: `iterbar:check-build:${randomUUID()}`,
   options: {
     order: "pre",
     handler(options) {
