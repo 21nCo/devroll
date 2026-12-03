@@ -127,6 +127,8 @@ interface EvidenceRun {
 
 for (const app of APPS) {
   const evidenceTest = test.extend<{ run: EvidenceRun }>({
+    // Playwright reads fixture dependencies from the destructuring pattern, so an empty one is required here.
+    // eslint-disable-next-line no-empty-pattern
     run: [async ({}, use) => {
       const root = await projectRoot(app);
       const runId = randomUUID();
