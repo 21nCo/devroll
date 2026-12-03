@@ -225,9 +225,14 @@ describe("a local process without the token", () => {
 });
 
 describe("a refused upgrade that its client never closes", () => {
-  /** Resolves with `true` when `promise` settles within `ms`. */
-  const within = (promise: Promise<unknown>, ms: number) =>
-    Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms))]);
+  /** Resolves to true on fulfillment or false on timeout, and propagates rejection. */
+  function within(promise: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    });
+    return Promise.race([promise.then(() => true), timeout]).finally(() => clearTimeout(timer));
+  }
 
   it("is closed by the daemon and cannot hold up shutdown, daemon.json removal or the next start", async () => {
     const daemon = await start();
