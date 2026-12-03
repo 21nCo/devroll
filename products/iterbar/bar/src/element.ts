@@ -515,12 +515,8 @@ export class IterbarBarElement extends ElementBase {
       container: this.#root,
       onPick: (element) => this.#onPick(element),
       onEscape: (event) => {
-        // A draft being edited in the tray takes Escape itself, to cancel the edit.
-        const path = event.composedPath();
-        const target = path[0];
-        if (path.includes(this.#tray.element) && target instanceof Element &&
-          target.matches("[data-role=draft-text], [data-role=draft-cancel], [data-role=draft-save]")) return false;
-        this.commentMode = false;
+        // Cancel a focused edit before the page's capture listeners can consume Escape.
+        if (!this.#tray.cancelEditFrom(event.composedPath()[0])) this.commentMode = false;
         return true;
       },
     });

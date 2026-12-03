@@ -235,6 +235,17 @@ for (const commentMode of [true, false]) {
     await draft(page, "card", "Original");
     if (!commentMode) await page.keyboard.press("Escape");
     await openPanel(page, "drafts");
+    if (commentMode) {
+      await page.evaluate(() => {
+        document.addEventListener("keydown", (event) => {
+          const target = event.composedPath()[0];
+          if (event.key === "Escape" && target instanceof Element &&
+            target.matches("[data-role=draft-text], [data-role=draft-cancel], [data-role=draft-save]")) {
+            event.stopPropagation();
+          }
+        }, { capture: true });
+      });
+    }
     const row = inBar(page, ".draft").nth(1);
     const edit = row.locator("[data-role=draft-edit]");
     const area = row.locator("[data-role=draft-text]");

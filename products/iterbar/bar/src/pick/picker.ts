@@ -14,8 +14,7 @@ export interface PickerOptions {
   /** A page element was clicked, or Enter or Space pressed on it. Returns whether it is now the picked element (`false` keeps the previous one). */
   readonly onPick: (element: Element) => boolean;
   /**
-   * Escape was pressed: the caller leaves comment mode and returns `true`, or returns `false` to leave the key to
-   * whatever it was pressed in (a control of the bar that handles Escape itself).
+   * Escape was pressed. Return `true` to consume it after handling it, or `false` to let it reach the focused control.
    */
   readonly onEscape: (event: KeyboardEvent) => boolean;
 }
