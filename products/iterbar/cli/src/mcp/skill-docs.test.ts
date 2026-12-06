@@ -37,6 +37,8 @@ describe("the shipped Iterbar skill", () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
     expect(text).toContain("Every status you set after reading an item passes expectedStatus: the status you last read for it");
     expect(text).toContain("If set_status fails with status_changed, the user or another agent changed the item since you read it (archived it, say): read it again with get_feedback, change no code for it, and handle it from what it says now");
+    // Only the change that failed is dropped: a later user reply on a done thread still reopens it.
+    expect(text).toContain("If it is now archived, resolved, done or deleted, drop the change that failed; an unanswered user reply in it is still handled as step 1 and step 7 say");
     expect(text).toContain("3. set_status to working, with expectedStatus the status you last read, before you change code");
     expect(text).toContain("Then set_status working on every other unfinished item of the batch (leave items already done alone), each with expectedStatus the status get_batch gave it");
     expect(text).toContain("Claim it with set_status working, with expectedStatus the status you last read (open, or working for your own). If it fails with status_changed, change no code");

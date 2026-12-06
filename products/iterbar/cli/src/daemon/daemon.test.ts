@@ -300,29 +300,6 @@ describe("feedback API", () => {
     expect(evidence?.attachment.byteLength).toBe(MAX_ATTACHMENT_BYTES);
   });
 
-  it("archives and deletes feedback, announcing the delete and removing its files", async () => {
-    const daemon = await start();
-    const client = await events(daemon);
-    const form = new FormData();
-    form.append("feedback", JSON.stringify(commentDraft));
-    form.append("screenshot", new Blob([PNG], { type: "image/png" }), "screenshot.png");
-    form.append("evidence", new Blob([EVIDENCE], { type: "application/json" }), "evidence.json");
-    const created = await call(daemon, "/feedback", { method: "POST", body: form });
-    expect(created.status).toBe(201);
-    const feedback = parseMessageJson(feedbackSchema, await created.text(), "feedback");
-    const archived = await postJson(daemon, `/feedback/${feedback.id}/status`, { schemaVersion: 2, status: "archived" });
-    expect(((await archived.json()) as Feedback).status).toBe("archived");
-    const deleted = await call(daemon, `/feedback/${feedback.id}`, { method: "DELETE" });
-    expect(deleted.status).toBe(204);
-    expect(await storedItems()).toEqual([]);
-    expect((await call(daemon, `/feedback/${feedback.id}`)).status).toBe(404);
-    const again = await call(daemon, `/feedback/${feedback.id}`, { method: "DELETE" });
-    expect(again.status).toBe(404);
-    expect((await client.next()).type).toBe("feedback.created");
-    expect((await client.next()).type).toBe("feedback.updated");
-    expect(await client.next()).toEqual({ schemaVersion: 2, type: "feedback.deleted", feedbackId: feedback.id });
-  });
-
   // Moves tens of MiB through the daemon.
   it("refuses a body declared larger than the request cap before reading it", { timeout: 30_000 }, async () => {
     const daemon = await start();

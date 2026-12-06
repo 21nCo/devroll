@@ -15,6 +15,7 @@ second line of the text block); continue with that cursor.
 | `daemon_unavailable` | No daemon serves the project: none was started, it stopped, or `.iterbar/daemon.json` is stale or for another project. | Ask the user to run `iterbar dev` in the project root, then retry. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
+| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
 | `unsupported_schema_version` | The daemon speaks a newer protocol than this server. | Ask the user to update Iterbar. |
 | `internal` | Anything unexpected. | Report the message to the user. |
 

@@ -67,8 +67,8 @@ reply, and a later choice never replaces an earlier one.
 Every status you set after reading an item passes `expectedStatus`: the status you last read for it. The change is
 then made only while the item still has that status. If `set_status` fails with `status_changed`, the user or another
 agent changed the item since you read it (archived it, say): read it again with `get_feedback`, change no code for
-it, and handle it from what it says now. A withdrawn item (archived, resolved, done or deleted) gets no reply and no
-further status.
+it, and handle it from what it says now. If it is now archived, resolved, done or deleted, drop the change that failed;
+an unanswered user reply in it is still handled as step 1 and step 7 say.
 
 1. At the start of a session, before you have a cursor, call `list_feedback` without filters and keep its `cursor`.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
