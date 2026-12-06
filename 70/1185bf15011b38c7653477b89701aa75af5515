@@ -1,0 +1,19 @@
+products/iterbar/cli/src/store/store.test.ts
+  s_8232ffa91db5f4::t_c6f44c84830b5e 2,388-400,402
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "701185bf15011b38c7653477b89701aa75af5515",
+  "prompts": {},
+  "sessions": {
+    "s_8232ffa91db5f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "59259169-0e21-42fe-8a0b-2c1d89e22e44",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
