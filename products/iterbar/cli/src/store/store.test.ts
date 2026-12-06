@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { renameSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -383,11 +384,22 @@ describe("batch continuity", () => {
   });
 
   it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
-    const store = await open();
-    const first = await store.create(inBatch(0));
     const { feedbackDirectory } = iterbarPaths(root);
-    await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+    let move = false;
+    // The clock is read after the first check and before the comment's folder is made: the folder goes then.
+    const store = await open({
+      now: () => {
+        if (move) {
+          move = false;
+          renameSync(feedbackDirectory, `${feedbackDirectory}-old`);
+        }
+        return Date.now();
+      },
+    });
+    const first = await store.create(inBatch(0));
+    move = true;
     await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(move).toBe(false);
   });
 
   it("lists a batch only once the writes queued before the listing have landed", async () => {
