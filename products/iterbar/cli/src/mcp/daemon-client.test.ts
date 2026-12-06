@@ -106,6 +106,7 @@ describe("DaemonClient daemon features", () => {
     let requests = 0;
     const client = await fakeDaemon((request, response) => {
       requests += 1;
+      expect([request.method, request.url]).toEqual(["POST", "/feedback/feedback-1/status"]);
       answerItem(request, response);
     }, 5_000, null);
     await expect(client.setStatus("feedback-1", "working", "open")).rejects.toEqual(
@@ -118,12 +119,15 @@ describe("DaemonClient daemon features", () => {
 
   it("sends a conditional status change to a daemon that lists expectedStatus", async () => {
     let body = "";
+    let target: (string | undefined)[] = [];
     const client = await fakeDaemon((request, response) => {
+      target = [request.method, request.url];
       request.setEncoding("utf8");
       request.on("data", (chunk: string) => (body += chunk));
       request.on("end", () => answerItem(request, response));
     });
     await expect(client.setStatus("feedback-1", "working", "open")).rejects.toEqual(expect.objectContaining({ code: "internal" }));
     expect(JSON.parse(body)).toMatchObject({ status: "working", expectedStatus: "open" });
+    expect(target).toEqual(["POST", "/feedback/feedback-1/status"]);
   });
 });
