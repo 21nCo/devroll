@@ -1396,10 +1396,14 @@ export class IterbarBarElement extends ElementBase {
     // before one turned out to be in an earlier batch): only a size update corrects it. Kept across a daemon switch;
     // a daemon that cannot record it leaves the agent to wait out the batch, as before.
     const final = postedSize(batch);
-    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some((id) => seenSizes.get(id) !== final)) {
+    // A comment seen without a size (from a bar before batch sizes) has none to correct; one not seen may carry any.
+    const stale = (id: string) => !seenSizes.has(id) || (seenSizes.get(id) !== undefined && seenSizes.get(id) !== final);
+    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some(stale)) {
       this.#pendingSizes.set(batchId, final);
     }
-    if (this.#connection === connection) await this.#recordSizes(connection);
+    // Through the connection current now: one opened during this Send all has already passed its own chance to start it.
+    const current = this.#connection;
+    if (current) await this.#recordSizes(current);
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;

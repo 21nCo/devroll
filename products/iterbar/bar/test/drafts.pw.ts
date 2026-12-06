@@ -309,7 +309,7 @@ test("a batch size the daemon could not record is recorded at the next Send all"
   const batchId = daemon.posts[0]!.draft.batchId!;
   await expect.poll(() => daemon.batchSizes.length).toBe(1);
   daemon.failBatchSize = false;
-  // The next Send all records it first.
+  // The next Send all records it, after posting its own draft.
   await inBar(page, "[data-role=comment]").click();
   await draft(page, "logo", "C");
   await page.keyboard.press("Escape");

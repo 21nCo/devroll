@@ -228,7 +228,9 @@ export async function fakeDaemon(
     if (request.method() === "POST" && sizePath) {
       const { size } = request.postDataJSON() as { size: number };
       daemon.batchSizes.push({ batchId: sizePath[1]!, size });
-      const failure = daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
+      const failure = !Number.isInteger(size) || size < 1 || size > 1000
+          ? { status: 400, code: "invalid_request", message: "A batch size is a whole number from 1 to 1000" }
+        : daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
         : !daemon.store.records.some((record) => record.batchId === sizePath[1])
           ? { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` }
         : batchComments(daemon.store.records.filter((record) => record.batchId === sizePath[1])) > size
@@ -238,14 +240,15 @@ export async function fakeDaemon(
         await route.fulfill({ status: failure.status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: failure.code, message: failure.message } }) });
         return;
       }
-      const changed: Feedback[] = [];
+      // As the daemon does: every comment of the batch that carries a size, rewritten or already at it.
+      const sized: Feedback[] = [];
       daemon.store.records = daemon.store.records.map((record) => {
-        if (record.batchId !== sizePath[1] || record.batchSize === undefined || record.batchSize === size) return record;
-        const updated = { ...record, batchSize: size };
-        changed.push(updated);
+        if (record.batchId !== sizePath[1] || record.batchSize === undefined) return record;
+        const updated = record.batchSize === size ? record : { ...record, batchSize: size };
+        sized.push(updated);
         return updated;
       });
-      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(changed) });
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(sized) });
       return;
     }
     const itemPath = /^\/feedback\/([^/]+)$/.exec(path);
