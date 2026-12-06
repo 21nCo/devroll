@@ -1,0 +1,37 @@
+products/iterbar/bar/src/batch.test.ts
+  s_abf88952d9f32a::t_0960281ef401c4 3,32,43,53,58,62,79,95,104,112,119,124,132-172,175
+products/iterbar/bar/src/element.ts
+  s_abf88952d9f32a::t_4e17a017b784f6 2,1162-1163,1216-1221,1228-1229,1267,1278-1289,1333-1334
+products/iterbar/bar/test/drafts.pw.ts
+  s_eef31a6ed1e2f2::t_a654b44311a56e 198,200,206,223,229,343-363
+products/iterbar/cli/src/store/store.test.ts
+  s_abf88952d9f32a::t_47642474e503e8 367-384
+products/iterbar/cli/src/store/store.ts
+  s_abf88952d9f32a::t_f63199116f7c9e 430-432,435-438
+products/iterbar/bar/src/batch.ts
+  s_abf88952d9f32a::t_83368b066d4001 13-15,17-19,42-43,50-61,83,98,105-111,113-118,148,153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "adfca3d574bffafe34eabdf2d15f5b88162e5e22",
+  "prompts": {},
+  "sessions": {
+    "s_abf88952d9f32a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b5ad98e-8561-4373-8fd4-a29ea7d6c18f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_eef31a6ed1e2f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3877b498-2c1a-4623-90cb-d663c5cd93bd",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
