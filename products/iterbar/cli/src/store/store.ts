@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
   assertSafeId,
@@ -36,7 +36,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, syncDirectory, writeFileAtomic } from "./files.js";
+import { createFileAtomic, removeFile, syncDirectory, temporaryPath, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -76,6 +76,8 @@ export interface OpenFeedbackStoreOptions {
    * @internal Test seam: runs after a new item's attachments are on disk and before its record is written.
    */
   readonly afterAttachmentsWritten?: (feedbackId: string) => Promise<void> | void;
+  /** @internal Test seam: runs right after a new item's folder is made, before anything is written in it. */
+  readonly afterDirectoryCreated?: (feedbackId: string) => Promise<void> | void;
 }
 
 /** Feedback, replies, status changes and attachments under a project's `.iterbar/`, owned by this process. */
@@ -241,6 +243,7 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
+  readonly #afterDirectoryCreated: OpenFeedbackStoreOptions["afterDirectoryCreated"];
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -250,6 +253,7 @@ class FileFeedbackStore implements FeedbackStore {
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
+    this.#afterDirectoryCreated = options.afterDirectoryCreated;
   }
 
   get #root(): string {
@@ -324,6 +328,9 @@ class FileFeedbackStore implements FeedbackStore {
   async list(query: FeedbackListQuery = {}): Promise<Feedback[]> {
     this.#assertOpen();
     const filter = parseMessage(feedbackListQuerySchema, query, "feedback list query");
+    // A batch is listed to learn whether a comment sent without an answer was stored: a write still queued must land
+    // (or fail) first, or the answer could be "not stored" for a comment about to be.
+    if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
@@ -371,7 +378,7 @@ class FileFeedbackStore implements FeedbackStore {
 
   async create(draft: FeedbackDraft, files: FeedbackFiles = {}): Promise<Feedback> {
     this.#assertOpen();
-    const { evidenceWindow, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
+    const { evidenceWindow, batchContinues, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
     const screenshotData = files.screenshot == null ? null : checkScreenshot(files.screenshot);
     const evidenceData = files.evidence == null ? null : checkEvidence(files.evidence);
     if (screenshotData && content.screenshotUnavailableReason !== null) {
@@ -382,6 +389,9 @@ class FileFeedbackStore implements FeedbackStore {
     }
 
     return this.#exclusive(async () => {
+      // Checked in the write, against the feedback folder as it is now: a folder cleared, moved away or replaced since
+      // the bar last looked no longer holds the record, so the draft is refused before anything is written.
+      if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       const created = this.#clock.tick();
       const id = formatId("feedback", created);
       const timestamp = formatTimestamp(created);
@@ -412,17 +422,53 @@ class FileFeedbackStore implements FeedbackStore {
 
       const directory = feedbackDirectoryPath(this.#root, id);
       // Not recursive: an existing directory would be an id collision, which must never overwrite an item.
-      await mkdir(directory);
       try {
+        await mkdir(directory);
+      } catch (error) {
+        // The feedback folder itself is gone: moved away or replaced under a continuation, which then reports that.
+        if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
+          await this.#assertBatchContinues(batchContinues, content.batchId!);
+        }
+        throw error;
+      }
+      // What this write put in the folder, the only things its rollback removes: a feedback folder swapped in under it
+      // can hold another store's item with the same id, which must survive.
+      const written: string[] = [];
+      let madeAttachments = false;
+      try {
+        await this.#afterDirectoryCreated?.(id);
         await mkdir(attachmentsDirectoryPath(this.#root, id));
+        madeAttachments = true;
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
         // record leaves a directory without feedback.json, which the next open sweeps.
-        if (screenshot && screenshotData) await this.#writeAttachment(id, screenshot, screenshotData);
-        if (evidenceAttachment && evidenceData) await this.#writeAttachment(id, evidenceAttachment, evidenceData);
+        // Each file is created only where nothing is (never replacing another item's), and counted as this write's
+        // once it is.
+        for (const [ref, data] of [[screenshot, screenshotData], [evidenceAttachment, evidenceData]] as const) {
+          if (!ref || !data) continue;
+          await this.#createFile(attachmentPath(this.#root, id, ref), data, written);
+        }
         await this.#afterAttachmentsWritten?.(id);
-        await this.#writeRecord(id, feedback);
+        // Checked again right before the record appears, and once more after: a folder swapped while the attachments
+        // were written never shows the comment, and one swapped as the record lands has it taken back out.
+        if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
+        await this.#createFile(feedbackRecordPath(this.#root, id), `${JSON.stringify(feedback, null, 2)}\n`, written);
+        if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
-        await rm(directory, { recursive: true, force: true });
+        // Files first, then the folders only if that leaves them empty; whatever stays is swept as a folder without a
+        // record, or is another item's.
+        // Newest first: the record goes before its attachments, so an interrupted rollback leaves a folder without a
+        // record (swept at the next start), never a record pointing at a missing attachment.
+        // A file that cannot be removed (or its removal flushed) stops the rollback there, so the files it needs stay.
+        for (const path of [...written].reverse()) {
+          const removed = await rm(path, { force: true }).then(() => syncDirectory(dirname(path))).then(() => true, () => false);
+          if (!removed) break;
+        }
+        if (madeAttachments) await rmdir(attachmentsDirectoryPath(this.#root, id)).catch(() => undefined);
+        await rmdir(directory).catch(() => undefined);
+        // A write that failed because the folder was swapped under it reports the swap, not the missing path.
+        if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
+          await this.#assertBatchContinues(batchContinues, content.batchId!);
+        }
         throw error;
       }
       await syncDirectory(this.paths.feedbackDirectory);
@@ -430,8 +476,45 @@ class FileFeedbackStore implements FeedbackStore {
     });
   }
 
-  async #writeAttachment(feedbackId: string, attachment: AttachmentRef, data: Uint8Array): Promise<void> {
-    await writeFileAtomic(this.paths.tmpDirectory, attachmentPath(this.#root, feedbackId, attachment), data);
+  /** Throws `batch_changed` unless the record `feedbackId` is in the store, in batch `batchId`. */
+  async #assertBatchContinues(feedbackId: string, batchId: string): Promise<void> {
+    let record: StoredRecord | null;
+    try {
+      record = await this.#read(feedbackId);
+    } catch (error) {
+      // An unreadable record proves nothing about the batch.
+      if (error instanceof IterbarStoreError && error.code === "corrupt_store") record = null;
+      else throw error;
+    }
+    if (record?.feedback.batchId !== batchId) {
+      throw new IterbarStoreError(
+        "batch_changed",
+        `Batch ${batchId} cannot continue here: its comment ${feedbackId} is not in this feedback store, which was cleared or replaced`,
+      );
+    }
+  }
+
+  /**
+   * Creates the new file `path` atomically, hard-linking a complete temporary file into place, and adds it to `written`
+   * as soon as it is there (before its folder is flushed, which can still fail), so a rollback removes it. Throws
+   * `corrupt_store`, leaving it alone, when a file is already at `path`.
+   */
+  async #createFile(path: string, data: string | Uint8Array, written: string[]): Promise<void> {
+    const temporary = temporaryPath(this.paths.tmpDirectory, "create");
+    await writeNewFile(temporary, data);
+    try {
+      await link(temporary, path);
+      written.push(path);
+    } catch (error) {
+      if (errnoCode(error) === "EEXIST") {
+        throw new IterbarStoreError("corrupt_store", `${path} already exists, so a new item cannot be written there`, { cause: error });
+      }
+      throw error;
+    } finally {
+      // Left for the next start's sweep of tmp/ if it can't be removed now.
+      await removeFile(temporary).catch(() => undefined);
+    }
+    await syncDirectory(dirname(path));
   }
 
   async reply(feedbackId: string, input: ReplyInput): Promise<Feedback> {

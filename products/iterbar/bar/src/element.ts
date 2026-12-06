@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
+import { batchAnchor, BatchCheckError, planBatch, postedSize, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
@@ -42,9 +43,6 @@ export const COMMENT_MODE_EVENT = "iterbar-comment-mode";
 export interface CommentModeEventDetail {
   readonly active: boolean;
 }
-
-/** Most comments in one batch; the protocol numbers them 0 to 999. */
-const MAX_BATCH = 1000;
 
 /** Most drafts the tray holds at once. */
 const MAX_DRAFTS = 100;
@@ -241,20 +239,13 @@ interface Pick {
   readonly withdraw: AbortController;
 }
 
-/** A comment in the draft tray, kept in the page until Send all. */
-interface Draft {
+/** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
+interface Draft extends BatchDraft {
   readonly id: string;
   readonly pick: Pick;
   text: string;
   state: DraftView["state"];
   error: string | null;
-  /** The batch a Send all first tried it in, and its place there; kept while it is not sent, so a retry stays put. */
-  batchId: string | null;
-  batchIndex: number | null;
-  /** A send may have stored it in its current batch even though it failed. */
-  mayBeStored: boolean;
-  /** A rollover left a possible copy in an earlier batch, which the user should check for before retrying. */
-  mayBeStoredInEarlierBatch: boolean;
   /**
    * Whether it goes with evidence: the window opens when Send all is pressed (see #sendAll). `false` once the user
    * removed it, or turned the bar's evidence off.
@@ -378,13 +369,12 @@ export class IterbarBarElement extends ElementBase {
   #postingPick: Pick | null = null;
   #drafts: Draft[] = [];
   /**
-   * How many comments each batch not yet fully sent holds: its size as last posted. A retry keeps the indexes it
-   * gave and numbers drafts new to the batch after them.
+   * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
+   * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
+   * whether a batch goes on is decided from the store's records at the next Send all (see planBatch).
    */
-  readonly #batches = new Map<string, { next: number; size: number }>();
+  readonly #batches = new Map<string, BatchState>();
   #sendingBatch = false;
-  /** The daemon (origin and token) the tray's batches were sent to. */
-  #batchStore: string | null = null;
   #batchError: string | null = null;
   #daemonUrl: string | null = null;
   #token: string | null = null;
@@ -1114,7 +1104,7 @@ export class IterbarBarElement extends ElementBase {
 
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
-    batch: { readonly id: string; readonly size: number; readonly index: number } | null,
+    batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
   ): FeedbackDraft {
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -1126,6 +1116,7 @@ export class IterbarBarElement extends ElementBase {
       screenshotUnavailableReason: screenshot.ok ? null : screenshot.reason,
       evidenceWindow: evidence ? evidence.window : null,
       ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
+      ...(batch?.continues ? { batchContinues: batch.continues } : {}),
     };
   }
 
@@ -1168,6 +1159,11 @@ export class IterbarBarElement extends ElementBase {
       // One that may be stored already still counts: the batch may hold it.
       const batch = this.#batches.get(draft!.batchId);
       if (batch && !draft!.mayBeStored) batch.size -= 1;
+      // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
+      if (batch && draft!.mayBeStored) {
+        batch.uncertain = true;
+        if (draft!.batchIndex !== null) batch.withdrawn.add(draft!.batchIndex);
+      }
       if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
     }
     this.#picker.mark(null);
@@ -1216,41 +1212,47 @@ export class IterbarBarElement extends ElementBase {
       this.#renderDrafts();
       return;
     }
-    const submitted = [...this.#drafts];
-    let batchId = submitted.find((draft) => draft.batchId !== null)?.batchId ?? localId("batch");
-    // Drafts new to the batch take places after every one it has given out (stored, failed and kept, or withdrawn),
-    // and count toward its size, which a withdrawn draft no longer does.
-    let batch = this.#batches.get(batchId) ?? { next: 0, size: 0 };
-    // The protocol numbers a batch's comments below 1,000; one that would pass that starts afresh.
-    if (batch.next + submitted.filter((draft) => draft.batchIndex === null).length > MAX_BATCH) {
-      this.#batches.delete(batchId);
-      batchId = localId("batch");
-      batch = { next: 0, size: 0 };
-      for (const draft of submitted) {
-        draft.batchIndex = null;
-        draft.mayBeStoredInEarlierBatch ||= draft.mayBeStored;
-        draft.mayBeStored = false;
-      }
-    }
-    for (const draft of submitted) {
-      draft.batchId = batchId;
-      if (draft.batchIndex !== null) continue;
-      draft.batchIndex = batch.next++;
-      batch.size += 1;
-    }
-    this.#batches.set(batchId, batch);
-    const size = batch.size;
-    let ungrouped = false;
+    const tray = [...this.#drafts];
+    // Nothing in the tray can change while the batch is checked and sent.
     this.#sendingBatch = true;
     this.#batchError = null;
     // The batch's evidence window is anchored now, when Send all is pressed; every draft that keeps its evidence gets it.
-    const evidence = this.#evidence && submitted.some((draft) => draft.evidence)
+    const evidence = this.#evidence && tray.some((draft) => draft.evidence)
       ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
       : null;
-    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
+    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(tray) } : null;
     this.#batchEvidence = batchEvidence;
+    this.#renderDrafts();
+    let plan;
+    try {
+      plan = await planBatch(this.#batches, tray, (id) => connection.batchFeedback(id), () => localId("batch"));
+    } catch (error) {
+      this.#sendingBatch = false;
+      evidence?.remove();
+      if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
+      if (!(error instanceof BatchCheckError)) throw error;
+      this.#batchError = `Could not check which comments of this batch the daemon already has (${error.message}). Nothing was sent; Send all checks again.`;
+      this.#renderDrafts();
+      this.#announce(this.#batchError);
+      return;
+    }
+    const { id: batchId, batch, send: submitted } = plan;
+    // Sent before, and the store shows it took them: they leave the tray as sent.
+    // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
+    for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
+    if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
+    const size = postedSize(batch);
+    let ungrouped = false;
+    /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
+    let changed: string | null = null;
     let sent = 0;
     for (const draft of submitted) {
+      if (changed !== null) {
+        // Not posted: it would be refused the same way. Send all sends it in a new batch.
+        draft.state = "failed";
+        draft.error = changed;
+        continue;
+      }
       draft.state = "sending";
       draft.error = null;
       this.#renderDrafts();
@@ -1260,9 +1262,11 @@ export class IterbarBarElement extends ElementBase {
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
         const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
-          { id: batchId, size, index: draft.batchIndex! }), screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
+          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }), screenshot.ok ? screenshot.png : null,
+          snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.
         if (feedback.batchId !== batchId) ungrouped = true;
+        else batch.stored.set(feedback.id, draft.batchIndex!);
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
         sent += 1;
@@ -1273,6 +1277,27 @@ export class IterbarBarElement extends ElementBase {
         // reconnection to the same daemon leaves it there, where the comment may be stored.
         if (error instanceof DaemonRequestError && error.mayBeStored && draft.batchId === batchId) {
           draft.mayBeStored = true;
+          // Asked at once, so the comments after it continue from it if it was stored, and are not posted unguarded.
+          const copy = await connection.batchFeedback(batchId).then((records) => storedCopy(draft, records), () => null);
+          // A daemon that drops batches files each comment on its own, so the rest are sent as before.
+          if (!copy && batchAnchor(batch) === null && !ungrouped) {
+            // Nothing in the store shows where the batch is, so nothing after it is posted unguarded under its id.
+            changed = "Not sent yet: an earlier comment of this batch got no answer, and the daemon's store could not show it was stored. Send all checks the store again before sending it.";
+          }
+          if (copy) {
+            draft.state = "draft";
+            draft.error = null;
+            draft.mayBeStored = false;
+            batch.stored.set(copy.id, draft.batchIndex!);
+            if (this.#connection === connection) connection.refresh();
+            this.#drafts = this.#drafts.filter((each) => each !== draft);
+            sent += 1;
+            continue;
+          }
+        }
+        if (error instanceof DaemonRequestError && error.code === "batch_changed") {
+          changed = "Not sent: the daemon's feedback store no longer has this batch's earlier comments (it was cleared or replaced). Send all checks the store again, and starts a new batch if it has none of this one.";
+          draft.error = changed;
         }
       }
     }
@@ -1280,7 +1305,14 @@ export class IterbarBarElement extends ElementBase {
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
     const failed = submitted.length - sent;
+    sent += plan.stored.length;
     if (failed === 0) this.#batches.delete(batchId);
+    // The store did not show the batch: the next Send all decides from its records, keeping the places of drafts whose
+    // copies it may hold, and starts a new batch if it has none of the batch.
+    if (changed !== null && this.#batches.get(batchId) === batch) {
+      batch.stored.clear();
+      batch.uncertain = true;
+    }
     if (ungrouped) {
       // The daemon drops batches, so what is left is not part of one either: a retry starts afresh.
       this.#batches.delete(batchId);
@@ -1295,7 +1327,7 @@ export class IterbarBarElement extends ElementBase {
       draft.state === "failed" && (draft.mayBeStored || draft.mayBeStoredInEarlierBatch)
     ).length;
     const refused = failed - unconfirmed;
-    const where = ungrouped ? "" : " in the same batch";
+    const where = ungrouped ? "" : changed !== null ? " once the store is checked" : " in the same batch";
     const notSent = [
       refused ? `${refused} of ${submitted.length} not sent; Send all tries ${refused === 1 ? "it" : "them"} again${where}.` : "",
       unconfirmed ? `${unconfirmed} may already be stored; check the inbox before sending ${unconfirmed === 1 ? "it" : "them"} again.` : "",
@@ -1309,7 +1341,8 @@ export class IterbarBarElement extends ElementBase {
     if (this.#batchError) {
       this.#announce(this.#batchError);
     } else {
-      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"} as one batch.`);
+      // A full batch sends the rest in a new one, apart from the comments the store already had.
+      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${plan.split ? "" : " as one batch"}.`);
       // Focus moves with the switch only if it was in the panel; a user who went on to write a comment keeps it.
       const focused = this.#root.activeElement;
       const inPanel = focused !== null && this.#panel.contains(focused);
@@ -1629,21 +1662,8 @@ export class IterbarBarElement extends ElementBase {
       this.#slots.resetPages();
     }
     this.#connectionKey = key;
-    if (parsed.ok) {
-      // A batch lives in one daemon's store: drafts waiting to be retried start a new batch with another daemon. The
-      // daemon is compared as parsed (its origin and token), so a URL written differently is still the same one.
-      const store = JSON.stringify([parsed.config.url, parsed.config.token]);
-      if (this.#batchStore !== null && store !== this.#batchStore) {
-        this.#batches.clear();
-        for (const draft of this.#drafts) {
-          draft.batchId = null;
-          draft.batchIndex = null;
-          draft.mayBeStored = false;
-          draft.mayBeStoredInEarlierBatch = false;
-        }
-      }
-      this.#batchStore = store;
-    }
+    // Drafts waiting to be retried keep their batch: a daemon restarted with another port or token may serve the same
+    // store, and the next Send all checks the store's records before continuing the batch there.
     // Whatever the settings showed or were about to do concerned the earlier daemon (also when there is none now).
     this.#settings.resetForConnection();
     if (!parsed.ok) {

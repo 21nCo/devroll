@@ -6,6 +6,18 @@ export const FAKE_TOKEN = "0123456789abcdef".repeat(4);
 
 let nextPort = 47_100;
 
+/** The records a daemon has stored: share one between two fake daemons for one store served by a restarted daemon. */
+export interface FakeStore {
+  records: Feedback[];
+  /** How many comments were stored in it, which numbers their ids, so two daemons sharing it never repeat one. */
+  stored: number;
+}
+
+/** An empty {@link FakeStore}. */
+export function fakeStore(): FakeStore {
+  return { records: [], stored: 0 };
+}
+
 export interface FakeDaemon {
   readonly url: string;
   readonly token: string;
@@ -36,6 +48,13 @@ export interface FakeDaemon {
   failFeedbackText: string | null;
   /** When set, stored feedback loses its batch fields, as with a daemon from before batches. */
   dropBatch: boolean;
+  /**
+   * Every comment this daemon stored, for `GET /feedback?batchId=` and the check of a draft's `batchContinues`; a
+   * delete removes from it. Unlike {@link items}, a stored comment is always in it.
+   */
+  readonly store: FakeStore;
+  /** A status to answer `GET /feedback?batchId=` with instead of the batch. */
+  failBatchLookup: number | null;
   readonly sockets: WebSocketRoute[];
   readonly closedSockets: WebSocketRoute[];
   send(event: DaemonEvent | string): void;
@@ -56,7 +75,7 @@ export async function fakeDaemon(
   page: Page,
   origin: string,
   items: Feedback[] = [],
-  options: { readonly socket?: boolean } = {},
+  options: { readonly socket?: boolean; readonly store?: FakeStore } = {},
 ): Promise<FakeDaemon> {
   const port = nextPort++;
   const url = `http://127.0.0.1:${port}`;
@@ -76,6 +95,8 @@ export async function fakeDaemon(
     dropFeedbackAnswer: false,
     failFeedbackAfterStore: null,
     dropBatch: false,
+    store: options.store ?? fakeStore(),
+    failBatchLookup: null,
     failFeedbackText: null,
     sockets: [],
     closedSockets: [],
@@ -103,6 +124,16 @@ export async function fakeDaemon(
       });
       return;
     }
+    const batchId = new URL(request.url()).searchParams.get("batchId");
+    if (request.method() === "GET" && path === "/feedback" && batchId !== null) {
+      if (daemon.failBatchLookup !== null) {
+        await route.fulfill({ status: daemon.failBatchLookup, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: "internal", message: "The store is unavailable" } }) });
+        return;
+      }
+      const items = daemon.store.records.filter((record) => record.batchId === batchId);
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, items }) });
+      return;
+    }
     if (request.method() === "GET" && path === "/feedback") {
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, items: daemon.items }) });
       return;
@@ -120,8 +151,18 @@ export async function fakeDaemon(
         await fail(refusal ?? 409);
         return;
       }
+      // Checked as the daemon does, against the store at the write: the batch's comment must still be in it.
+      const continues = post.draft.batchContinues;
+      if (continues !== undefined && !daemon.store.records.some((record) => record.id === continues && record.batchId === post.draft.batchId)) {
+        await route.fulfill({
+          status: 409, headers: cors, contentType: "application/json",
+          body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: "batch_changed", message: `Batch ${post.draft.batchId} cannot continue here` } }),
+        });
+        return;
+      }
       daemon.posts.push(post);
-      const stored = storedFeedback(post.draft, post.screenshot, daemon.posts.length, daemon.dropBatch, post.evidence);
+      const stored = storedFeedback(post.draft, post.screenshot, ++daemon.store.stored, daemon.dropBatch, post.evidence);
+      daemon.store.records.push(stored);
       // Stored, but neither answered nor announced: only a listing shows it.
       if (daemon.failFeedbackAfterStore !== null || daemon.dropFeedbackAnswer) daemon.items = [stored, ...daemon.items];
       if (daemon.failFeedbackAfterStore !== null) {
@@ -150,6 +191,7 @@ export async function fakeDaemon(
     }
     const itemPath = /^\/feedback\/([^/]+)$/.exec(path);
     if (request.method() === "DELETE" && itemPath) {
+      daemon.store.records = daemon.store.records.filter((each) => each.id !== itemPath[1]);
       const before = daemon.items.length;
       daemon.items = daemon.items.filter((each) => each.id !== itemPath[1]);
       await route.fulfill({ status: daemon.items.length < before ? 204 : 404, headers: cors });
@@ -159,6 +201,7 @@ export async function fakeDaemon(
       const deleted = daemon.items.length;
       for (const item of daemon.items) daemon.send({ schemaVersion: SCHEMA_VERSION, type: "feedback.deleted", feedbackId: item.id });
       daemon.items = [];
+      daemon.store.records = [];
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, deleted, failed: 0, leftover: 0 }) });
       return;
     }
@@ -230,6 +273,8 @@ function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: 
   // A stored item keeps the draft's evidence window in its evidence reference.
   const content: Partial<FeedbackDraft> = { ...draft };
   delete content.evidenceWindow;
+  // Only checked, never stored.
+  delete content.batchContinues;
   // A daemon from before batches drops their fields.
   if (dropBatch) {
     delete content.batchId;

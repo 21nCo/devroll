@@ -534,6 +534,18 @@ describe("feedback invariants", () => {
     expect(() => parseMessage(feedbackSchema, { ...comment, batchId: "batch-1", batchSize: 0 })).toThrow(InvalidMessageError);
   });
 
+  it("accepts a draft that continues a batch, with a safe id, and never stores batchContinues", () => {
+    const continued = { ...draft, batchId: "batch-1", batchSize: 2, batchIndex: 1, batchContinues: "feedback-1" };
+    expect(api.feedbackDraftSchema.parse(continued)).toMatchObject({ batchContinues: "feedback-1", batchIndex: 1 });
+    expect(api.feedbackDraftSchema.parse(draft)).not.toHaveProperty("batchContinues");
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...continued, batchContinues: "Feedback 1" })).toThrow(InvalidMessageError);
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...continued, batchContinues: null })).toThrow(InvalidMessageError);
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...continued, batchIndex: 1000 })).toThrow(InvalidMessageError);
+    expect(parseMessage(feedbackSchema, { ...comment, batchContinues: "feedback-1" })).not.toHaveProperty("batchContinues");
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...draft, batchContinues: "feedback-1" })).toThrow(/batchContinues/);
+    expect(api.daemonErrorCodeSchema.parse("batch_changed")).toBe("batch_changed");
+  });
+
   it("rejects a screenshot together with a reason it is unavailable", () => {
     expect(() => parseMessage(feedbackSchema, { ...comment, screenshotUnavailableReason: "failed" })).toThrow(InvalidMessageError);
   });

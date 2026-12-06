@@ -153,6 +153,30 @@ describe("feedback API", () => {
     expect(one).toMatchObject({ id: feedback.id, status: "done", replies: [{ text: "Made it larger." }] });
   });
 
+  it("continues a batch across a restart with a new port and token, and refuses it with 409 after a clear", async () => {
+    const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 3 };
+    const first = await start();
+    const created = await create(first, { feedback: { ...draft, batchIndex: 0 } });
+    expect(created.status).toBe(201);
+    const stored = JSON.parse(created.text) as Feedback;
+    await first.close();
+    running.length = 0;
+
+    const second = await start();
+    expect(second.info.token).not.toBe(first.info.token);
+    const continued = await create(second, { feedback: { ...draft, batchIndex: 1, batchContinues: stored.id } });
+    expect(continued.status).toBe(201);
+    expect(JSON.parse(continued.text)).toMatchObject({ batchId: "batch-1", batchIndex: 1 });
+    const listed = (await (await call(second, "/feedback?batchId=batch-1")).json()) as { items: Feedback[] };
+    expect(listed.items.map((item) => item.batchIndex)).toEqual([0, 1]);
+
+    expect((await call(second, "/feedback", { method: "DELETE" })).status).toBe(200);
+    const refused = await create(second, { feedback: { ...draft, batchIndex: 2, batchContinues: stored.id } });
+    expect(refused.status).toBe(409);
+    expect(await errorOf(refused)).toBe("batch_changed");
+    expect(await storedItems()).toEqual([]);
+  });
+
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
     const daemon = await start();
     const client = await events(daemon);

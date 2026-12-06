@@ -84,7 +84,12 @@ rather than `event.target` (the bar itself).
   batch's `batchSize`, which agents read with the MCP `get_batch` tool (it
   says whether the whole batch has arrived). A draft the daemon refuses stays
   in the tray with the reason, and Send all retries it in the same batch,
-  with any drafts added since. A draft added while a batch is being sent
+  with any drafts added since. The batch continues only where the daemon's
+  store still holds a comment of it, checked again by the daemon as it
+  writes: a daemon restarted on another port or with another token over the
+  same store continues it, while a cleared or different store gets a new
+  batch. A comment whose answer was lost but which the store holds leaves
+  the tray instead of being sent twice. A draft added while a batch is being sent
   waits for the next Send all.
 - **Inbox**: the feedback threads, newest first, with status (Open, In
   progress, Needs info, Done, Archived; an agent's older `resolved` shows as

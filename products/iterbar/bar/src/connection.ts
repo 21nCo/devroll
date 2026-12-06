@@ -132,6 +132,8 @@ export class DaemonRequestError extends Error {
     readonly reason: string | null = null,
     /** Whether the daemon may have stored the comment all the same (no answer, or a failure after its write). */
     readonly mayBeStored = false,
+    /** The daemon's error code, when its answer had one. */
+    readonly code: string | null = null,
   ) {
     super(message);
   }
@@ -140,14 +142,18 @@ export class DaemonRequestError extends Error {
 /** The error for a daemon error answer: its body's message, or a generic one naming the status. */
 async function answerError(response: Response): Promise<DaemonRequestError> {
   let reason: string | null = null;
+  let code: string | null = null;
   try {
     const body = daemonErrorResponseSchema.safeParse(await response.json());
-    if (body.success) reason = body.data.error.message;
+    if (body.success) {
+      reason = body.data.error.message;
+      code = body.data.error.code;
+    }
   } catch {
     // Not a daemon error body.
   }
   const message = reason === null ? `The daemon answered ${response.status}.` : `The daemon refused it (${response.status}): ${reason}`;
-  return new DaemonRequestError(message, response.status, reason);
+  return new DaemonRequestError(message, response.status, reason, false, code);
 }
 
 /**
@@ -269,6 +275,30 @@ export class DaemonConnection {
       throw new DaemonRequestError("The daemon accepted the comment, but its answer was not a feedback item. Check the threads before sending it again.", null, null, true);
     }
     return feedback.data;
+  }
+
+  /**
+   * The stored items of batch `batchId` (`GET /feedback?batchId=`), as they are in the daemon's store now. A daemon from
+   * before batches ignores the filter and lists everything, so membership is checked here too. Rejects when the daemon
+   * cannot be asked or its answer does not match the contract: the batch's state is then unknown, never empty.
+   */
+  async batchFeedback(batchId: string): Promise<Feedback[]> {
+    if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");
+    let body: unknown;
+    try {
+      body = await this.#request("listFeedback", undefined, {}, false, { batchId });
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        this.#reject();
+        throw new DaemonRequestError("The daemon rejected the token. Restart the dev server to get a new one.");
+      }
+      if (error instanceof DaemonRequestError) throw error;
+      if (error instanceof DeadlineError) throw new DaemonRequestError(`The daemon did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds.`);
+      throw new DaemonRequestError(`The daemon did not answer (${(error as Error).message}).`);
+    }
+    const parsed = safeParseMessage(feedbackListResponseSchema, body, "feedback list");
+    if (!parsed.success) throw new DaemonRequestError("The daemon's feedback list did not match the contract.");
+    return parsed.data.items.filter((item) => item.batchId === batchId);
   }
 
   /** Sets an item's status from the inbox (mark done, reopen, archive). Resolves with the updated item. */
@@ -531,6 +561,7 @@ export class DaemonConnection {
     params: Readonly<Record<string, string>> = {},
     /** Sent with `keepalive` and not aborted when the connection stops, so it outlives the bar and the page. */
     detached = false,
+    query: Readonly<Record<string, string>> = {},
   ): Promise<unknown> {
     const deadline = new AbortController();
     const cancel = (): void => deadline.abort();
@@ -550,7 +581,8 @@ export class DaemonConnection {
     const exchange = async (): Promise<unknown> => {
       const headers: Record<string, string> = { authorization: bearerAuthorization(this.#config.token) };
       if (typeof body === "string") headers["content-type"] = "application/json";
-      const response = await fetch(`${this.#config.url}${daemonPath(endpoint, params)}`, {
+      const search = new URLSearchParams(query).toString();
+      const response = await fetch(`${this.#config.url}${daemonPath(endpoint, params)}${search ? `?${search}` : ""}`, {
         method: daemonEndpoints[endpoint].method,
         headers,
         body,

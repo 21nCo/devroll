@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmod, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { feedbackSchema, MAX_ATTACHMENT_BYTES, parseMessageJson, type AttachmentRef, type Feedback } from "@iterbar/core";
@@ -321,6 +322,196 @@ describe("records", () => {
     await rm(attachmentPath(root, item.id, evidence));
     await expect(store.readAttachment(item.id, screenshot.id)).rejects.toMatchObject({ code: "corrupt_store" });
     await expect(store.readAttachment(item.id, evidence.id)).rejects.toMatchObject({ code: "corrupt_store" });
+  });
+});
+
+describe("batch continuity", () => {
+  const plain = { ...commentDraft, evidenceWindow: null };
+  const inBatch = (index: number, continues?: string) => ({
+    ...plain, batchId: "batch-1", batchSize: 3, batchIndex: index, ...(continues ? { batchContinues: continues } : {}),
+  });
+
+  it("continues a batch while its stored comment is in the store, and does not store batchContinues", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    const second = await store.create(inBatch(1, first.id));
+    expect(second).toMatchObject({ batchId: "batch-1", batchIndex: 1 });
+    expect(second).not.toHaveProperty("batchContinues");
+    expect(JSON.parse(await readFile(feedbackRecordPath(root, second.id), "utf8"))).not.toHaveProperty("batchContinues");
+  });
+
+  it("refuses to continue a batch after a clear, or from a comment of another batch, and stores nothing", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    const other = await store.create({ ...plain, batchId: "batch-2" });
+    await expect(store.create(inBatch(1, other.id))).rejects.toMatchObject({ code: "batch_changed" });
+    await store.deleteAll();
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(await store.list()).toEqual([]);
+    expect(await readdir(iterbarPaths(root).feedbackDirectory)).toEqual([]);
+  });
+
+  it("checks the feedback folder as it is at the write, so a folder replaced while the daemon runs refuses the batch", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    // Checked by the bar now, then the folder is swapped before its next comment arrives.
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.id)).toEqual([first.id]);
+    const { feedbackDirectory } = iterbarPaths(root);
+    await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+    await mkdir(feedbackDirectory);
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(await readdir(feedbackDirectory)).toEqual([]);
+    // A fresh batch is still stored in the replacement.
+    expect(await store.create({ ...plain, batchId: "batch-3", batchIndex: 0 })).toMatchObject({ batchId: "batch-3" });
+  });
+
+  it("takes the comment back out when the folder is swapped after the check, while the comment is being written", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    const store = await open({
+      afterAttachmentsWritten: async (feedbackId) => {
+        if (!swap) return;
+        // The new comment's folder moves away with the old feedback folder; an empty one takes its place, where the
+        // comment's folder is made again as if the write had raced the swap.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId, "attachments"), { recursive: true });
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    // No comment appears in the replacement; the folder made there by another writer is not this write's to remove.
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let move = false;
+    // The clock is read after the first check and before the comment's folder is made: the folder goes then.
+    const store = await open({
+      now: () => {
+        if (move) {
+          move = false;
+          renameSync(feedbackDirectory, `${feedbackDirectory}-old`);
+        }
+        return Date.now();
+      },
+    });
+    const first = await store.create(inBatch(0));
+    move = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(move).toBe(false);
+  });
+
+  it("lists a batch only once the writes queued before the listing have landed", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store = await open({ afterAttachmentsWritten: () => held });
+    const writing = store.create(inBatch(0));
+    let listed: Feedback[] | null = null;
+    const listing = store.list({ batchId: "batch-1" }).then((items) => {
+      listed = items;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listed).toBeNull();
+    release();
+    const created = await writing;
+    await listing;
+    expect(listed!.map((item) => item.id)).toEqual([created.id]);
+  });
+
+  it("leaves an item of the replacement folder alone when it has the id of the continuation it refuses", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    let other: Feedback | null = null;
+    const store = await open({
+      afterAttachmentsWritten: async (feedbackId) => {
+        if (!swap) return;
+        // Another store's folder takes this one's place, holding an item that happens to have the same id.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId, "attachments"), { recursive: true });
+        other = { ...plain, id: feedbackId, screenshot: null, evidence: null, replies: [], status: "open",
+          createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-11-04T10:00:00.000Z" } as Feedback;
+        await writeFile(feedbackRecordPath(root, feedbackId), JSON.stringify(other));
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list()).map((item) => [item.id, item.text])).toEqual([[other!.id, other!.text]]);
+  });
+
+  it("leaves a record-only item of a folder swapped in right after the comment's folder was made", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    let otherId: string | null = null;
+    const store = await open({
+      afterDirectoryCreated: async (feedbackId) => {
+        if (!swap) return;
+        // Right after the comment's folder is made, the replacement holds an item with the same id and no attachments
+        // folder: feedback.json alone.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId), { recursive: true });
+        otherId = feedbackId;
+        await writeFile(feedbackRecordPath(root, feedbackId), JSON.stringify({ ...plain, id: feedbackId, text: "Another store's",
+          screenshot: null, evidence: null, replies: [], status: "open",
+          createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-11-04T10:00:00.000Z" }));
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list()).map((item) => [item.id, item.text])).toEqual([[otherId, "Another store's"]]);
+  });
+
+  it("continues a batch after the project moves, intact, between two daemon starts, but not in an empty replacement", async () => {
+    const project = join(root, "shop");
+    const moved = join(root, "shop-renamed");
+    await mkdir(project);
+    const before = await openFeedbackStore(project);
+    const first = await before.create(inBatch(0));
+    await before.close();
+    await rename(project, moved);
+    const after = await openFeedbackStore(moved);
+    stores.push(after);
+    expect(await after.create(inBatch(1, first.id))).toMatchObject({ batchId: "batch-1", batchIndex: 1 });
+    await after.close();
+    // An empty project at the old path, even with the same name, holds nothing of the batch.
+    await mkdir(project);
+    const replacement = await openFeedbackStore(project);
+    stores.push(replacement);
+    await expect(replacement.create(inBatch(2, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+  });
+
+  // Root removes files from a read-only folder all the same.
+  it.skipIf(process.getuid?.() === 0)("still continues a batch after a Delete all that left the record in place", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    const directory = join(iterbarPaths(root).feedbackDirectory, first.id);
+    // The record's folder cannot be written, so its record cannot be removed.
+    await chmod(directory, 0o555);
+    try {
+      expect(await store.deleteAll()).toMatchObject({ deleted: [], failed: [first.id] });
+    } finally {
+      await chmod(directory, 0o755);
+    }
+    expect(await store.create(inBatch(1, first.id))).toMatchObject({ batchIndex: 1 });
+  });
+
+  it("refuses batchContinues without a batchId", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    await expect(store.create({ ...plain, batchContinues: first.id })).rejects.toMatchObject({ code: "invalid_message" });
+    await expect(store.create({ ...inBatch(1), batchContinues: "Not An Id" })).rejects.toMatchObject({ code: "invalid_message" });
+  });
+
+  it("reads records without batch fields, and refuses a continuation that names one", async () => {
+    const store = await open();
+    const legacy = await store.create(plain);
+    expect(await store.get(legacy.id)).not.toHaveProperty("batchId");
+    await expect(store.create(inBatch(0, legacy.id))).rejects.toMatchObject({ code: "batch_changed" });
   });
 });
 
