@@ -1169,6 +1169,10 @@ export class IterbarBarElement extends ElementBase {
     const switched = this.#connection !== connection;
     const delay = switched ? SIZE_RETRY_MS : this.#sizeDelay;
     this.#sizeDelay = switched ? SIZE_RETRY_MS : Math.min(delay * 2, MAX_SIZE_RETRY_MS);
+    this.#scheduleSizes(delay);
+  }
+
+  #scheduleSizes(delay: number): void {
     this.#sizeRetry = setTimeout(() => {
       this.#sizeRetry = null;
       const current = this.#connection;
@@ -1806,6 +1810,9 @@ export class IterbarBarElement extends ElementBase {
     });
     this.#connection = connection;
     connection.start();
+    // Pending sizes with nothing running or scheduled (the last retry found no daemon): tried through this one after
+    // the first pause, or sooner once it opens its events.
+    if (this.#pendingSizes.size > 0 && this.#sizeRun === null && this.#sizeRetry === null) this.#scheduleSizes(SIZE_RETRY_MS);
     if (this.#slotsForReport) this.#queueReport(this.#slotsForReport);
   }
 
