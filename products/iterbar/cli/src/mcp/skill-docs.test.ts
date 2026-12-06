@@ -62,7 +62,7 @@ describe("the shipped Iterbar skill", () => {
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
     expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
     expect(choose).toContain("When a session starts, run step 3 for every slot with a pick whose newest such line is Rendering or Applied, whatever its status");
-    expect(choose).toContain("it then waits in front of the older picks, so none of them is applied or cleaned up until they answer");
+    expect(choose).toContain("first set_status needs-info with expectedStatus the status you read: it then waits in front of the older picks, so none of them is applied or cleaned up until the user answers. Then reply starting with Not applied.");
     expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
     expect(choose).toContain("read: read each unread comment with get_feedback, add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.

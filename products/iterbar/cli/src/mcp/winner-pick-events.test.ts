@@ -110,6 +110,8 @@ interface Hooks {
   beforeReviewWrite?: (pick: string) => void;
   /** How the agent reads a pick's pending user reply. */
   review?: (pick: string) => "decline" | "correct" | "confirm";
+  /** Whether the session stops right after holding an unrecorded pick, before its reply. */
+  stopAfterHold?: (pick: string) => boolean;
   /** How the agent reads an unread comment: the variant it picks for the slot, or null. */
   classify?: (comment: string) => string | null;
 }
@@ -129,12 +131,11 @@ function runAgent(world: World, hooks: Hooks = {}): void {
         world.render = before;
       }
       const status = world.items.get(id)!.status;
-      if (status === "done" || status === "resolved") {
-        world.agentReply(id, `${NOT_APPLIED_MARKER}\nI put the render back: do you still want ${event.variant}?`);
-        world.setStatus(id, "needs-info", status);
-      } else {
-        world.agentReply(id, `${NOT_APPLIED_MARKER}\nI put the render back.`);
-      }
+      // The status first: a stop before the reply leaves the pick waiting, and still unrecorded.
+      if (status === "done" || status === "resolved") world.setStatus(id, "needs-info", status);
+      if (hooks.stopAfterHold?.(id)) return;
+      const waiting = world.items.get(id)!.status === "needs-info";
+      world.agentReply(id, `${NOT_APPLIED_MARKER}\nI put the render back.${waiting ? ` Do you still want ${event.variant}?` : ""}`);
       wrote = true;
     }
     for (const id of picks.superseded) {
@@ -482,6 +483,22 @@ describe("winner picks: one ordered history per slot", () => {
     // It waits for the user in front of the older pick: nothing is applied or deleted meanwhile.
     expect(world.picks()).toMatchObject({ action: "clarify", next: { feedbackId: only }, fallback: [older] });
     expect([world.render, world.writes, world.code]).toEqual(["Variants", [{ id: only, status: "needs-info" }], new Set(["v1", "v2", "v3"])]);
+  });
+
+  it("keeps the held pick in front of the older picks when the session stops before its reply", () => {
+    const world = new World();
+    const older = world.pick("v1");
+    const only = world.pick("v2");
+    world.agentReply(only, `${rendering("v2")}\nBefore: Variants`);
+    world.render = "v2";
+    world.status(only, "done");
+    runAgent(world, { stopAfterHold: () => true });
+    expect(world.picks()).toMatchObject({ unrecorded: [only], next: { feedbackId: only }, action: "clarify" });
+    // The restart finishes the reply and still applies nothing.
+    runAgent(world);
+    expect(world.markersOf(only)).toEqual([rendering("v2"), NOT_APPLIED_MARKER]);
+    expect(world.picks()).toMatchObject({ action: "clarify", next: { feedbackId: only }, fallback: [older] });
+    expect([world.render, world.code, world.writesFor(older)]).toEqual(["Variants", new Set(["v1", "v2", "v3"]), []]);
   });
 
   it("never records a pick the user marks Done while the agent verifies it", () => {

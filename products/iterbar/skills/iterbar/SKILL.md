@@ -211,10 +211,11 @@ the same `Variants` element (a query string the app ignores, for example).
 3. Call `get_slot_picks`. First put back each render edit it lists in `unrecorded`, newest first, unless that pick is
    `next` and the action is `apply` or `read`: read its thread, and if the slot renders its variant, put back what its
    `Rendering` reply names on its `Before:` line (that code is all still there, since nothing is cleaned up before a
-   pick is applied); then `reply` starting with `Not applied.` that you put it back. For one that is `done` or
-   `resolved` (a session stopped before its `Applied` line, or the user marked it Done meanwhile), that reply also
-   asks whether they still want the variant, and you `set_status` `needs-info` with `expectedStatus` the status you
-   read: it then waits in front of the older picks, so none of them is applied or cleaned up until they answer. Leave a render your replies do not
+   pick is applied). For one that is `done` or `resolved` (a session stopped before its `Applied` line, or the user
+   marked it Done meanwhile), first `set_status` `needs-info` with `expectedStatus` the status you read: it then
+   waits in front of the older picks, so none of them is applied or cleaned up until the user answers. Then `reply`
+   starting with `Not applied.` that you put it back, asking whether they still want the variant when the pick is
+   `needs-info`. Leave a render your replies do not
    explain as it is, such as an earlier collapse or an edit the user made. Then close every pick
    listed in `superseded`: read it again with `get_feedback` and, only if it is still `open`, `working` or
    `needs-info`, `reply` starting with `Not applied.` that a later pick for this slot decided it (or that it was sent
