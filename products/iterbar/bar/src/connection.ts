@@ -310,6 +310,17 @@ export class DaemonConnection {
   }
 
   /**
+   * Records that batch `batchId` holds `size` comments on its stored comments (`POST /batches/:batchId/size`): a Send
+   * all that ends a batch without posting anything says how many it holds after all. Resolves with the comments changed.
+   */
+  async setBatchSize(batchId: string, size: number): Promise<Feedback[]> {
+    const response = await this.#userRequest("setBatchSize", { batchId }, JSON.stringify({ schemaVersion: SCHEMA_VERSION, size }));
+    const items = feedbackSchema.array().safeParse(response);
+    if (!items.success) throw new DaemonRequestError("The daemon's answer was not a list of feedback items.");
+    return items.data;
+  }
+
+  /**
    * Deletes an item and its attachments. An item that is already gone counts as deleted. The request outlives the
    * connection and the page: stopping the connection does not abort it, and it is sent with `keepalive`, so a delete
    * sent as the page goes away or the bar is removed still reaches the daemon.
@@ -367,7 +378,7 @@ export class DaemonConnection {
 
   /** A request the user started from the inbox: refused while stopped, and a `401` stops the connection. */
   async #userRequest(
-    endpoint: "setStatus" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
+    endpoint: "setStatus" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
     params: Readonly<Record<string, string>>, body?: string, detached = false,
   ): Promise<unknown> {
     if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");

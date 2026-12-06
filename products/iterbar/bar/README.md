@@ -91,8 +91,11 @@ rather than `event.target` (the bar itself).
   batch. A comment whose answer was lost but which the store holds leaves
   the tray instead of being sent twice, and every send of a draft carries the
   same attempt id, so the daemon files it once even when a resend overtakes a
-  send that was still arriving. A draft added while a batch is being sent
-  waits for the next Send all.
+  send that was still arriving. Editing a draft, or removing its evidence,
+  starts a new attempt id, so the changed comment is filed as new. A Send all
+  that ends a batch with only the store's copies (a withdrawn draft was never
+  stored) records the batch's smaller size with the daemon. A draft added
+  while a batch is being sent waits for the next Send all.
 - **Inbox**: the feedback threads, newest first, with status (Open, In
   progress, Needs info, Done, Archived; an agent's older `resolved` shows as
   Done), the target and page, and replies, which arrive live. Filter pills,

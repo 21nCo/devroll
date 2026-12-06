@@ -95,19 +95,22 @@ export interface RenameDirectoryOptions {
 }
 
 /**
- * Renames the directory `from` to `to`, which must not exist. On Windows, where a rename fails while anything inside is
- * briefly held open, it is tried again for about a second; a target that exists there fails with `EEXIST`, as an
- * occupied target does elsewhere (`EEXIST` or `ENOTEMPTY`).
+ * Renames the directory `from` to `to`, which must not exist: a target that exists fails with `EEXIST`, checked before
+ * each try (Windows' rename replaces a file there, and POSIX `rename` an empty folder). On Windows, where a rename fails
+ * while anything inside is briefly held open, it is tried again for about a second.
  */
 export async function renameDirectory(from: string, to: string, options: RenameDirectoryOptions = {}): Promise<void> {
   const platform = options.platform ?? process.platform;
   const move = options.rename ?? rename;
   const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const occupied = () => lstat(to).then(() => true, () => false);
+  // Only a target that is not there is free; a check that fails proves nothing, so the rename does not go ahead.
+  const occupied = () => lstat(to).then(() => true, (error: unknown) => {
+    if (errnoCode(error) === "ENOENT") return false;
+    throw error;
+  });
   const taken = (cause?: unknown) => Object.assign(new Error(`EEXIST: ${to} already exists`), { code: "EEXIST", cause });
   for (let attempt = 1; ; attempt += 1) {
-    // Windows' rename replaces a file at the target instead of failing, so the target is checked before each try there.
-    if (platform === "win32" && await occupied()) throw taken();
+    if (await occupied()) throw taken();
     try {
       await move(from, to);
       return;

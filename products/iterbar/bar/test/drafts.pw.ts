@@ -237,6 +237,89 @@ test("a send whose answer was lost is matched with the stored comment and not se
   await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments as one batch.");
 });
 
+test("a batch that ends with the store's copies alone records its reduced size", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await draft(page, "logo", "C");
+  await page.keyboard.press("Escape");
+  // A is stored; B is refused; C is stored, but its answer is lost and the check after it fails.
+  daemon.failFeedbackText = "B";
+  daemon.dropFeedbackAnswerText = "C";
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  daemon.failFeedbackText = null;
+  daemon.dropFeedbackAnswerText = null;
+  daemon.failBatchLookup = null;
+  // The user removes B and retries: the store has C, so nothing is posted, and the batch now holds two.
+  await inBar(page, ".draft").first().locator("[data-role=draft-remove]").click();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "C"]);
+  const batchId = daemon.posts[0]!.draft.batchId!;
+  expect(daemon.batchSizes).toEqual([{ batchId, size: 2 }]);
+  expect(daemon.store.records.filter((record) => record.batchId === batchId).map((record) => record.batchSize)).toEqual([2, 2]);
+});
+
+test("a refused draft sent again leaves the batch's size alone", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  daemon.failFeedbackText = "B";
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(1);
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.store.records.map((record) => record.batchSize)).toEqual([2, 2]);
+  // Both went with the batch's final size, so nothing asks to record it.
+  expect(daemon.batchSizes).toEqual([]);
+});
+
+test("a batch size the daemon could not record is recorded at the next Send all", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  // A is stored, but its answer is lost and the check after it fails; B is refused.
+  daemon.dropFeedbackAnswerText = "A";
+  daemon.failFeedbackText = "B";
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  daemon.dropFeedbackAnswerText = null;
+  daemon.failFeedbackText = null;
+  daemon.failBatchLookup = null;
+  // B is removed; the store has A, so the batch now holds one, but the size update fails.
+  daemon.failBatchSize = true;
+  await inBar(page, ".draft").last().locator("[data-role=draft-remove]").click();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const batchId = daemon.posts[0]!.draft.batchId!;
+  await expect.poll(() => daemon.batchSizes.length).toBe(1);
+  daemon.failBatchSize = false;
+  // The next Send all records it, after posting its own draft.
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "logo", "C");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.batchSizes).toEqual([{ batchId, size: 1 }, { batchId, size: 1 }]);
+  expect(daemon.store.records.find((record) => record.batchId === batchId)!.batchSize).toBe(1);
+});
+
 test("a custom element with an unusual labels property can still be picked", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon.url, daemon.token);
@@ -592,16 +675,48 @@ test("a draft the daemon had already filed in an earlier batch no longer counts 
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
   const firstBatch = daemon.posts[0]!.draft.batchId;
-  // The next check finds nothing of the batch, as if A were still arriving; the daemon then files A's resend as A.
+  // The next check finds nothing of the batch, as if A were still arriving; A's resend is then answered with the copy
+  // already stored for that attempt.
   daemon.dropFeedbackAnswer = false;
   daemon.failBatchLookup = null;
-  daemon.store.records.length = 0;
+  daemon.lookupMisses = true;
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(inBar(page, ".draft")).toHaveCount(0);
   expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);
   expect(daemon.posts[1]!.draft.batchId).not.toBe(firstBatch);
   expect(daemon.posts[1]!.draft).toMatchObject({ batchIndex: 1, batchSize: 1 });
   await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments.");
+  // Every comment of the new batch went with its final size, so there is nothing to correct.
+  expect(daemon.batchSizes).toEqual([]);
+});
+
+test("a batch whose last draft turns out to be in an earlier batch records its reduced size", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  // A is refused; B is stored, but its answer is lost and the check after it fails.
+  daemon.failFeedbackText = "A";
+  daemon.dropFeedbackAnswerText = "B";
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  const firstBatch = daemon.posts.find((post) => post.draft.text === "B")!.draft.batchId;
+  // The next check finds nothing of the batch, so a new one starts: A goes in it as one of two, then B's resend is
+  // answered with the copy filed in the first batch.
+  daemon.failFeedbackText = null;
+  daemon.dropFeedbackAnswerText = null;
+  daemon.failBatchLookup = null;
+  daemon.lookupMisses = true;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const a = daemon.store.records.find((record) => record.text === "A")!;
+  expect(a.batchId).not.toBe(firstBatch);
+  expect(daemon.batchSizes).toEqual([{ batchId: a.batchId, size: 1 }]);
+  expect(daemon.store.records.find((record) => record.id === a.id)!.batchSize).toBe(1);
 });
 
 test("every send of a draft carries the same attempt id, and each draft its own", async ({ page, openFixture, fixtureServer }) => {

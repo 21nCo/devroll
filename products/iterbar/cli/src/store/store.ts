@@ -98,8 +98,8 @@ export interface FeedbackStore {
   readAttachment(feedbackId: string, attachmentId: string): Promise<AttachmentContent>;
   /** Stores a new `open` item with its attachments. */
   /**
-   * Stores a new item. `options.announce` is called once per item, inside the write, when the item is first answered:
-   * by this call, or by the first resend of its attempt that succeeds after this call failed.
+   * Stores a new item. `options.announce` is called once per item, inside the write, once the item is visible in the
+   * store (even if the write then fails to flush it), or else by the first resend of its attempt that finds it.
    */
   create(draft: FeedbackDraft, files?: FeedbackFiles, options?: CreateOptions): Promise<Feedback>;
   /** Appends a reply. */
@@ -110,6 +110,15 @@ export interface FeedbackStore {
    * the user set meanwhile (an archive, say) is never overwritten by a claim made from an older read.
    */
   setStatus(feedbackId: string, status: FeedbackStatus, expected?: FeedbackStatus): Promise<Feedback>;
+  /**
+   * Records that batch `batchId` holds `size` comments: on each of its stored comments that carries a size, in the write
+   * queue. Resolves with every comment of the batch that carries a size, now `size`: one already at that size (a retry
+   * after a write whose flush failed, say) is flushed again and announced too. Throws `not_found` when the store holds
+   * no comment of the batch, and `batch_changed` when it holds more than `size` (a comment that arrived since the
+   * size was worked out). `options.announce` is called for each comment as soon as it is written, so one changed
+   * before a later write fails is still announced.
+   */
+  setBatchSize(batchId: string, size: number, options?: { readonly announce?: (feedback: Feedback) => void }): Promise<Feedback[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -282,7 +291,11 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #afterDirectoryCreated: OpenFeedbackStoreOptions["afterDirectoryCreated"];
   readonly #beforePublish: OpenFeedbackStoreOptions["beforePublish"];
   /** The item each recent draft attempt was stored as, oldest first. */
-  readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string; readonly folder: BigIntStats; announced: boolean }>();
+  /**
+   * Draft attempts this store wrote. An `unresolved` one was taken back out of the feedback folder, but the take-back
+   * was not flushed, so a crash could still bring it back: a resend fails until a flush settles it.
+   */
+  readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string; readonly folder: BigIntStats; announced: boolean; unresolved?: boolean }>();
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
   /** Private folders of failed writes that Delete all removed but could not flush yet. */
@@ -436,9 +449,11 @@ class FileFeedbackStore implements FeedbackStore {
       if (attemptId !== undefined) {
         const earlier = await this.#attempted(attemptId);
         if (earlier) {
-          // Its first write may have failed to flush it; it is answered only once it is on disk.
-          await syncDirectory(this.paths.feedbackDirectory);
+          // Its first write may have failed to flush it; it is answered only once it is on disk, and announced (if it was
+          // not yet) since it is visible.
+          const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
           this.#announce(attemptId, earlier, options);
+          if (flushed) throw flushed.error;
           return earlier;
         }
       }
@@ -535,9 +550,20 @@ class FileFeedbackStore implements FeedbackStore {
             ? batchChanged(batchContinues, content.batchId!)
             : await this.#assertBatchContinues(batchContinues, content.batchId!).then(() => null, (error: unknown) => error);
         if (problem !== null) {
-          if (await this.#takeBack(directory, made)) throw problem;
-          // Still in place: the write is not refused, but neither confirmed. A resend of the attempt gets this item.
-          if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
+          const taken = await this.#takeBack(directory, made);
+          if (taken === "out") throw problem;
+          // Still in place, or out but not yet durably: the write is not refused, but neither confirmed. A resend of the
+          // attempt gets this item, or, while the take-back is not flushed, fails rather than file it a second time.
+          if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made, taken === "unflushed");
+          // Still visible: announced, as the bar may find it by a lookup and never resend it. A failed announcement
+          // leaves it for the resend to announce, and the take-back's failure is what the write reports.
+          if (taken === "in" && sameFile(made, await statOrNull(directory))) {
+            try {
+              this.#announce(attemptId, feedback, options);
+            } catch {
+              // Reported below.
+            }
+          }
           throw new Error(`Batch ${content.batchId} could not be confirmed while ${id} was written, and ${id} could not be taken back out`, { cause: problem });
         }
       }
@@ -545,36 +571,45 @@ class FileFeedbackStore implements FeedbackStore {
       // place: complete, and either kept or gone after a crash, never partial. The write fails, so the caller checks the
       // store rather than assume either.
       if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
-      await syncDirectory(this.paths.feedbackDirectory);
+      // Announced once it is visible, even if the flush then fails: the bar may find it by a lookup and never resend it.
+      const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
       this.#announce(attemptId, feedback, options);
+      if (flushed) throw flushed.error;
       return feedback;
     });
   }
 
   /**
    * Removes a just-published item at `directory` that this write made (`made`), moving it aside first and checking it
-   * is still that folder before removing it, so another store's item at the same path is never touched. Returns whether
-   * the item is out of the store's folder: false when it is still published there.
+   * is still that folder before removing it, so another store's item at the same path is never touched. Returns `out`
+   * when the item is out of the store's folder for good, `unflushed` when it was moved out but the move could not be
+   * flushed (a crash could bring it back), and `in` when it may still be published there.
    */
-  async #takeBack(directory: string, made: BigIntStats): Promise<boolean> {
+  async #takeBack(directory: string, made: BigIntStats): Promise<"out" | "unflushed" | "in"> {
     // Not there (it landed in a folder that is no longer the store's), or another item is: nothing of it to take back. A
     // check that fails proves neither.
     const there = await statOrNull(directory);
-    if (there === undefined) return false;
-    if (!sameFile(made, there)) return true;
+    if (there === undefined) return "in";
+    if (!sameFile(made, there)) return "out";
     const away = join(this.paths.feedbackDirectory, `${STAGING_PREFIX}${randomBytes(8).toString("hex")}`);
-    if (!(await renameDirectory(directory, away).then(() => true, () => false))) return false;
+    if (!(await renameDirectory(directory, away).then(() => true, () => false))) return "in";
     const moved = await statOrNull(away);
     if (moved !== undefined && sameFile(made, moved)) {
       // Unpublished once the move is on disk, which a refusal waits for; if removing it fails, the next open sweeps it.
-      if (!(await syncDirectory(this.paths.feedbackDirectory).then(() => true, () => false))) return false;
+      if (!(await syncDirectory(this.paths.feedbackDirectory).then(() => true, () => false))) return "unflushed";
       await removeStaging(away).catch(() => undefined);
-      return true;
+      return "out";
     }
-    // Something else was put there meanwhile, or what was moved can't be told: it goes back where it was, and only
-    // another item going back means this one is out.
+    // Moved, but what was moved can't be told: not durably out, so a resend waits for a flush to settle it.
+    if (moved === undefined) return "unflushed";
+    if (moved === null) return "in";
+    // Something else was put there meanwhile: it goes back where it was, if it is still what was moved (a folder put at
+    // the private name since is not moved into the item's place), and only another item going back means this one is
+    // out.
+    const still = await statOrNull(away);
+    if (still === undefined || still === null || !sameFile(moved, still)) return "in";
     const restored = await renameDirectory(away, directory).then(() => true, () => false);
-    return moved !== undefined && moved !== null && restored;
+    return restored ? "out" : "in";
   }
 
   /**
@@ -585,6 +620,16 @@ class FileFeedbackStore implements FeedbackStore {
   async #attempted(attemptId: string): Promise<Feedback | null> {
     const stored = this.#attempts.get(attemptId);
     if (stored === undefined) return null;
+    if (stored.unresolved) {
+      // Taken back out, but not durably: filed again only once a flush makes the take-back final.
+      try {
+        await syncDirectory(this.paths.feedbackDirectory);
+      } catch (error) {
+        throw new Error(`An earlier send of this draft (${stored.id}) was taken back out of the store, but that could not be saved yet`, { cause: error });
+      }
+      this.#attempts.delete(attemptId);
+      return null;
+    }
     const folder = await stat(feedbackDirectoryPath(this.#root, stored.id), { bigint: true }).catch((error: unknown) => {
       if (errnoCode(error) === "ENOENT") return null;
       throw error;
@@ -603,16 +648,29 @@ class FileFeedbackStore implements FeedbackStore {
   /** Announces an item answered for the first time; an attempt's later answers are not announced again. */
   #announce(attemptId: string | undefined, feedback: Feedback, options: CreateOptions): void {
     const stored = attemptId === undefined ? undefined : this.#attempts.get(attemptId);
-    if (stored?.announced) return;
+    if (stored?.announced || options.announce === undefined) return;
+    options.announce(feedback);
+    // Only once it was announced: a callback that throws leaves it for the next answer.
     if (stored) stored.announced = true;
-    options.announce?.(feedback);
   }
 
-  #rememberAttempt(attemptId: string, feedback: Feedback, folder: BigIntStats): void {
+  #rememberAttempt(attemptId: string, feedback: Feedback, folder: BigIntStats, unresolved = false): void {
     this.#attempts.delete(attemptId);
-    this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder, announced: false });
-    // The oldest go first; an attempt is retried within moments of its first send.
-    if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) this.#attempts.delete(this.#attempts.keys().next().value!);
+    this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder, announced: false, ...(unresolved ? { unresolved } : {}) });
+    // The oldest go first; an attempt is retried within moments of its first send. An unresolved take-back is kept
+    // until a flush settles it, so its resend never files the draft a second time.
+    // Should every older one be unresolved, the oldest of them goes: the store never forgets the attempt just made.
+    if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) {
+      let evict: string | undefined;
+      for (const [key, entry] of this.#attempts) {
+        if (key === attemptId) continue;
+        evict ??= key;
+        if (entry.unresolved) continue;
+        evict = key;
+        break;
+      }
+      if (evict !== undefined) this.#attempts.delete(evict);
+    }
   }
 
   /** Throws `batch_changed` unless the record `feedbackId` is in the store, in batch `batchId`. */
@@ -658,6 +716,40 @@ class FileFeedbackStore implements FeedbackStore {
       }
       if (current.feedback.status === next) return current.feedback;
       return this.#update(current, { status: next, updatedAt: formatTimestamp(this.#clock.tick()) });
+    });
+  }
+
+  async setBatchSize(batchId: string, size: number, options: { readonly announce?: (feedback: Feedback) => void } = {}): Promise<Feedback[]> {
+    this.#assertOpen();
+    assertSafeId(batchId, "batch id");
+    if (!Number.isInteger(size) || size < 1 || size > 1000) {
+      throw new IterbarStoreError("invalid_request", "A batch size is a whole number from 1 to 1000");
+    }
+    return this.#exclusive(async () => {
+      const held: StoredRecord[] = [];
+      for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
+        if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
+        const current = await this.#read(entry.name);
+        if (current?.feedback.batchId === batchId) held.push(current);
+      }
+      if (held.length === 0) throw new IterbarStoreError("not_found", `No feedback has batchId ${batchId}`);
+      // Counted as get_batch counts arrivals: copies of one comment (resent after a lost answer or an edit) share its
+      // index and count once; comments without an index count each.
+      const indexes = new Set(held.flatMap(({ feedback }) => (feedback.batchIndex === undefined ? [] : [feedback.batchIndex])));
+      const comments = indexes.size + held.filter(({ feedback }) => feedback.batchIndex === undefined).length;
+      if (comments > size) {
+        throw new IterbarStoreError("batch_changed", `Batch ${batchId} holds ${comments} comments, more than ${size}`);
+      }
+      const sized: Feedback[] = [];
+      for (const current of held) {
+        if (current.feedback.batchSize === undefined) continue;
+        let feedback = current.feedback;
+        if (feedback.batchSize === size) await syncDirectory(feedbackDirectoryPath(this.#root, feedback.id));
+        else feedback = await this.#update(current, { batchSize: size, updatedAt: formatTimestamp(this.#clock.tick()) });
+        sized.push(feedback);
+        options.announce?.(feedback);
+      }
+      return sized;
     });
   }
 

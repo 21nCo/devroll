@@ -124,6 +124,35 @@ describe("records", () => {
     expect(onDisk).toEqual(updated);
   });
 
+  it("records a batch's size on the stored comments that carry one, and refuses a batch it does not hold", async () => {
+    const store = await open();
+    const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 3 };
+    const first = await store.create({ ...inBatch, batchIndex: 0 });
+    const third = await store.create({ ...inBatch, batchIndex: 2 });
+    const other = await store.create({ ...commentDraft, evidenceWindow: null, batchId: "batch-2", batchSize: 3, batchIndex: 0 });
+    const announced: string[] = [];
+    const changed = await store.setBatchSize("batch-1", 2, { announce: (item) => void announced.push(item.id) });
+    expect(announced).toEqual(changed.map((item) => item.id));
+    expect(changed.map((item) => [item.id, item.batchSize])).toEqual(expect.arrayContaining([[first.id, 2], [third.id, 2]]));
+    expect(changed).toHaveLength(2);
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);
+    expect(await store.get(other.id)).toEqual(other);
+    // The size it already has rewrites nothing, but answers (and announces) the comments again.
+    const reannounced: string[] = [];
+    const again = await store.setBatchSize("batch-1", 2, { announce: (item) => void reannounced.push(item.id) });
+    expect(again).toEqual(expect.arrayContaining(changed));
+    expect(again).toHaveLength(2);
+    expect(reannounced.sort()).toEqual([first.id, third.id].sort());
+    // A copy of a comment (resent after an edit) shares its index and counts once.
+    await store.create({ ...inBatch, batchIndex: 2, text: "Edited copy", attemptId: "attempt-edited" });
+    expect(await store.setBatchSize("batch-1", 2)).toHaveLength(3);
+    // Fewer than the comments it holds: one arrived since the size was worked out.
+    await expect(store.setBatchSize("batch-1", 1)).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2, 2]);
+    await expect(store.setBatchSize("batch-3", 2)).rejects.toMatchObject({ code: "not_found" });
+    await expect(store.setBatchSize("batch-1", 0)).rejects.toMatchObject({ code: "invalid_request" });
+  });
+
   it("changes a status with an expected one only while the item still has it", async () => {
     const store = await open();
     const item = await store.create(chooseVariantDraft);
@@ -394,7 +423,7 @@ describe("batch continuity", () => {
     expect(await store.list()).toEqual([]);
   });
 
-  it("never shows the comment in a folder replaced between the last check and the rename, even if the writer stops there", async () => {
+  it("never shows the comment in a folder replaced between the last check and the rename", async () => {
     const { feedbackDirectory } = iterbarPaths(root);
     let swap = false;
     let seenAtSwap: string[] | null = null;

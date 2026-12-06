@@ -34,6 +34,10 @@ import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
 
+/** The first pause before a batch size the daemon could not record is tried again; it doubles up to the maximum. */
+const SIZE_RETRY_MS = 5_000;
+const MAX_SIZE_RETRY_MS = 60_000;
+
 /** The bar's tag name. */
 export const BAR_TAG = "iterbar-bar";
 
@@ -311,6 +315,16 @@ export class IterbarBarElement extends ElementBase {
   #swallowLogoClick = false;
   #project: string | null = null;
   #pendingPinReveal: { panel: "inbox" | "drafts"; id: string } | null = null;
+  /**
+   * Batch sizes to record with the daemon (batch id to size): kept until a size update succeeds, and retried after a
+   * pause and at the next Send all. Kept across a daemon switch, as drafts keep their batch: a store without the batch
+   * answers `not_found`, which ends the update.
+   */
+  #pendingSizes = new Map<string, number>();
+  #sizeRetry: ReturnType<typeof setTimeout> | null = null;
+  /** The size update in flight, if any. */
+  #sizeRun: Promise<void> | null = null;
+  #sizeDelay = SIZE_RETRY_MS;
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
@@ -787,6 +801,8 @@ export class IterbarBarElement extends ElementBase {
 
   disconnectedCallback(): void {
     this.#pendingPinReveal = null;
+    if (this.#sizeRetry !== null) clearTimeout(this.#sizeRetry);
+    this.#sizeRetry = null;
     // Leaving comment mode withdraws a screenshot still being taken (see #leavePicking).
     this.commentMode = false;
     this.#setCrosshair(false);
@@ -1111,6 +1127,59 @@ export class IterbarBarElement extends ElementBase {
     return null;
   }
 
+  /**
+   * Records the pending batch sizes. One the daemon could not take stays pending and is tried again after a pause
+   * (doubling up to a minute) and at the next Send all; a store that no longer holds the batch, or holds more comments
+   * than the size (one arrived since), ends it. The inbox then lists the batch again.
+   */
+  async #recordSizes(connection: DaemonConnection): Promise<void> {
+    // One run at a time: Send all, a reconnect and the timer all wait for the run in flight, which goes on through
+    // whichever connection is current when it schedules its retry.
+    while (this.#sizeRun) await this.#sizeRun;
+    const run = this.#recordSizesOnce(connection);
+    this.#sizeRun = run;
+    try {
+      await run;
+    } finally {
+      this.#sizeRun = null;
+    }
+  }
+
+  async #recordSizesOnce(connection: DaemonConnection): Promise<void> {
+    if (this.#sizeRetry !== null) clearTimeout(this.#sizeRetry);
+    this.#sizeRetry = null;
+    let recorded = false;
+    for (const [batchId, size] of [...this.#pendingSizes]) {
+      // Switched daemons meanwhile: the rest go through the current connection, at the retry scheduled below.
+      if (this.#connection !== connection) break;
+      const done = await connection.setBatchSize(batchId, size).then(() => true, (error: unknown) =>
+        error instanceof DaemonRequestError && (error.code === "not_found" || error.code === "batch_changed"));
+      if (done && this.#connection === connection && this.#pendingSizes.get(batchId) === size) {
+        this.#pendingSizes.delete(batchId);
+        recorded = true;
+      }
+    }
+    if (recorded && this.#connection === connection) connection.refresh();
+    if (this.#pendingSizes.size === 0 || !this.isConnected) {
+      this.#sizeDelay = SIZE_RETRY_MS;
+      return;
+    }
+    // Cut short by a daemon switch: retried through the new connection after the first pause (sooner once it opens its
+    // events), without counting as a failure.
+    const switched = this.#connection !== connection;
+    const delay = switched ? SIZE_RETRY_MS : this.#sizeDelay;
+    this.#sizeDelay = switched ? SIZE_RETRY_MS : Math.min(delay * 2, MAX_SIZE_RETRY_MS);
+    this.#scheduleSizes(delay);
+  }
+
+  #scheduleSizes(delay: number): void {
+    this.#sizeRetry = setTimeout(() => {
+      this.#sizeRetry = null;
+      const current = this.#connection;
+      if (current && this.isConnected) void this.#recordSizes(current);
+    }, delay);
+  }
+
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
@@ -1251,6 +1320,8 @@ export class IterbarBarElement extends ElementBase {
       return;
     }
     const { id: batchId, batch, send: submitted } = plan;
+    /** The size each stored comment of the batch was seen to carry in this Send all: the rest may carry an older one. */
+    const seenSizes = new Map<string, number | undefined>(plan.records.map((record) => [record.id, record.batchSize]));
     // Sent before, and the store shows it took them: they leave the tray as sent.
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
@@ -1283,7 +1354,10 @@ export class IterbarBarElement extends ElementBase {
         // A daemon from before batches stores the comment but drops its batch. One that already filed this draft, from
         // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
         if (feedback.batchId === undefined) ungrouped = true;
-        else if (feedback.batchId === batchId) batch.stored.set(feedback.id, draft.batchIndex!);
+        else if (feedback.batchId === batchId) {
+          batch.stored.set(feedback.id, draft.batchIndex!);
+          seenSizes.set(feedback.id, feedback.batchSize);
+        }
         else {
           // It is in that other batch, so this one holds one comment fewer: the comments still to post say so.
           batch.size -= 1;
@@ -1312,6 +1386,7 @@ export class IterbarBarElement extends ElementBase {
             draft.error = null;
             draft.mayBeStored = false;
             batch.stored.set(copy.id, draft.batchIndex!);
+            seenSizes.set(copy.id, copy.batchSize);
             if (this.#connection === connection) connection.refresh();
             this.#drafts = this.#drafts.filter((each) => each !== draft);
             sent += 1;
@@ -1324,6 +1399,18 @@ export class IterbarBarElement extends ElementBase {
         }
       }
     }
+    // The batch is all sent, but a stored comment may still say it holds more (stored before a draft was withdrawn, or
+    // before one turned out to be in an earlier batch): only a size update corrects it. Kept across a daemon switch;
+    // a daemon that cannot record it leaves the agent to wait out the batch, as before.
+    const final = postedSize(batch);
+    // A comment seen without a size (from a bar before batch sizes) has none to correct; one not seen may carry any.
+    const stale = (id: string) => !seenSizes.has(id) || (seenSizes.get(id) !== undefined && seenSizes.get(id) !== final);
+    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some(stale)) {
+      this.#pendingSizes.set(batchId, final);
+    }
+    // Through the connection current now: one opened during this Send all has already passed its own chance to start it.
+    const current = this.#connection;
+    if (current) await this.#recordSizes(current);
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
@@ -1704,6 +1791,12 @@ export class IterbarBarElement extends ElementBase {
         this.#renderStatus(status);
         // A page list asked for before the connection opened comes from this daemon now.
         if (status.kind === "connected" && this.#state.panel === "variants") void this.#slots.refreshPages();
+        // A size update cut short by a daemon switch goes on through this connection.
+        // At once, not after the backoff: #recordSizes waits for a run in flight and replaces a scheduled retry.
+        if (status.kind === "connected" && this.#pendingSizes.size > 0) {
+          this.#sizeDelay = SIZE_RETRY_MS;
+          void this.#recordSizes(connection);
+        }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
       onDeleted: (feedbackId) => {
@@ -1717,6 +1810,9 @@ export class IterbarBarElement extends ElementBase {
     });
     this.#connection = connection;
     connection.start();
+    // Pending sizes with nothing running or scheduled (the last retry found no daemon): tried through this one after
+    // the first pause, or sooner once it opens its events.
+    if (this.#pendingSizes.size > 0 && this.#sizeRun === null && this.#sizeRetry === null) this.#scheduleSizes(SIZE_RETRY_MS);
     if (this.#slotsForReport) this.#queueReport(this.#slotsForReport);
   }
 

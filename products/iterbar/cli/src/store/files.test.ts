@@ -138,6 +138,22 @@ describe("renameDirectory", () => {
     expect(calls).toBe(0);
   });
 
+  it("never moves a directory onto an empty one elsewhere, which POSIX rename would replace", async () => {
+    await mkdir(join(root, "from"));
+    await mkdir(join(root, "taken"));
+    await expect(renameDirectory(join(root, "from"), join(root, "taken"), { platform: "linux" })).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readdir(root)).toEqual(expect.arrayContaining(["from", "taken"]));
+  });
+
+  it("does not rename when it cannot tell whether the target is free", async () => {
+    let calls = 0;
+    const rename = async () => void (calls += 1);
+    // A target under a file: lstat fails with ENOTDIR, which proves nothing about whether it is free.
+    await writeFile(join(root, "file"), "a file");
+    await expect(renameDirectory(join(root, "from"), join(root, "file", "to"), { platform: "linux", rename })).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(calls).toBe(0);
+  });
+
   it("does not retry elsewhere", async () => {
     let calls = 0;
     const rename = async () => {

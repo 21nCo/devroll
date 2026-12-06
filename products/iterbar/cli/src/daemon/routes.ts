@@ -13,6 +13,7 @@ import {
   SCHEMA_VERSION,
   slotReportSchema,
   statusRequestSchema,
+  batchSizeRequestSchema,
   type DaemonEndpointName,
   type DaemonInfo,
   type DaemonStatus,
@@ -281,6 +282,16 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     // Setting the current status changes nothing, so it is not an update.
     if (changed) context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback });
     sendJson(context.response, 200, feedback, context.headers);
+  },
+
+  /** Records a batch's size on its stored comments and announces each comment it changed. */
+  async setBatchSize(context) {
+    const { size } = await readJson(context.request, batchSizeRequestSchema, "batch size request");
+    // Each comment is announced as it is rewritten: one changed before a later write fails is announced too.
+    const changed = await context.store.setBatchSize(param(context, "batchId"), size, {
+      announce: (feedback) => context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback }),
+    });
+    sendJson(context.response, 200, changed, context.headers);
   },
 
   async deleteFeedback(context) {

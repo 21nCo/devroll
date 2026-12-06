@@ -325,6 +325,12 @@ const cases: Case[] = [
     path: "status",
   },
   {
+    schema: "batchSizeRequestSchema",
+    valid: { schemaVersion: 2, size: 2 },
+    invalid: { schemaVersion: 2, size: 0 },
+    path: "size",
+  },
+  {
     schema: "slotListResponseSchema",
     valid: { schemaVersion: 2, pages: [slotReport] },
     invalid: { schemaVersion: 2, pages: [{ ...slotReport, reportedAt: undefined }] },
