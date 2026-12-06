@@ -60,6 +60,7 @@ describe("the shipped Iterbar skill", () => {
     // Unread user replies are judged by the agent's Read lines, never by who wrote last.
     expect(choose).toContain("Every reply that answers a user reply on a pick also has the line Read up to reply <replyId>., naming the newest user reply you read in that thread");
     expect(choose).toContain("until such a line names it or a later reply; who wrote last does not count");
+    expect(choose).toContain("A comment pick that has none of these lines yet gets one before you change its status, so a stop never leaves it without its slot and variant");
     expect(choose).toContain("Applied variant <variant> of slot <slot>. once it is recorded done");
     expect(choose).toContain("A pick counts as applied only once your Applied line follows its done with no unread user reply before it");
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.

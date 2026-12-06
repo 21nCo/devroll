@@ -137,6 +137,8 @@ interface Marker {
   readonly at: number;
   readonly variant?: string;
   readonly replyId?: string;
+  /** The newest user reply read when this record was posted, its own Read line included (-1 for none). */
+  readonly readUpTo: number;
 }
 
 /** A thread as the agent recorded it for one slot. */
@@ -153,18 +155,18 @@ function threadOf(item: Feedback, slot: string): Thread {
   item.replies.forEach((reply, at) => {
     if (reply.author.kind !== "agent") return;
     const [first = "", ...rest] = reply.text.split("\n").map((line) => line.trim());
-    const match = SLOT_MARKER.exec(first);
-    if (match) {
-      if (match[3] === slot) {
-        markers.push({ kind: KIND_OF_WORD.get(match[1]!)!, at, variant: match[2]!, ...(match[4] ? { replyId: match[4] } : {}) });
-      }
-    } else if (first === CLEANED_UP_MARKER) {
-      markers.push({ kind: "cleaned-up", at });
-    }
     for (const line of rest) {
       const read = READ_LINE.exec(line);
       const index = read ? item.replies.findIndex((entry) => entry.id === read[1] && entry.author.kind === "user") : -1;
       if (index > -1 && index < at) readUpTo = Math.max(readUpTo, index);
+    }
+    const match = SLOT_MARKER.exec(first);
+    if (match) {
+      if (match[3] === slot) {
+        markers.push({ kind: KIND_OF_WORD.get(match[1]!)!, at, readUpTo, variant: match[2]!, ...(match[4] ? { replyId: match[4] } : {}) });
+      }
+    } else if (first === CLEANED_UP_MARKER) {
+      markers.push({ kind: "cleaned-up", at, readUpTo });
     }
   });
   const unreadReplies = item.replies.flatMap((reply, at) => (reply.author.kind === "user" && at > readUpTo ? [at] : []));
@@ -172,12 +174,13 @@ function threadOf(item: Feedback, slot: string): Thread {
 }
 
 /**
- * The records that count for a pick of `variant`: an Applied line counts only for that variant and only when no user
- * reply before it is unread, so a decline that arrived while the agent applied the pick is never hidden by its record.
+ * The records that count for a pick of `variant`: an Applied line counts only for that variant and only when every
+ * user reply before it had been read when it was posted, so a decline that arrived while the agent applied the pick is
+ * never hidden by its record, and a later Read line never makes an earlier Applied line count.
  */
-function countedMarkers(thread: Thread, variant: string): Marker[] {
-  return thread.markers.filter((marker) => marker.kind !== "applied" ||
-    (marker.variant === variant && !thread.unreadReplies.some((at) => at < marker.at)));
+function countedMarkers(item: Feedback, thread: Thread, variant: string): Marker[] {
+  return thread.markers.filter((marker) => marker.kind !== "applied" || (marker.variant === variant &&
+    !item.replies.some((reply, at) => reply.author.kind === "user" && at < marker.at && at > marker.readUpTo)));
 }
 
 function findLast<T>(values: readonly T[], test: (value: T) => boolean): T | undefined {
@@ -252,7 +255,7 @@ export function reconcileSlot(
         (LIVE_STATUSES.has(item.status) && lastIsUser))) unread.push(item.id);
       continue;
     }
-    const markers = countedMarkers(thread, variant);
+    const markers = countedMarkers(item, thread, variant);
     const state = stateOf(item.status, markers);
     if (isUnrecorded(markers)) unrecordedIds.add(item.id);
     const progress = findLast(markers, (marker) => marker.kind === "applied" || marker.kind === "cleaned-up");

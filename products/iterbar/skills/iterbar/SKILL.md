@@ -195,7 +195,9 @@ instead of `.`, so the pick keeps its place in the history in a later session.
 Every reply that answers a user reply on a pick also has the line ``Read up to reply `<replyId>`.``, naming the newest
 user reply you read in that thread. `get_slot_picks` counts a user reply as unread, and sends the pick to `review`,
 until such a line names it or a later reply; who wrote last does not count. So never add that line for a reply you
-have not read, and leave it out of replies that answer no user reply.
+have not read, and leave it out of replies that answer no user reply. A comment pick that has none of these lines yet
+gets one before you change its status, so a stop never leaves it without its slot and variant: `reply` with the line
+you are about to record, without the `Read up to reply` line, then set the status, then answer with that line.
 
 A pick counts as applied only once your `Applied` line follows its `done` with no unread user reply before it: a pick
 the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away.

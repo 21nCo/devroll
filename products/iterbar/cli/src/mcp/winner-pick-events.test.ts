@@ -634,6 +634,11 @@ describe("winner picks: one ordered history per slot", () => {
     world.agentReply(pick, `${applied("v2")}\nsrc/Pricing.tsx`);
     world.agentReply(pick, "Anything else?");
     expect(world.picks()).toMatchObject({ applied: null, unrecorded: [pick], events: [{ state: "closed", userReplyPending: true }] });
+    // A Read line posted later never makes that earlier Applied line count, even once the pick is archived.
+    world.status(pick, "archived");
+    world.answer(pick, "Withdrawn.", "Noted.");
+    expect(world.picks()).toMatchObject({ applied: null, cleanupPending: false, unrecorded: [pick] });
+    world.status(pick, "done");
     // Once a reply reads it, an Applied line after that counts again.
     world.answer(pick, "Thanks.", "Noted.");
     world.agentReply(pick, `${applied("v2")}\nsrc/Pricing.tsx`);
