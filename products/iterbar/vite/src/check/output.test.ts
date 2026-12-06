@@ -214,6 +214,24 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(inner!.leftovers.map((usage) => usage.file)).toEqual(["Panel.tsx"]);
   });
 
+  it("fails when a late config hook turns watch on for a build whose refusal the app's builder ignores", async () => {
+    await clientAndServer(ONE.replace("pricing", "hero"), TWO);
+    const watch: Plugin = {
+      name: "late-watch",
+      applyToEnvironment: (environment) => environment.name === "client",
+      closeBundle() {
+        (builder!.environments.ssr!.config.build as { watch: unknown }).watch = {};
+      },
+    };
+    let builder: Parameters<NonNullable<NonNullable<InlineConfig["builder"]>["buildApp"]>>[0] | undefined;
+    const result = await check(twoEnvironments([react(), iterbar(), watch], async (app) => {
+      builder = app;
+      await app.build(app.environments.client!);
+      await app.build(app.environments.ssr!).catch(() => undefined);
+    }));
+    expect(result).toMatchObject({ passed: false, error: "build.watch is still on for the ssr build; iterbar check builds once" });
+  });
+
   it("still runs a requested build after an earlier one fails, and keeps its usages", async () => {
     await clientAndServer(ONE.replace("pricing", "hero"), TWO);
     const failing: Plugin = {

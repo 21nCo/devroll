@@ -149,8 +149,13 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
         }
         const run = queue.then(async () => {
           if (closed) throw new Error(`iterbar check returned before the ${environment.name} build`);
-          // A late config hook can turn watch on again: refuse it before Vite starts a watcher.
-          if (environment.config.build.watch) throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
+          // A late config hook can turn watch on again: refused before Vite starts a watcher, and the check fails even
+          // when the app's builder ignores the refusal.
+          if (environment.config.build.watch) {
+            const refusal = `build.watch is still on for the ${environment.name} build; iterbar check builds once`;
+            error ??= refusal;
+            throw new Error(refusal);
+          }
           const scope: CheckScope = { open: true, check, reports: [] };
           try {
             const result = await inCheckBuild(scope, () => build(environment));

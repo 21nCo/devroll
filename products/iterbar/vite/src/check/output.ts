@@ -130,7 +130,9 @@ export function coverBuild(
     for (const id of modules) {
       if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
       const entry = id.split("?")[0]!;
-      cover(unit, own.find((worker) => entryOf(worker)?.facadeModuleId === entry), relative(unit.root, entry) || entry);
+      // A report not matched yet first: two builds of the scope may inline the same entry.
+      const matching = own.filter((worker) => entryOf(worker)?.facadeModuleId === entry);
+      cover(unit, matching.find((worker) => !covered.has(worker)) ?? matching[0], relative(unit.root, entry) || entry);
     }
   }
   return { usages, problems };
