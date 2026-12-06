@@ -58,9 +58,10 @@ describe("the shipped Iterbar skill", () => {
     // Applied is the agent's record, not a status alone: a pick marked Done in the bar is closed, and an archive after the record only puts it away.
     expect(choose).toContain("Rendering variant <variant> of slot <slot>. right before you change the slot's render for it, with a second line Before: naming what the slot rendered");
     expect(choose).toContain("Applied variant <variant> of slot <slot>. once it is recorded done");
-    expect(choose).toContain("A pick counts as applied only once you recorded it done after a Rendering line for it: a pick the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away");
+    expect(choose).toContain("A pick counts as applied only once your Applied line follows its done: a pick the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away");
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
     expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
+    expect(choose).toContain("When a session starts, run step 3 for every slot with a pick whose newest such line is Rendering or Applied, whatever its status");
     expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
     expect(choose).toContain("read: read each unread comment with get_feedback, add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.

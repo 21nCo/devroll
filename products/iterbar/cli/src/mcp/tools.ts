@@ -322,9 +322,10 @@ export function registerTools(context: ToolContext): void {
       "A pick is a choose_variant item for the slot, a comment you name in commentPicks after reading it as choosing " +
       "exactly one variant of this slot, or a comment you already recorded a render of for this slot. Your replies " +
       "record what happened, by their first line: \"Rendering variant `<variant>` of slot `<slot>`.\" before a render " +
-      "edit, \"Applied variant `<variant>` of slot `<slot>`.\" once it is recorded done, \"Not applied.\" when you end " +
+      "edit (ending \" from reply `<replyId>`.\" instead of \".\" for a comment a reply made a pick), " +
+      "\"Applied variant `<variant>` of slot `<slot>`.\" (the same way) once it is recorded done, \"Not applied.\" when you end " +
       "it or put its render back without applying it, and \"Cleaned up.\" after deleting the discarded code. A pick is " +
-      "applied once it is recorded done; otherwise done or resolved means closed without being applied, archived " +
+      "applied once the Applied line follows its done; otherwise done or resolved means closed without being applied, archived " +
       "means withdrawn, needs-info means waiting for the user, and open or working means eligible. next is the newest " +
       "eligible or waiting pick after the newest applied one; applied is the variant the newest applied pick " +
       "(appliedBy) set, and cleanupPending says its clean-up is not recorded yet. unrecorded lists picks whose render " +

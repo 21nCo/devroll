@@ -76,7 +76,7 @@ export interface SlotPicks {
   readonly unrecorded: readonly string[];
   /**
    * Comments on the slot's pages to read before acting: open or working ones in neither `commentPicks` nor
-   * `readComments`, and needs-info ones (not picks) whose newest reply is the user's.
+   * `readComments`, and open, working or needs-info ones (not picks) whose newest reply is the user's.
    */
   readonly unread: readonly string[];
   readonly action: SlotAction;
@@ -86,25 +86,33 @@ export interface SlotPicks {
 export interface CommentPick {
   readonly feedbackId: string;
   readonly variant: string;
-  /** The user reply that made the comment a pick, when its own text did not: the pick is ordered by that reply. */
+  /**
+   * The user reply that made the comment a pick, when its own text did not: the pick is ordered by that reply. The
+   * agent's Rendering and Applied lines name it, so a later session keeps that order without it.
+   */
   readonly replyId?: string;
 }
 
-/** The first line of the agent's reply that records `kind` for a pick of `variant` in `slot`. */
-export function markerLine(kind: "rendering" | "applied", variant: string, slot: string): string {
-  return `${kind === "rendering" ? "Rendering" : "Applied"} variant \`${variant}\` of slot \`${slot}\`.`;
+/**
+ * The first line of the agent's reply that records `kind` for a pick of `variant` in `slot`; `replyId` is the user
+ * reply that made a comment the pick, so the pick keeps its place in the history in a later session.
+ */
+export function markerLine(kind: "rendering" | "applied", variant: string, slot: string, replyId?: string): string {
+  const from = replyId === undefined ? "" : ` from reply \`${replyId}\``;
+  return `${kind === "rendering" ? "Rendering" : "Applied"} variant \`${variant}\` of slot \`${slot}\`${from}.`;
 }
 
 export const NOT_APPLIED_MARKER = "Not applied.";
 export const CLEANED_UP_MARKER = "Cleaned up.";
 
-const SLOT_MARKER = /^(Rendering|Applied) variant `([^`]+)` of slot `([^`]+)`\.$/;
+const SLOT_MARKER = /^(Rendering|Applied) variant `([^`]+)` of slot `([^`]+)`(?: from reply `([^`]+)`)?\.$/;
 const OPEN_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["open", "working"]);
 const LIVE_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["open", "working", "needs-info"]);
 
 interface Marker {
   readonly kind: MarkerKind;
   readonly variant?: string;
+  readonly replyId?: string;
 }
 
 /** The agent's records on a thread for `slot`, oldest first. */
@@ -115,7 +123,9 @@ function markersOf(item: Feedback, slot: string): Marker[] {
     const line = reply.text.split("\n", 1)[0]!.trim();
     const match = SLOT_MARKER.exec(line);
     if (match) {
-      if (match[3] === slot) markers.push({ kind: match[1] === "Rendering" ? "rendering" : "applied", variant: match[2]! });
+      if (match[3] === slot) {
+        markers.push({ kind: match[1] === "Rendering" ? "rendering" : "applied", variant: match[2]!, ...(match[4] ? { replyId: match[4] } : {}) });
+      }
     } else if (line === NOT_APPLIED_MARKER) {
       markers.push({ kind: "not-applied" });
     } else if (line === CLEANED_UP_MARKER) {
@@ -135,11 +145,8 @@ function compareIds(left: string, right: string): number {
 }
 
 function stateOf(status: FeedbackStatus, decision: Marker | undefined, variant: string): PickState {
-  const recorded = decision?.variant === variant &&
-    (decision.kind === "applied" ? status !== "open" && status !== "working" && status !== "needs-info"
-      // Recorded done but the applied marker is not posted yet: the session stopped in between.
-      : decision.kind === "rendering" && (status === "done" || status === "resolved"));
-  if (recorded) return "applied";
+  // Only the Applied line, posted after `done` succeeded and its replies were checked, records a pick applied.
+  if (decision?.kind === "applied" && decision.variant === variant && !LIVE_STATUSES.has(status)) return "applied";
   switch (status) {
     case "open":
     case "working":
@@ -180,14 +187,16 @@ export function reconcileSlot(
     if (!pages.has(item.pageUrl)) continue;
     const markers = markersOf(item, slot);
     // A comment is a pick when the agent names it, or once the agent recorded a render of it for this slot.
-    const recordedVariant = findLast(markers, (marker) => marker.variant !== undefined)?.variant;
+    const recorded = findLast(markers, (marker) => marker.variant !== undefined);
+    const recordedVariant = recorded?.variant;
     const commentPick = item.kind === "comment" ? named.get(item.id) : undefined;
     const variant = item.kind === "choose_variant" ? (item.choice.slot === slot ? item.choice.variant : undefined)
       : commentPick?.variant ?? recordedVariant;
     if (variant === undefined) {
       const userReplyPending = item.replies.at(-1)?.author.kind === "user";
+      // A comment read before is read again once a user reply in it is unanswered: the reply may make it a pick.
       if (item.kind === "comment" && ((OPEN_STATUSES.has(item.status) && !read.has(item.id)) ||
-        (item.status === "needs-info" && userReplyPending))) unread.push(item.id);
+        (LIVE_STATUSES.has(item.status) && userReplyPending))) unread.push(item.id);
       continue;
     }
     const decision = findLast(markers, (marker) => marker.kind !== "cleaned-up");
@@ -195,7 +204,8 @@ export function reconcileSlot(
     const place = placeOf(item);
     const newest = place === undefined ? undefined : newestOfPlace.get(place);
     const replaced = newest !== undefined && newest !== item.id && state !== "applied";
-    const madeBy = commentPick?.replyId === undefined ? undefined : item.replies.find((reply) => reply.id === commentPick.replyId);
+    const madeById = item.kind === "comment" ? commentPick?.replyId ?? recorded?.replyId : undefined;
+    const madeBy = madeById === undefined ? undefined : item.replies.find((reply) => reply.id === madeById);
     events.push({
       feedbackId: item.id,
       source: item.kind,

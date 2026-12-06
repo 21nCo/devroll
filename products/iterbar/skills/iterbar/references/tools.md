@@ -158,7 +158,8 @@ Inputs:
 The agent's replies on a pick record what it did, by their first line: ``Rendering variant `<variant>` of slot
 `<slot>`.`` before a render edit (with a `Before:` line naming what rendered), ``Applied variant `<variant>` of slot
 `<slot>`.`` once it is recorded `done`, `Not applied.` when it ends the pick or puts its render back without
-applying it, and `Cleaned up.` after deleting the discarded code. A comment with a `Rendering` or `Applied` line for
+applying it, and `Cleaned up.` after deleting the discarded code. For a comment a later user reply made a pick,
+both lines end `` from reply `<replyId>`.`` instead of `.`, and the pick is ordered by that reply. A comment with a `Rendering` or `Applied` line for
 the slot counts as a pick even when it is not in `commentPicks`.
 
 Result:
@@ -166,8 +167,8 @@ Result:
 - `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
   (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
   record: `rendering`, `applied`, `not-applied`, `cleaned-up` or `null`) and `userReplyPending` (the thread's newest
-  reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (recorded done
-  after a `Rendering` line, and not ended by `Not applied.`), `closed` (done or resolved without being applied:
+  reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (done, resolved or
+  archived, with the `Applied` line as the agent's newest record), `closed` (done or resolved without being applied:
   declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
   `replaced` (an earlier copy in the same batch place, with `replacedBy`).
 - `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
@@ -176,9 +177,9 @@ Result:
 - `fallback`: older picks that stay eligible behind `next`, oldest first.
 - `superseded`: picks to close as `resolved` without applying them.
 - `unrecorded`: picks, newest first, whose newest record is a `Rendering` line that was never recorded applied or put
-  back.
+  back, whatever their status.
 - `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
-  and ones waiting for the user (not picks) whose newest reply is the user's.
+  and open, working or needs-info ones (not picks) whose newest reply is the user's, read before or not.
 - `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
   (change no code), `close` (only `superseded` is left) or `none`.
 
