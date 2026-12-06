@@ -223,7 +223,7 @@ export async function fakeDaemon(
       const failure = daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
         : !daemon.store.records.some((record) => record.batchId === sizePath[1])
           ? { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` }
-        : daemon.store.records.filter((record) => record.batchId === sizePath[1]).length > size
+        : new Set(daemon.store.records.filter((record) => record.batchId === sizePath[1]).map((record) => record.batchIndex)).size > size
           ? { status: 409, code: "batch_changed", message: `Batch ${sizePath[1]} holds more comments` }
         : null;
       if (failure) {

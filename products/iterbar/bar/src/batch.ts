@@ -54,6 +54,8 @@ export interface BatchPlan<D extends BatchDraft> {
   readonly send: readonly D[];
   /** The {@link stored} drafts are in an earlier batch than {@link send} (the batch was full). */
   readonly split: boolean;
+  /** The batch's records the store lookup returned; empty when there was no lookup. */
+  readonly records: readonly Feedback[];
 }
 
 /** A batch's continuity could not be checked: the daemon could not list it. Nothing was sent. */
@@ -111,8 +113,8 @@ export async function planBatch<D extends BatchDraft>(
   let batch = (id === null ? undefined : batches.get(id)) ?? freshBatch();
   const members = drafts.filter((draft) => id !== null && draft.batchId === id);
   const stored: { draft: D; feedback: Feedback }[] = [];
+  let records: readonly Feedback[] = [];
   if (id !== null && (batch.stored.size > 0 || batch.uncertain || members.some((draft) => draft.mayBeStored))) {
-    let records: readonly Feedback[];
     try {
       records = (await lookup(id)).filter((record) => record.batchId === id);
     } catch (error) {
@@ -163,7 +165,7 @@ export async function planBatch<D extends BatchDraft>(
     batch.size += 1;
   }
   batches.set(id, batch);
-  return { id, batch, stored, send, split: stored.length > 0 && stored[0]!.draft.batchId !== id };
+  return { id, batch, stored, send, split: stored.length > 0 && stored[0]!.draft.batchId !== id, records };
 }
 
 /** The stored comment a continuation of `batch` names (`batchContinues`): its latest, or `null` for a first send. */

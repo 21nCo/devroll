@@ -1298,7 +1298,7 @@ export class IterbarBarElement extends ElementBase {
     }
     const { id: batchId, batch, send: submitted } = plan;
     /** The size each stored comment of the batch was seen to carry in this Send all: the rest may carry an older one. */
-    const seenSizes = new Map<string, number | undefined>(plan.stored.map(({ feedback }) => [feedback.id, feedback.batchSize]));
+    const seenSizes = new Map<string, number | undefined>(plan.records.map((record) => [record.id, record.batchSize]));
     // Sent before, and the store shows it took them: they leave the tray as sent.
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
@@ -1764,6 +1764,8 @@ export class IterbarBarElement extends ElementBase {
         this.#renderStatus(status);
         // A page list asked for before the connection opened comes from this daemon now.
         if (status.kind === "connected" && this.#state.panel === "variants") void this.#slots.refreshPages();
+        // A size update cut short by a daemon switch goes on through this connection.
+        if (status.kind === "connected" && this.#pendingSizes.size > 0 && this.#sizeRetry === null) void this.#recordSizes(connection);
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
       onDeleted: (feedbackId) => {

@@ -141,9 +141,12 @@ describe("records", () => {
     const again = await store.setBatchSize("batch-1", 2);
     expect(again).toEqual(expect.arrayContaining(changed));
     expect(again).toHaveLength(2);
+    // A copy of a comment (resent after an edit) shares its index and counts once.
+    await store.create({ ...inBatch, batchIndex: 2, text: "Edited copy", attemptId: "attempt-edited" });
+    expect(await store.setBatchSize("batch-1", 2)).toHaveLength(3);
     // Fewer than the comments it holds: one arrived since the size was worked out.
     await expect(store.setBatchSize("batch-1", 1)).rejects.toMatchObject({ code: "batch_changed" });
-    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2, 2]);
     await expect(store.setBatchSize("batch-3", 2)).rejects.toMatchObject({ code: "not_found" });
     await expect(store.setBatchSize("batch-1", 0)).rejects.toMatchObject({ code: "invalid_request" });
   });

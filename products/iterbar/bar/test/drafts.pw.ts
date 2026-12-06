@@ -265,6 +265,25 @@ test("a batch that ends with the store's copies alone records its reduced size",
   expect(daemon.store.records.filter((record) => record.batchId === batchId).map((record) => record.batchSize)).toEqual([2, 2]);
 });
 
+test("a refused draft sent again leaves the batch's size alone", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  daemon.failFeedbackText = "B";
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(1);
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.store.records.map((record) => record.batchSize)).toEqual([2, 2]);
+  // Both went with the batch's final size, so nothing asks to record it.
+  expect(daemon.batchSizes).toEqual([]);
+});
+
 test("a batch size the daemon could not record is recorded at the next Send all", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon.url, daemon.token);

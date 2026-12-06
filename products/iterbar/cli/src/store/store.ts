@@ -716,8 +716,12 @@ class FileFeedbackStore implements FeedbackStore {
         if (current?.feedback.batchId === batchId) held.push(current);
       }
       if (held.length === 0) throw new IterbarStoreError("not_found", `No feedback has batchId ${batchId}`);
-      if (held.length > size) {
-        throw new IterbarStoreError("batch_changed", `Batch ${batchId} holds ${held.length} comments, more than ${size}`);
+      // Counted as get_batch counts arrivals: copies of one comment (resent after a lost answer or an edit) share its
+      // index and count once; comments without an index count each.
+      const indexes = new Set(held.flatMap(({ feedback }) => (feedback.batchIndex === undefined ? [] : [feedback.batchIndex])));
+      const comments = indexes.size + held.filter(({ feedback }) => feedback.batchIndex === undefined).length;
+      if (comments > size) {
+        throw new IterbarStoreError("batch_changed", `Batch ${batchId} holds ${comments} comments, more than ${size}`);
       }
       const sized: Feedback[] = [];
       for (const current of held) {
