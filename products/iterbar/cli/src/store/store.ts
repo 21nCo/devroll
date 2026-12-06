@@ -48,11 +48,11 @@ export interface FeedbackFiles {
   readonly evidence?: Uint8Array | null;
 }
 
-/** A new reply: the `POST /feedback/:feedbackId/replies` body without `schemaVersion`. */
 export interface CreateOptions {
   readonly announce?: (feedback: Feedback) => void;
 }
 
+/** A new reply: the `POST /feedback/:feedbackId/replies` body without `schemaVersion`. */
 export interface ReplyInput {
   readonly author: ReplyAuthor;
   readonly text: string;
@@ -281,6 +281,8 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string; readonly folder: BigIntStats; announced: boolean }>();
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
+  /** Private folders of failed writes that Delete all removed but could not flush yet. */
+  #unflushedStaging: string[] = [];
   #closing: Promise<void> | undefined;
 
   constructor(paths: IterbarPaths, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
@@ -693,8 +695,17 @@ class FileFeedbackStore implements FeedbackStore {
           leftover.push(feedbackId);
         }
       }
-      if (deleted.length > 0 || staged.length > 0) {
-        await syncDirectory(this.paths.feedbackDirectory).catch(() => leftover.push(...staged));
+      // Removals an earlier Delete all could not flush stay pending until a flush succeeds, even when nothing is left
+      // to remove now: without the flush, a power loss could still bring those folders back.
+      const unflushed = [...new Set([...this.#unflushedStaging, ...staged])];
+      if (deleted.length > 0 || unflushed.length > 0) {
+        await syncDirectory(this.paths.feedbackDirectory).then(
+          () => { this.#unflushedStaging = []; },
+          () => {
+            this.#unflushedStaging = unflushed;
+            leftover.push(...unflushed.filter((name) => !leftover.includes(name)));
+          },
+        );
       }
       return { deleted, failed, leftover };
     });
