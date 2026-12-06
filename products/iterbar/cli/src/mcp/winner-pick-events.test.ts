@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { DaemonClient } from "./daemon-client.js";
 import { feedbackItem } from "./test-support/feedback.js";
 import { registerTools } from "./tools.js";
-import { CLEANED_UP_MARKER, markerLine, readLine, reconcileSlot, type CommentPick, type SlotPicks } from "./winner-picks.js";
+import { CLEANED_UP_MARKER, CLEANUP_QUESTION, markerLine, readLine, reconcileSlot, type CommentPick, type SlotPicks } from "./winner-picks.js";
 
 const PAGE = "http://localhost:5173/";
 const BASE = Date.parse("2026-12-07T10:00:00.000Z");
@@ -63,8 +63,8 @@ class World {
     return reply.id;
   }
 
-  userReply(id: string): string {
-    return this.#reply(id, "user", "r");
+  userReply(id: string, text = "r"): string {
+    return this.#reply(id, "user", text);
   }
 
   agentReply(id: string, text: string): void {
@@ -123,6 +123,8 @@ interface Hooks {
   review?: (pick: string) => "decline" | "correct" | "confirm";
   /** Whether the session stops right after holding an unrecorded pick, before its reply. */
   stopAfterHold?: (pick: string) => boolean;
+  /** The user's answer to the clean-up question, or null for none yet; "yes" by default. */
+  cleanupAnswer?: (pick: string) => string | null;
   /** How the agent reads an unread comment: the variant it picks for the slot, or null. */
   classify?: (comment: string) => string | null;
 }
@@ -163,14 +165,33 @@ function runAgent(world: World, hooks: Hooks = {}): void {
         const variant = hooks.classify?.(id) ?? null;
         if (variant === null && world.readComments.includes(id)) world.agentReply(id, "Answered.");
         else if (variant === null) world.readComments.push(id);
-        else world.commentPicks.push({ feedbackId: id, variant });
+        else {
+          // A reply that makes a closed comment a pick reopens it, and orders it by that reply.
+          const item = world.items.get(id)!;
+          const reply = [...item.replies].reverse().find((entry) => entry.author.kind === "user");
+          if (item.status === "done" || item.status === "resolved") world.setStatus(id, "working", item.status);
+          world.commentPicks.push({ feedbackId: id, variant, ...(reply ? { replyId: reply.id } : {}) });
+        }
       }
       continue;
     }
     if (picks.action === "none" || picks.action === "close") {
-      if (!picks.cleanupPending) return;
+      const appliedBy = picks.appliedBy!;
+      if (picks.cleanup === null || picks.cleanup === "await") return;
+      if (picks.cleanup === "ask") {
+        world.agentReply(appliedBy, `${CLEANUP_QUESTION}\nThe other variants' components.`);
+        // The user answers yes unless a test says otherwise.
+        const answer = hooks.cleanupAnswer === undefined ? "yes" : hooks.cleanupAnswer(appliedBy);
+        if (answer !== null) world.userReply(appliedBy, answer);
+        continue;
+      }
+      const reply = [...world.items.get(appliedBy)!.replies].reverse().find((entry) => entry.author.kind === "user")!;
+      if (reply.text !== "yes") {
+        world.answer(appliedBy, "Keeping them.", "As you asked.");
+        continue;
+      }
       world.code = new Set([picks.applied!]);
-      world.agentReply(picks.appliedBy!, `${CLEANED_UP_MARKER}\nRemoved the other variants.`);
+      world.answer(appliedBy, CLEANED_UP_MARKER, "Removed the other variants.");
       continue;
     }
     const next = picks.next;
@@ -524,7 +545,7 @@ describe("winner picks: one ordered history per slot", () => {
     world.render = "v3";
     // A new session, with no commentPicks: the comment pick is ordered by the reply its lines name.
     expect(world.commentPicks).toEqual([]);
-    expect(world.picks()).toMatchObject({ applied: "v3", appliedBy: asked, cleanupPending: true, action: "none" });
+    expect(world.picks()).toMatchObject({ applied: "v3", appliedBy: asked, cleanup: "ask", action: "none" });
     runAgent(world);
     expect([world.render, world.code]).toEqual(["v3", new Set(["v3"])]);
   });
@@ -546,9 +567,9 @@ describe("winner picks: one ordered history per slot", () => {
     world.agentReply(only, `${applied("v2")}\nsrc/Pricing.tsx`);
     world.render = "v2";
     world.status(only, "done");
-    expect(world.picks()).toMatchObject({ appliedBy: only, cleanupPending: true, action: "none" });
+    expect(world.picks()).toMatchObject({ appliedBy: only, cleanup: "ask", action: "none" });
     runAgent(world);
-    expect([world.code, world.picks().cleanupPending]).toEqual([new Set(["v2"]), false]);
+    expect([world.code, world.picks().cleanup]).toEqual([new Set(["v2"]), null]);
   });
 
   it("leaves a render the history does not explain, such as an earlier collapse, and puts back only its own edits", () => {
@@ -637,7 +658,7 @@ describe("winner picks: one ordered history per slot", () => {
     // A Read line posted later never makes that earlier Applied line count, even once the pick is archived.
     world.status(pick, "archived");
     world.answer(pick, "Withdrawn.", "Noted.");
-    expect(world.picks()).toMatchObject({ applied: null, cleanupPending: false, unrecorded: [pick] });
+    expect(world.picks()).toMatchObject({ applied: null, cleanup: null, unrecorded: [pick] });
     world.status(pick, "done");
     // Once a reply reads it, an Applied line after that counts again.
     world.answer(pick, "Thanks.", "Noted.");
@@ -664,6 +685,57 @@ describe("winner picks: one ordered history per slot", () => {
     world.agentReply(comment, `${asking("v2")}\nIts code is no longer there: which variant do you mean?`);
     // A new session, with no commentPicks: the Asking line names the pick, so the older pick is not applied.
     expect(world.picks()).toMatchObject({ action: "clarify", next: { feedbackId: comment, source: "comment" }, fallback: [older] });
+  });
+
+  it("collapses the slot without deleting any variant until the user says yes to the clean-up", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    // No answer yet: the slot renders v2 directly (so iterbar check passes), and every variant's code stays.
+    runAgent(world, { cleanupAnswer: () => null });
+    expect(world.picks()).toMatchObject({ applied: "v2", appliedBy: only, cleanup: "await", action: "none" });
+    expect([world.render, world.code]).toEqual(["v2", new Set(["v1", "v2", "v3"])]);
+    expect(world.markersOf(only).at(-1)).toBe(CLEANUP_QUESTION);
+    // A reply that is not a yes keeps the code, and the agent waits again.
+    world.userReply(only, "not yet");
+    runAgent(world);
+    expect([world.picks().cleanup, world.code]).toEqual(["await", new Set(["v1", "v2", "v3"])]);
+    world.userReply(only, "yes");
+    runAgent(world);
+    expect([world.picks().cleanup, world.code]).toEqual([null, new Set(["v2"])]);
+  });
+
+  it("deletes nothing while a closed comment on the page has an unanswered user reply, which may pick another variant", () => {
+    const world = new World();
+    const closed = world.comment();
+    world.status(closed, "resolved");
+    world.readComments.push(closed);
+    world.pick("v2");
+    let reply = "";
+    runAgent(world, {
+      // Right after the clean-up question, the user replies on the resolved comment: "Keep v3 for pricing."
+      cleanupAnswer: (pick) => {
+        if (reply === "") reply = world.userReply(closed, "Keep v3 for pricing.");
+        return pick === closed || reply !== "" ? "yes" : null;
+      },
+      classify: (id) => (id === closed ? "v3" : null),
+      // The reply that made it a pick is read under review, and confirms it.
+      review: () => "confirm",
+    });
+    expect(world.commentPicks).toEqual([{ feedbackId: closed, variant: "v3", replyId: reply }]);
+    // The reply is the newest pick: v3 is applied, and only then are the other variants cleaned up.
+    expect(world.picks()).toMatchObject({ applied: "v3", appliedBy: closed });
+    expect([world.render, world.code]).toEqual(["v3", new Set(["v3"])]);
+  });
+
+  it("leaves a comment recorded for another slot to that slot, so two slots never wait on each other", () => {
+    const world = new World();
+    world.pick("v2");
+    const hero = world.comment();
+    world.status(hero, "needs-info");
+    world.agentReply(hero, `${markerLine("asking", "h1", "hero")}\nWhich one?`);
+    world.userReply(hero, "The first.");
+    expect(world.picks()).toMatchObject({ action: "apply", unread: [] });
+    expect(reconcileSlot([...world.items.values()], "hero", [PAGE])).toMatchObject({ action: "review", next: { feedbackId: hero } });
   });
 });
 

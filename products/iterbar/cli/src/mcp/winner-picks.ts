@@ -33,9 +33,17 @@ export type SlotAction =
  * - `not-applying`: it ended the pick without applying it;
  * - `asking`: it asked the user about the pick and set it needs-info;
  * - `put-back`: it put back the render it changed for the pick;
- * - `cleaned-up`: it deleted the discarded variants' code after the pick was applied.
+ * - `cleanup-asked`: it asked the user whether to delete the discarded variants' code after the pick was applied;
+ * - `cleaned-up`: it deleted that code, after the user said yes.
  */
-export type MarkerKind = "rendering" | "applied" | "not-applying" | "asking" | "put-back" | "cleaned-up";
+export type MarkerKind = "rendering" | "applied" | "not-applying" | "asking" | "put-back" | "cleanup-asked" | "cleaned-up";
+
+/**
+ * Where the clean-up after the newest applied pick stands: `ask` the user whether to delete the discarded variants'
+ * code, `await` their answer, read their `answered` reply (an unread user reply after the question; delete only on an
+ * explicit yes), or null when nothing is left to clean up.
+ */
+export type CleanupStep = "ask" | "await" | "answered" | null;
 
 export interface PickEvent {
   readonly feedbackId: string;
@@ -66,8 +74,8 @@ export interface SlotPicks {
   readonly applied: string | null;
   /** The newest applied pick's id; null before any pick was recorded applied. */
   readonly appliedBy: string | null;
-  /** The newest applied pick's Applied line is newer than any clean-up line: its clean-up is not recorded yet. */
-  readonly cleanupPending: boolean;
+  /** Where the newest applied pick's clean-up stands. */
+  readonly cleanup: CleanupStep;
   /** The pick to act on: the newest eligible or waiting pick after the newest applied one. */
   readonly next: PickEvent | null;
   /** Older eligible or waiting picks after the newest applied one: they stay in order, behind `next`. */
@@ -81,7 +89,8 @@ export interface SlotPicks {
   readonly unrecorded: readonly string[];
   /**
    * Comments on the slot's pages to read before acting: open or working ones in neither `commentPicks` nor
-   * `readComments`, and open, working or needs-info ones (not picks) whose newest reply is the user's.
+   * `readComments`, and ones of any status (not picks, and not recorded for another slot) whose newest reply is the
+   * user's.
    */
   readonly unread: readonly string[];
   readonly action: SlotAction;
@@ -98,7 +107,7 @@ export interface CommentPick {
   readonly replyId?: string;
 }
 
-type SlotMarkerKind = Exclude<MarkerKind, "cleaned-up">;
+type SlotMarkerKind = Exclude<MarkerKind, "cleanup-asked" | "cleaned-up">;
 
 const MARKER_WORDS: Readonly<Record<SlotMarkerKind, string>> = {
   rendering: "Rendering",
@@ -116,6 +125,9 @@ export function markerLine(kind: SlotMarkerKind, variant: string, slot: string, 
   const from = replyId === undefined ? "" : ` from reply \`${replyId}\``;
   return `${MARKER_WORDS[kind]} variant \`${variant}\` of slot \`${slot}\`${from}.`;
 }
+
+/** The first line of the agent's reply that asks whether to delete the discarded variants' code. */
+export const CLEANUP_QUESTION = "Clean up the other variants?";
 
 /** The first line of the agent's reply that records the clean-up after a pick was applied. */
 export const CLEANED_UP_MARKER = "Cleaned up.";
@@ -165,6 +177,8 @@ function threadOf(item: Feedback, slot: string): Thread {
       if (match[3] === slot) {
         markers.push({ kind: KIND_OF_WORD.get(match[1]!)!, at, readUpTo, variant: match[2]!, ...(match[4] ? { replyId: match[4] } : {}) });
       }
+    } else if (first === CLEANUP_QUESTION) {
+      markers.push({ kind: "cleanup-asked", at, readUpTo });
     } else if (first === CLEANED_UP_MARKER) {
       markers.push({ kind: "cleaned-up", at, readUpTo });
     }
@@ -181,6 +195,15 @@ function threadOf(item: Feedback, slot: string): Thread {
 function countedMarkers(item: Feedback, thread: Thread, variant: string): Marker[] {
   return thread.markers.filter((marker) => marker.kind !== "applied" || (marker.variant === variant &&
     !item.replies.some((reply, at) => reply.author.kind === "user" && at < marker.at && at > marker.readUpTo)));
+}
+
+/** Whether one of the agent's record lines on `item` names another slot. */
+function recordedForOtherSlot(item: Feedback, slot: string): boolean {
+  return item.replies.some((reply) => {
+    if (reply.author.kind !== "agent") return false;
+    const match = SLOT_MARKER.exec(reply.text.split("\n", 1)[0]!.trim());
+    return match !== null && match[3] !== slot;
+  });
 }
 
 function findLast<T>(values: readonly T[], test: (value: T) => boolean): T | undefined {
@@ -238,7 +261,7 @@ export function reconcileSlot(
   }
   const events: PickEvent[] = [];
   const unrecordedIds = new Set<string>();
-  const cleanupPendingIds = new Set<string>();
+  const cleanupOf = new Map<string, CleanupStep>();
   const unread: string[] = [];
   for (const item of all) {
     if (!pages.has(item.pageUrl)) continue;
@@ -250,16 +273,21 @@ export function reconcileSlot(
       : commentPick?.variant ?? recorded?.variant;
     if (variant === undefined) {
       const lastIsUser = item.replies.at(-1)?.author.kind === "user";
-      // A comment read before is read again once a user reply in it is unanswered: the reply may make it a pick.
-      if (item.kind === "comment" && ((OPEN_STATUSES.has(item.status) && !read.has(item.id)) ||
-        (LIVE_STATUSES.has(item.status) && lastIsUser))) unread.push(item.id);
+      // A comment read before is read again once a user reply in it is unanswered, whatever its status: the reply may
+      // make it a pick. A comment the agent recorded as a pick of another slot is that slot's to read.
+      if (item.kind === "comment" && !recordedForOtherSlot(item, slot) &&
+        ((OPEN_STATUSES.has(item.status) && !read.has(item.id)) || lastIsUser)) unread.push(item.id);
       continue;
     }
     const markers = countedMarkers(item, thread, variant);
     const state = stateOf(item.status, markers);
     if (isUnrecorded(markers)) unrecordedIds.add(item.id);
-    const progress = findLast(markers, (marker) => marker.kind === "applied" || marker.kind === "cleaned-up");
-    if (progress?.kind === "applied") cleanupPendingIds.add(item.id);
+    const progress = findLast(markers, (marker) => marker.kind === "applied" || marker.kind === "cleanup-asked" ||
+      marker.kind === "cleaned-up");
+    cleanupOf.set(item.id, progress?.kind === "applied" ? "ask"
+      : progress?.kind === "cleanup-asked"
+        ? (thread.unreadReplies.some((at) => at > progress.at) ? "answered" : "await")
+        : null);
     const place = placeOf(item);
     const newest = place === undefined ? undefined : newestOfPlace.get(place);
     const replaced = newest !== undefined && newest !== item.id && state !== "applied";
@@ -296,7 +324,7 @@ export function reconcileSlot(
     events,
     applied: appliedEvent?.variant ?? null,
     appliedBy: appliedEvent?.feedbackId ?? null,
-    cleanupPending: appliedEvent !== undefined && cleanupPendingIds.has(appliedEvent.feedbackId),
+    cleanup: appliedEvent === undefined ? null : cleanupOf.get(appliedEvent.feedbackId) ?? null,
     next,
     fallback: after.slice(0, -1).map((event) => event.feedbackId),
     superseded,

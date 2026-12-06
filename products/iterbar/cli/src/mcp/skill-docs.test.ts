@@ -60,13 +60,17 @@ describe("the shipped Iterbar skill", () => {
     // Unread user replies are judged by the agent's Read lines, never by who wrote last.
     expect(choose).toContain("Every reply that answers a user reply on a pick also has the line Read up to reply <replyId>., naming the newest user reply you read in that thread");
     expect(choose).toContain("until such a line names it or a later reply; who wrote last does not count");
-    expect(choose).toContain("A comment pick that has none of these lines yet gets one before you change its status, so a stop never leaves it without its slot and variant");
+    expect(choose).toContain("A comment pick that has none of these lines yet gets one before you set it resolved or needs-info, so a stop never leaves it without its slot and variant");
     expect(choose).toContain("Applied variant <variant> of slot <slot>. once it is recorded done");
     expect(choose).toContain("A pick counts as applied only once your Applied line follows its done with no unread user reply before it");
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
     expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
     expect(choose).toContain("When a session starts, run step 3 for every slot with a pick whose newest such line is Rendering or Applied, whatever its status");
     expect(choose).toContain("first set_status needs-info with expectedStatus the status you read: it then waits in front of the older picks, so none of them is applied or cleaned up until the user answers");
+    // Deleting discarded variants' code waits for the user's explicit yes, and a put-back restores the quoted code exactly.
+    expect(choose).toContain("answered: read their reply. Unless it says yes without doubt, delete nothing");
+    expect(choose).toContain("then the file and line of the code you are about to replace and that code exactly as it is, in a fenced block");
+    expect(choose).toContain("If that code has changed since your edit, change nothing: set it needs-info and ask the user how to go on");
     expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
     expect(choose).toContain("read: read each unread comment with get_feedback, and add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.
@@ -88,7 +92,8 @@ describe("the shipped Iterbar skill", () => {
       "Verify: run the build and the tests, and run npx iterbar check",
       "Otherwise set_status done with expectedStatus working",
       "Then reply with the Applied line and the files you changed",
-      "Clean up, only after the pick is applied",
+      "Clean up, only after the pick is applied and only once the user says yes",
+      "ask: reply with the Clean up the other variants? line",
       "Delete only discarded code used nowhere else in the app",
     ];
     const at = order.map((step) => apply.indexOf(step));
@@ -98,7 +103,7 @@ describe("the shipped Iterbar skill", () => {
     expect(apply).toContain("If that fails with status_changed, never post the Applied line: go back to step 3, which puts the render back and asks or applies the next pick through this same step (the other variants' code is all still there)");
     expect(apply).toContain("if this pick is not appliedBy (a user reply arrived before your Applied line, so it does not count), go back to step 3");
     expect(apply).toContain("next's variant's code is gone, or the slot cannot be found: change no code");
-    expect(apply).toContain("Unless appliedBy is this pick, cleanupPending is true and the action is none or close, delete nothing and go back to step 3");
+    expect(apply).toContain("unless appliedBy is this pick and the action is none or close, delete nothing and go back to step 3");
     expect(apply).toContain("keep the applied variant's code at its own path and under its own name; never move or rename it");
     expect(choose).toContain("An applied pick is never applied again: a repeated event for it changes nothing");
     expect(choose).toContain("A user reply after the Applied line of an applied pick, or on a closed or withdrawn pick, never reopens it");

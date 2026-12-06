@@ -325,14 +325,16 @@ export function registerTools(context: ToolContext): void {
       "pick record what you did by a first line naming its variant and slot: \"Rendering variant `<variant>` of slot " +
       "`<slot>`.\" before a render edit, \"Applied variant …\" once it is recorded done, \"Not applying variant …\" " +
       "when you close it unapplied, \"Asking about variant …\" when you set it needs-info, \"Put back the render " +
-      "before variant …\" when you undo your render edit, and \"Cleaned up.\" after deleting the discarded code (for a " +
+      "before variant …\" when you undo your render edit, \"Clean up the other variants?\" to ask before deleting the " +
+      "discarded code, and \"Cleaned up.\" after deleting it on the user's yes (for a " +
       "comment a reply made a pick, end the line \" from reply `<replyId>`.\"). A reply that answers user replies has " +
       "the line \"Read up to reply `<replyId>`.\": a user reply no such line covers is unread whoever wrote last, sends " +
       "the pick to review, and makes a later Applied line not count. A pick is applied once a counted Applied line " +
       "follows its done; otherwise done or resolved means closed without being applied, archived means withdrawn, " +
       "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
       "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
-      "cleanupPending says its clean-up is not recorded yet. unrecorded lists picks whose render edit was never " +
+      "cleanup says where its clean-up stands: ask, await the user's answer, answered (delete only on an explicit " +
+      "yes), or null. unrecorded lists picks whose render edit was never " +
       "recorded applied or put back. action says what to do: read the unread comments first, apply next, review " +
       "next's unread user reply first, clarify (change no code while next waits for the user), close the superseded " +
       "picks, or none. fallback lists older picks that stay eligible behind next. Call it again right before every " +

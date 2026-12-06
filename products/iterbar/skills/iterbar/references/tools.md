@@ -158,10 +158,12 @@ Inputs:
   them on every call for the slot.
 
 The agent's replies on a pick record what it did, by a first line that names the pick's variant and slot:
-``Rendering variant `<variant>` of slot `<slot>`.`` before a render edit (with a `Before:` line naming what rendered),
+``Rendering variant `<variant>` of slot `<slot>`.`` before a render edit (with a `Before:` line naming what rendered
+and the replaced code quoted exactly, with its file and line),
 ``Applied variant `<variant>` of slot `<slot>`.`` once it is recorded `done`, ``Not applying variant …`` when it closes
 the pick without applying it, ``Asking about variant …`` when it sets the pick `needs-info`, and ``Put back the render
-before variant …`` when it puts back its render edit; `Cleaned up.` follows the clean-up. For a comment a later user
+before variant …`` when it puts back its render edit; `Clean up the other variants?` asks before deleting the
+discarded code, and `Cleaned up.` follows the clean-up, which happens only on the user's yes. For a comment a later user
 reply made a pick, these lines end `` from reply `<replyId>`.`` instead of `.`, and the pick is ordered by that reply.
 A comment with any of these lines for the slot counts as a pick even when it is not in `commentPicks`. A reply that
 answers user replies has the line ``Read up to reply `<replyId>`.``: a user reply that line does not cover (by naming
@@ -177,14 +179,16 @@ Result:
   declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
   `replaced` (an earlier copy in the same batch place, with `replacedBy`).
 - `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
-  pick's id, or `null`; `cleanupPending`: its `Applied` line is posted and its clean-up is not recorded yet.
+  pick's id, or `null`; `cleanup`: where its clean-up stands: `ask` (post the question), `await` (no answer yet), `answered` (read the
+  user's reply after the question; delete only on an explicit yes) or `null`.
 - `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
 - `fallback`: older picks that stay eligible behind `next`, oldest first.
 - `superseded`: picks to close as `resolved` without applying them.
 - `unrecorded`: picks, newest first, whose newest `Rendering` line has no counted `Applied` line and no `Put back`
   line after it, whatever their status.
 - `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
-  and open, working or needs-info ones (not picks) whose newest reply is the user's, read before or not.
+  and ones of any status (not picks, and not recorded for another slot) whose newest reply is the user's, read before
+  or not.
 - `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
   (change no code), `close` (only `superseded` is left) or `none`.
 
