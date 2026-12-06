@@ -456,7 +456,9 @@ class FileFeedbackStore implements FeedbackStore {
       } catch (error) {
         // Files first, then the folders only if that leaves them empty; whatever stays is swept as a folder without a
         // record, or is another item's.
-        for (const path of written) await rm(path, { force: true }).catch(() => undefined);
+        // Newest first: the record goes before its attachments, so an interrupted rollback leaves a folder without a
+        // record (swept at the next start), never a record pointing at a missing attachment.
+        for (const path of [...written].reverse()) await rm(path, { force: true }).catch(() => undefined);
         if (madeAttachments) await rmdir(attachmentsDirectoryPath(this.#root, id)).catch(() => undefined);
         await rmdir(directory).catch(() => undefined);
         // A write that failed because the folder was swapped under it reports the swap, not the missing path.
@@ -498,15 +500,16 @@ class FileFeedbackStore implements FeedbackStore {
     await writeNewFile(temporary, data);
     try {
       await link(temporary, path);
+      written.push(path);
     } catch (error) {
       if (errnoCode(error) === "EEXIST") {
         throw new IterbarStoreError("corrupt_store", `${path} already exists, so a new item cannot be written there`, { cause: error });
       }
       throw error;
     } finally {
-      await removeFile(temporary);
+      // Left for the next start's sweep of tmp/ if it can't be removed now.
+      await removeFile(temporary).catch(() => undefined);
     }
-    written.push(path);
     await syncDirectory(dirname(path));
   }
 

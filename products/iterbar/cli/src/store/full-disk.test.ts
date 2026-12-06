@@ -2,10 +2,10 @@ import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openFeedbackStore, type FeedbackStore } from "./store.js";
-import { commentDraft, temporaryProject } from "./test-support/helpers.js";
+import { commentDraft, EVIDENCE, temporaryProject } from "./test-support/helpers.js";
 
 // A full disk (or exhausted quota or inodes): nothing new can be allocated, while removing files still works.
-const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC", failFlushOf: null as RegExp | null }));
+const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC", failFlushOf: null as RegExp | null, removed: [] as string[], failTemporaryRemoval: false }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
@@ -14,6 +14,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   return {
     ...actual,
+    rm: (async (...args: Parameters<typeof actual.rm>) => {
+      disk.removed.push(String(args[0]));
+      if (disk.failTemporaryRemoval && String(args[0]).endsWith(".tmp")) {
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      return actual.rm(...args);
+    }) as typeof actual.rm,
     open: (async (path: string, flags?: string | number, mode?: number) => {
       // Flushing this folder fails, as a directory sync that returns EIO.
       if (disk.failFlushOf !== null && flags === "r" && disk.failFlushOf.test(String(path))) {
@@ -49,6 +56,8 @@ beforeEach(async () => {
 afterEach(async () => {
   disk.full = false;
   disk.failFlushOf = null;
+  disk.removed = [];
+  disk.failTemporaryRemoval = false;
   await store?.close();
   store = undefined;
   await cleanup();
@@ -76,8 +85,22 @@ it("takes back a record whose folder could not be flushed, so it never points at
   store = await openFeedbackStore(root);
   // The new item's folder is flushed right after its record is linked into it.
   disk.failFlushOf = /[/\\]feedback[/\\][^/\\]+$/;
-  await expect(store.create({ ...commentDraft, evidenceWindow: null })).rejects.toMatchObject({ code: "EIO" });
+  disk.removed = [];
+  await expect(store.create(commentDraft, { evidence: EVIDENCE })).rejects.toMatchObject({ code: "EIO" });
   expect(disk.failFlushOf).toBeNull();
+  // The record is removed before its attachment.
+  const removals = disk.removed.filter((path) => !path.includes(".tmp"));
+  expect(removals.map((path) => path.endsWith("feedback.json"))).toEqual([true, false]);
   expect(await store.list()).toEqual([]);
   expect(await fs.readdir(join(root, ".iterbar", "feedback"))).toEqual([]);
+});
+
+it("keeps a new item whose temporary copies could not be removed once linked in place", async () => {
+  store = await openFeedbackStore(root);
+  disk.failTemporaryRemoval = true;
+  const created = await store.create(commentDraft, { evidence: EVIDENCE });
+  disk.failTemporaryRemoval = false;
+  const [item] = await store.list();
+  expect(item?.id).toBe(created.id);
+  expect((await store.readAttachment(created.id, created.evidence?.attachment.id as string)).data).toEqual(EVIDENCE);
 });
