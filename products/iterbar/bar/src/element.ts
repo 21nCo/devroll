@@ -1256,6 +1256,8 @@ export class IterbarBarElement extends ElementBase {
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
     let size = postedSize(batch);
+    /** A comment came back as filed in an earlier batch: the comments sent are not all in this one. */
+    let split = plan.split;
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
@@ -1286,6 +1288,7 @@ export class IterbarBarElement extends ElementBase {
           // It is in that other batch, so this one holds one comment fewer: the comments still to post say so.
           batch.size -= 1;
           size = postedSize(batch);
+          split = true;
         }
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
@@ -1365,7 +1368,7 @@ export class IterbarBarElement extends ElementBase {
       this.#announce(this.#batchError);
     } else {
       // A full batch sends the rest in a new one, apart from the comments the store already had.
-      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${plan.split ? "" : " as one batch"}.`);
+      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${split ? "" : " as one batch"}.`);
       // Focus moves with the switch only if it was in the panel; a user who went on to write a comment keeps it.
       const focused = this.#root.activeElement;
       const inPanel = focused !== null && this.#panel.contains(focused);

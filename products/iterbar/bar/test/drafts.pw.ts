@@ -601,6 +601,7 @@ test("a draft the daemon had already filed in an earlier batch no longer counts 
   expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);
   expect(daemon.posts[1]!.draft.batchId).not.toBe(firstBatch);
   expect(daemon.posts[1]!.draft).toMatchObject({ batchIndex: 1, batchSize: 1 });
+  await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments.");
 });
 
 test("every send of a draft carries the same attempt id, and each draft its own", async ({ page, openFixture, fixtureServer }) => {

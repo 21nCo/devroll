@@ -40,6 +40,8 @@ export interface BatchDraft {
   mayBeStored: boolean;
   /** A new batch left a possible copy in an earlier one, which the user should check for before retrying. */
   mayBeStoredInEarlierBatch: boolean;
+  /** Whether it goes with evidence; `false` once the user removed it, so a copy filed with evidence is not this draft. */
+  readonly evidence?: boolean;
 }
 
 /** How a Send all sends its drafts. */
@@ -64,12 +66,15 @@ function freshBatch(): BatchState {
 /**
  * The record among `records` (the store's records of `draft`'s batch) that is `draft`'s earlier send, or `null`: the
  * newest at its place with its text. A tray draft's place is never another draft's, so any record there is an attempt
- * of this draft; one with other text was sent before an edit, and the edited draft is sent again at that place.
+ * of this draft; one with other text (or with evidence the draft no longer has) was sent before an edit, and the edited
+ * draft is sent again at that place.
  */
 export function storedCopy(draft: BatchDraft, records: readonly Feedback[]): Feedback | null {
   if (draft.batchIndex === null) return null;
   const record = [...records].reverse().find((each) => each.batchId === draft.batchId && each.batchIndex === draft.batchIndex);
-  return record && record.kind === "comment" && record.text === draft.text ? record : null;
+  if (!record || record.kind !== "comment" || record.text !== draft.text) return null;
+  // Its evidence was removed since: the copy filed with it is sent again without.
+  return draft.evidence === false && (record.evidence ?? null) !== null ? null : record;
 }
 
 /** Moves `drafts` out of their batch: a new batch numbers them afresh, and a possible earlier copy is remembered. */

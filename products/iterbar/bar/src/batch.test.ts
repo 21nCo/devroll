@@ -183,4 +183,11 @@ describe("storedCopy", () => {
     expect(storedCopy(pending, [record("fb-1", "batch-2", 1, "B")])).toBeNull();
     expect(storedCopy(draft("B"), [newest])).toBeNull();
   });
+
+  it("is nothing for a record filed with evidence the draft no longer has", () => {
+    const withEvidence = { ...record("fb-1", "batch-1", 1, "B"), evidence: { window: {}, attachment: {} } } as unknown as Feedback;
+    expect(storedCopy(draft("B", { batchId: "batch-1", batchIndex: 1, evidence: false }), [withEvidence])).toBeNull();
+    expect(storedCopy(draft("B", { batchId: "batch-1", batchIndex: 1, evidence: true }), [withEvidence])).toBe(withEvidence);
+    expect(storedCopy(draft("B", { batchId: "batch-1", batchIndex: 1, evidence: false }), [record("fb-2", "batch-1", 1, "B")])).not.toBeNull();
+  });
 });

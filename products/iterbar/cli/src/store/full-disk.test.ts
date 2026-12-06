@@ -185,3 +185,22 @@ it("does not refuse a continuation it could not take back out, and files its res
   expect(await store.create(continued, {}, { announce })).toEqual(left);
   expect(announced).toEqual([left!.id]);
 });
+
+it("does not refuse a continuation whose take-back could not be flushed", async () => {
+  let remove: string | null = null;
+  store = await openFeedbackStore(root, {
+    beforePublish: async () => {
+      if (remove === null) return;
+      await fs.rm(join(root, ".iterbar", "feedback", remove), { recursive: true, force: true });
+      // The next flush of the feedback folder is the take-back's.
+      disk.failFlushOf = /[/\\]feedback$/;
+    },
+  });
+  const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 2 };
+  const first = await store.create({ ...inBatch, batchIndex: 0 });
+  remove = first.id;
+  const error = await store.create({ ...inBatch, batchIndex: 1, batchContinues: first.id }).then(() => null, (cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toMatchObject({ code: "batch_changed" });
+  expect(disk.failFlushOf).toBeNull();
+});

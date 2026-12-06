@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { BigIntStats, Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -511,7 +511,7 @@ class FileFeedbackStore implements FeedbackStore {
         if (batchContinues !== undefined && STAGING_LOST.has(errnoCode(error) ?? "")) {
           await this.#assertBatchContinues(batchContinues, content.batchId!);
         }
-        if (["EEXIST", "ENOTEMPTY"].includes(errnoCode(error) ?? "")) {
+        if (["EEXIST", "ENOTEMPTY", "ENOTDIR"].includes(errnoCode(error) ?? "")) {
           throw new IterbarStoreError("corrupt_store", `${directory} already exists, so a new item cannot be written there`, { cause: error });
         }
         throw error;
@@ -520,13 +520,19 @@ class FileFeedbackStore implements FeedbackStore {
       // the item; and the batch's comment can have been removed in place since the last check. A continuation then takes
       // the item back out of the store's folder as it is now, if it is there.
       if (batchContinues !== undefined) {
-        const moved = !sameFile(folder, await stat(this.paths.feedbackDirectory, { bigint: true }).catch(() => null));
-        const continues = !moved && await this.#assertBatchContinues(batchContinues, content.batchId!).then(() => true, () => false);
-        if (!continues) {
-          if (await this.#takeBack(directory, made)) throw batchChanged(batchContinues, content.batchId!);
+        // Why the item cannot stay: the batch changed (a refusal), or a check that could not be made (which proves
+        // neither, so the write fails without refusing).
+        const now = await statOrNull(this.paths.feedbackDirectory);
+        const problem: unknown = now === undefined
+          ? new Error(`The feedback folder could not be checked after ${id} was written`)
+          : !sameFile(folder, now)
+            ? batchChanged(batchContinues, content.batchId!)
+            : await this.#assertBatchContinues(batchContinues, content.batchId!).then(() => null, (error: unknown) => error);
+        if (problem !== null) {
+          if (await this.#takeBack(directory, made)) throw problem;
           // Still in place: the write is not refused, but neither confirmed. A resend of the attempt gets this item.
           if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
-          throw new Error(`Batch ${content.batchId} changed while ${id} was written, and ${id} could not be taken back out`);
+          throw new Error(`Batch ${content.batchId} could not be confirmed while ${id} was written, and ${id} could not be taken back out`, { cause: problem });
         }
       }
       // Published, and the store files any resend of this attempt as this item from now on. A failed flush leaves it in
@@ -554,13 +560,14 @@ class FileFeedbackStore implements FeedbackStore {
     if (!(await renameDirectory(directory, away).then(() => true, () => false))) return false;
     const moved = await statOrNull(away);
     if (moved !== undefined && sameFile(made, moved)) {
-      // Unpublished now; if removing it fails, the next open sweeps it.
+      // Unpublished once the move is on disk, which a refusal waits for; if removing it fails, the next open sweeps it.
+      if (!(await syncDirectory(this.paths.feedbackDirectory).then(() => true, () => false))) return false;
       await removeStaging(away).catch(() => undefined);
       return true;
     }
     // Something else was put there meanwhile, or what was moved can't be told: it goes back where it was, and only
     // another item going back means this one is out.
-    const restored = await rename(away, directory).then(() => true, () => false);
+    const restored = await renameDirectory(away, directory).then(() => true, () => false);
     return moved !== undefined && moved !== null && restored;
   }
 
