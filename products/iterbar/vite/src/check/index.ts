@@ -24,9 +24,9 @@ export interface CheckOptions {
 }
 
 export interface CheckResult {
-  /** Whether no slot has more than one variant, and the analysis ran. */
+  /** Whether no slot has more than one variant, every build succeeded, and the check covered every output. */
   readonly passed: boolean;
-  /** Every `Variants` usage found, in file order; with an error, those of the builds that finished. */
+  /** Every `Variants` usage found, in file order; with an error, those whose analysis finished, even in a build that then failed. */
   readonly usages: readonly VariantsUsage[];
   /** The usages with more than one variant, or whose variants cannot be read. */
   readonly leftovers: readonly VariantsUsage[];

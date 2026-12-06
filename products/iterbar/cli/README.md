@@ -47,10 +47,11 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
   `wait_for_feedback`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the project's daemon
   (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
-- `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (with `iterbar()` in
-  its Vite config), and exits with code 1 while any `Variants` slot still has more than one variant, or one whose
-  variants cannot be read statically, or while a build or bundled worker that the analysis did not read may use
-  `Variants`. See `@iterbar/vite`'s README. It writes the build's usual output.
+- `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (`iterbar()` in
+  its Vite config analyses the `Variants` usages; an app whose output uses no Iterbar package passes without it), and
+  exits with code 1 while any `Variants` slot still has more than one variant, or one whose variants cannot be read
+  statically, while a build or bundled worker that the analysis did not read may use `Variants`, or when a build
+  fails. See `@iterbar/vite`'s README. It writes the build's usual output.
 
 `--root` defaults to the current directory.
 

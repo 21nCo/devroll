@@ -296,6 +296,21 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(result.leftovers.map(({ file, variants }) => ({ file, variants }))).toEqual([{ file: "Panel.tsx", variants: ["a", "b"] }]);
   });
 
+  it("keeps the usages a started build's analysis finished when that build then fails", async () => {
+    await clientAndServer(ONE, ONE);
+    await write({ "child/index.html": '<!doctype html><script type="module" src="./main.tsx"></script>', "child/main.tsx": `import { Panel } from "./Panel";\nconsole.log(Panel);\n`, "child/Panel.tsx": TWO });
+    const failing: Plugin = { name: "fail-child-output", generateBundle() { throw new Error("test child output failure"); } };
+    const parent: Plugin = {
+      name: "build-failing-child",
+      async closeBundle() {
+        await build({ root: join(root, "child"), configFile: false, logLevel: "silent", plugins: [react(), iterbar(), failing], build: { write: false, rollupOptions: EXTERNAL } }).catch(() => {});
+      },
+    };
+    const result = await check({ plugins: [react(), iterbar(), parent], build: { write: false, rollupOptions: EXTERNAL } });
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("that the client build started did not finish before it") });
+    expect(result.leftovers.map(({ file, variants }) => ({ file, variants }))).toEqual([{ file: "Panel.tsx", variants: ["a", "b"] }]);
+  });
+
   it("refuses, by name, a build that a hook of a running build requests, instead of waiting forever", async () => {
     await clientAndServer(ONE.replace("pricing", "hero"), ONE);
     let refusal: unknown;
@@ -434,6 +449,19 @@ describe("iterbar check of other emitted scripts and split workers", () => {
       "src/helper.mjs": "export const helper = 1;\n",
     });
     expect(await check({ plugins: [react(), iterbar()], build: { write: false, assetsInlineLimit: 0, rollupOptions: EXTERNAL } })).toMatchObject({ passed: true, error: null });
+  });
+
+  it("passes a script a plugin emits that only the page loads, such as a service worker registration", async () => {
+    await write({
+      "index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
+      "src/main.ts": "console.log(1);\n",
+    });
+    const register: Plugin = {
+      name: "register-service-worker",
+      generateBundle() { this.emitFile({ type: "asset", fileName: "registerSW.js", source: "navigator.serviceWorker.register('/sw.js');\n" }); },
+      transformIndexHtml: () => [{ tag: "script", attrs: { src: "/registerSW.js" }, injectTo: "head" }],
+    };
+    expect(await check({ plugins: [react(), iterbar(), register], build: { write: false, rollupOptions: EXTERNAL } })).toMatchObject({ passed: true, error: null });
   });
 
   it("matches every file of a worker that splits into chunks", async () => {

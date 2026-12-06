@@ -42,6 +42,12 @@ function graphOf(output: readonly OutputFile[]): { modules: Set<string>; externa
   return { modules, externals };
 }
 
+/** Whether any chunk of an output may load a file: its code names the file, or a chunk's code is not available. */
+function loads(output: readonly OutputFile[], fileName: string): boolean {
+  const name = fileName.slice(fileName.lastIndexOf("/") + 1);
+  return output.some((file) => file.type === "chunk" && (typeof file.code !== "string" || file.code.includes(name)));
+}
+
 /**
  * Why a unit's output may use Variants although no analysis read it, or null when the output itself shows it has none:
  * no module of an Iterbar package, and no external import that loads one (or cannot be read).
@@ -86,8 +92,11 @@ export function coverBuild(
   for (const report of scope.reports) {
     if (report.worker || report === self) continue;
     const label = `the ${report.name} build of ${relative(environment.config.root, report.root) || "."} that the ${environment.name} build started`;
-    if (report.usages === null || report.output === null || !report.done) problems.push(`${label} did not finish before it`);
-    else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
+    if (report.usages === null || report.output === null || !report.done) {
+      problems.push(`${label} did not finish before it`);
+      // What its analysis finished stays in the result, as for a check build that fails.
+      if (report.usages !== null) for (const found of report.usages.values()) usages.push(...found);
+    } else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
   }
   const own = scope.reports.filter((report) => report.worker);
   // By its files, a worker an earlier build of the check bundled counts too: Vite reuses a worker's bundle in a later
@@ -122,10 +131,11 @@ export function coverBuild(
     // is no bundled code. An inline worker is matched by its entry module.
     for (const file of unit.output) {
       if (file.type !== "asset" || (file.originalFileNames?.length ?? 0) > 0 || file.originalFileName) continue;
-      // Any emitted file a worker produced, whatever its extension; a script no worker reported is one the check
-      // cannot read.
+      // Any emitted file a worker produced, whatever its extension. A script no worker reported is one the check
+      // cannot read when the unit's code loads it; one only the page loads (such as a service worker registration a
+      // plugin writes into the HTML) is not part of the bundled code.
       const worker = workers.find((report) => report.output?.some((emitted) => emitted.fileName === file.fileName));
-      if (worker !== undefined || SCRIPT_ASSET.test(file.fileName)) cover(unit, worker, file.fileName);
+      if (worker !== undefined || (SCRIPT_ASSET.test(file.fileName) && loads(unit.output, file.fileName))) cover(unit, worker, file.fileName);
     }
     for (const id of modules) {
       if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
