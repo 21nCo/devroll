@@ -1160,14 +1160,15 @@ export class IterbarBarElement extends ElementBase {
       }
     }
     if (recorded && this.#connection === connection) connection.refresh();
-    // Cut short by a daemon switch: the new connection records them when it opens, with no added pause.
-    if (this.#connection !== connection) return;
     if (this.#pendingSizes.size === 0 || !this.isConnected) {
       this.#sizeDelay = SIZE_RETRY_MS;
       return;
     }
-    const delay = this.#sizeDelay;
-    this.#sizeDelay = Math.min(delay * 2, MAX_SIZE_RETRY_MS);
+    // Cut short by a daemon switch: retried through the new connection after the first pause (sooner once it opens its
+    // events), without counting as a failure.
+    const switched = this.#connection !== connection;
+    const delay = switched ? SIZE_RETRY_MS : this.#sizeDelay;
+    this.#sizeDelay = switched ? SIZE_RETRY_MS : Math.min(delay * 2, MAX_SIZE_RETRY_MS);
     this.#sizeRetry = setTimeout(() => {
       this.#sizeRetry = null;
       const current = this.#connection;
