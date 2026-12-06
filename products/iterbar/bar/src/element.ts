@@ -1160,6 +1160,8 @@ export class IterbarBarElement extends ElementBase {
       }
     }
     if (recorded && this.#connection === connection) connection.refresh();
+    // Cut short by a daemon switch: the new connection records them when it opens, with no added pause.
+    if (this.#connection !== connection) return;
     if (this.#pendingSizes.size === 0 || !this.isConnected) {
       this.#sizeDelay = SIZE_RETRY_MS;
       return;
@@ -1785,7 +1787,9 @@ export class IterbarBarElement extends ElementBase {
         // A page list asked for before the connection opened comes from this daemon now.
         if (status.kind === "connected" && this.#state.panel === "variants") void this.#slots.refreshPages();
         // A size update cut short by a daemon switch goes on through this connection.
-        if (status.kind === "connected" && this.#pendingSizes.size > 0 && this.#sizeRetry === null && this.#sizeRun === null) {
+        // At once, not after the backoff: #recordSizes waits for a run in flight and replaces a scheduled retry.
+        if (status.kind === "connected" && this.#pendingSizes.size > 0) {
+          this.#sizeDelay = SIZE_RETRY_MS;
           void this.#recordSizes(connection);
         }
       },
