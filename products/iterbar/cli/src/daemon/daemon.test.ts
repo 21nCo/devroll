@@ -210,9 +210,28 @@ describe("feedback API", () => {
     expect((JSON.parse(first.text) as Feedback).id).toBe(stored.id);
     expect(await storedItems()).toEqual([stored.id]);
     // One announcement: the next event is a later item's, not the replay's.
-    const later = JSON.parse((await create(daemon, { feedback: chooseVariantDraft })).text) as Feedback;
+    const laterCreated = await create(daemon, { feedback: chooseVariantDraft });
+    expect(laterCreated.status).toBe(201);
+    const later = JSON.parse(laterCreated.text) as Feedback;
     expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: stored.id } });
     expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
+  });
+
+  it("records a batch's size on its stored comments, announcing each one it changes, and refuses a batch it does not hold", async () => {
+    const daemon = await start();
+    const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 3 };
+    const first = JSON.parse((await create(daemon, { feedback: { ...draft, batchIndex: 0 } })).text) as Feedback;
+    const third = JSON.parse((await create(daemon, { feedback: { ...draft, batchIndex: 2 } })).text) as Feedback;
+    const client = await events(daemon);
+    const sized = await postJson(daemon, "/batches/batch-1/size", { schemaVersion: 2, size: 2 });
+    expect(sized.status).toBe(200);
+    expect(((await sized.json()) as Feedback[]).map((item) => [item.id, item.batchSize])).toEqual(expect.arrayContaining([[first.id, 2], [third.id, 2]]));
+    const updated = [await client.next(), await client.next()];
+    expect(updated.map((event) => [event.type, (event as { feedback: Feedback }).feedback.batchSize])).toEqual([["feedback.updated", 2], ["feedback.updated", 2]]);
+    const missing = await postJson(daemon, "/batches/batch-2/size", { schemaVersion: 2, size: 2 });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
+    expect((await postJson(daemon, "/batches/batch-1/size", { schemaVersion: 2, size: 0 })).status).toBe(400);
   });
 
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {

@@ -30,6 +30,8 @@ export interface FakeDaemon {
   readonly attempts: (string | null)[];
   /** The item each stored attempt became: a later post of the same attempt is answered with it, as the daemon does. */
   readonly attempted: Map<string, Feedback>;
+  /** Every `POST /batches/:batchId/size`, in order. */
+  readonly batchSizes: { batchId: string; size: number }[];
   readonly slotReports: SlotReport[];
   /** How many `POST /shutdown` requests arrived. */
   shutdowns: number;
@@ -46,6 +48,8 @@ export interface FakeDaemon {
   holdFeedback: Promise<void> | null;
   /** When set, `POST /feedback` is stored and then the connection drops without an answer. */
   dropFeedbackAnswer: boolean;
+  /** Like {@link dropFeedbackAnswer}, for the comment with this text only. */
+  dropFeedbackAnswerText: string | null;
   /** A 5xx status to answer `POST /feedback` with after storing it, as when the daemon fails after its write. */
   failFeedbackAfterStore: number | null;
   /** When set, `POST /feedback` of a comment with this text is refused with `409`. */
@@ -59,6 +63,8 @@ export interface FakeDaemon {
   readonly store: FakeStore;
   /** A status to answer `GET /feedback?batchId=` with instead of the batch. */
   failBatchLookup: number | null;
+  /** When true, `GET /feedback?batchId=` lists nothing, as if what the store holds were still arriving. */
+  lookupMisses: boolean;
   readonly sockets: WebSocketRoute[];
   readonly closedSockets: WebSocketRoute[];
   send(event: DaemonEvent | string): void;
@@ -72,7 +78,7 @@ const FEEDBACK_ERRORS: Readonly<Record<number, { code: string; message: string }
 };
 
 /**
- * A daemon answered by Playwright routes: `GET` and `DELETE /feedback`, `POST /feedback`, `POST /feedback/:id/status`,
+ * A daemon answered by Playwright routes: `GET` and `DELETE /feedback`, `POST /feedback`, `POST /feedback/:id/status`, `POST /batches/:id/size`,
  * `DELETE /feedback/:id`, `GET /info`, `POST /shutdown`, `GET` and `POST /slots`, and the `/events` WebSocket.
  */
 export async function fakeDaemon(
@@ -92,6 +98,7 @@ export async function fakeDaemon(
     requests: [],
     attempts: [],
     attempted: new Map(),
+    batchSizes: [],
     slotReports: [],
     shutdowns: 0,
     failSlots: false,
@@ -99,10 +106,12 @@ export async function fakeDaemon(
     failFeedback: null,
     holdFeedback: null,
     dropFeedbackAnswer: false,
+    dropFeedbackAnswerText: null,
     failFeedbackAfterStore: null,
     dropBatch: false,
     store: options.store ?? fakeStore(),
     failBatchLookup: null,
+    lookupMisses: false,
     failFeedbackText: null,
     sockets: [],
     closedSockets: [],
@@ -136,7 +145,7 @@ export async function fakeDaemon(
         await route.fulfill({ status: daemon.failBatchLookup, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: "internal", message: "The store is unavailable" } }) });
         return;
       }
-      const items = daemon.store.records.filter((record) => record.batchId === batchId);
+      const items = daemon.lookupMisses ? [] : daemon.store.records.filter((record) => record.batchId === batchId);
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, items }) });
       return;
     }
@@ -167,8 +176,9 @@ export async function fakeDaemon(
         });
         return;
       }
+      // As the daemon does, only while that item is still in the store.
       const earlier = post.draft.attemptId === undefined ? undefined : daemon.attempted.get(post.draft.attemptId);
-      if (earlier) {
+      if (earlier && daemon.store.records.some((record) => record.id === earlier.id)) {
         await route.fulfill({ status: 201, headers: cors, contentType: "application/json", body: JSON.stringify(earlier) });
         return;
       }
@@ -177,12 +187,13 @@ export async function fakeDaemon(
       daemon.store.records.push(stored);
       if (post.draft.attemptId !== undefined) daemon.attempted.set(post.draft.attemptId, stored);
       // Stored, but neither answered nor announced: only a listing shows it.
-      if (daemon.failFeedbackAfterStore !== null || daemon.dropFeedbackAnswer) daemon.items = [stored, ...daemon.items];
+      const drop = daemon.dropFeedbackAnswer || daemon.dropFeedbackAnswerText === post.draft.text;
+      if (daemon.failFeedbackAfterStore !== null || drop) daemon.items = [stored, ...daemon.items];
       if (daemon.failFeedbackAfterStore !== null) {
         await fail(daemon.failFeedbackAfterStore);
         return;
       }
-      if (daemon.dropFeedbackAnswer) {
+      if (drop) {
         await route.abort("connectionreset");
         return;
       }
@@ -200,6 +211,24 @@ export async function fakeDaemon(
       const updated = { ...item, status, updatedAt: new Date(Date.parse(item.updatedAt) + 1000).toISOString() };
       daemon.items = daemon.items.map((each) => (each.id === item.id ? updated : each));
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updated) });
+      return;
+    }
+    const sizePath = /^\/batches\/([^/]+)\/size$/.exec(path);
+    if (request.method() === "POST" && sizePath) {
+      const { size } = request.postDataJSON() as { size: number };
+      daemon.batchSizes.push({ batchId: sizePath[1]!, size });
+      if (!daemon.store.records.some((record) => record.batchId === sizePath[1])) {
+        await route.fulfill({ status: 404, headers: cors });
+        return;
+      }
+      const changed: Feedback[] = [];
+      daemon.store.records = daemon.store.records.map((record) => {
+        if (record.batchId !== sizePath[1] || record.batchSize === undefined || record.batchSize === size) return record;
+        const updated = { ...record, batchSize: size };
+        changed.push(updated);
+        return updated;
+      });
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(changed) });
       return;
     }
     const itemPath = /^\/feedback\/([^/]+)$/.exec(path);

@@ -45,6 +45,11 @@ export const daemonEndpoints = Object.freeze({
   getAttachment: { method: "GET", path: "/feedback/:feedbackId/attachments/:attachmentId" },
   reply: { method: "POST", path: "/feedback/:feedbackId/replies" },
   setStatus: { method: "POST", path: "/feedback/:feedbackId/status" },
+  /**
+   * Records a batch's size on its stored comments: the bar sends it when a Send all ends a batch with fewer comments
+   * than they say, without posting another one.
+   */
+  setBatchSize: { method: "POST", path: "/batches/:batchId/size" },
   /** Deletes an item with its attachments; the bar's inbox offers it, agents do not. */
   deleteFeedback: { method: "DELETE", path: "/feedback/:feedbackId" },
   /** Deletes every item with its attachments (the bar's settings offer it, behind a confirmation); agents do not. */
@@ -121,6 +126,12 @@ export const replyRequestSchema = z.object({
 export const statusRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
   status: feedbackStatusSchema,
+});
+
+/** Bar -> daemon: how many comments a batch holds, now that it is all sent. Answered with the comments it changed. */
+export const batchSizeRequestSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  size: z.number().int().positive().max(1000),
 });
 
 /** Response of `GET /slots`: the latest report per page URL. */
@@ -205,6 +216,7 @@ export type FeedbackListQuery = z.infer<typeof feedbackListQuerySchema>;
 export type FeedbackListResponse = z.infer<typeof feedbackListResponseSchema>;
 export type ReplyRequest = z.infer<typeof replyRequestSchema>;
 export type StatusRequest = z.infer<typeof statusRequestSchema>;
+export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
 export type SlotListResponse = z.infer<typeof slotListResponseSchema>;
 export type DeleteAllFeedbackResponse = z.infer<typeof deleteAllFeedbackResponseSchema>;
 export type DaemonStatus = z.infer<typeof daemonStatusSchema>;

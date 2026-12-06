@@ -124,6 +124,23 @@ describe("records", () => {
     expect(onDisk).toEqual(updated);
   });
 
+  it("records a batch's size on the stored comments that carry one, and refuses a batch it does not hold", async () => {
+    const store = await open();
+    const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 3 };
+    const first = await store.create({ ...inBatch, batchIndex: 0 });
+    const third = await store.create({ ...inBatch, batchIndex: 2 });
+    const other = await store.create({ ...commentDraft, evidenceWindow: null, batchId: "batch-2", batchSize: 3, batchIndex: 0 });
+    const changed = await store.setBatchSize("batch-1", 2);
+    expect(changed.map((item) => [item.id, item.batchSize])).toEqual(expect.arrayContaining([[first.id, 2], [third.id, 2]]));
+    expect(changed).toHaveLength(2);
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);
+    expect(await store.get(other.id)).toEqual(other);
+    // The size it already has changes nothing.
+    expect(await store.setBatchSize("batch-1", 2)).toEqual([]);
+    await expect(store.setBatchSize("batch-3", 2)).rejects.toMatchObject({ code: "not_found" });
+    await expect(store.setBatchSize("batch-1", 0)).rejects.toMatchObject({ code: "invalid_request" });
+  });
+
   it("does not rewrite an item when its status is set to the current one", async () => {
     const clock = manualClock("2026-11-04T10:00:00.000Z");
     const store = await open({ now: clock.now });
@@ -384,7 +401,7 @@ describe("batch continuity", () => {
     expect(await store.list()).toEqual([]);
   });
 
-  it("never shows the comment in a folder replaced between the last check and the rename, even if the writer stops there", async () => {
+  it("never shows the comment in a folder replaced between the last check and the rename", async () => {
     const { feedbackDirectory } = iterbarPaths(root);
     let swap = false;
     let seenAtSwap: string[] | null = null;

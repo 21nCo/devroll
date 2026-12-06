@@ -1324,6 +1324,14 @@ export class IterbarBarElement extends ElementBase {
         }
       }
     }
+    // The batch ended with the store's copies alone: its stored comments may say it holds more (a withdrawn draft the
+    // store does not hold), which only a size update corrects. A daemon that cannot record it leaves the agent to wait
+    // out the batch, as before.
+    if (submitted.length === 0 && plan.stored.length > 0 && this.#connection === connection) {
+      await connection.setBatchSize(batchId, postedSize(batch)).then((changed) => {
+        for (const feedback of changed) this.#threads.merge(feedback);
+      }, () => undefined);
+    }
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
