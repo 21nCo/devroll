@@ -185,10 +185,12 @@ export async function fakeDaemon(
         });
         return;
       }
-      // As the daemon does, only while that item is still in the store.
+      // As the daemon does, only while that item is still in the store, and as it is there now (a size update may
+      // have rewritten it since).
       const earlier = post.draft.attemptId === undefined ? undefined : daemon.attempted.get(post.draft.attemptId);
-      if (earlier && daemon.store.records.some((record) => record.id === earlier.id)) {
-        await route.fulfill({ status: 201, headers: cors, contentType: "application/json", body: JSON.stringify(earlier) });
+      const current = earlier && daemon.store.records.find((record) => record.id === earlier.id);
+      if (current) {
+        await route.fulfill({ status: 201, headers: cors, contentType: "application/json", body: JSON.stringify(current) });
         return;
       }
       daemon.posts.push(post);
