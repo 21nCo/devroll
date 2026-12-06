@@ -56,11 +56,13 @@ describe("the shipped Iterbar skill", () => {
     const choose = text.slice(start);
     expect(choose).toContain("Every pick for a slot belongs to one ordered history, which get_slot_picks reads: apply picks only through it, one slot at a time");
     // Applied is the agent's record, not a status alone: a pick marked Done in the bar is closed, and an archive after the record only puts it away.
-    expect(choose).toContain("The reply that records it applied starts with the line Applied variant <variant>.; one that closes it without applying it (declined, decided by a later pick, a replaced copy, or withdrawn while you applied it) starts with the line Not applied.");
-    expect(choose).toContain("A pick counts as applied only once it is closed (done, resolved or archived) and your newest such line on it is the applied one: a pick the user marks Done in the bar without it is closed, not applied, and archiving an applied pick only puts it away");
+    expect(choose).toContain("Rendering variant <variant> of slot <slot>. right before you change the slot's render for it, with a second line Before: naming what the slot rendered");
+    expect(choose).toContain("Applied variant <variant> of slot <slot>. once it is recorded done");
+    expect(choose).toContain("A pick counts as applied only once you recorded it done after a Rendering line for it: a pick the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away");
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
-    expect(choose).toContain("First make the slot render applied: through its Variants element when applied is null, or that variant directly. If it renders something else, an edit of yours was never recorded");
-    expect(choose).toContain("read: read each unread comment with get_feedback, and add it to commentPicks or readComments as step 1 says");
+    expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
+    expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
+    expect(choose).toContain("read: read each unread comment with get_feedback, add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.
     expect(choose).toContain("pass it to get_slot_picks in commentPicks, with that variant, every time you call it for that slot");
     expect(choose).toContain("For a comment that chooses a winner but is not a clear pick, change no code");
@@ -75,21 +77,22 @@ describe("the shipped Iterbar skill", () => {
       "Claim it with set_status working",
       "It renders next's variant directly already",
       "Immediately before the render edit, call get_slot_picks again, and only after it read next again with get_feedback as the last read",
+      "Then reply with the Rendering line and the Before: line",
       "Render edit: replace the Variants element (or the variant it renders directly) with next's variant rendered directly from its own code, and change no other file",
       "Verify: run the build and the tests, and run npx iterbar check",
-      "Otherwise reply with the line Applied variant <variant>., then the files you changed",
-      "Then set_status done with expectedStatus working",
-      "Clean up, only after the pick is recorded",
+      "Otherwise set_status done with expectedStatus working",
+      "Otherwise reply with the Applied line, then the files you changed",
+      "Clean up, only after the pick is applied",
       "Delete only discarded code used nowhere else in the app",
     ];
     const at = order.map((step) => apply.indexOf(step));
     expect(at.every((index) => index > -1), JSON.stringify(at)).toBe(true);
     expect(at).toEqual([...at].sort((left, right) => left - right));
     // A withdrawal before the record never marks the pick applied, and the other variants' code is still there.
-    expect(apply).toContain("unless it is now done or resolved, the user withdrew it, so reply starting with Not applied. and go back to step 3, which puts the render back or applies the next pick through this same step (the other variants' code is all still there)");
-    expect(apply).toContain("If the thread the reply returns shows a user reply you had not read before your own, handle it now as step 3's review says");
+    expect(apply).toContain("unless the user marked it done or resolved meanwhile, go back to step 3, which puts the render back or applies the next pick through this same step (the other variants' code is all still there)");
+    expect(apply).toContain("If the thread the status returns shows a user reply you had not read, handle it now as step 3's review says");
     expect(apply).toContain("next's variant's code is gone, or the slot cannot be found: change no code");
-    expect(apply).toContain("Unless appliedBy is this pick and next is null, delete nothing and go back to step 3");
+    expect(apply).toContain("Unless appliedBy is this pick, cleanupPending is true and the action is none or close, delete nothing and go back to step 3");
     expect(apply).toContain("keep the applied variant's code at its own path and under its own name; never move or rename it");
     expect(choose).toContain("An applied pick is never applied again: a repeated event for it changes nothing");
     expect(choose).toContain("A user reply on an applied, closed or withdrawn pick never reopens it");

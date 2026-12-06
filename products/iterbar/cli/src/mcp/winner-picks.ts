@@ -4,7 +4,7 @@ import type { Feedback, FeedbackStatus } from "@iterbar/core";
  * Where a pick stands in its slot's history:
  * - `eligible`: open or working, and not yet decided;
  * - `waiting`: needs-info, waiting for the user to clarify;
- * - `applied`: closed (done, resolved or archived) after the agent recorded it applied (see {@link appliedMarker});
+ * - `applied`: the agent recorded it applied (see {@link markerLine});
  * - `closed`: done or resolved without that record: declined, decided by a later pick, or marked done by the user;
  * - `withdrawn`: archived by the user before it was recorded applied;
  * - `replaced`: an earlier copy of a pick the user sent again in the same batch place.
@@ -26,15 +26,27 @@ export type SlotAction =
   /** Nothing to do for this slot. */
   | "none";
 
+/**
+ * The agent's record on a pick's thread, from the first line of its replies:
+ * - `rendering`: it is about to change the render to the variant (the reply names what rendered before);
+ * - `applied`: it recorded the pick applied;
+ * - `not-applied`: it ended the pick, or put back its render edit, without applying it;
+ * - `cleaned-up`: it deleted the discarded variants' code after the pick was applied.
+ */
+export type MarkerKind = "rendering" | "applied" | "not-applied" | "cleaned-up";
+
 export interface PickEvent {
   readonly feedbackId: string;
-  /** `choose_variant` for the bar's pick, `comment` for a comment the agent named as a clear pick. */
+  /** `choose_variant` for the bar's pick, `comment` for a comment that is a pick. */
   readonly source: "choose_variant" | "comment";
   readonly variant: string;
   readonly pageUrl: string;
   readonly status: FeedbackStatus;
+  /** When the pick was made: the item's creation, or the user reply that made a comment a pick. */
   readonly createdAt: string;
   readonly state: PickState;
+  /** The agent's newest record on the pick, or null. */
+  readonly marker: MarkerKind | null;
   /** The thread's newest reply is the user's: someone has to read it before the pick is acted on. */
   readonly userReplyPending: boolean;
   /** For a `replaced` pick, the copy that replaced it. */
@@ -43,12 +55,14 @@ export interface PickEvent {
 
 export interface SlotPicks {
   readonly slot: string;
-  /** Every pick for the slot, oldest first: by creation time, then id, so ties and repeated delivery keep one order. */
+  /** Every pick for the slot, oldest first: by when it was made, then id, so ties and repeated delivery keep one order. */
   readonly events: readonly PickEvent[];
-  /** The variant of the newest applied pick, which the slot should render; null before any pick was applied. */
+  /** The variant of the newest applied pick, which the slot should render; null before any pick was recorded applied. */
   readonly applied: string | null;
-  /** The newest applied pick's id; null before any pick was applied. */
+  /** The newest applied pick's id; null before any pick was recorded applied. */
   readonly appliedBy: string | null;
+  /** The newest applied pick's applied marker is posted and its clean-up is not yet recorded. */
+  readonly cleanupPending: boolean;
   /** The pick to act on: the newest eligible or waiting pick after the newest applied one. */
   readonly next: PickEvent | null;
   /** Older eligible or waiting picks after the newest applied one: they stay in order, behind `next`. */
@@ -58,7 +72,12 @@ export interface SlotPicks {
    * decided, and replaced copies that are still open, working or needs-info.
    */
   readonly superseded: readonly string[];
-  /** Open or working comments on the slot's pages that are in neither `commentPicks` nor `readComments`. */
+  /** Picks, newest first, whose newest record is a render edit that was never recorded applied or put back. */
+  readonly unrecorded: readonly string[];
+  /**
+   * Comments on the slot's pages to read before acting: open or working ones in neither `commentPicks` nor
+   * `readComments`, and needs-info ones (not picks) whose newest reply is the user's.
+   */
   readonly unread: readonly string[];
   readonly action: SlotAction;
 }
@@ -67,38 +86,61 @@ export interface SlotPicks {
 export interface CommentPick {
   readonly feedbackId: string;
   readonly variant: string;
+  /** The user reply that made the comment a pick, when its own text did not: the pick is ordered by that reply. */
+  readonly replyId?: string;
 }
 
-/** The first line of the agent's reply that records a pick applied. */
-export function appliedMarker(variant: string): string {
-  return `Applied variant \`${variant}\`.`;
+/** The first line of the agent's reply that records `kind` for a pick of `variant` in `slot`. */
+export function markerLine(kind: "rendering" | "applied", variant: string, slot: string): string {
+  return `${kind === "rendering" ? "Rendering" : "Applied"} variant \`${variant}\` of slot \`${slot}\`.`;
 }
 
-/** The first line of the agent's reply that records a pick ended without being applied. */
 export const NOT_APPLIED_MARKER = "Not applied.";
+export const CLEANED_UP_MARKER = "Cleaned up.";
 
-const CLOSED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved", "archived"]);
+const SLOT_MARKER = /^(Rendering|Applied) variant `([^`]+)` of slot `([^`]+)`\.$/;
 const OPEN_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["open", "working"]);
+const LIVE_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["open", "working", "needs-info"]);
 
-function compareItems(left: Feedback, right: Feedback): number {
-  return Date.parse(left.createdAt) - Date.parse(right.createdAt) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+interface Marker {
+  readonly kind: MarkerKind;
+  readonly variant?: string;
 }
 
-/** Whether the agent's newest marker on the thread records `variant` applied. */
-function recordedApplied(item: Feedback, variant: string): boolean {
-  const applied = appliedMarker(variant);
-  for (const reply of [...item.replies].reverse()) {
+/** The agent's records on a thread for `slot`, oldest first. */
+function markersOf(item: Feedback, slot: string): Marker[] {
+  const markers: Marker[] = [];
+  for (const reply of item.replies) {
     if (reply.author.kind !== "agent") continue;
-    const firstLine = reply.text.split("\n", 1)[0]!.trim();
-    if (firstLine === applied) return true;
-    if (firstLine === NOT_APPLIED_MARKER || firstLine.startsWith("Applied variant `")) return false;
+    const line = reply.text.split("\n", 1)[0]!.trim();
+    const match = SLOT_MARKER.exec(line);
+    if (match) {
+      if (match[3] === slot) markers.push({ kind: match[1] === "Rendering" ? "rendering" : "applied", variant: match[2]! });
+    } else if (line === NOT_APPLIED_MARKER) {
+      markers.push({ kind: "not-applied" });
+    } else if (line === CLEANED_UP_MARKER) {
+      markers.push({ kind: "cleaned-up" });
+    }
   }
-  return false;
+  return markers;
 }
 
-function stateOf(item: Feedback, variant: string): PickState {
-  if (CLOSED_STATUSES.has(item.status) && recordedApplied(item, variant)) return "applied";
-  switch (item.status) {
+function findLast<T>(values: readonly T[], test: (value: T) => boolean): T | undefined {
+  for (let index = values.length - 1; index >= 0; index -= 1) if (test(values[index]!)) return values[index];
+  return undefined;
+}
+
+function compareIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function stateOf(status: FeedbackStatus, decision: Marker | undefined, variant: string): PickState {
+  const recorded = decision?.variant === variant &&
+    (decision.kind === "applied" ? status !== "open" && status !== "working" && status !== "needs-info"
+      // Recorded done but the applied marker is not posted yet: the session stopped in between.
+      : decision.kind === "rendering" && (status === "done" || status === "resolved"));
+  if (recorded) return "applied";
+  switch (status) {
     case "open":
     case "working":
       return "eligible";
@@ -120,13 +162,10 @@ export function reconcileSlot(
   readComments: readonly string[] = [],
 ): SlotPicks {
   const pages = new Set(pageUrls);
-  const comments = new Map(commentPicks.map((pick) => [pick.feedbackId, pick.variant]));
+  const named = new Map(commentPicks.map((pick) => [pick.feedbackId, pick]));
   const read = new Set(readComments);
-  const all = [...new Map(items.map((item) => [item.id, item])).values()].sort(compareItems);
-  const onPages = all.filter((item) => pages.has(item.pageUrl));
-  const picks = onPages.filter((item) => (item.kind === "choose_variant" ? item.choice.slot === slot : comments.has(item.id)));
-  const unread = onPages.filter((item) => item.kind === "comment" && OPEN_STATUSES.has(item.status) &&
-    !comments.has(item.id) && !read.has(item.id)).map((item) => item.id);
+  const all = [...new Map(items.map((item) => [item.id, item])).values()]
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareIds(left.id, right.id));
   // A pick sent again in the same batch place (a retry, perhaps edited, perhaps without the choice) is replaced by the
   // newest copy there, pick or not.
   const placeOf = (item: Feedback) => (item.batchId !== undefined && item.batchIndex !== undefined ? `${item.batchId}\u0000${item.batchIndex}` : undefined);
@@ -135,43 +174,65 @@ export function reconcileSlot(
     const place = placeOf(item);
     if (place !== undefined) newestOfPlace.set(place, item.id);
   }
-  const events: PickEvent[] = picks.map((item) => {
-    const variant = item.kind === "choose_variant" ? item.choice.variant : comments.get(item.id)!;
-    const state = stateOf(item, variant);
+  const events: PickEvent[] = [];
+  const unread: string[] = [];
+  for (const item of all) {
+    if (!pages.has(item.pageUrl)) continue;
+    const markers = markersOf(item, slot);
+    // A comment is a pick when the agent names it, or once the agent recorded a render of it for this slot.
+    const recordedVariant = findLast(markers, (marker) => marker.variant !== undefined)?.variant;
+    const commentPick = item.kind === "comment" ? named.get(item.id) : undefined;
+    const variant = item.kind === "choose_variant" ? (item.choice.slot === slot ? item.choice.variant : undefined)
+      : commentPick?.variant ?? recordedVariant;
+    if (variant === undefined) {
+      const userReplyPending = item.replies.at(-1)?.author.kind === "user";
+      if (item.kind === "comment" && ((OPEN_STATUSES.has(item.status) && !read.has(item.id)) ||
+        (item.status === "needs-info" && userReplyPending))) unread.push(item.id);
+      continue;
+    }
+    const decision = findLast(markers, (marker) => marker.kind !== "cleaned-up");
+    const state = stateOf(item.status, decision, variant);
     const place = placeOf(item);
     const newest = place === undefined ? undefined : newestOfPlace.get(place);
     const replaced = newest !== undefined && newest !== item.id && state !== "applied";
-    return {
+    const madeBy = commentPick?.replyId === undefined ? undefined : item.replies.find((reply) => reply.id === commentPick.replyId);
+    events.push({
       feedbackId: item.id,
       source: item.kind,
       variant,
       pageUrl: item.pageUrl,
       status: item.status,
-      createdAt: item.createdAt,
+      createdAt: madeBy?.createdAt ?? item.createdAt,
       state: replaced ? "replaced" : state,
+      marker: markers.at(-1)?.kind ?? null,
       userReplyPending: item.replies.at(-1)?.author.kind === "user",
       ...(replaced ? { replacedBy: newest } : {}),
-    };
-  });
+    });
+  }
+  events.sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareIds(left.feedbackId, right.feedbackId));
   const lastApplied = events.map((event) => event.state).lastIndexOf("applied");
   const live = (event: PickEvent) => event.state === "eligible" || event.state === "waiting";
   // Closed without being applied: live picks a later applied pick decided, and replaced copies still open.
   const superseded = events.filter((event, index) => (index < lastApplied && live(event)) ||
-    (event.state === "replaced" && (event.status === "open" || event.status === "working" || event.status === "needs-info")))
+    (event.state === "replaced" && LIVE_STATUSES.has(event.status)))
     .map((event) => event.feedbackId);
   const after = events.slice(lastApplied + 1).filter(live);
   const next = after.at(-1) ?? null;
   const action: SlotAction = unread.length > 0 ? "read"
     : next === null ? (superseded.length > 0 ? "close" : "none")
       : next.userReplyPending ? "review" : next.state === "waiting" ? "clarify" : "apply";
+  const appliedEvent = lastApplied === -1 ? undefined : events[lastApplied]!;
   return {
     slot,
     events,
-    applied: lastApplied === -1 ? null : events[lastApplied]!.variant,
-    appliedBy: lastApplied === -1 ? null : events[lastApplied]!.feedbackId,
+    applied: appliedEvent?.variant ?? null,
+    appliedBy: appliedEvent?.feedbackId ?? null,
+    cleanupPending: appliedEvent?.marker === "applied",
     next,
     fallback: after.slice(0, -1).map((event) => event.feedbackId),
     superseded,
+    unrecorded: events.filter((event) => event.marker === "rendering" && event.state !== "applied")
+      .map((event) => event.feedbackId).reverse(),
     unread,
     action,
   };

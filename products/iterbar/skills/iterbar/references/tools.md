@@ -150,27 +150,37 @@ Inputs:
 - `slot`: the slot name (`choice.slot`).
 - `pageUrls`: the slot's page URL, and any other URL you found renders the same `Variants` element (1 to 20).
 - `commentPicks` (optional): comments you read as picking exactly one variant of this slot, as
-  `{ feedbackId, variant }`. Pass them on every call for the slot.
+  `{ feedbackId, variant, replyId? }`; `replyId` names the user reply that made the comment a pick, when its own text
+  did not, and the pick is ordered by that reply. Pass them on every call for the slot.
 - `readComments` (optional): ids of comments on those pages you read and found are not picks for this slot. Pass
   them on every call for the slot.
 
+The agent's replies on a pick record what it did, by their first line: ``Rendering variant `<variant>` of slot
+`<slot>`.`` before a render edit (with a `Before:` line naming what rendered), ``Applied variant `<variant>` of slot
+`<slot>`.`` once it is recorded `done`, `Not applied.` when it ends the pick or puts its render back without
+applying it, and `Cleaned up.` after deleting the discarded code. A comment with a `Rendering` or `Applied` line for
+the slot counts as a pick even when it is not in `commentPicks`.
+
 Result:
 
-- `events`: every pick, oldest first (by creation time, then id), each with `feedbackId`, `source`
-  (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state` and `userReplyPending` (the
-  thread's newest reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied`,
-  `closed` (done or resolved without being applied: declined, decided by a later pick, or marked done by the user),
-  `withdrawn` (archived before it was applied) or `replaced` (an earlier copy in the same batch place, with
-  `replacedBy`). A pick is `applied` when it is `done`, `resolved` or `archived` and the first line of the agent's
-  newest marker reply on it is ``Applied variant `<variant>`.`` for its variant rather than `Not applied.`.
+- `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
+  (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
+  record: `rendering`, `applied`, `not-applied`, `cleaned-up` or `null`) and `userReplyPending` (the thread's newest
+  reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (recorded done
+  after a `Rendering` line, and not ended by `Not applied.`), `closed` (done or resolved without being applied:
+  declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
+  `replaced` (an earlier copy in the same batch place, with `replacedBy`).
 - `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
-  pick's id, or `null`.
+  pick's id, or `null`; `cleanupPending`: its `Applied` line is posted and its clean-up is not recorded yet.
 - `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
 - `fallback`: older picks that stay eligible behind `next`, oldest first.
 - `superseded`: picks to close as `resolved` without applying them.
-- `unread`: open or working comments on the pages that are in neither `commentPicks` nor `readComments`.
-- `action`: `read` (classify the `unread` comments first), `apply`, `review` (read `next`'s user reply first),
-  `clarify` (change no code), `close` (only `superseded` is left) or `none`.
+- `unrecorded`: picks, newest first, whose newest record is a `Rendering` line that was never recorded applied or put
+  back.
+- `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
+  and ones waiting for the user (not picks) whose newest reply is the user's.
+- `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
+  (change no code), `close` (only `superseded` is left) or `none`.
 
 The same items always give the same answer, however often an event is delivered.
 

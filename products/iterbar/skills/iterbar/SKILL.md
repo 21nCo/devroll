@@ -177,12 +177,18 @@ pick for a slot belongs to one ordered history, which `get_slot_picks` reads: ap
 a time. A later pick (a correction, or a pick of the variant already shown) is the next event in that history; an
 archive withdraws the pick it is on and leaves the others in order.
 
-Your replies record what happened to a pick. The reply that records it applied starts with the line
-``Applied variant `<variant>`.``; one that closes it without applying it (declined, decided by a later pick, a
-replaced copy, or withdrawn while you applied it) starts with the line `Not applied.`. Start no other reply on a pick
-with either line. A pick counts as applied only once it is closed (`done`, `resolved` or `archived`) and your newest
-such line on it is the applied one: a pick the user marks Done in the bar without it is closed, not applied, and
-archiving an applied pick only puts it away. `needs-info` means waiting for the user; `open` or `working`, eligible.
+Your replies on a pick record what you did, by their first line; start no other reply on a pick with one of these:
+
+- ``Rendering variant `<variant>` of slot `<slot>`.`` right before you change the slot's render for it, with a second
+  line `Before:` naming what the slot rendered (its `Variants` element, or a variant directly);
+- ``Applied variant `<variant>` of slot `<slot>`.`` once it is recorded `done`;
+- `Not applied.` when you close it without applying it (declined, decided by a later pick, or a replaced copy), or put
+  back the render you changed for it;
+- `Cleaned up.` after deleting the discarded variants' code.
+
+A pick counts as applied only once you recorded it `done` after a `Rendering` line for it: a pick the user marks Done
+in the bar without one is closed, not applied, and archiving an applied pick only puts it away. `needs-info` means
+waiting for the user; `open` or `working`, eligible.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
 unique only within a page. Pass `get_slot_picks` the item's `pageUrl`, and also any other URL that you find renders
@@ -194,21 +200,24 @@ the same `Variants` element (a query string the app ignores, for example).
    `readComments`; those are handled as the sections above say. For a comment that chooses a winner but is not a
    clear pick, change no code: read it again with `get_feedback` and, only if it is still `open` or `working`, `reply`
    asking which slot and variant the user means, then `set_status` `needs-info`. When a later user reply in it names
-   one slot and variant without doubt, it is a comment pick from then on.
+   one slot and variant without doubt, it is a comment pick from then on: pass that reply's id as its `replyId`.
 2. If more than one `Variants` element named `choice.slot` can render under the item's `pageUrl` (`pageUrl` has no
    fragment, so different hash routes or views count), change no code: `reply` on the pick naming where each one
    renders, then `set_status` `needs-info`.
-3. Call `get_slot_picks`. First make the slot render `applied`: through its `Variants` element when `applied` is
-   null, or that variant directly. If it renders something else, an edit of yours was never recorded (a session
-   stopped, or the pick was withdrawn or declined meanwhile): put back that render from the code, which is all still
-   there, since nothing is cleaned up before a pick is recorded. The one exception: leave it when it renders `next`'s
-   variant and the action is `apply`. Then close every pick listed in `superseded`: read it again with `get_feedback`
-   and, only if it is still `open`, `working` or `needs-info`, `reply` starting with `Not applied.` that a later pick
-   for this slot decided it (or that it was sent again, for a replaced copy), then `set_status` `resolved` with
-   `expectedStatus` the status you read. Then follow the `action`:
-   - `read`: read each `unread` comment with `get_feedback`, and add it to `commentPicks` or `readComments` as step 1
-     says.
-   - `none` or `close`: nothing is left for this slot once the superseded picks are closed.
+3. Call `get_slot_picks`. First put back each render edit it lists in `unrecorded`, newest first, unless that pick is
+   `next` and the action is `apply` or `read`: read its thread, and if the slot renders its variant, put back what its
+   `Rendering` reply names on its `Before:` line (that code is all still there, since nothing is cleaned up before a
+   pick is applied); then `reply` starting with `Not applied.` that you put it back. Leave a render your replies do not
+   explain as it is, such as an earlier collapse or an edit the user made. If the `appliedBy` pick's `marker` is
+   still `rendering`, a session stopped after recording it `done`: post its `Applied` reply now. Then close every pick
+   listed in `superseded`: read it again with `get_feedback` and, only if it is still `open`, `working` or
+   `needs-info`, `reply` starting with `Not applied.` that a later pick for this slot decided it (or that it was sent
+   again, for a replaced copy), then `set_status` `resolved` with `expectedStatus` the status you read. Then follow
+   the `action`:
+   - `read`: read each `unread` comment with `get_feedback`, add it to `commentPicks` or `readComments` as step 1
+     says, and answer a user reply in a comment waiting for the user as the sections above say.
+   - `none` or `close`: once the superseded picks are closed, clean up as step 4 says if `cleanupPending` is true;
+     otherwise nothing is left for this slot.
    - `clarify`: `next` waits for the user. Change no code for this slot.
    - `review`: `next`'s thread ends with a user reply; read it. If it declines the pick, `reply` starting with
      `Not applied.` and `set_status` `resolved`: the `fallback` picks stay in order. If it names another variant of
@@ -225,14 +234,16 @@ the same `Variants` element (a query string the app ignores, for example).
      `working` for your own). If it fails with `status_changed`, change no code: go back to step 3.
    - Look at what the slot renders now, and decide:
      - It renders `next`'s variant directly already (an earlier pick, or an interrupted session, set it): change no
-       code, and go on to recording it.
+       code below; the `Rendering` reply names that same render as `Before:`.
      - It renders through `Variants`, or renders another variant directly, and `next`'s variant's code is still
        there: the render edit below sets it.
      - `next`'s variant's code is gone, or the slot cannot be found: change no code. `reply` naming what the slot
        renders and that the chosen variant's code is no longer there, then `set_status` `needs-info`.
    - Immediately before the render edit, call `get_slot_picks` again, and only after it read `next` again with
      `get_feedback` as the last read. Go on only while the action is still `apply` with the same `next`, and the item
-     is still `working` with no new user reply; otherwise change no code and go back to step 3.
+     is still `working` with no new user reply; otherwise change no code and go back to step 3. Then `reply` with the
+     `Rendering` line and the `Before:` line, unless your newest such reply on it already is that `Rendering` line
+     (an interrupted session).
    - Render edit: replace the `Variants` element (or the variant it renders directly) with `next`'s variant rendered
      directly from its own code, and change no other file: every other variant's code stays as it is.
    - Verify: run the build and the tests, and run `npx iterbar check` in the app's folder. It lists every slot that
@@ -240,22 +251,23 @@ the same `Variants` element (a query string the app ignores, for example).
      this slot must no longer be among them. Other slots it lists are the user's to choose; leave them.
    - Record it: call `get_slot_picks` again and read `next` again, as before the render edit. If it is not the same
      `next` with action `apply`, or the item is no longer `working`, or it has a user reply you have not read, change
-     nothing more and go back to step 3. Otherwise `reply` with the line ``Applied variant `<variant>`.``, then the
-     files you changed (skip this reply when your newest marker on it is already that line, from an interrupted
-     session). If the thread the reply returns shows a user reply you had not read before your own, handle it now as
-     step 3's `review` says: a decline gets a reply starting with `Not applied.` and `resolved`, anything but a
-     confirmation ends with no `done` and a return to step 3, and only a confirmation goes on. Then `set_status` `done` with `expectedStatus` `working`. If that
-     fails with `status_changed`, read it again: unless it is now `done` or `resolved`, the user withdrew it, so
-     `reply` starting with `Not applied.` and go back to step 3, which puts the render back or applies the next pick
-     through this same step (the other variants' code is all still there).
-   - Clean up, only after the pick is recorded: call `get_slot_picks` again. Unless `appliedBy` is this pick and
-     `next` is null, delete nothing and go back to step 3. Otherwise keep the applied variant's code at its own path
-     and under its own name; never move or rename it, or move it over the original, since other code may find either
-     by path or name. Delete only discarded code used nowhere else in the app: the other variants' components (the
-     original included), their imports, the `Variants` import if nothing else uses it, and test or story files written
-     only for them. A component another file still uses stays, whether it imports it or finds it by path (a glob, for
-     example). Run the build, the tests and `npx iterbar check` again, search for the deleted variants' names, `reply`
-     on the pick with what was removed, and go back to step 3 to close any picks the applied one decided.
+     nothing more and go back to step 3. Otherwise `set_status` `done` with `expectedStatus` `working`. If that fails
+     with `status_changed`, read it again: unless the user marked it `done` or `resolved` meanwhile, go back to step 3,
+     which puts the render back or applies the next pick through this same step (the other variants' code is all
+     still there). If the thread the status returns shows a user reply you had not read, handle it now as step 3's
+     `review` says: for a decline, put back what the slot rendered before your edit and `reply` starting with
+     `Not applied.`; for anything but a confirmation, answer it, `set_status` `needs-info` with `expectedStatus`
+     `done`, and go back to step 3, which puts the render back. Otherwise `reply` with the `Applied` line, then the
+     files you changed.
+   - Clean up, only after the pick is applied: call `get_slot_picks` again. Unless `appliedBy` is this pick,
+     `cleanupPending` is true and the action is `none` or `close`, delete nothing and go back to step 3. Otherwise keep
+     the applied variant's code at its own path and under its own name; never move or rename it, or move it over the
+     original, since other code may find either by path or name. Delete only discarded code used nowhere else in the
+     app: the other variants' components (the original included), their imports, the `Variants` import if nothing
+     else uses it, and test or story files written only for them. A component another file still uses stays, whether
+     it imports it or finds it by path (a glob, for example). Run the build, the tests and `npx iterbar check` again,
+     search for the deleted variants' names, `reply` on the pick starting with `Cleaned up.` and saying what was
+     removed, and go back to step 3 to close any picks the applied one decided.
 5. An applied pick is never applied again: a repeated event for it changes nothing. An interrupted session resumes
    from step 3, judging what the slot renders now. A user reply on an applied, closed or withdrawn pick never reopens
    it (an exception to reopening a thread on a reply, above): answer it, change no code for it, and if it asks for

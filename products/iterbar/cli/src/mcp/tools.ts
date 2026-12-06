@@ -318,23 +318,29 @@ export function registerTools(context: ToolContext): void {
   server.registerTool("get_slot_picks", {
     title: "Read a slot's winner picks",
     description:
-      "Read every winner pick for one Variants slot, oldest first (by creation time, then id), and what to do next. " +
-      "A pick is a choose_variant item for the slot, or a comment you name in commentPicks after reading it as " +
-      "choosing exactly one variant of this slot. A pick is applied once it is closed (done, resolved or archived) and " +
-      "the first line of your newest marker reply on it is \"Applied variant `<variant>`.\" for its variant, not " +
-      "\"Not applied.\". Otherwise done or resolved means closed without being applied, archived means withdrawn, " +
-      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
-      "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, which " +
-      "the slot should render. action says what to do: read the unread comments first (any open comment on the " +
-      "slot's pages you have not named in commentPicks or readComments), apply next, review next's user reply first, " +
-      "clarify (change no code while next waits for the user), close the superseded picks, or none. fallback lists " +
-      "older picks that stay eligible behind next. Call it again right before every code change: act only while it " +
-      "still names the same next.",
+      "Read every winner pick for one Variants slot, oldest first (by when it was made, then id), and what to do next. " +
+      "A pick is a choose_variant item for the slot, a comment you name in commentPicks after reading it as choosing " +
+      "exactly one variant of this slot, or a comment you already recorded a render of for this slot. Your replies " +
+      "record what happened, by their first line: \"Rendering variant `<variant>` of slot `<slot>`.\" before a render " +
+      "edit, \"Applied variant `<variant>` of slot `<slot>`.\" once it is recorded done, \"Not applied.\" when you end " +
+      "it or put its render back without applying it, and \"Cleaned up.\" after deleting the discarded code. A pick is " +
+      "applied once it is recorded done; otherwise done or resolved means closed without being applied, archived " +
+      "means withdrawn, needs-info means waiting for the user, and open or working means eligible. next is the newest " +
+      "eligible or waiting pick after the newest applied one; applied is the variant the newest applied pick " +
+      "(appliedBy) set, and cleanupPending says its clean-up is not recorded yet. unrecorded lists picks whose render " +
+      "edit was never recorded applied or put back. action says what to do: read the unread comments first, apply " +
+      "next, review next's user reply first, clarify (change no code while next waits for the user), close the " +
+      "superseded picks, or none. fallback lists older picks that stay eligible behind next. Call it again right " +
+      "before every code change: act only while it still names the same next.",
     inputSchema: {
       slot: z.string().min(1).max(200).describe("The slot name (choice.slot)."),
       pageUrls: z.array(pageUrlSchema).min(1).max(20).describe(
         "The slot's page URL, and any other URL you found renders the same Variants element."),
-      commentPicks: z.array(z.object({ feedbackId: idSchema, variant: z.string().min(1).max(200) })).max(100).optional()
+      commentPicks: z.array(z.object({
+        feedbackId: idSchema,
+        variant: z.string().min(1).max(200),
+        replyId: idSchema.optional().describe("The user reply that made the comment a pick, when its own text did not."),
+      })).max(100).optional()
         .describe("Comments you read as picking exactly one variant of this slot, with that variant."),
       readComments: z.array(idSchema).max(1000).optional()
         .describe("Comments on the slot's pages you read and found are not picks for this slot."),
