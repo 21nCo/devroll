@@ -1,0 +1,31 @@
+products/iterbar/vite/src/check/check.test.ts
+  s_f7f19bc56629c9::t_88748889e9639a 1,10,22,29-30
+products/iterbar/vite/src/check/fixture.test-support.ts
+  s_f7f19bc56629c9::t_2bdd9024a5e6e8 1-20
+products/iterbar/vite/src/check/output.test.ts
+  s_f7f19bc56629c9::t_275e03829257e3 2-3,10,23,30-31,176-180,184-199,210,215-216,221-222,224,232-267,378-410
+products/iterbar/vite/src/index.ts
+  s_f7f19bc56629c9::t_8b2d440510e58e 7,223-225,392,396-408
+products/iterbar/vite/src/check/index.ts
+  s_f7f19bc56629c9::t_1bd0e7cf8fdb4a 6-7,133-135,137-143,145,153,158-161
+products/iterbar/vite/src/check/output.ts
+  s_f7f19bc56629c9::t_63d31c63215c6d 6-8,88,115-117,119-120,123
+products/iterbar/vite/src/check/usage.ts
+  s_f7f19bc56629c9::t_2bf9c55a89c1f8 2,54-56,76,78-79,113,116,121-123,128,133-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "846b6c376c86b9ca2bdbaa3d69ce91425403b0f4",
+  "prompts": {},
+  "sessions": {
+    "s_f7f19bc56629c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "656c3a0c-deb3-49ea-b106-7622b0f5bc3c",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
