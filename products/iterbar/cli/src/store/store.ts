@@ -76,6 +76,8 @@ export interface OpenFeedbackStoreOptions {
    * @internal Test seam: runs after a new item's attachments are on disk and before its record is written.
    */
   readonly afterAttachmentsWritten?: (feedbackId: string) => Promise<void> | void;
+  /** @internal Test seam: runs right after a new item's folder is made, before anything is written in it. */
+  readonly afterDirectoryCreated?: (feedbackId: string) => Promise<void> | void;
 }
 
 /** Feedback, replies, status changes and attachments under a project's `.iterbar/`, owned by this process. */
@@ -241,6 +243,7 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #lock: StoreLockHandle;
   readonly #clock: StoreClock;
   readonly #afterAttachmentsWritten: OpenFeedbackStoreOptions["afterAttachmentsWritten"];
+  readonly #afterDirectoryCreated: OpenFeedbackStoreOptions["afterDirectoryCreated"];
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -250,6 +253,7 @@ class FileFeedbackStore implements FeedbackStore {
     this.#lock = lock;
     this.#clock = clock;
     this.#afterAttachmentsWritten = options.afterAttachmentsWritten;
+    this.#afterDirectoryCreated = options.afterDirectoryCreated;
   }
 
   get #root(): string {
@@ -435,6 +439,7 @@ class FileFeedbackStore implements FeedbackStore {
       const written: string[] = [];
       let madeAttachments = false;
       try {
+        await this.#afterDirectoryCreated?.(id);
         await mkdir(attachmentsDirectoryPath(this.#root, id));
         madeAttachments = true;
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the

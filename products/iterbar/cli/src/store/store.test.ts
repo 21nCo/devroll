@@ -448,9 +448,10 @@ describe("batch continuity", () => {
     let swap = false;
     let otherId: string | null = null;
     const store = await open({
-      afterAttachmentsWritten: async (feedbackId) => {
+      afterDirectoryCreated: async (feedbackId) => {
         if (!swap) return;
-        // The replacement holds an item with the same id and no attachments folder: feedback.json alone.
+        // Right after the comment's folder is made, the replacement holds an item with the same id and no attachments
+        // folder: feedback.json alone.
         await rename(feedbackDirectory, `${feedbackDirectory}-old`);
         await mkdir(join(feedbackDirectory, feedbackId), { recursive: true });
         otherId = feedbackId;
