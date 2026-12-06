@@ -20,7 +20,7 @@ import { deliveryContractProblems } from "./test-support/delivery.js";
 /** The built command line; the package's test script builds it first. */
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 const CLIENT_INFO = { name: "iterbar-protocol-test", version: "1.0.0" };
-const TOOL_NAMES = ["get_batch", "get_feedback", "list_feedback", "list_slots", "reply", "set_status", "wait_for_feedback"];
+const TOOL_NAMES = ["get_batch", "get_feedback", "get_slot_picks", "list_feedback", "list_slots", "reply", "set_status", "wait_for_feedback"];
 
 let root: string;
 let cleanup: () => Promise<void>;
@@ -240,6 +240,7 @@ describe("daemon_unavailable", { timeout: 60_000 }, () => {
     ["reply", { feedbackId: "feedback-1", text: "On it." }],
     ["set_status", { feedbackId: "feedback-1", status: "working" }],
     ["list_slots", {}],
+    ["get_slot_picks", { slot: "hero", pageUrls: ["http://localhost:5173/"] }],
     ["wait_for_feedback", { timeoutSeconds: 5 }],
   ];
 

@@ -1,0 +1,134 @@
+import type { Feedback, FeedbackStatus } from "@iterbar/core";
+
+/**
+ * Where a pick stands in its slot's history, from its status:
+ * - `eligible`: open or working, and not yet decided;
+ * - `waiting`: needs-info, waiting for the user to clarify;
+ * - `applied`: done, the variant the code was set to render;
+ * - `closed`: resolved, ended without being applied (declined, or superseded by a later pick);
+ * - `withdrawn`: archived by the user;
+ * - `replaced`: an earlier copy of a pick the user sent again in the same batch place.
+ */
+export type PickState = "eligible" | "waiting" | "applied" | "closed" | "withdrawn" | "replaced";
+
+/** What the agent does next for a slot. */
+export type SlotAction =
+  /** Apply `next`. */
+  | "apply"
+  /** `next`'s thread ends with a user reply: read it first (a decline, a correction, or a question). */
+  | "review"
+  /** `next` waits for the user (needs-info): change no code. */
+  | "clarify"
+  /** Close the `superseded` picks; nothing is left to apply. */
+  | "close"
+  /** Nothing to do for this slot. */
+  | "none";
+
+export interface PickEvent {
+  readonly feedbackId: string;
+  /** `choose_variant` for the bar's pick, `comment` for a comment the agent named as a clear pick. */
+  readonly source: "choose_variant" | "comment";
+  readonly variant: string;
+  readonly pageUrl: string;
+  readonly status: FeedbackStatus;
+  readonly createdAt: string;
+  readonly state: PickState;
+  /** The thread's newest reply is the user's: someone has to read it before the pick is acted on. */
+  readonly userReplyPending: boolean;
+  /** For a `replaced` pick, the copy that replaced it. */
+  readonly replacedBy?: string;
+}
+
+export interface SlotPicks {
+  readonly slot: string;
+  /** Every pick for the slot, oldest first: by creation time, then id, so ties and repeated delivery keep one order. */
+  readonly events: readonly PickEvent[];
+  /** The variant of the newest applied pick, which the code should render; null before any pick was applied. */
+  readonly applied: string | null;
+  /** The pick to act on: the newest eligible or waiting pick after the newest applied one. */
+  readonly next: PickEvent | null;
+  /** Older eligible or waiting picks after the newest applied one: they stay in order, behind `next`. */
+  readonly fallback: readonly string[];
+  /**
+   * Picks to close without applying (resolved): eligible or waiting ones older than the newest applied pick, which a
+   * later pick decided, and replaced copies that are still open, working or needs-info.
+   */
+  readonly superseded: readonly string[];
+  readonly action: SlotAction;
+}
+
+/** A comment the agent read as a pick of exactly one variant for the slot. */
+export interface CommentPick {
+  readonly feedbackId: string;
+  readonly variant: string;
+}
+
+const STATE_OF: Readonly<Record<FeedbackStatus, PickState>> = {
+  open: "eligible",
+  working: "eligible",
+  "needs-info": "waiting",
+  done: "applied",
+  resolved: "closed",
+  archived: "withdrawn",
+};
+
+function compareItems(left: Feedback, right: Feedback): number {
+  return Date.parse(left.createdAt) - Date.parse(right.createdAt) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+}
+
+/**
+ * The ordered pick history of `slot` on `pageUrls` from the store's items, and what to do next. Pure: the same items
+ * give the same answer however often, and in whatever order, they are delivered.
+ */
+export function reconcileSlot(
+  items: readonly Feedback[], slot: string, pageUrls: readonly string[], commentPicks: readonly CommentPick[] = [],
+): SlotPicks {
+  const pages = new Set(pageUrls);
+  const comments = new Map(commentPicks.map((pick) => [pick.feedbackId, pick.variant]));
+  const all = [...new Map(items.map((item) => [item.id, item])).values()].sort(compareItems);
+  const picks = all.filter((item) => pages.has(item.pageUrl) &&
+    (item.kind === "choose_variant" ? item.choice.slot === slot : comments.has(item.id)));
+  // A pick sent again in the same batch place (a retry, perhaps edited, perhaps without the choice) is replaced by the
+  // newest copy there, pick or not.
+  const placeOf = (item: Feedback) => (item.batchId !== undefined && item.batchIndex !== undefined ? `${item.batchId}\u0000${item.batchIndex}` : undefined);
+  const newestOfPlace = new Map<string, string>();
+  for (const item of all) {
+    const place = placeOf(item);
+    if (place !== undefined) newestOfPlace.set(place, item.id);
+  }
+  const events: PickEvent[] = picks.map((item) => {
+    const place = placeOf(item);
+    const newest = place === undefined ? undefined : newestOfPlace.get(place);
+    const replaced = newest !== undefined && newest !== item.id && STATE_OF[item.status] !== "applied";
+    return {
+      feedbackId: item.id,
+      source: item.kind,
+      variant: item.kind === "choose_variant" ? item.choice.variant : comments.get(item.id)!,
+      pageUrl: item.pageUrl,
+      status: item.status,
+      createdAt: item.createdAt,
+      state: replaced ? "replaced" : STATE_OF[item.status],
+      userReplyPending: item.replies.at(-1)?.author.kind === "user",
+      ...(replaced ? { replacedBy: newest } : {}),
+    };
+  });
+  const lastApplied = events.map((event) => event.state).lastIndexOf("applied");
+  const live = (event: PickEvent) => event.state === "eligible" || event.state === "waiting";
+  // Closed without being applied: live picks a later applied pick decided, and replaced copies still open.
+  const superseded = events.filter((event, index) => (index < lastApplied && live(event)) ||
+    (event.state === "replaced" && (event.status === "open" || event.status === "working" || event.status === "needs-info")))
+    .map((event) => event.feedbackId);
+  const after = events.slice(lastApplied + 1).filter(live);
+  const next = after.at(-1) ?? null;
+  const action: SlotAction = next === null ? (superseded.length > 0 ? "close" : "none")
+    : next.userReplyPending ? "review" : next.state === "waiting" ? "clarify" : "apply";
+  return {
+    slot,
+    events,
+    applied: lastApplied === -1 ? null : events[lastApplied]!.variant,
+    next,
+    fallback: after.slice(0, -1).map((event) => event.feedbackId),
+    superseded,
+    action,
+  };
+}

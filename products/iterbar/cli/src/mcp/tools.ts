@@ -5,6 +5,7 @@ import {
   feedbackKindSchema,
   feedbackStatusSchema,
   idSchema,
+  pageUrlSchema,
   timestampSchema,
   type AttachmentRef,
   type Feedback,
@@ -16,6 +17,7 @@ import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent
 import type { DaemonClient } from "./daemon-client.js";
 import { IterbarToolError } from "./errors.js";
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, waitForFeedback } from "./wait.js";
+import { reconcileSlot } from "./winner-picks.js";
 
 /**
  * Most attachment bytes one `get_batch` returns inline; the rest are referenced by their file paths, so a large batch
@@ -141,7 +143,7 @@ async function readAttachments(
   return { attachments, blocks };
 }
 
-/** Registers the seven Iterbar tools on `context.server`; each one is a client of the project's daemon. */
+/** Registers the eight Iterbar tools on `context.server`; each one is a client of the project's daemon. */
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
 
@@ -311,6 +313,31 @@ export function registerTools(context: ToolContext): void {
   }, (input) => run(context, async () => {
     const feedback = await client.setStatus(input.feedbackId, input.status, input.expectedStatus);
     return success({ feedback });
+  }));
+
+  server.registerTool("get_slot_picks", {
+    title: "Read a slot's winner picks",
+    description:
+      "Read every winner pick for one Variants slot, oldest first (by creation time, then id), and what to do next. " +
+      "A pick is a choose_variant item for the slot, or a comment you name in commentPicks after reading it as " +
+      "choosing exactly one variant of this slot. For picks, done means applied, resolved means closed without " +
+      "being applied (declined, or superseded by a later pick), archived means withdrawn, needs-info means waiting " +
+      "for the user, and open or working means eligible. next is the newest eligible or waiting pick after the newest " +
+      "applied one; applied is the variant the newest applied pick set. action says what to do: apply next, review " +
+      "next's user reply first, clarify (change no code while next waits for the user), close the superseded picks, " +
+      "or none. fallback lists older picks that stay eligible behind next (one becomes next if next is withdrawn or " +
+      "declined). Call it again right before every code change: act only while it still names the same next.",
+    inputSchema: {
+      slot: z.string().min(1).max(200).describe("The slot name (choice.slot)."),
+      pageUrls: z.array(pageUrlSchema).min(1).max(20).describe(
+        "The slot's page URL, and any other URL you found renders the same Variants element."),
+      commentPicks: z.array(z.object({ feedbackId: idSchema, variant: z.string().min(1).max(200) })).max(100).optional()
+        .describe("Comments you read as picking exactly one variant of this slot, with that variant."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, (input) => run(context, async () => {
+    const picks = reconcileSlot(await client.listFeedback(), input.slot, input.pageUrls, input.commentPicks ?? []);
+    return success({ ...picks });
   }));
 
   server.registerTool("list_slots", {

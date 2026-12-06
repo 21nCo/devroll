@@ -141,6 +141,33 @@ status you last read; the change is made only while the item still has it, check
 Result: `{ feedback }`. Setting the current status again changes nothing. With `expectedStatus`, an item whose status
 changed since you read it fails with `status_changed` and is left as it is.
 
+## `get_slot_picks`
+
+Reads one slot's winner picks as one ordered history and says what to do next. Read-only.
+
+Inputs:
+
+- `slot`: the slot name (`choice.slot`).
+- `pageUrls`: the slot's page URL, and any other URL you found renders the same `Variants` element (1 to 20).
+- `commentPicks` (optional): comments you read as picking exactly one variant of this slot, as
+  `{ feedbackId, variant }`. Pass them on every call for the slot.
+
+Result:
+
+- `events`: every pick, oldest first (by creation time, then id), each with `feedbackId`, `source`
+  (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state` and `userReplyPending` (the
+  thread's newest reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied`
+  (done), `closed` (resolved: declined, or decided by a later pick), `withdrawn` (archived) or `replaced` (an earlier
+  copy in the same batch place, with `replacedBy`).
+- `applied`: the variant of the newest applied pick, or `null`.
+- `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
+- `fallback`: older picks that stay eligible behind `next`, oldest first.
+- `superseded`: picks to close as `resolved` without applying them.
+- `action`: `apply`, `review` (read `next`'s user reply first), `clarify` (change no code), `close` (only
+  `superseded` is left) or `none`.
+
+The same items always give the same answer, however often an event is delivered.
+
 ## `list_slots`
 
 No inputs. Result: `{ pages }`, one entry per page URL that reported its slots, most recently reported last:
