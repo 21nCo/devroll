@@ -211,7 +211,10 @@ the same `Variants` element (a query string the app ignores, for example).
 3. Call `get_slot_picks`. First put back each render edit it lists in `unrecorded`, newest first, unless that pick is
    `next` and the action is `apply` or `read`: read its thread, and if the slot renders its variant, put back what its
    `Rendering` reply names on its `Before:` line (that code is all still there, since nothing is cleaned up before a
-   pick is applied); then `reply` starting with `Not applied.` that you put it back. Leave a render your replies do not
+   pick is applied); then `reply` starting with `Not applied.` that you put it back. For one that is `done` or
+   `resolved` (a session stopped before its `Applied` line, or the user marked it Done meanwhile), that reply also
+   asks whether they still want the variant, and you `set_status` `needs-info` with `expectedStatus` the status you
+   read: it then waits in front of the older picks, so none of them is applied or cleaned up until they answer. Leave a render your replies do not
    explain as it is, such as an earlier collapse or an edit the user made. Then close every pick
    listed in `superseded`: read it again with `get_feedback` and, only if it is still `open`, `working` or
    `needs-info`, `reply` starting with `Not applied.` that a later pick for this slot decided it (or that it was sent
@@ -248,7 +251,8 @@ the same `Variants` element (a query string the app ignores, for example).
      is still `working` with no new user reply; otherwise change no code and go back to step 3. Then `reply` with the
      `Rendering` line and the `Before:` line, unless your newest such reply on it already is that `Rendering` line
      (an interrupted session). If the thread that reply returns is no longer `working`, or shows a user reply you had
-     not read, change no code and go back to step 3.
+     not read, or `get_slot_picks` called again now no longer gives action `apply` with the same `next`, change no
+     code and go back to step 3.
    - Render edit: replace the `Variants` element (or the variant it renders directly) with `next`'s variant rendered
      directly from its own code, and change no other file: every other variant's code stays as it is.
    - Verify: run the build and the tests, and run `npx iterbar check` in the app's folder. It lists every slot that
@@ -257,9 +261,8 @@ the same `Variants` element (a query string the app ignores, for example).
    - Record it: call `get_slot_picks` again and read `next` again, as before the render edit. If it is not the same
      `next` with action `apply`, or the item is no longer `working`, or it has a user reply you have not read, change
      nothing more and go back to step 3. Otherwise `set_status` `done` with `expectedStatus` `working`. If that fails
-     with `status_changed`, read it again: unless the user marked it `done` or `resolved` meanwhile, go back to step 3,
-     which puts the render back or applies the next pick through this same step (the other variants' code is all
-     still there). If the thread the status returns shows a user reply you had not read, handle it now as step 3's
+     with `status_changed`, never post the `Applied` line: go back to step 3, which puts the render back and asks or
+     applies the next pick through this same step (the other variants' code is all still there). If the thread the status returns shows a user reply you had not read, handle it now as step 3's
      `review` says: for a decline, put back what the slot rendered before your edit and `reply` starting with
      `Not applied.`; for anything but a confirmation, answer it, `set_status` `needs-info` with `expectedStatus`
      `done`, and go back to step 3, which puts the render back. Otherwise `reply` with the `Applied` line, then the

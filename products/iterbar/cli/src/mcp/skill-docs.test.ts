@@ -62,6 +62,7 @@ describe("the shipped Iterbar skill", () => {
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
     expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
     expect(choose).toContain("When a session starts, run step 3 for every slot with a pick whose newest such line is Rendering or Applied, whatever its status");
+    expect(choose).toContain("it then waits in front of the older picks, so none of them is applied or cleaned up until they answer");
     expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
     expect(choose).toContain("read: read each unread comment with get_feedback, add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.
@@ -90,7 +91,7 @@ describe("the shipped Iterbar skill", () => {
     expect(at.every((index) => index > -1), JSON.stringify(at)).toBe(true);
     expect(at).toEqual([...at].sort((left, right) => left - right));
     // A withdrawal before the record never marks the pick applied, and the other variants' code is still there.
-    expect(apply).toContain("unless the user marked it done or resolved meanwhile, go back to step 3, which puts the render back or applies the next pick through this same step (the other variants' code is all still there)");
+    expect(apply).toContain("If that fails with status_changed, never post the Applied line: go back to step 3, which puts the render back and asks or applies the next pick through this same step (the other variants' code is all still there)");
     expect(apply).toContain("If the thread the status returns shows a user reply you had not read, handle it now as step 3's review says");
     expect(apply).toContain("next's variant's code is gone, or the slot cannot be found: change no code");
     expect(apply).toContain("Unless appliedBy is this pick, cleanupPending is true and the action is none or close, delete nothing and go back to step 3");
