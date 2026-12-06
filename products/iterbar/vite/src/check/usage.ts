@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Plugin as VitePlugin } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
@@ -26,64 +27,140 @@ export function usageKey(usage: Pick<VariantsUsage, "file" | "line" | "column">)
   return `${usage.file}:${usage.line}:${usage.column}`;
 }
 
+/** One usage of a location: the union of every compiled module's usage there (a file compiled with two queries). */
+export function mergeUsage(a: VariantsUsage | undefined, b: VariantsUsage): VariantsUsage {
+  if (!a || a.variants === null) return a ?? b;
+  if (b.variants === null) return b;
+  return { ...a, variants: [...new Set([...a.variants, ...b.variants])] };
+}
+
 /** `src/App.tsx:12:5 pricing: v1, v2` or `src/App.tsx:12:5 (slot not a literal): the variants are a function call`. */
 export function describeUsage(usage: VariantsUsage): string {
   const where = `${usageKey(usage)} ${usage.slot ?? "(slot not a literal)"}`;
   return usage.variants === null ? `${where}: ${usage.reason ?? "the variants cannot be read statically"}` : `${where}: ${usage.variants.join(", ")}`;
 }
 
-/**
- * Where one `iterbar check` collects the usages of the builds it requested. Only the plugin copies of those builds
- * find it ({@link checkCollectorOf}), and only while the check runs; any other build in the process has none, and
- * warns as usual.
- */
-export interface CheckCollector {
-  /** How many of the check's builds finished the Iterbar analysis; a build whose plugin never analysed counts for none. */
-  builds: number;
-  readonly usages: Map<string, VariantsUsage>;
-  /** Set when the check returns: a build that ends later (one a callback of the check's build starts) is not the check's. */
-  closed: boolean;
-}
-
-/** The `api` field of the check's own plugin that holds its {@link CheckCollector}. */
-export const CHECK_API = "iterbarCheck";
-
-/** The async scope of each running check, process-wide so every plugin copy (the app's Vite config bundles its own) shares it. */
-const CHECKS = Symbol.for("@iterbar/vite/check-scope");
-
-function checks(): AsyncLocalStorage<CheckCollector> {
-  const holder = globalThis as { [CHECKS]?: AsyncLocalStorage<CheckCollector> };
-  return (holder[CHECKS] ??= new AsyncLocalStorage<CheckCollector>());
-}
-
-/** Runs `build` (the check's builds) in the check's scope, which a build that one of its plugins starts inherits. */
-export function inCheck<T>(collector: CheckCollector, build: () => Promise<T>): Promise<T> {
-  return checks().run(collector, build);
-}
-
-function isCollector(value: unknown): value is CheckCollector {
-  const candidate = value as Partial<CheckCollector> | null;
-  return typeof candidate === "object" && candidate !== null && typeof candidate.builds === "number" && candidate.usages instanceof Map;
-}
-
-function isOpen(value: unknown): value is CheckCollector {
-  return isCollector(value) && value.closed !== true;
+/** One file of a build's output, as Rollup's `OutputBundle` or `RollupOutput` lists it, read only by these fields. */
+export interface OutputFile {
+  readonly type: "chunk" | "asset";
+  readonly fileName: string;
+  /** A chunk's modules, by module id. */
+  readonly modules?: Readonly<Record<string, unknown>>;
+  /** A chunk's static and dynamic imports: other chunks' file names and the ids of external modules. */
+  readonly imports?: readonly string[];
+  readonly dynamicImports?: readonly string[];
+  readonly facadeModuleId?: string | null;
+  readonly isEntry?: boolean;
+  /** A chunk's rendered code. */
+  readonly code?: string;
+  /** An asset's source files, when it is a file copied into the output (none for a bundled worker's files). */
+  readonly originalFileName?: string | null;
+  readonly originalFileNames?: readonly string[];
 }
 
 /**
- * The collector of the running check that requested the build whose resolved plugins are `plugins`, or null for any
- * other build: the check's own plugin among them carries it in its `api`, and a build that a plugin of the check's
- * build starts with its own config (SvelteKit's client build) runs in the check's scope ({@link inCheck}). A check
- * that has returned is closed, and no build finds it, though a callback it scheduled still runs in its scope.
+ * What the Iterbar plugin (or the check's worker probe) in one build of a running check reports about it, keyed by
+ * the build's Vite environment.
  */
-export function checkCollectorOf(plugins: readonly { readonly api?: unknown }[]): CheckCollector | null {
-  for (const plugin of plugins) {
-    const collector = (plugin.api as Record<string, unknown> | undefined)?.[CHECK_API];
-    if (isCollector(collector)) return isOpen(collector) ? collector : null;
-  }
-  const scoped = checks().getStore();
-  return isOpen(scoped) ? scoped : null;
+export interface BuildReport {
+  /** The build's Vite environment: a check-owned build's is the one the check built. */
+  readonly environment: object;
+  /** The environment's name, for diagnostics. */
+  readonly name: string;
+  /** The project root of the build's config. */
+  readonly root: string;
+  /** Whether it is a worker that a build of the check bundles. */
+  readonly worker: boolean;
+  /** The modules its runtime provides (Vite's `resolve.builtins`), which load no package. */
+  readonly builtins: readonly (string | RegExp)[];
+  /** The Iterbar analysis' usages by module id once its analysis finished; null without the analysis (a worker probe). */
+  usages: ReadonlyMap<string, readonly VariantsUsage[]> | null;
+  /** The build's generated output, every output of it in turn; null until one is generated. */
+  output: readonly OutputFile[] | null;
+  /** Whether the build has closed (its last hook ran): a build it started must have, before the check accepts it. */
+  done: boolean;
 }
+
+/**
+ * One build the check owns, while it runs. The Iterbar plugin copies of that build, and of each build or worker it
+ * starts (SvelteKit's client build, a bundled worker), run in its async scope ({@link inCheckBuild}) and report there.
+ * When the build returns, the scope closes: a build that runs later (one a callback started) is not the check's, and
+ * warns as any other build.
+ */
+export interface CheckScope {
+  open: boolean;
+  /** The check the build belongs to: a build of another check, run from one of this build's hooks, is not refused. */
+  readonly check: object;
+  readonly reports: BuildReport[];
+}
+
+/** The async scope of each running check build, process-wide so every plugin copy (the app's Vite config bundles its own) shares it. */
+const CHECKS = Symbol.for("@iterbar/vite/check-scope-v2");
+
+function scopes(): AsyncLocalStorage<CheckScope> {
+  const holder = globalThis as { [CHECKS]?: AsyncLocalStorage<CheckScope> };
+  return (holder[CHECKS] ??= new AsyncLocalStorage<CheckScope>());
+}
+
+/** Runs one check-owned build in its scope, which every build or worker it starts inherits. */
+export function inCheckBuild<T>(scope: CheckScope, build: () => Promise<T>): Promise<T> {
+  return scopes().run(scope, build);
+}
+
+/** The open check scope the current hook runs in, or null for any other build (or a check build that has returned). */
+export function checkScope(): CheckScope | null {
+  const scope = scopes().getStore();
+  return scope?.open === true && Array.isArray(scope.reports) ? scope : null;
+}
+
+/** The report of `environment` in `scope`, made on first use. */
+export function reportOf(scope: CheckScope, environment: object, describe: () => BuildDescription): BuildReport {
+  const known = scope.reports.find((report) => report.environment === environment);
+  if (known) return known;
+  const report: BuildReport = { environment, ...describe(), usages: null, output: null, done: false };
+  scope.reports.push(report);
+  return report;
+}
+
+/** What a report says about its build before the build reports anything. */
+export type BuildDescription = Pick<BuildReport, "name" | "root" | "worker" | "builtins">;
+
+/** How a check's report names a build and its project, by its Vite environment. */
+export function describeBuild(environment: {
+  readonly name: string;
+  readonly config: { readonly root: string; readonly isWorker: boolean; readonly resolve: { readonly builtins: readonly (string | RegExp)[] } };
+}): BuildDescription {
+  const { root, isWorker, resolve } = environment.config;
+  return { name: environment.name, root, worker: isWorker === true, builtins: resolve.builtins };
+}
+
+/** Adds one output of a build (a build with several outputs generates each in turn) to its report. */
+export function addOutput(report: BuildReport, files: readonly OutputFile[]): void {
+  report.output = [...(report.output ?? []), ...files];
+}
+
+/**
+ * The worker probe: in each worker a check build bundles, it reports the worker's output, so that a worker the Iterbar
+ * plugin does not analyse is matched and judged by it too. The check adds it to its own config's worker plugins, and
+ * the Iterbar plugin to those of a build that a check build starts, both through Vite's config merge.
+ */
+export const workerProbe: VitePlugin = {
+  name: "iterbar-check-worker",
+  buildStart() {
+    const scope = checkScope();
+    if (scope && this.environment.config.isWorker) reportOf(scope, this.environment, () => describeBuild(this.environment));
+  },
+  generateBundle: {
+    order: "post",
+    handler(_options, bundle) {
+      const scope = checkScope();
+      if (!scope || !this.environment.config.isWorker) return;
+      const report = reportOf(scope, this.environment, () => describeBuild(this.environment));
+      // The Iterbar plugin, when the worker has it too, reports the same output.
+      if (report.usages === null) addOutput(report, Object.values(bundle) as OutputFile[]);
+    },
+  },
+};
 
 /** The parts of a resolved Vite config whose `build.watch` makes a build return a watcher before it compiles. */
 interface WatchedConfig {
@@ -92,9 +169,9 @@ interface WatchedConfig {
 }
 
 /**
- * Turns `build.watch` off, top-level and in every environment, for a build of a running check: one that a plugin of the
- * check's build starts with its own config inherits neither the check's plugin nor its watch setting, and a watching
- * build would return before it compiles and never end.
+ * Turns `build.watch` off, top-level and in every environment, for a build that a check build starts with its own
+ * config: it inherits neither the check's plugin nor its watch setting, and a watching build would return before it
+ * compiles and never end.
  */
 export function buildOnce(config: WatchedConfig): void {
   config.build.watch = null;

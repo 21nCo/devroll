@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "v
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildOnce, checkCollectorOf } from "./check/usage.js";
+import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -220,7 +220,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
     config(user, env) {
-      if (env.command === "build") return null;
+      // A build that a build of a running `iterbar check` starts with its own config (SvelteKit's client build) gets
+      // the check's worker probe, as the check's own builds do, so its workers are matched to its output.
+      if (env.command === "build") return checkScope() ? { worker: { plugins: () => [workerProbe] } } : null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
@@ -228,9 +230,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     configResolved(resolved) {
       storeOf(resolved);
       if (!building(resolved)) return;
-      // A build of a running `iterbar check` (one a plugin of its build starts too) builds once, so the check waits for it;
-      // the check counts it when its analysis finishes (buildEnd). Any other build warns.
-      if (checkCollectorOf(resolved.plugins)) buildOnce(resolved);
+      // A build that a build of a running `iterbar check` starts with its own config (SvelteKit's client build) builds
+      // once: it is the check's, and must report its analysis and output before the check's build returns.
+      if (checkScope() && !resolved.isWorker) buildOnce(resolved);
       reactCode.watch(resolved.plugins);
       readSvelteCompiles(resolved);
     },
@@ -355,9 +357,21 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       });
     },
 
-    async buildEnd() {
+    buildStart() {
+      const config = this.environment.getTopLevelConfig();
+      const scope = building(config) ? checkScope() : null;
+      if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment));
+    },
+
+    async buildEnd(error) {
       const config = this.environment.getTopLevelConfig();
       if (!building(config)) return;
+      // A build that failed before its graph was complete has no analysis: the modules Babel had yet to compile are
+      // not unreadable usages.
+      if (error) {
+        analysis.abort();
+        return;
+      }
       const graph: ModuleGraph = {
         ids: this.getModuleIds(),
         importsOf: (id) => {
@@ -370,14 +384,34 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         resolve: async (source, importer) => (await this.resolve(source, importer))?.id ?? null,
         builtins: this.environment.config.resolve.builtins,
       };
-      await analysis.finish(sourceRootOf(config), graph, (message) => this.warn(message), this.environment.name, checkCollectorOf(config.plugins));
+      // A build of a running `iterbar check` reports its usages there, and the check keeps those its output has. Any
+      // other build warns.
+      const scope = checkScope();
+      const usages = await analysis.finish(sourceRootOf(config), graph, scope ? null : (message) => this.warn(message), this.environment.name);
+      if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment)).usages = usages;
     },
 
-    // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
-    async closeBundle() {
-      const key = this.environment.getTopLevelConfig();
-      const state = servers.get(key);
-      if (state) await closeServer(key, state);
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const scope = building(this.environment.getTopLevelConfig()) ? checkScope() : null;
+        if (scope) addOutput(reportOf(scope, this.environment, () => describeBuild(this.environment)), Object.values(bundle) as OutputFile[]);
+      },
+    },
+
+    closeBundle: {
+      // After every other close hook has finished (Rollup runs them in parallel otherwise): a build a check build
+      // started is done only once its last hook ran.
+      order: "post",
+      sequential: true,
+      async handler() {
+        const key = this.environment.getTopLevelConfig();
+        const scope = building(key) ? checkScope() : null;
+        if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment)).done = true;
+        // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
+        const state = servers.get(key);
+        if (state) await closeServer(key, state);
+      },
     },
   };
 }

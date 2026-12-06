@@ -1,6 +1,11 @@
 import { resolve } from "node:path";
 import { createBuilder, type InlineConfig, type Plugin } from "vite";
-import { CHECK_API, describeUsage, inCheck, isLeftover, type CheckCollector, type VariantsUsage } from "./usage.js";
+import { VariantsAnalysis } from "./analysis.js";
+import { coverBuild } from "./output.js";
+import {
+  checkScope, describeUsage, inCheckBuild, isLeftover, mergeUsage, usageKey, workerProbe, type BuildReport, type CheckScope, type OutputFile,
+  type VariantsUsage,
+} from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
 
@@ -19,13 +24,16 @@ export interface CheckOptions {
 }
 
 export interface CheckResult {
-  /** Whether no slot has more than one variant, and the analysis ran. */
+  /** Whether no slot has more than one variant, every build succeeded, and the check covered every output. */
   readonly passed: boolean;
-  /** Every `Variants` usage found, in file order. */
+  /** Every `Variants` usage found, in file order; with an error, those whose analysis finished, even in a build that then failed. */
   readonly usages: readonly VariantsUsage[];
   /** The usages with more than one variant, or whose variants cannot be read. */
   readonly leftovers: readonly VariantsUsage[];
-  /** Why the check could not run (the build failed, or no build used the plugin), or null. */
+  /**
+   * Why the check could not pass whatever the usages: a build failed, or an output it cannot cover (a build or worker
+   * no analysis read that may use Variants), one per line; or null.
+   */
   readonly error: string | null;
   /** What `iterbar check` prints. */
   readonly report: string;
@@ -40,7 +48,12 @@ function plural(count: number, one: string, many = `${one}s`): string {
 }
 
 function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUsage[], error: string | null): string {
-  if (error !== null) return `iterbar check failed: ${error}\n`;
+  if (error !== null) {
+    // What the finished builds found stays in the report.
+    const found = leftovers.length === 0 ? "" : `${plural(leftovers.length, "Variants usage")} found so far still `
+      + `${leftovers.length === 1 ? "has" : "have"} more than one variant:\n${leftovers.map((usage) => `  ${describeUsage(usage)}`).join("\n")}\n`;
+    return `iterbar check failed: ${error}\n${found}`;
+  }
   if (leftovers.length === 0) {
     return usages.length === 0
       ? "iterbar check passed: the build has no Variants slots.\n"
@@ -53,19 +66,18 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
 }
 
 /**
- * The check's own plugin. It carries the check's collector in its `api`, where the Iterbar plugin copies of the build it
- * requested find it ({@link CHECK_API}), and keeps the check to one build that ends: the app's `build.watch`, top-level
- * or of an environment, is turned off after every other plugin's config hooks (Vite's config merge skips a `null`, so
- * an inline `build.watch: null` cannot).
+ * The check's own plugin. It keeps the check to builds that end: the app's `build.watch`, top-level or of an
+ * environment, is turned off after every other plugin's config hooks (Vite's config merge skips a `null`, so an inline
+ * `build.watch: null` cannot). It adds the {@link workerProbe} to the worker plugins, which Vite merges with the app's.
  */
-function checkPlugin(collector: CheckCollector): Plugin {
+function checkPlugin(): Plugin {
   return {
     name: "iterbar-check",
     enforce: "post",
-    api: { [CHECK_API]: collector },
     config(config) {
       if (config.build) config.build.watch = null;
       for (const environment of Object.values(config.environments ?? {})) if (environment.build) environment.build.watch = null;
+      return { worker: { plugins: () => [workerProbe] } };
     },
     configEnvironment(_name, environment) {
       if (environment.build) environment.build.watch = null;
@@ -73,43 +85,125 @@ function checkPlugin(collector: CheckCollector): Plugin {
   };
 }
 
+function message(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** The files of what `builder.build` returned: one output, several (an output array), or a watcher, which has none. */
+function outputFiles(result: unknown): OutputFile[] {
+  return (Array.isArray(result) ? result : [result]).flatMap((item: unknown) => {
+    const output = (item as { output?: unknown } | null)?.output;
+    return Array.isArray(output) ? output as OutputFile[] : [];
+  });
+}
+
 /**
- * `iterbar check`: builds the app as `vite build` does (its config, plugins and output), with the Iterbar plugin's
- * analysis recording every `Variants` usage the framework compilers read. It passes when every usage has exactly one
- * variant. A usage whose variants cannot be read statically counts as more than one, and so does a build that never
- * ran the Iterbar plugin: the check fails closed.
+ * `iterbar check`: builds the app as `vite build` does (its config, plugins and output), each requested build in turn,
+ * and reads every `Variants` usage of Vite's final output from the Iterbar plugin's analysis of the build that made it:
+ * each build the check runs, each build one of them starts (SvelteKit's client build) and each worker they bundle. It
+ * passes when every usage has exactly one variant. A usage whose variants cannot be read statically counts as more than
+ * one, and an output no analysis read fails the check unless it shows no use of an Iterbar package: the check fails
+ * closed. A failed build fails it too; the usages of the builds that finished stay in the result.
  */
 export async function runCheck(options: CheckOptions = {}): Promise<CheckResult> {
-  const collector: CheckCollector = { builds: 0, usages: new Map(), closed: false };
+  const found = new Map<string, VariantsUsage>();
+  const problems: string[] = [];
+  const analysis = new VariantsAnalysis();
   let error: string | null = null;
+  let closed = false;
   try {
-    await inCheck(collector, async () => {
-      const builder = await createBuilder({
-        logLevel: "warn",
-        ...options.inlineConfig,
-        plugins: [...(options.inlineConfig?.plugins ?? []), checkPlugin(collector)],
-        ...(options.root === undefined ? {} : { root: resolve(options.root) }),
-        ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
-        ...(options.mode === undefined ? {} : { mode: options.mode }),
-      }, null);
-      // A watching build would return before it compiles, and never end.
-      const watching = Object.values(builder.environments).filter((environment) => environment.config.build.watch);
-      if (watching.length > 0) {
-        error = `build.watch is still on for the ${watching.map((environment) => environment.name).join(", ")} build; iterbar check builds once`;
-      } else {
+    const builder = await createBuilder({
+      logLevel: "warn",
+      ...options.inlineConfig,
+      plugins: [...(options.inlineConfig?.plugins ?? []), checkPlugin()],
+      ...(options.root === undefined ? {} : { root: resolve(options.root) }),
+      ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+    }, null);
+    // A watching build would return before it compiles, and never end.
+    const watching = Object.values(builder.environments).filter((environment) => environment.config.build.watch);
+    if (watching.length > 0) {
+      error = `build.watch is still on for the ${watching.map((environment) => environment.name).join(", ")} build; iterbar check builds once`;
+    } else {
+      // The check owns this builder: its builds run one at a time, each in its own scope, however the app's builder
+      // requests them (together with Promise.all, or without waiting).
+      const build = builder.build.bind(builder);
+      let queue: Promise<unknown> = Promise.resolve();
+      /** This check, which its builds' scopes name, and the worker reports of its finished builds. */
+      const check = {};
+      const workers: BuildReport[] = [];
+      /** The builds a hook of a running build requested, which were refused, and those that ran. */
+      const refused = new Set<{ readonly name: string }>();
+      const built = new Set<{ readonly name: string }>();
+      const collect = (coverage: { usages: readonly VariantsUsage[] }) => {
+        for (const usage of coverage.usages) found.set(usageKey(usage), mergeUsage(found.get(usageKey(usage)), usage));
+      };
+      builder.build = (environment) => {
+        // A build that a running build of the check requests (from one of its hooks) would wait for the build it runs
+        // in, which waits for it: refused, by name.
+        if (checkScope()?.check === check) {
+          refused.add(environment);
+          const refusal = Promise.reject(new Error(`the ${environment.name} build was requested while another build of the check ran; iterbar check runs builds one at a time`));
+          refusal.catch(() => {});
+          return refusal as ReturnType<typeof build>;
+        }
+        const run = queue.then(async () => {
+          if (closed) throw new Error(`iterbar check returned before the ${environment.name} build`);
+          // A late config hook can turn watch on again: refused before Vite starts a watcher, and the check fails even
+          // when the app's builder ignores the refusal.
+          if (environment.config.build.watch) {
+            const refusal = `build.watch is still on for the ${environment.name} build; iterbar check builds once`;
+            error ??= refusal;
+            throw new Error(refusal);
+          }
+          const scope: CheckScope = { open: true, check, reports: [] };
+          try {
+            const result = await inCheckBuild(scope, () => build(environment));
+            scope.open = false;
+            const coverage = coverBuild(scope, environment, outputFiles(result), analysis, workers);
+            workers.push(...scope.reports.filter((report) => report.worker));
+            built.add(environment);
+            collect(coverage);
+            problems.push(...coverage.problems);
+            return result;
+          } catch (cause) {
+            // The usages the build's analysis and the builds it started had finished stay in the result; the next
+            // requested build still runs.
+            scope.open = false;
+            collect(coverBuild(scope, environment, [], analysis, workers));
+            // With no output to match them to, the workers whose analysis finished keep their usages too.
+            for (const report of scope.reports) if (report.worker && report.usages) collect({ usages: [...report.usages.values()].flat() });
+            error ??= `the ${environment.name} build failed: ${message(cause)}`;
+            throw cause;
+          } finally {
+            scope.open = false;
+          }
+        });
+        queue = run.catch(() => {});
+        return run;
+      };
+      try {
         await builder.buildApp();
+      } catch (cause) {
+        error ??= `the build failed: ${message(cause)}`;
       }
-      if (error === null && collector.builds === 0) {
-        error = "the build did not use the Iterbar Vite plugin; add iterbar() from @iterbar/vite to the Vite config's plugins";
+      // Every build the app's builder requested ends before the check returns, awaited or not.
+      for (let pending = null as Promise<unknown> | null; pending !== queue;) {
+        pending = queue;
+        await pending;
       }
-    });
+      if (error === null && built.size === 0) error = "the app's builder requested no build";
+      // A refused build that never ran after all is one the check did not cover.
+      for (const environment of refused) if (!built.has(environment)) problems.push(`the ${environment.name} build was requested while another build of the check ran, and never ran`);
+    }
   } catch (cause) {
-    error = `the build failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    error ??= `the build failed: ${message(cause)}`;
   } finally {
-    // A build that ends after this, such as one a plugin's callback starts later in the check's scope, is not the check's.
-    collector.closed = true;
+    closed = true;
   }
-  const usages = [...collector.usages.values()].sort(byLocation);
+  if (error === null && problems.length > 0) error = problems.join("\n");
+  else if (problems.length > 0) error = [error, ...problems].join("\n");
+  const usages = [...found.values()].sort(byLocation);
   const leftovers = usages.filter(isLeftover);
   return { passed: error === null && leftovers.length === 0, usages, leftovers, error, report: report(usages, leftovers, error) };
 }

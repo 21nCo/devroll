@@ -60,6 +60,7 @@
   },
   "devDependencies": {
     "@jridgewell/trace-mapping": "^0.3.31",
+    "@sveltejs/kit": "^2.70.4",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
     "@types/babel__core": "^7.20.5",
     "@types/node": "^22.15.30",
