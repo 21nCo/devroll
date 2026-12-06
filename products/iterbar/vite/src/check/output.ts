@@ -43,14 +43,14 @@ function graphOf(output: readonly OutputFile[]): { modules: Set<string>; externa
 }
 
 /**
- * Whether any chunk of these outputs may load a file: its code names the file, as written or URI-encoded (as Vite writes
- * a worker's URL), or a chunk's code is not available.
+ * Whether any chunk of these outputs may load a file: its code names the file, or a chunk's code is not available. A
+ * name with characters that a URL or a string literal may encode (a space, a quote, any non-ASCII letter) is assumed
+ * loaded.
  */
 function loads(outputs: readonly (readonly OutputFile[])[], fileName: string): boolean {
   const name = fileName.slice(fileName.lastIndexOf("/") + 1);
-  const encoded = encodeURI(name);
-  return outputs.some((output) => output.some((file) => file.type === "chunk"
-    && (typeof file.code !== "string" || file.code.includes(name) || file.code.includes(encoded))));
+  if (!/^[\w.-]+$/.test(name)) return true;
+  return outputs.some((output) => output.some((file) => file.type === "chunk" && (typeof file.code !== "string" || file.code.includes(name))));
 }
 
 /**
@@ -143,7 +143,7 @@ export function coverBuild(
       // plugin writes into the HTML) is not part of the bundled code.
       const worker = workers.find((report) => report.output?.some((emitted) => emitted.fileName === file.fileName));
       // A worker can start another one: Vite emits both into the app's output, and only the first one's code names it.
-      const code = [unit.output, ...workers.map((report) => report.output ?? [])];
+      const code = [unit.output, ...own.map((report) => report.output ?? [])];
       if (worker !== undefined || (SCRIPT_ASSET.test(file.fileName) && loads(code, file.fileName))) cover(unit, worker, file.fileName);
     }
     for (const id of modules) {
