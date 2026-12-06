@@ -551,6 +551,15 @@ class FileFeedbackStore implements FeedbackStore {
           // Still in place, or out but not yet durably: the write is not refused, but neither confirmed. A resend of the
           // attempt gets this item, or, while the take-back is not flushed, fails rather than file it a second time.
           if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made, taken === "unflushed");
+          // Still visible: announced, as the bar may find it by a lookup and never resend it. A failed announcement
+          // leaves it for the resend to announce, and the take-back's failure is what the write reports.
+          if (taken === "in" && sameFile(made, await statOrNull(directory))) {
+            try {
+              this.#announce(attemptId, feedback, options);
+            } catch {
+              // Reported below.
+            }
+          }
           throw new Error(`Batch ${content.batchId} could not be confirmed while ${id} was written, and ${id} could not be taken back out`, { cause: problem });
         }
       }
@@ -587,12 +596,12 @@ class FileFeedbackStore implements FeedbackStore {
       await removeStaging(away).catch(() => undefined);
       return "out";
     }
-    // Something else was put there meanwhile, or what was moved can't be told: it goes back where it was, if it is
-    // still what was moved (a folder put at the private name since is not moved into the item's place), and only another
-    // item going back means this one is out.
     // Moved, but what was moved can't be told: not durably out, so a resend waits for a flush to settle it.
     if (moved === undefined) return "unflushed";
     if (moved === null) return "in";
+    // Something else was put there meanwhile: it goes back where it was, if it is still what was moved (a folder put at
+    // the private name since is not moved into the item's place), and only another item going back means this one is
+    // out.
     const still = await statOrNull(away);
     if (still === undefined || still === null || !sameFile(moved, still)) return "in";
     const restored = await renameDirectory(away, directory).then(() => true, () => false);

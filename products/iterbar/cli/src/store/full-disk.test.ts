@@ -173,7 +173,7 @@ it("removes a new item's private folder that a failed write left, in Delete all 
  * Opens the store so that the batch's first comment is removed in place right before the continuation is published,
  * then `breakTakeBack` runs; writes that comment and sends the continuation, which fails without a refusal.
  */
-async function continueRemovedBatch(breakTakeBack: () => void) {
+async function continueRemovedBatch(breakTakeBack: () => void, announce?: (feedback: { id: string }) => void) {
   let remove: string | null = null;
   store = await openFeedbackStore(root, {
     beforePublish: async () => {
@@ -186,7 +186,7 @@ async function continueRemovedBatch(breakTakeBack: () => void) {
   const first = await store.create({ ...inBatch, batchIndex: 0 });
   remove = first.id;
   const continued = { ...inBatch, batchIndex: 1, batchContinues: first.id, attemptId: "attempt-1" };
-  const error = await store.create(continued).then(() => null, (cause: unknown) => cause);
+  const error = await store.create(continued, {}, announce ? { announce } : {}).then(() => null, (cause: unknown) => cause);
   remove = null;
   expect(error).toBeInstanceOf(Error);
   expect(error).not.toMatchObject({ code: "batch_changed" });
@@ -194,17 +194,18 @@ async function continueRemovedBatch(breakTakeBack: () => void) {
 }
 
 it("does not refuse a continuation it could not take back out, and files its resend as that item", async () => {
-  // The new item can't be moved back out.
-  const { continued, error } = await continueRemovedBatch(() => void (disk.failRenameOf = /[/\\]feedback[/\\][a-z0-9][^/\\]*$/));
+  // The new item can't be moved back out. It stays visible, so it is announced although the write fails.
+  const announced: string[] = [];
+  const announce = (feedback: { id: string }) => void announced.push(feedback.id);
+  const { continued, error } = await continueRemovedBatch(() => void (disk.failRenameOf = /[/\\]feedback[/\\][a-z0-9][^/\\]*$/), announce);
   expect(error.message).toContain("could not be taken back out");
   disk.failRenameOf = null;
   const listed = await store!.list();
   expect(listed).toHaveLength(1);
   const [left] = listed;
   expect(left).toMatchObject({ batchIndex: 1 });
-  // Never answered before, so its first answer announces it, and only that one.
-  const announced: string[] = [];
-  const announce = (feedback: { id: string }) => void announced.push(feedback.id);
+  expect(announced).toEqual([left!.id]);
+  // Its resends answer with it, and announce it no more.
   expect(await store!.create(continued, {}, { announce })).toEqual(left);
   expect(await store!.create(continued, {}, { announce })).toEqual(left);
   expect(announced).toEqual([left!.id]);
