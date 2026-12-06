@@ -38,7 +38,7 @@ vi.mock("../store/files.js", async (importOriginal) => {
       }
       return actual.removeFile(path);
     },
-    // A new item's record is written to a temporary file first (the requests here send no attachments).
+    // A new item's record is written in its private folder (the requests here send no attachments).
     async writeNewFile(...args: Parameters<typeof actual.writeNewFile>) {
       if (faults.writeRecord) {
         faults.writeRecord = false;
@@ -234,10 +234,10 @@ describe("an error reporter whose promise rejects", () => {
       exited.then((reason) => Promise.reject(new Error(reason))),
     ]);
 
-    // A real failure inside the request: the store's temporary directory is not a directory.
-    const tmp = iterbarPaths(root).tmpDirectory;
-    await rm(tmp, { recursive: true });
-    await writeFile(tmp, "");
+    // A real failure inside the request: the store's feedback directory is not a directory.
+    const feedbackDirectory = iterbarPaths(root).feedbackDirectory;
+    await rm(feedbackDirectory, { recursive: true });
+    await writeFile(feedbackDirectory, "");
     const form = await multipart({ feedback: chooseVariantDraft });
     const request = { method: "POST", path: "/feedback", headers: { ...bearer(info.token), ...form.headers }, body: form.body };
     const failed = await send(info, request);
@@ -247,8 +247,8 @@ describe("an error reporter whose promise rejects", () => {
     // Node would have terminated the process by now if the reporter's rejection had gone unhandled.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(child.exitCode, stderr).toBeNull();
-    await rm(tmp);
-    await mkdir(tmp);
+    await rm(feedbackDirectory);
+    await mkdir(feedbackDirectory);
     expect((await send(info, request)).status).toBe(201);
     expect(child.exitCode, stderr).toBeNull();
     expect(stderr).toContain("reported: ");

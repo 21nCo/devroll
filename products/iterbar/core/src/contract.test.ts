@@ -546,6 +546,13 @@ describe("feedback invariants", () => {
     expect(api.daemonErrorCodeSchema.parse("batch_changed")).toBe("batch_changed");
   });
 
+  it("accepts a draft's attempt id, a safe id, and never stores it", () => {
+    expect(api.feedbackDraftSchema.parse({ ...draft, attemptId: "attempt-1" })).toMatchObject({ attemptId: "attempt-1" });
+    expect(api.feedbackDraftSchema.parse(draft)).not.toHaveProperty("attemptId");
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...draft, attemptId: "Attempt 1" })).toThrow(InvalidMessageError);
+    expect(parseMessage(feedbackSchema, { ...comment, attemptId: "attempt-1" })).not.toHaveProperty("attemptId");
+  });
+
   it("rejects a screenshot together with a reason it is unavailable", () => {
     expect(() => parseMessage(feedbackSchema, { ...comment, screenshotUnavailableReason: "failed" })).toThrow(InvalidMessageError);
   });

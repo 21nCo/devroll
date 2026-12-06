@@ -162,6 +162,12 @@ const draftFields = {
    * a store that was cleared or replaced. Not stored. Absent on a batch's first comment and from bars that predate it.
    */
   batchContinues: idSchema.optional(),
+  /**
+   * The bar's id for this draft, the same on every send of it. The daemon files a draft whose attempt it already
+   * stored once, answering with the earlier item: a resend made while the first send was still on its way (its answer
+   * lost) does not file the comment twice. Not stored. Absent from bars that predate it.
+   */
+  attemptId: idSchema.optional(),
 };
 
 export const feedbackDraftSchema = z.discriminatedUnion("kind", [

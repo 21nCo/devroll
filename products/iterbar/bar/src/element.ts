@@ -242,6 +242,11 @@ interface Pick {
 /** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
   readonly id: string;
+  /**
+   * Sent with every send of the draft as it is now, so the daemon files it once even if a resend overtakes a send still
+   * arriving. An edit, or removing its evidence, makes a new attempt: the changed comment is filed, as a copy.
+   */
+  attemptId: string;
   readonly pick: Pick;
   text: string;
   state: DraftView["state"];
@@ -653,7 +658,11 @@ export class IterbarBarElement extends ElementBase {
     this.#releaseEvidence = null;
     this.#sendEvidence?.remove();
     this.#batchEvidence?.capture.remove();
-    for (const draft of this.#drafts) draft.evidence = false;
+    for (const draft of this.#drafts) {
+      // Without its evidence a draft is a new attempt: a copy already filed with it does not stand in for it.
+      if (draft.evidence) draft.attemptId = localId("attempt");
+      draft.evidence = false;
+    }
     // In place: a draft being edited keeps its editor.
     this.#refreshDraftEvidence();
   }
@@ -1105,6 +1114,7 @@ export class IterbarBarElement extends ElementBase {
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
+    attemptId: string | null = null,
   ): FeedbackDraft {
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -1117,6 +1127,7 @@ export class IterbarBarElement extends ElementBase {
       evidenceWindow: evidence ? evidence.window : null,
       ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
       ...(batch?.continues ? { batchContinues: batch.continues } : {}),
+      ...(attemptId === null ? {} : { attemptId }),
     };
   }
 
@@ -1135,7 +1146,7 @@ export class IterbarBarElement extends ElementBase {
     // Whether the draft keeps its evidence; the window itself opens when Send all sends it.
     const evidence = this.#composer.evidence.attached;
     this.#drafts.push({
-      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
+      id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
     // The pick now belongs to the draft: its screenshot carries on.
@@ -1182,6 +1193,8 @@ export class IterbarBarElement extends ElementBase {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft?.evidence || this.#sendingBatch) return;
     draft.evidence = false;
+    // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
+    draft.attemptId = localId("attempt");
     // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
     // the same draft's Remove.
     this.#refreshDraftEvidence();
@@ -1191,6 +1204,7 @@ export class IterbarBarElement extends ElementBase {
   #editDraft(id: string, text: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft || this.#sendingBatch || text.trim().length === 0) return;
+    if (text !== draft.text) draft.attemptId = localId("attempt");
     draft.text = text;
     this.#renderDrafts();
     this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
@@ -1241,7 +1255,9 @@ export class IterbarBarElement extends ElementBase {
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
-    const size = postedSize(batch);
+    let size = postedSize(batch);
+    /** A comment came back as filed in an earlier batch: the comments sent are not all in this one. */
+    let split = plan.split;
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
@@ -1262,11 +1278,18 @@ export class IterbarBarElement extends ElementBase {
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
         const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
-          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }), screenshot.ok ? screenshot.png : null,
-          snapshot?.file ?? null);
-        // A daemon from before batches stores the comment but drops its batch.
-        if (feedback.batchId !== batchId) ungrouped = true;
-        else batch.stored.set(feedback.id, draft.batchIndex!);
+          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }, draft.attemptId),
+          screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
+        // A daemon from before batches stores the comment but drops its batch. One that already filed this draft, from
+        // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
+        if (feedback.batchId === undefined) ungrouped = true;
+        else if (feedback.batchId === batchId) batch.stored.set(feedback.id, draft.batchIndex!);
+        else {
+          // It is in that other batch, so this one holds one comment fewer: the comments still to post say so.
+          batch.size -= 1;
+          size = postedSize(batch);
+          split = true;
+        }
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
         sent += 1;
@@ -1320,6 +1343,9 @@ export class IterbarBarElement extends ElementBase {
         if (draft.batchId !== batchId) continue;
         draft.batchId = null;
         draft.batchIndex = null;
+        // A copy it may hold is in no batch the next send can look up: the user checks for it, as after a new batch.
+        draft.mayBeStoredInEarlierBatch ||= draft.mayBeStored;
+        draft.mayBeStored = false;
       }
     }
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.
@@ -1342,7 +1368,7 @@ export class IterbarBarElement extends ElementBase {
       this.#announce(this.#batchError);
     } else {
       // A full batch sends the rest in a new one, apart from the comments the store already had.
-      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${plan.split ? "" : " as one batch"}.`);
+      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${split ? "" : " as one batch"}.`);
       // Focus moves with the switch only if it was in the panel; a user who went on to write a comment keeps it.
       const focused = this.#root.activeElement;
       const inPanel = focused !== null && this.#panel.contains(focused);

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { link, open, rename, rm } from "node:fs/promises";
+import { link, lstat, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { errnoCode } from "./errors.js";
 
@@ -83,4 +83,39 @@ export async function createFileAtomic(tmpDirectory: string, target: string, dat
   }
   await syncDirectory(dirname(target));
   return true;
+}
+
+/** Errors Windows gives a rename while another process (a virus scanner, the search indexer) briefly holds a file open. */
+const WINDOWS_BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+export interface RenameDirectoryOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly rename?: (from: string, to: string) => Promise<void>;
+  readonly wait?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Renames the directory `from` to `to`, which must not exist. On Windows, where a rename fails while anything inside is
+ * briefly held open, it is tried again for about a second; a target that exists there fails with `EEXIST`, as an
+ * occupied target does elsewhere (`EEXIST` or `ENOTEMPTY`).
+ */
+export async function renameDirectory(from: string, to: string, options: RenameDirectoryOptions = {}): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const move = options.rename ?? rename;
+  const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const occupied = () => lstat(to).then(() => true, () => false);
+  const taken = (cause?: unknown) => Object.assign(new Error(`EEXIST: ${to} already exists`), { code: "EEXIST", cause });
+  for (let attempt = 1; ; attempt += 1) {
+    // Windows' rename replaces a file at the target instead of failing, so the target is checked before each try there.
+    if (platform === "win32" && await occupied()) throw taken();
+    try {
+      await move(from, to);
+      return;
+    } catch (error) {
+      if (platform !== "win32" || !WINDOWS_BUSY.has(errnoCode(error) ?? "")) throw error;
+      if (await occupied()) throw taken(error);
+      if (attempt >= 10) throw error;
+      await wait(attempt * 20);
+    }
+  }
 }

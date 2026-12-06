@@ -15,7 +15,7 @@ export async function temporaryProject(): Promise<{ root: string; cleanup: () =>
 }
 
 export interface StoreProcessMessage {
-  readonly event: "ready" | "acquired" | "error" | "attachments-written" | "closed";
+  readonly event: "ready" | "acquired" | "error" | "attachments-written" | "ready-to-publish" | "closed";
   readonly pid?: number;
   readonly code?: string | null;
   readonly ownerPid?: number | null;
@@ -88,7 +88,7 @@ export class JsonLinesProcess {
 
 /** Another Iterbar process running the built store; see `store-process.mjs`. */
 export class StoreProcess extends JsonLinesProcess {
-  constructor(mode: "hold" | "crash-after-attachments", projectRoot: string, draft?: FeedbackDraft) {
+  constructor(mode: "hold" | "crash-after-attachments" | "crash-before-publish", projectRoot: string, draft?: FeedbackDraft) {
     super([script, mode, projectRoot, JSON.stringify(draft ?? null)]);
   }
 }

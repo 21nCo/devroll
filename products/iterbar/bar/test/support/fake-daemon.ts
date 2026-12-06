@@ -25,7 +25,11 @@ export interface FakeDaemon {
   items: Feedback[];
   /** `401` makes every request (and the socket) fail as with a wrong token. */
   rejectToken: boolean;
-  readonly requests: { method: string; path: string; authorization: string | undefined }[];
+  readonly requests: { method: string; path: string; search: string; authorization: string | undefined }[];
+  /** The `attemptId` of every comment posted, refused ones included, in order (`null` for none). */
+  readonly attempts: (string | null)[];
+  /** The item each stored attempt became: a later post of the same attempt is answered with it, as the daemon does. */
+  readonly attempted: Map<string, Feedback>;
   readonly slotReports: SlotReport[];
   /** How many `POST /shutdown` requests arrived. */
   shutdowns: number;
@@ -86,6 +90,8 @@ export async function fakeDaemon(
     items,
     rejectToken: false,
     requests: [],
+    attempts: [],
+    attempted: new Map(),
     slotReports: [],
     shutdowns: 0,
     failSlots: false,
@@ -116,7 +122,7 @@ export async function fakeDaemon(
       return;
     }
     const authorization = await request.headerValue("authorization") ?? undefined;
-    daemon.requests.push({ method: request.method(), path, authorization });
+    daemon.requests.push({ method: request.method(), path, search: new URL(request.url()).search, authorization });
     if (daemon.rejectToken || authorization !== `Bearer ${FAKE_TOKEN}`) {
       await route.fulfill({
         status: 401, headers: cors, contentType: "application/json",
@@ -146,6 +152,7 @@ export async function fakeDaemon(
         await route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error }) });
       };
       const post = daemon.failFeedback === null ? { ...(await readFeedbackPost(request)), receivedAt } : null;
+      if (post) daemon.attempts.push(post.draft.attemptId ?? null);
       const refusal = post === null ? daemon.failFeedback : refusalFor(daemon, post.draft);
       if (refusal !== null || post === null) {
         await fail(refusal ?? 409);
@@ -160,9 +167,15 @@ export async function fakeDaemon(
         });
         return;
       }
+      const earlier = post.draft.attemptId === undefined ? undefined : daemon.attempted.get(post.draft.attemptId);
+      if (earlier) {
+        await route.fulfill({ status: 201, headers: cors, contentType: "application/json", body: JSON.stringify(earlier) });
+        return;
+      }
       daemon.posts.push(post);
       const stored = storedFeedback(post.draft, post.screenshot, ++daemon.store.stored, daemon.dropBatch, post.evidence);
       daemon.store.records.push(stored);
+      if (post.draft.attemptId !== undefined) daemon.attempted.set(post.draft.attemptId, stored);
       // Stored, but neither answered nor announced: only a listing shows it.
       if (daemon.failFeedbackAfterStore !== null || daemon.dropFeedbackAnswer) daemon.items = [stored, ...daemon.items];
       if (daemon.failFeedbackAfterStore !== null) {
@@ -275,6 +288,7 @@ function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: 
   delete content.evidenceWindow;
   // Only checked, never stored.
   delete content.batchContinues;
+  delete content.attemptId;
   // A daemon from before batches drops their fields.
   if (dropBatch) {
     delete content.batchId;

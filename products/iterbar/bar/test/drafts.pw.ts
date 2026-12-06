@@ -539,6 +539,83 @@ test("an older daemon that drops batches still gets every draft after a lost ans
   expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B", "C"]);
   await expect(inBar(page, ".draft")).toHaveCount(1);
   await expect(inBar(page, ".draft .composer-error")).toContainText("may already be stored");
+
+  // B's possible copy is in no batch, so sending it to a batch-aware daemon looks none up, refused or not.
+  daemon.dropBatch = false;
+  daemon.failFeedbackText = "B";
+  const lookups = () => daemon.requests.filter((request) => request.method === "GET" && request.search.includes("batchId")).length;
+  const lookedUp = lookups();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.attempts.length).toBe(4);
+  await expect(inBar(page, "[data-role=drafts-error]")).toContainText("may already be stored");
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  // The daemon already filed B's attempt, and answers with that copy rather than file it twice.
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.attempts).toHaveLength(5);
+  expect(daemon.posts).toHaveLength(3);
+  expect(lookups()).toBe(lookedUp);
+});
+
+test("a draft edited after a lost answer is filed with its new text, as a new attempt", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await page.keyboard.press("Escape");
+  // A is stored, but its answer and the check after it are both lost.
+  daemon.dropFeedbackAnswer = true;
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(1);
+  daemon.dropFeedbackAnswer = false;
+  daemon.failBatchLookup = null;
+  await editDraft(page, 0, "A, larger");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "A, larger"]);
+  expect(daemon.attempts[1]).not.toBe(daemon.attempts[0]);
+});
+
+test("a draft the daemon had already filed in an earlier batch no longer counts toward the new one", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  // A's first send gets no answer and the check after it fails, so B waits.
+  daemon.dropFeedbackAnswer = true;
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  const firstBatch = daemon.posts[0]!.draft.batchId;
+  // The next check finds nothing of the batch, as if A were still arriving; the daemon then files A's resend as A.
+  daemon.dropFeedbackAnswer = false;
+  daemon.failBatchLookup = null;
+  daemon.store.records.length = 0;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);
+  expect(daemon.posts[1]!.draft.batchId).not.toBe(firstBatch);
+  expect(daemon.posts[1]!.draft).toMatchObject({ batchIndex: 1, batchSize: 1 });
+  await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments.");
+});
+
+test("every send of a draft carries the same attempt id, and each draft its own", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await sendWithSecondRefused(page, daemon);
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  const [a, b, retried] = daemon.attempts;
+  expect(daemon.attempts).toHaveLength(3);
+  expect(a).toMatch(/^attempt-[a-z0-9-]+$/);
+  expect(b).toMatch(/^attempt-[a-z0-9-]+$/);
+  expect(b).not.toBe(a);
+  expect(retried).toBe(b);
 });
 
 test("the page's own style attribute on the root survives comment mode", async ({ page, openFixture, fixtureServer }) => {

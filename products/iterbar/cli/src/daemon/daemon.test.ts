@@ -177,6 +177,44 @@ describe("feedback API", () => {
     expect(await storedItems()).toEqual([]);
   });
 
+  it("files and announces a comment once when its first send is still arriving while the bar looks it up and sends it again", async () => {
+    const daemon = await start();
+    const client = await events(daemon);
+    const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 1, batchIndex: 0, attemptId: "attempt-1" };
+    const form = await multipart({ feedback: draft });
+    // The first send's body arrives in two parts; the second part waits until after the lookup and the resend.
+    const half = Math.floor(form.body.byteLength / 2);
+    let answer!: (response: { status: number; text: string }) => void;
+    const firstAnswer = new Promise<{ status: number; text: string }>((resolve) => (answer = resolve));
+    const slow = request({
+      host: "127.0.0.1", port: daemon.info.port, method: "POST", path: "/feedback", agent: false,
+      headers: { host: `127.0.0.1:${daemon.info.port}`, ...bearer(daemon.info.token), ...form.headers, "content-length": String(form.body.byteLength) },
+    }, (response) => {
+      let text = "";
+      response.on("data", (chunk) => (text += String(chunk)));
+      response.on("end", () => answer({ status: response.statusCode ?? 0, text }));
+    });
+    slow.write(form.body.subarray(0, half));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // The bar lost the first answer: its lookup finds nothing, so it sends the draft again, in a new batch.
+    const looked = (await (await call(daemon, "/feedback?batchId=batch-1")).json()) as { items: Feedback[] };
+    expect(looked.items).toEqual([]);
+    const resent = await create(daemon, { feedback: { ...draft, batchId: "batch-2" } });
+    expect(resent.status).toBe(201);
+    const stored = JSON.parse(resent.text) as Feedback;
+
+    slow.end(form.body.subarray(half));
+    const first = await firstAnswer;
+    expect(first.status).toBe(201);
+    expect((JSON.parse(first.text) as Feedback).id).toBe(stored.id);
+    expect(await storedItems()).toEqual([stored.id]);
+    // One announcement: the next event is a later item's, not the replay's.
+    const later = JSON.parse((await create(daemon, { feedback: chooseVariantDraft })).text) as Feedback;
+    expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: stored.id } });
+    expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
+  });
+
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
     const daemon = await start();
     const client = await events(daemon);

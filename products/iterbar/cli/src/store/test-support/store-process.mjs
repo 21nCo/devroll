@@ -4,6 +4,8 @@
 //   hold                    keep the store open until stdin closes, then close it
 //   crash-after-attachments create feedback with both attachments and stop for good once they are on disk,
 //                           after printing {"event":"attachments-written","feedbackId":...}; the test kills it
+//   crash-before-publish    the same, but stop once the whole item (record included) is ready to be renamed into
+//                           place, after printing {"event":"ready-to-publish","feedbackId":...}
 import { createInterface } from "node:readline";
 import { openFeedbackStore } from "../../../dist/store.js";
 
@@ -24,6 +26,12 @@ try {
         await new Promise(() => setInterval(() => {}, 60_000));
       }
       : undefined,
+    beforePublish: mode === "crash-before-publish"
+      ? async (feedbackId) => {
+        print({ event: "ready-to-publish", feedbackId });
+        await new Promise(() => setInterval(() => {}, 60_000));
+      }
+      : undefined,
   });
 } catch (error) {
   print({ event: "error", code: error.code ?? null, ownerPid: error.owner?.pid ?? null, message: error.message });
@@ -31,7 +39,7 @@ try {
 }
 print({ event: "acquired", pid: process.pid });
 
-if (mode === "crash-after-attachments") {
+if (mode === "crash-after-attachments" || mode === "crash-before-publish") {
   // A complete 1x1 PNG, the same as PNG in helpers.ts.
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
   await store.create(JSON.parse(draftJson), { screenshot: png, evidence: Buffer.from('{"events":[]}') });

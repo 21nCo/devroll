@@ -11,6 +11,7 @@ import { assertSafeId } from "./primitives.js";
  *   store.lock            StoreLock of the single writer
  *   tmp/                  temporary files, renamed into place for atomic writes
  *   feedback/
+ *     .new-<random>/      a new item being written, renamed to <feedbackId>/ once complete
  *     <feedbackId>/
  *       feedback.json     Feedback, including its replies
  *       attachments/
