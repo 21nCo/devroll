@@ -1,5 +1,5 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
-import { batchAnchor, BatchCheckError, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
+import { batchAnchor, BatchCheckError, planBatch, postedSize, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
@@ -1241,7 +1241,7 @@ export class IterbarBarElement extends ElementBase {
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
-    const size = batch.size;
+    const size = postedSize(batch);
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;

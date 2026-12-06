@@ -1,10 +1,11 @@
 import * as fs from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openFeedbackStore, type FeedbackStore } from "./store.js";
 import { commentDraft, temporaryProject } from "./test-support/helpers.js";
 
 // A full disk (or exhausted quota or inodes): nothing new can be allocated, while removing files still works.
-const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC" }));
+const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC", failFlushOf: null as RegExp | null }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
@@ -14,6 +15,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     open: (async (path: string, flags?: string | number, mode?: number) => {
+      // Flushing this folder fails, as a directory sync that returns EIO.
+      if (disk.failFlushOf !== null && flags === "r" && disk.failFlushOf.test(String(path))) {
+        disk.failFlushOf = null;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
       if (disk.full && typeof flags === "string" && /[wa+]/.test(flags)) refuse();
       return actual.open(path, flags, mode);
     }) as typeof actual.open,
@@ -42,6 +48,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   disk.full = false;
+  disk.failFlushOf = null;
   await store?.close();
   store = undefined;
   await cleanup();
@@ -64,3 +71,13 @@ for (const code of ["ENOSPC", "EDQUOT"]) {
     await expect(store.create({ ...draft, batchIndex: 1, batchContinues: first.id })).rejects.toMatchObject({ code: "batch_changed" });
   });
 }
+
+it("takes back a record whose folder could not be flushed, so it never points at removed attachments", async () => {
+  store = await openFeedbackStore(root);
+  // The new item's folder is flushed right after its record is linked into it.
+  disk.failFlushOf = /[/\\]feedback[/\\][^/\\]+$/;
+  await expect(store.create({ ...commentDraft, evidenceWindow: null })).rejects.toMatchObject({ code: "EIO" });
+  expect(disk.failFlushOf).toBeNull();
+  expect(await store.list()).toEqual([]);
+  expect(await fs.readdir(join(root, ".iterbar", "feedback"))).toEqual([]);
+});

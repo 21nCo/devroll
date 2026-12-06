@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
   assertSafeId,
@@ -36,7 +36,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, syncDirectory, writeFileAtomic } from "./files.js";
+import { createFileAtomic, removeFile, syncDirectory, temporaryPath, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -445,15 +445,13 @@ class FileFeedbackStore implements FeedbackStore {
         // once it is.
         for (const [ref, data] of [[screenshot, screenshotData], [evidenceAttachment, evidenceData]] as const) {
           if (!ref || !data) continue;
-          await this.#createFile(attachmentPath(this.#root, id, ref), data);
-          written.push(attachmentPath(this.#root, id, ref));
+          await this.#createFile(attachmentPath(this.#root, id, ref), data, written);
         }
         await this.#afterAttachmentsWritten?.(id);
         // Checked again right before the record appears, and once more after: a folder swapped while the attachments
         // were written never shows the comment, and one swapped as the record lands has it taken back out.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
-        await this.#createFile(feedbackRecordPath(this.#root, id), `${JSON.stringify(feedback, null, 2)}\n`);
-        written.push(feedbackRecordPath(this.#root, id));
+        await this.#createFile(feedbackRecordPath(this.#root, id), `${JSON.stringify(feedback, null, 2)}\n`, written);
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
         // Files first, then the folders only if that leaves them empty; whatever stays is swept as a folder without a
@@ -490,11 +488,26 @@ class FileFeedbackStore implements FeedbackStore {
     }
   }
 
-  /** Creates the new file `path` atomically; throws `corrupt_store`, leaving it alone, when a file is already there. */
-  async #createFile(path: string, data: string | Uint8Array): Promise<void> {
-    if (!(await createFileAtomic(this.paths.tmpDirectory, path, data))) {
-      throw new IterbarStoreError("corrupt_store", `${path} already exists, so a new item cannot be written there`);
+  /**
+   * Creates the new file `path` atomically, hard-linking a complete temporary file into place, and adds it to `written`
+   * as soon as it is there (before its folder is flushed, which can still fail), so a rollback removes it. Throws
+   * `corrupt_store`, leaving it alone, when a file is already at `path`.
+   */
+  async #createFile(path: string, data: string | Uint8Array, written: string[]): Promise<void> {
+    const temporary = temporaryPath(this.paths.tmpDirectory, "create");
+    await writeNewFile(temporary, data);
+    try {
+      await link(temporary, path);
+    } catch (error) {
+      if (errnoCode(error) === "EEXIST") {
+        throw new IterbarStoreError("corrupt_store", `${path} already exists, so a new item cannot be written there`, { cause: error });
+      }
+      throw error;
+    } finally {
+      await removeFile(temporary);
     }
+    written.push(path);
+    await syncDirectory(dirname(path));
   }
 
   async reply(feedbackId: string, input: ReplyInput): Promise<Feedback> {

@@ -38,13 +38,13 @@ vi.mock("../store/files.js", async (importOriginal) => {
       }
       return actual.removeFile(path);
     },
-    // A new item's record is created where no file is.
-    async createFileAtomic(...args: Parameters<typeof actual.createFileAtomic>) {
-      if (faults.writeRecord && args[1].endsWith("feedback.json")) {
+    // A new item's record is written to a temporary file first (the requests here send no attachments).
+    async writeNewFile(...args: Parameters<typeof actual.writeNewFile>) {
+      if (faults.writeRecord) {
         faults.writeRecord = false;
         throw Object.assign(new Error("EIO: feedback record write failed"), { code: "EIO" });
       }
-      return actual.createFileAtomic(...args);
+      return actual.writeNewFile(...args);
     },
   };
 });
