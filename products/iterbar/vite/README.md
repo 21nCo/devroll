@@ -136,8 +136,9 @@ its builds, that of each build that a plugin of one of them starts and waits for
 file), and that of each worker any of them bundles. Each output counts the
 usages that the Iterbar analysis found in the build that made it. An output no
 analysis read fails the check, naming the build, unless it bundles no Iterbar
-package and imports none. This covers a build that leaves out the plugin, or whose
-`applyToEnvironment` excludes it. A worker is analysed only with `iterbar()` in
+package and imports none. This covers a build the check runs that leaves out the
+plugin, or whose `applyToEnvironment` excludes it; a build a plugin starts
+without `iterbar()` is not covered yet (ROLL-132). A worker is analysed only with `iterbar()` in
 `worker.plugins`. Without it, a worker that uses an Iterbar package fails the
 check. So does a worker the check cannot match to its output, such as one whose
 options a plugin replaced during the build. A failed build fails the check,

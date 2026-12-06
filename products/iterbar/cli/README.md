@@ -48,7 +48,8 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
   `wait_for_feedback`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the project's daemon
   (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
 - `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (`iterbar()` in
-  its Vite config analyses the `Variants` usages; an app whose output uses no Iterbar package passes without it), and
+  its Vite config analyses the `Variants` usages; a build whose output shows no Iterbar package or import can pass
+  without it), and
   exits with code 1 while any `Variants` slot still has more than one variant, or one whose variants cannot be read
   statically, while a build or bundled worker that the analysis did not read may use `Variants`, or when a build
   fails. See `@iterbar/vite`'s README. It writes the build's usual output.
