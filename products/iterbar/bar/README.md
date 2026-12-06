@@ -89,7 +89,9 @@ rather than `event.target` (the bar itself).
   writes: a daemon restarted on another port or with another token over the
   same store continues it, while a cleared or different store gets a new
   batch. A comment whose answer was lost but which the store holds leaves
-  the tray instead of being sent twice. A draft added while a batch is being sent
+  the tray instead of being sent twice, and every send of a draft carries the
+  same attempt id, so the daemon files it once even when a resend overtakes a
+  send that was still arriving. A draft added while a batch is being sent
   waits for the next Send all.
 - **Inbox**: the feedback threads, newest first, with status (Open, In
   progress, Needs info, Done, Archived; an agent's older `resolved` shows as

@@ -384,6 +384,27 @@ describe("batch continuity", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  it("never shows the comment in a folder replaced between the last check and the rename, even if the writer stops there", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    let seenAtSwap: string[] | null = null;
+    const store = await open({
+      beforePublish: async () => {
+        if (!swap) return;
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(feedbackDirectory);
+        // A crash here leaves the replacement as it is now.
+        seenAtSwap = await readdir(feedbackDirectory);
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(seenAtSwap).toEqual([]);
+    expect(await readdir(feedbackDirectory)).toEqual([]);
+    expect(await store.list()).toEqual([]);
+  });
+
   it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
     const { feedbackDirectory } = iterbarPaths(root);
     let move = false;
@@ -512,6 +533,28 @@ describe("batch continuity", () => {
     const legacy = await store.create(plain);
     expect(await store.get(legacy.id)).not.toHaveProperty("batchId");
     await expect(store.create(inBatch(0, legacy.id))).rejects.toMatchObject({ code: "batch_changed" });
+  });
+});
+
+describe("draft attempts", () => {
+  it("files a draft sent again with the same attempt once, answering with the first item", async () => {
+    const store = await open();
+    const first = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    const again = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1", batchId: "batch-2", batchIndex: 0 });
+    expect(again).toEqual(first);
+    expect(again).not.toHaveProperty("attemptId");
+    expect(JSON.parse(await readFile(feedbackRecordPath(root, first.id), "utf8"))).not.toHaveProperty("attemptId");
+    const other = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-2" });
+    expect((await store.list()).map((item) => item.id)).toEqual([first.id, other.id]);
+  });
+
+  it("files a draft again once its first item was deleted", async () => {
+    const store = await open();
+    const first = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    await store.delete(first.id);
+    const again = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    expect(again.id).not.toBe(first.id);
+    expect((await store.list()).map((item) => item.id)).toEqual([again.id]);
   });
 });
 

@@ -242,6 +242,8 @@ interface Pick {
 /** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
   readonly id: string;
+  /** Sent with every send of the draft, so the daemon files it once even if a resend overtakes a send still arriving. */
+  readonly attemptId: string;
   readonly pick: Pick;
   text: string;
   state: DraftView["state"];
@@ -1105,6 +1107,7 @@ export class IterbarBarElement extends ElementBase {
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
+    attemptId: string | null = null,
   ): FeedbackDraft {
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -1117,6 +1120,7 @@ export class IterbarBarElement extends ElementBase {
       evidenceWindow: evidence ? evidence.window : null,
       ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
       ...(batch?.continues ? { batchContinues: batch.continues } : {}),
+      ...(attemptId === null ? {} : { attemptId }),
     };
   }
 
@@ -1135,7 +1139,7 @@ export class IterbarBarElement extends ElementBase {
     // Whether the draft keeps its evidence; the window itself opens when Send all sends it.
     const evidence = this.#composer.evidence.attached;
     this.#drafts.push({
-      id: localId("draft"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
+      id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
     // The pick now belongs to the draft: its screenshot carries on.
@@ -1262,11 +1266,12 @@ export class IterbarBarElement extends ElementBase {
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
         const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
-          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }), screenshot.ok ? screenshot.png : null,
-          snapshot?.file ?? null);
-        // A daemon from before batches stores the comment but drops its batch.
-        if (feedback.batchId !== batchId) ungrouped = true;
-        else batch.stored.set(feedback.id, draft.batchIndex!);
+          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }, draft.attemptId),
+          screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
+        // A daemon from before batches stores the comment but drops its batch. One that already filed this draft, from
+        // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
+        if (feedback.batchId === undefined) ungrouped = true;
+        else if (feedback.batchId === batchId) batch.stored.set(feedback.id, draft.batchIndex!);
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
         sent += 1;
@@ -1320,6 +1325,9 @@ export class IterbarBarElement extends ElementBase {
         if (draft.batchId !== batchId) continue;
         draft.batchId = null;
         draft.batchIndex = null;
+        // A copy it may hold is in no batch the next send can look up: the user checks for it, as after a new batch.
+        draft.mayBeStoredInEarlierBatch ||= draft.mayBeStored;
+        draft.mayBeStored = false;
       }
     }
     // A send that got no clear answer may have been stored: the user checks the inbox before sending it again.

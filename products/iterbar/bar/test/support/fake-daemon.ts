@@ -25,7 +25,9 @@ export interface FakeDaemon {
   items: Feedback[];
   /** `401` makes every request (and the socket) fail as with a wrong token. */
   rejectToken: boolean;
-  readonly requests: { method: string; path: string; authorization: string | undefined }[];
+  readonly requests: { method: string; path: string; search: string; authorization: string | undefined }[];
+  /** The `attemptId` of every comment posted, refused ones included, in order (`null` for none). */
+  readonly attempts: (string | null)[];
   readonly slotReports: SlotReport[];
   /** How many `POST /shutdown` requests arrived. */
   shutdowns: number;
@@ -86,6 +88,7 @@ export async function fakeDaemon(
     items,
     rejectToken: false,
     requests: [],
+    attempts: [],
     slotReports: [],
     shutdowns: 0,
     failSlots: false,
@@ -116,7 +119,7 @@ export async function fakeDaemon(
       return;
     }
     const authorization = await request.headerValue("authorization") ?? undefined;
-    daemon.requests.push({ method: request.method(), path, authorization });
+    daemon.requests.push({ method: request.method(), path, search: new URL(request.url()).search, authorization });
     if (daemon.rejectToken || authorization !== `Bearer ${FAKE_TOKEN}`) {
       await route.fulfill({
         status: 401, headers: cors, contentType: "application/json",
@@ -146,6 +149,7 @@ export async function fakeDaemon(
         await route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error }) });
       };
       const post = daemon.failFeedback === null ? { ...(await readFeedbackPost(request)), receivedAt } : null;
+      if (post) daemon.attempts.push(post.draft.attemptId ?? null);
       const refusal = post === null ? daemon.failFeedback : refusalFor(daemon, post.draft);
       if (refusal !== null || post === null) {
         await fail(refusal ?? 409);
@@ -275,6 +279,7 @@ function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: 
   delete content.evidenceWindow;
   // Only checked, never stored.
   delete content.batchContinues;
+  delete content.attemptId;
   // A daemon from before batches drops their fields.
   if (dropBatch) {
     delete content.batchId;

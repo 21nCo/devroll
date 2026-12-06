@@ -21,30 +21,35 @@ async function present(path: string): Promise<boolean> {
 }
 
 describe("interrupted writes", () => {
-  it("never exposes a record for an item whose writer was killed before its record, and sweeps its files on next open", async () => {
+  it.each([
+    ["crash-after-attachments", "attachments-written", 2],
+    ["crash-before-publish", "ready-to-publish", 3],
+  ] as const)("never exposes an item whose writer was killed before it was in place (%s), and sweeps its files on next open", async (mode, event, files) => {
     const before = await openFeedbackStore(root);
     const kept = await before.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
     await before.close();
 
-    const writer = new StoreProcess("crash-after-attachments", root, commentDraft);
+    const writer = new StoreProcess(mode, root, commentDraft);
     await writer.next("ready");
     writer.go();
-    const { feedbackId } = await writer.next("attachments-written");
+    const { feedbackId } = await writer.next(event);
     const orphan = feedbackId as string;
-    // The attachments are on disk and the record is not.
-    expect(await readdir(attachmentsDirectoryPath(root, orphan))).toHaveLength(2);
-    expect(await present(feedbackRecordPath(root, orphan))).toBe(false);
+    // What was written is in the item's private folder, and nothing is at the item's own folder.
+    const feedback = iterbarPaths(root).feedbackDirectory;
+    const staging = (await readdir(feedback)).filter((name) => name.startsWith(".new-"));
+    expect(staging).toHaveLength(1);
+    const staged = await readdir(join(feedback, staging[0]!), { recursive: true });
+    expect(staged.filter((name) => name.includes("."))).toHaveLength(files);
+    expect(await present(feedbackDirectoryPath(root, orphan))).toBe(false);
     await writer.kill();
 
     const store = await openFeedbackStore(root);
     try {
-      expect(await present(feedbackDirectoryPath(root, orphan))).toBe(false);
+      expect(await readdir(feedback)).toEqual([kept.id]);
       expect((await store.list()).map((item) => item.id)).toEqual([kept.id]);
       await expect(store.get(orphan)).rejects.toMatchObject({ code: "not_found" });
-      for (const item of await store.list()) {
-        for (const attachment of await store.attachments(item.id)) {
-          expect((await store.readAttachment(item.id, attachment.id)).data.byteLength).toBe(attachment.byteLength);
-        }
+      for (const attachment of await store.attachments(kept.id)) {
+        expect((await store.readAttachment(kept.id, attachment.id)).data.byteLength).toBe(attachment.byteLength);
       }
     } finally {
       await store.close();

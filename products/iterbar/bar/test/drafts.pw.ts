@@ -539,6 +539,34 @@ test("an older daemon that drops batches still gets every draft after a lost ans
   expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B", "C"]);
   await expect(inBar(page, ".draft")).toHaveCount(1);
   await expect(inBar(page, ".draft .composer-error")).toContainText("may already be stored");
+
+  // B's possible copy is in no batch, so sending it to a batch-aware daemon looks none up, refused or not.
+  daemon.dropBatch = false;
+  daemon.failFeedbackText = "B";
+  const lookups = () => daemon.requests.filter((request) => request.method === "GET" && request.search.includes("batchId")).length;
+  const lookedUp = lookups();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.attempts.length).toBe(4);
+  await expect(inBar(page, "[data-role=drafts-error]")).toContainText("may already be stored");
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(4);
+  expect(daemon.posts[3]!.draft).toMatchObject({ text: "B", batchIndex: 0, batchSize: 1 });
+  expect(lookups()).toBe(lookedUp);
+});
+
+test("every send of a draft carries the same attempt id, and each draft its own", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await sendWithSecondRefused(page, daemon);
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  const [a, b, retried] = daemon.attempts;
+  expect(daemon.attempts).toHaveLength(3);
+  expect(a).toMatch(/^attempt-[a-z0-9-]+$/);
+  expect(b).toMatch(/^attempt-[a-z0-9-]+$/);
+  expect(b).not.toBe(a);
+  expect(retried).toBe(b);
 });
 
 test("the page's own style attribute on the root survives comment mode", async ({ page, openFixture, fixtureServer }) => {
