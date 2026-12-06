@@ -1,0 +1,50 @@
+pnpm-lock.yaml
+  h_a39f9495f9ec1d 113,529,535,555-556,559,5138,5144-5145,5157,5512,5518,7279,7806,7872,7908,7926
+products/iterbar/cli/src/daemon/daemon.test.ts
+  h_a39f9495f9ec1d 80,240-255
+products/iterbar/cli/src/daemon/daemon.ts
+  h_a39f9495f9ec1d 7,236
+products/iterbar/cli/src/daemon/http.ts
+  h_a39f9495f9ec1d 80-81
+products/iterbar/cli/src/daemon/routes.ts
+  h_a39f9495f9ec1d 273,279
+products/iterbar/cli/src/mcp/daemon-client.test.ts
+  h_a39f9495f9ec1d 27,35,98-133
+products/iterbar/cli/src/mcp/daemon-client.ts
+  h_a39f9495f9ec1d 17,50-51,128-130,246,248-250
+products/iterbar/cli/src/mcp/errors.ts
+  h_a39f9495f9ec1d 5-6,8
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  h_a39f9495f9ec1d 36-51
+products/iterbar/cli/src/mcp/tools.test.ts
+  h_a39f9495f9ec1d 10,144-160
+products/iterbar/cli/src/mcp/tools.ts
+  h_a39f9495f9ec1d 298-302,306-308,312
+products/iterbar/cli/src/store/errors.ts
+  h_a39f9495f9ec1d 5,15,26
+products/iterbar/cli/src/store/store.test.ts
+  h_a39f9495f9ec1d 156-165
+products/iterbar/cli/src/store/store.ts
+  h_a39f9495f9ec1d 107-112,707,711,714-716
+products/iterbar/core/src/contract.test.ts
+  h_a39f9495f9ec1d 283,323
+products/iterbar/core/src/daemon.ts
+  h_a39f9495f9ec1d 19-26,37-38,139-143,190-191
+products/iterbar/skills/iterbar/SKILL.md
+  h_a39f9495f9ec1d 67-77,98,138-139,219-220
+products/iterbar/skills/iterbar/references/tools.md
+  h_a39f9495f9ec1d 16,19,138-139,141-142
+products/iterbar/svelte/package.json
+  h_a39f9495f9ec1d 55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80fe079819cac5052b5b91e2571fccf65059c96a",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
