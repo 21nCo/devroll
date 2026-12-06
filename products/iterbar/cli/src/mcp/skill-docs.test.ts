@@ -57,14 +57,17 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("Every pick for a slot belongs to one ordered history, which get_slot_picks reads: apply picks only through it, one slot at a time");
     // Applied is the agent's record, not a status alone: a pick marked Done in the bar is closed, and an archive after the record only puts it away.
     expect(choose).toContain("Rendering variant <variant> of slot <slot>. right before you change the slot's render for it, with a second line Before: naming what the slot rendered");
+    // Unread user replies are judged by the agent's Read lines, never by who wrote last.
+    expect(choose).toContain("Every reply that answers a user reply on a pick also has the line Read up to reply <replyId>., naming the newest user reply you read in that thread");
+    expect(choose).toContain("until such a line names it or a later reply; who wrote last does not count");
     expect(choose).toContain("Applied variant <variant> of slot <slot>. once it is recorded done");
-    expect(choose).toContain("A pick counts as applied only once your Applied line follows its done: a pick the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away");
+    expect(choose).toContain("A pick counts as applied only once your Applied line follows its done with no unread user reply before it");
     // The render always matches the history first: an unrecorded edit is put back from code that is still there.
     expect(choose).toContain("First put back each render edit it lists in unrecorded, newest first, unless that pick is next and the action is apply or read");
     expect(choose).toContain("When a session starts, run step 3 for every slot with a pick whose newest such line is Rendering or Applied, whatever its status");
-    expect(choose).toContain("first set_status needs-info with expectedStatus the status you read: it then waits in front of the older picks, so none of them is applied or cleaned up until the user answers. Then reply starting with Not applied.");
+    expect(choose).toContain("first set_status needs-info with expectedStatus the status you read: it then waits in front of the older picks, so none of them is applied or cleaned up until the user answers");
     expect(choose).toContain("Leave a render your replies do not explain as it is, such as an earlier collapse or an edit the user made");
-    expect(choose).toContain("read: read each unread comment with get_feedback, add it to commentPicks or readComments as step 1 says");
+    expect(choose).toContain("read: read each unread comment with get_feedback, and add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.
     expect(choose).toContain("pass it to get_slot_picks in commentPicks, with that variant, every time you call it for that slot");
     expect(choose).toContain("For a comment that chooses a winner but is not a clear pick, change no code");
@@ -73,7 +76,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("clarify: next waits for the user. Change no code for this slot");
     // A correction waits for the user's new pick, and the fallback picks wait behind it.
     expect(choose).toContain("the pick waits, and the fallback picks wait behind it");
-    expect(choose).toContain("If it declines the pick, set_status resolved, then reply starting with Not applied.: the fallback picks stay in order");
+    expect(choose).toContain("If it declines the pick, set_status resolved, then reply with the Not applying line: the fallback picks stay in order");
     const apply = choose.slice(choose.indexOf("4. To apply next"));
     const order = [
       "Claim it with set_status working",
@@ -83,7 +86,7 @@ describe("the shipped Iterbar skill", () => {
       "Render edit: replace the Variants element (or the variant it renders directly) with next's variant rendered directly from its own code, and change no other file",
       "Verify: run the build and the tests, and run npx iterbar check",
       "Otherwise set_status done with expectedStatus working",
-      "Otherwise reply with the Applied line, then the files you changed",
+      "Then reply with the Applied line and the files you changed",
       "Clean up, only after the pick is applied",
       "Delete only discarded code used nowhere else in the app",
     ];
@@ -92,12 +95,12 @@ describe("the shipped Iterbar skill", () => {
     expect(at).toEqual([...at].sort((left, right) => left - right));
     // A withdrawal before the record never marks the pick applied, and the other variants' code is still there.
     expect(apply).toContain("If that fails with status_changed, never post the Applied line: go back to step 3, which puts the render back and asks or applies the next pick through this same step (the other variants' code is all still there)");
-    expect(apply).toContain("If the thread the status returns shows a user reply you had not read, handle it now as step 3's review says");
+    expect(apply).toContain("if this pick is not appliedBy (a user reply arrived before your Applied line, so it does not count), go back to step 3");
     expect(apply).toContain("next's variant's code is gone, or the slot cannot be found: change no code");
     expect(apply).toContain("Unless appliedBy is this pick, cleanupPending is true and the action is none or close, delete nothing and go back to step 3");
     expect(apply).toContain("keep the applied variant's code at its own path and under its own name; never move or rename it");
     expect(choose).toContain("An applied pick is never applied again: a repeated event for it changes nothing");
-    expect(choose).toContain("A user reply on an applied, closed or withdrawn pick never reopens it");
+    expect(choose).toContain("A user reply after the Applied line of an applied pick, or on a closed or withdrawn pick, never reopens it");
     expect(choose).toContain("Never collapse a slot without an explicit pick from the user");
   });
 

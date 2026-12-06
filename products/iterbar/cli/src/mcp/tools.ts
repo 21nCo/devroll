@@ -321,19 +321,22 @@ export function registerTools(context: ToolContext): void {
     description:
       "Read every winner pick for one Variants slot, oldest first (by when it was made, then id), and what to do next. " +
       "A pick is a choose_variant item for the slot, a comment you name in commentPicks after reading it as choosing " +
-      "exactly one variant of this slot, or a comment you already recorded a render of for this slot. Your replies " +
-      "record what happened, by their first line: \"Rendering variant `<variant>` of slot `<slot>`.\" before a render " +
-      "edit (ending \" from reply `<replyId>`.\" instead of \".\" for a comment a reply made a pick), " +
-      "\"Applied variant `<variant>` of slot `<slot>`.\" (the same way) once it is recorded done, \"Not applied.\" when you end " +
-      "it or put its render back without applying it, and \"Cleaned up.\" after deleting the discarded code. A pick is " +
-      "applied once the Applied line follows its done; otherwise done or resolved means closed without being applied, archived " +
-      "means withdrawn, needs-info means waiting for the user, and open or working means eligible. next is the newest " +
-      "eligible or waiting pick after the newest applied one; applied is the variant the newest applied pick " +
-      "(appliedBy) set, and cleanupPending says its clean-up is not recorded yet. unrecorded lists picks whose render " +
-      "edit was never recorded applied or put back. action says what to do: read the unread comments first, apply " +
-      "next, review next's user reply first, clarify (change no code while next waits for the user), close the " +
-      "superseded picks, or none. fallback lists older picks that stay eligible behind next. Call it again right " +
-      "before every code change: act only while it still names the same next.",
+      "exactly one variant of this slot, or a comment one of your record lines names for this slot. Your replies on a " +
+      "pick record what you did by a first line naming its variant and slot: \"Rendering variant `<variant>` of slot " +
+      "`<slot>`.\" before a render edit, \"Applied variant …\" once it is recorded done, \"Not applying variant …\" " +
+      "when you close it unapplied, \"Asking about variant …\" when you set it needs-info, \"Put back the render " +
+      "before variant …\" when you undo your render edit, and \"Cleaned up.\" after deleting the discarded code (for a " +
+      "comment a reply made a pick, end the line \" from reply `<replyId>`.\"). A reply that answers user replies has " +
+      "the line \"Read up to reply `<replyId>`.\": a user reply no such line covers is unread whoever wrote last, sends " +
+      "the pick to review, and makes a later Applied line not count. A pick is applied once a counted Applied line " +
+      "follows its done; otherwise done or resolved means closed without being applied, archived means withdrawn, " +
+      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
+      "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
+      "cleanupPending says its clean-up is not recorded yet. unrecorded lists picks whose render edit was never " +
+      "recorded applied or put back. action says what to do: read the unread comments first, apply next, review " +
+      "next's unread user reply first, clarify (change no code while next waits for the user), close the superseded " +
+      "picks, or none. fallback lists older picks that stay eligible behind next. Call it again right before every " +
+      "code change: act only while it still names the same next.",
     inputSchema: {
       slot: z.string().min(1).max(200).describe("The slot name (choice.slot)."),
       pageUrls: z.array(pageUrlSchema).min(1).max(20).describe(
