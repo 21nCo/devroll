@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import react from "@vitejs/plugin-react";
@@ -8,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
 import * as parser from "svelte/compiler";
 import { VariantsAnalysis } from "./analysis.js";
+import { fixtureRoot, writeFixture } from "./fixture.test-support.js";
 import { runCheck, type CheckResult } from "./index.js";
 
 // Each fixture is a small app in a temporary folder that resolves this package's React, Svelte and their Vite plugins.
@@ -19,19 +19,15 @@ vi.setConfig({ testTimeout: 90_000 });
 let root: string;
 
 beforeEach(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "iterbar-check-")));
-  await symlink(join(import.meta.dirname, "..", "..", "node_modules"), join(root, "node_modules"), "dir");
+  root = await fixtureRoot("iterbar-check-");
 });
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function write(files: Record<string, string>): Promise<void> {
-  for (const [name, text] of Object.entries(files)) {
-    await mkdir(dirname(join(root, name)), { recursive: true });
-    await writeFile(join(root, name), text);
-  }
+function write(files: Record<string, string>): Promise<void> {
+  return writeFixture(root, files);
 }
 
 /** A second installation of `package` in the app, which an alias reaches as `ui`. */

@@ -4,7 +4,7 @@ import type { HtmlTagDescriptor, Plugin, ResolvedConfig, ViteDevServer } from "v
 import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
-import { buildOnce, checkScope, describeBuild, reportOf, type OutputFile } from "./check/usage.js";
+import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -220,7 +220,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     // Vite refuses to read the store by its resolved path too; Vite's own denials stay. A config that sets
     // `server.fs.deny` keeps its list, and this pattern is added to it.
     config(user, env) {
-      if (env.command === "build") return null;
+      // A build that a build of a running `iterbar check` starts with its own config (SvelteKit's client build) gets
+      // the check's worker probe, as the check's own builds do, so its workers are matched to its output.
+      if (env.command === "build") return checkScope() ? { worker: { plugins: () => [workerProbe] } } : null;
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
@@ -387,15 +389,23 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       order: "post",
       handler(_options, bundle) {
         const scope = building(this.environment.getTopLevelConfig()) ? checkScope() : null;
-        if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment)).output = Object.values(bundle) as OutputFile[];
+        if (scope) addOutput(reportOf(scope, this.environment, () => describeBuild(this.environment)), Object.values(bundle) as OutputFile[]);
       },
     },
 
-    // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
-    async closeBundle() {
-      const key = this.environment.getTopLevelConfig();
-      const state = servers.get(key);
-      if (state) await closeServer(key, state);
+    closeBundle: {
+      // After every other close hook has finished (Rollup runs them in parallel otherwise): a build a check build
+      // started is done only once its last hook ran.
+      order: "post",
+      sequential: true,
+      async handler() {
+        const key = this.environment.getTopLevelConfig();
+        const scope = building(key) ? checkScope() : null;
+        if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment)).done = true;
+        // Middleware mode has no HTTP server to watch; Vite closes each environment's plugins when the server closes.
+        const state = servers.get(key);
+        if (state) await closeServer(key, state);
+      },
     },
   };
 }

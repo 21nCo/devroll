@@ -3,8 +3,8 @@ import { createBuilder, type InlineConfig, type Plugin } from "vite";
 import { VariantsAnalysis } from "./analysis.js";
 import { coverBuild } from "./output.js";
 import {
-  checkScope, describeBuild, describeUsage, inCheckBuild, isLeftover, mergeUsage, reportOf, usageKey,
-  type CheckScope, type OutputFile, type VariantsUsage,
+  checkScope, describeUsage, inCheckBuild, isLeftover, mergeUsage, usageKey, workerProbe, type CheckScope, type OutputFile,
+  type VariantsUsage,
 } from "./usage.js";
 
 export { isLeftover, type VariantsUsage } from "./usage.js";
@@ -64,22 +64,6 @@ function report(usages: readonly VariantsUsage[], leftovers: readonly VariantsUs
     + `(one whose variants cannot be read statically counts as more than one):\n${lines.join("\n")}\n`
     + "Choose a winner for each slot in the Iterbar bar and let your agent collapse it to that variant.\n";
 }
-
-/** The worker probe: it reports the output of each worker a check build bundles, for a worker the Iterbar plugin does not analyse. */
-const workerProbe: Plugin = {
-  name: "iterbar-check-worker",
-  buildStart() {
-    const scope = checkScope();
-    if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment));
-  },
-  generateBundle: {
-    order: "post",
-    handler(_options, bundle) {
-      const scope = checkScope();
-      if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment)).output ??= Object.values(bundle) as OutputFile[];
-    },
-  },
-};
 
 /**
  * The check's own plugin. It keeps the check to builds that end: the app's `build.watch`, top-level or of an
@@ -146,10 +130,19 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       // requests them (together with Promise.all, or without waiting).
       const build = builder.build.bind(builder);
       let queue: Promise<unknown> = Promise.resolve();
-      let stopped = false;
+      const collect = (coverage: { usages: readonly VariantsUsage[] }) => {
+        for (const usage of coverage.usages) found.set(usageKey(usage), mergeUsage(found.get(usageKey(usage)), usage));
+      };
       builder.build = (environment) => {
+        // A build that a running build of the check requests (from one of its hooks) would wait for the build it runs
+        // in, which waits for it: refused, by name.
+        if (checkScope() !== null) {
+          const refused = Promise.reject(new Error(`the ${environment.name} build was requested while another build of the check ran; iterbar check runs builds one at a time`));
+          refused.catch(() => {});
+          return refused as ReturnType<typeof build>;
+        }
         const run = queue.then(async () => {
-          if (closed || stopped) throw new Error(`iterbar check stopped before the ${environment.name} build`);
+          if (closed) throw new Error(`iterbar check returned before the ${environment.name} build`);
           // A late config hook can turn watch on again: refuse it before Vite starts a watcher.
           if (environment.config.build.watch) throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
           const scope: CheckScope = { open: true, reports: [] };
@@ -157,12 +150,15 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
             const result = await inCheckBuild(scope, () => build(environment));
             scope.open = false;
             const coverage = coverBuild(scope, environment, outputFiles(result), analysis);
-            for (const usage of coverage.usages) found.set(usageKey(usage), mergeUsage(found.get(usageKey(usage)), usage));
+            collect(coverage);
             problems.push(...coverage.problems);
             built += 1;
             return result;
           } catch (cause) {
-            stopped = true;
+            // The usages the build's analysis and the builds it started had finished stay in the result; the next
+            // requested build still runs.
+            scope.open = false;
+            collect(coverBuild(scope, environment, [], analysis));
             error ??= `the ${environment.name} build failed: ${message(cause)}`;
             throw cause;
           } finally {

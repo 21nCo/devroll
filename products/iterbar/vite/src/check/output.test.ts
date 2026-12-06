@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { readdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import react from "@vitejs/plugin-react";
 import { build, BuildEnvironment, type InlineConfig, type Plugin, type PluginOption, type ResolvedConfig } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { iterbar } from "../index.js";
+import { fixtureRoot, writeFixture } from "./fixture.test-support.js";
 import { runCheck, type CheckResult } from "./index.js";
 
 // Each fixture is a small app in a temporary folder that resolves this package's React, Svelte and their Vite plugins.
@@ -20,19 +20,15 @@ const execFileAsync = promisify(execFile);
 let root: string;
 
 beforeEach(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "iterbar-output-")));
-  await symlink(join(import.meta.dirname, "..", "..", "node_modules"), join(root, "node_modules"), "dir");
+  root = await fixtureRoot("iterbar-output-");
 });
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function write(files: Record<string, string>): Promise<void> {
-  for (const [name, text] of Object.entries(files)) {
-    await mkdir(dirname(join(root, name)), { recursive: true });
-    await writeFile(join(root, name), text);
-  }
+function write(files: Record<string, string>): Promise<void> {
+  return writeFixture(root, files);
 }
 
 const EXTERNAL = { external: [/^@iterbar\//] };
@@ -177,8 +173,28 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(result.passed).toBe(false);
     expect(result.error).toContain("the ssr build failed");
     expect(result.error).toContain("test output failure");
-    expect(found(result)).toEqual([{ file: "src/Client.tsx", line: 4, variants: ["a", "b"] }]);
+    // The failed build's analysis had finished, so its usages stay too.
+    expect(found(result)).toEqual([
+      { file: "src/Client.tsx", line: 4, variants: ["a", "b"] },
+      { file: "src/Server.tsx", line: 4, variants: ["a"] },
+    ]);
     expect(result.report).toContain("1 Variants usage found so far still has more than one variant:\n  src/Client.tsx:4:28 hero: a, b");
+  });
+
+  it("still runs a requested build after an earlier one fails, and keeps its usages", async () => {
+    await clientAndServer(ONE.replace("pricing", "hero"), TWO);
+    const failing: Plugin = {
+      name: "fail-client",
+      applyToEnvironment: (environment) => environment.name === "client",
+      generateBundle() {
+        throw new Error("test client failure");
+      },
+    };
+    const result = await check(twoEnvironments([react(), iterbar(), failing], async (builder) => {
+      await Promise.all([builder.build(builder.environments.client!), builder.build(builder.environments.ssr!)]);
+    }));
+    expect(result.error).toContain("the client build failed");
+    expect(result.leftovers.map((usage) => usage.file)).toEqual(["src/Server.tsx"]);
   });
 
   it("finishes a build the app builder requests without waiting for it before returning", async () => {
@@ -191,20 +207,21 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(result.leftovers.map((usage) => usage.file)).toEqual(["src/Server.tsx"]);
   });
 
-  it("fails on a build a plugin starts without waiting for it, when it has not finished as the checked build returns", async () => {
+  it.each(["buildStart", "closeBundle"] as const)("fails on a build a plugin starts without waiting for it, still in its %s hook as the checked build returns", async (hook) => {
     await clientAndServer(ONE, ONE);
     await write({ "child/index.html": '<!doctype html><script type="module" src="./main.tsx"></script>', "child/main.tsx": `import { Panel } from "../src/Client";\nconsole.log(Panel);\n` });
     let release!: () => void;
     const released = new Promise<void>((resolve) => { release = resolve; });
-    let started!: () => void;
-    const childStarted = new Promise<void>((resolve) => { started = resolve; });
+    let reached!: () => void;
+    const childReached = new Promise<void>((resolve) => { reached = resolve; });
     let child: Promise<unknown> | undefined;
     const detached: Plugin = {
       name: "detached-build",
       async closeBundle() {
-        const hold: Plugin = { name: "hold", async buildStart() { started(); await released; } };
+        // Held after its analysis and output when it holds in closeBundle.
+        const hold: Plugin = { name: "hold", [hook]: async () => { reached(); await released; } };
         child = build({ root: join(root, "child"), configFile: false, logLevel: "silent", plugins: [react(), iterbar(), hold], build: { write: false, rollupOptions: EXTERNAL } });
-        await childStarted;
+        await childReached;
       },
     };
     const result = await check({ plugins: [react(), iterbar(), detached], build: { write: false, rollupOptions: EXTERNAL } });
@@ -212,6 +229,42 @@ describe("iterbar check of builds an app builder requests together", () => {
     await child;
     expect(result).toMatchObject({ passed: false, error: expect.stringContaining("that the client build started did not finish before it") });
   });
+
+  it("keeps the usages of a build a failing build started and waited for", async () => {
+    await clientAndServer(ONE, ONE);
+    await write({ "child/index.html": '<!doctype html><script type="module" src="./main.tsx"></script>', "child/main.tsx": `import { Panel } from "./Panel";\nconsole.log(Panel);\n`, "child/Panel.tsx": TWO });
+    const parent: Plugin = {
+      name: "build-then-fail",
+      async closeBundle() {
+        await build({ root: join(root, "child"), configFile: false, logLevel: "silent", plugins: [react(), iterbar()], build: { write: false, rollupOptions: EXTERNAL } });
+        throw new Error("test failure after the child build");
+      },
+    };
+    const result = await check({ plugins: [react(), iterbar(), parent], build: { write: false, rollupOptions: EXTERNAL } });
+    expect(result.error).toContain("test failure after the child build");
+    expect(result.leftovers.map(({ file, variants }) => ({ file, variants }))).toEqual([{ file: "Panel.tsx", variants: ["a", "b"] }]);
+  });
+
+  it("refuses, by name, a build that a hook of a running build requests, instead of waiting forever", async () => {
+    await clientAndServer(ONE.replace("pricing", "hero"), ONE);
+    let refusal: unknown;
+    const nested: Plugin = {
+      name: "nested-request",
+      applyToEnvironment: (environment) => environment.name === "client",
+      async closeBundle() {
+        await builder!.build(builder!.environments.ssr!).catch((error: unknown) => { refusal = error; });
+      },
+    };
+    let builder: Parameters<NonNullable<NonNullable<InlineConfig["builder"]>["buildApp"]>>[0] | undefined;
+    const result = await check(twoEnvironments([react(), iterbar(), nested], async (app) => {
+      builder = app;
+      await app.build(app.environments.client!);
+      await app.build(app.environments.ssr!);
+    }));
+    expect(String(refusal)).toContain("the ssr build was requested while another build of the check ran");
+    expect(result).toMatchObject({ passed: true, error: null });
+  });
+
 });
 
 /** An app whose client bundles `src/worker.ts`, which imports `src/Panel.tsx`; the page imports `src/Page.tsx`. */
@@ -319,6 +372,39 @@ describe("iterbar check of bundled workers", () => {
     expect(separate?.output.some((file) => /worker-[\w-]+\.js$/.test(file.fileName))).toBe(true);
     // The check adds its worker probe through Vite's config merge, never to the app's own options (ROLL-79).
     expect(workerOptions).toEqual({ format: "es", rollupOptions: EXTERNAL });
+  });
+});
+
+describe("iterbar check of other emitted scripts and split workers", () => {
+  it("passes a script the app imports as a URL, which Vite copies as it is", async () => {
+    await write({
+      "index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
+      "src/main.ts": 'import helper from "./helper.mjs?url";\nconsole.log(helper);\n',
+      "src/helper.mjs": "export const helper = 1;\n",
+    });
+    expect(await check({ plugins: [react(), iterbar()], build: { write: false, assetsInlineLimit: 0, rollupOptions: EXTERNAL } })).toMatchObject({ passed: true, error: null });
+  });
+
+  it("matches every file of a worker that splits into chunks", async () => {
+    await workerApp(PLAIN);
+    await write({ "src/worker.ts": 'const { Panel } = await import("./Panel");\nself.postMessage(String(Panel));\n' });
+    expect(await check(copiedEnvironment([react(), iterbar()]))).toMatchObject({ passed: true, error: null });
+    await write({ "src/Panel.tsx": TWO });
+    const read = await check(copiedEnvironment([react(), iterbar()], { plugins: () => [react(), iterbar()] }));
+    expect(read).toMatchObject({ passed: false, error: null });
+    expect(found(read)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
+  });
+
+  it("matches the clean worker of a build a plugin starts with its own config", async () => {
+    await workerApp(PLAIN);
+    await write({ "child/index.html": '<!doctype html><script type="module" src="./main.ts"></script>', "child/main.ts": 'new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });\n' });
+    const secondary: Plugin = {
+      name: "secondary-build",
+      async closeBundle() {
+        await build({ root: join(root, "child"), configFile: false, logLevel: "silent", plugins: [react(), iterbar()], worker: { format: "es", rollupOptions: EXTERNAL }, build: { write: false, rollupOptions: EXTERNAL } });
+      },
+    };
+    expect(await check(copiedEnvironment([react(), iterbar(), secondary]))).toMatchObject({ passed: true, error: null });
   });
 });
 

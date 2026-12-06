@@ -3,8 +3,9 @@ import { sourceRoot } from "../source/location.js";
 import type { VariantsAnalysis } from "./analysis.js";
 import type { BuildReport, CheckScope, OutputFile, VariantsUsage } from "./usage.js";
 
-/** A module id Vite bundles as a worker: `w.ts?worker`, `w.ts?sharedworker&inline`. */
-const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:&|$)/;
+/** A module id Vite bundles as a worker: `w.ts?worker`, `w.ts?sharedworker&inline`, `w.ts?worker=&inline`. */
+const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:=[^&]*)?(?:&|$)/;
+const INLINE_QUERY = /[?&]inline(?:=[^&]*)?(?:&|$)/;
 /** A script among a build's emitted assets: a bundled worker, or code the check cannot see into. */
 const SCRIPT_ASSET = /\.[cm]?js$/;
 
@@ -84,7 +85,7 @@ export function coverBuild(
   for (const report of scope.reports) {
     if (report.worker || report === own) continue;
     const label = `the ${report.name} build of ${relative(environment.config.root, report.root) || "."} that the ${environment.name} build started`;
-    if (report.usages === null || report.output === null) problems.push(`${label} did not finish before it`);
+    if (report.usages === null || report.output === null || !report.done) problems.push(`${label} did not finish before it`);
     else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
   }
   const workers = scope.reports.filter((report) => report.worker);
@@ -111,13 +112,15 @@ export function coverBuild(
         problems.push(`${unit.label} has no Iterbar analysis, and its output may use Variants (${reason}); add iterbar() from @iterbar/vite to its plugins`);
       }
     }
-    // A worker Vite emits as an asset is matched by its file; one it inlines, by its entry module.
+    // A worker Vite emits is matched by any of its files (its entry, and the chunks it splits into), which Vite emits
+    // as assets with no original file; a script copied as it is (`?url`, `new URL(…, import.meta.url)`) has one, and
+    // is no bundled code. An inline worker is matched by its entry module.
     for (const file of unit.output) {
-      if (file.type !== "asset" || !SCRIPT_ASSET.test(file.fileName)) continue;
-      cover(unit, workers.find((worker) => entryOf(worker)?.fileName === file.fileName), file.fileName);
+      if (file.type !== "asset" || !SCRIPT_ASSET.test(file.fileName) || (file.originalFileNames?.length ?? 0) > 0 || file.originalFileName) continue;
+      cover(unit, workers.find((worker) => worker.output?.some((own) => own.fileName === file.fileName)), file.fileName);
     }
     for (const id of modules) {
-      if (!WORKER_QUERY.test(id) || !/[?&]inline\b/.test(id)) continue;
+      if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
       const entry = id.split("?")[0]!;
       cover(unit, workers.find((worker) => entryOf(worker)?.facadeModuleId === entry), relative(unit.root, entry) || entry);
     }

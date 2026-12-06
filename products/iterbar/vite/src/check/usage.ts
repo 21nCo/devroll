@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Plugin as VitePlugin } from "vite";
 
 /** One `Variants` element (or other use of `Variants`) the analysis found in a project source file. */
 export interface VariantsUsage {
@@ -50,6 +51,9 @@ export interface OutputFile {
   readonly dynamicImports?: readonly string[];
   readonly facadeModuleId?: string | null;
   readonly isEntry?: boolean;
+  /** An asset's source files, when it is a file copied into the output (none for a bundled worker's files). */
+  readonly originalFileName?: string | null;
+  readonly originalFileNames?: readonly string[];
 }
 
 /**
@@ -69,8 +73,10 @@ export interface BuildReport {
   readonly builtins: readonly (string | RegExp)[];
   /** The Iterbar analysis' usages by module id once its analysis finished; null without the analysis (a worker probe). */
   usages: ReadonlyMap<string, readonly VariantsUsage[]> | null;
-  /** The build's generated output; null until it is generated. */
+  /** The build's generated output, every output of it in turn; null until one is generated. */
   output: readonly OutputFile[] | null;
+  /** Whether the build has closed (its last hook ran): a build it started must have, before the check accepts it. */
+  done: boolean;
 }
 
 /**
@@ -104,22 +110,53 @@ export function checkScope(): CheckScope | null {
 }
 
 /** The report of `environment` in `scope`, made on first use. */
-export function reportOf(scope: CheckScope, environment: object, describe: () => Omit<BuildReport, "environment" | "usages" | "output">): BuildReport {
+export function reportOf(scope: CheckScope, environment: object, describe: () => BuildDescription): BuildReport {
   const known = scope.reports.find((report) => report.environment === environment);
   if (known) return known;
-  const report: BuildReport = { environment, ...describe(), usages: null, output: null };
+  const report: BuildReport = { environment, ...describe(), usages: null, output: null, done: false };
   scope.reports.push(report);
   return report;
 }
+
+/** What a report says about its build before the build reports anything. */
+export type BuildDescription = Pick<BuildReport, "name" | "root" | "worker" | "builtins">;
 
 /** How a check's report names a build and its project, by its Vite environment. */
 export function describeBuild(environment: {
   readonly name: string;
   readonly config: { readonly root: string; readonly isWorker: boolean; readonly resolve: { readonly builtins: readonly (string | RegExp)[] } };
-}): Omit<BuildReport, "environment" | "usages" | "output"> {
+}): BuildDescription {
   const { root, isWorker, resolve } = environment.config;
   return { name: environment.name, root, worker: isWorker === true, builtins: resolve.builtins };
 }
+
+/** Adds one output of a build (a build with several outputs generates each in turn) to its report. */
+export function addOutput(report: BuildReport, files: readonly OutputFile[]): void {
+  report.output = [...(report.output ?? []), ...files];
+}
+
+/**
+ * The worker probe: in each worker a check build bundles, it reports the worker's output, so that a worker the Iterbar
+ * plugin does not analyse is matched and judged by it too. The check adds it to its own config's worker plugins, and
+ * the Iterbar plugin to those of a build that a check build starts, both through Vite's config merge.
+ */
+export const workerProbe: VitePlugin = {
+  name: "iterbar-check-worker",
+  buildStart() {
+    const scope = checkScope();
+    if (scope && this.environment.config.isWorker) reportOf(scope, this.environment, () => describeBuild(this.environment));
+  },
+  generateBundle: {
+    order: "post",
+    handler(_options, bundle) {
+      const scope = checkScope();
+      if (!scope || !this.environment.config.isWorker) return;
+      const report = reportOf(scope, this.environment, () => describeBuild(this.environment));
+      // The Iterbar plugin, when the worker has it too, reports the same output.
+      if (report.usages === null) addOutput(report, Object.values(bundle) as OutputFile[]);
+    },
+  },
+};
 
 /** The parts of a resolved Vite config whose `build.watch` makes a build return a watcher before it compiles. */
 interface WatchedConfig {
