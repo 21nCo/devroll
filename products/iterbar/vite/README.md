@@ -137,18 +137,24 @@ file), and that of each worker any of them bundles. Each output counts the
 usages that the Iterbar analysis found in the build that made it. An output no
 analysis read fails the check, naming the build, unless it bundles no Iterbar
 package and imports none. This covers a build the check runs that leaves out the
-plugin, or whose `applyToEnvironment` excludes it; a build a plugin starts
-without `iterbar()` is not covered yet (ROLL-132). A worker is analysed only with `iterbar()` in
+plugin, or whose `applyToEnvironment` excludes it. A worker is analysed only with `iterbar()` in
 `worker.plugins`. Without it, a worker that uses an Iterbar package fails the
 check. So does a worker the check cannot match to its output, such as one whose
 options a plugin replaced during the build. A failed build fails the check,
 and the usages of the builds that finished stay in the report. A build a
 plugin starts that is still running when the build that started it returns
 fails the check. One that starts later, and any other Vite build in the same
-process, is not the check's: it warns as any build does. Not covered yet: a
-build a plugin starts with a plugin list of its own that leaves out
-`iterbar()`, such as SvelteKit's service worker build (ROLL-132). `iterbar check`
-runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
+process, is not the check's: it warns as any build does.
+
+The check does not cover a build a plugin starts with a plugin list of its own
+that leaves out `iterbar()` (such as SvelteKit's service worker build, which
+renders no UI), or one that leaves it out through `applyToEnvironment`. It also
+misses a few cases that need a plugin to interfere with the build: one that
+edits the live plugin list, restores a Rollup cache, adds files after the
+Iterbar plugin read the bundle, or removes the check's worker probe from a
+worker whose file names are unhashed or encoded. None of these lets a leftover
+through in a default Vite app with `@vitejs/plugin-react` or in stock
+SvelteKit. `iterbar check` runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
 each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.
@@ -199,6 +205,13 @@ its Windows short name, under `base`, `/@fs/`, `/@id/` or the public
 directory) gets a `404` before Vite's own middleware sees it. The plugin
 also adds `**/.iterbar/**` to `server.fs.deny`, next to Vite's defaults or
 the list the config sets.
+
+The store guards against crashes and other Iterbar processes: each new item is
+written in a private folder and renamed into place, so readers never see a part
+of one. It does not guard against another process of the same user that
+replaces `.iterbar/feedback` within microseconds of a write: such a process can
+already edit the project itself. Closing that window would take rename calls
+Node does not offer (no-replace renames relative to a folder handle).
 
 Behind a proxy or tunnel that ends TLS and forwards plain HTTP with the
 original host, add its `https` origin to `origins` (and the host to
