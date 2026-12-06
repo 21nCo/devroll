@@ -430,6 +430,9 @@ class FileFeedbackStore implements FeedbackStore {
         }
         throw error;
       }
+      // The folder this write made, so a rollback never removes another one found at its path later (a replacement
+      // feedback folder from another store can hold an item with the same id).
+      const made = await stat(directory);
       try {
         await mkdir(attachmentsDirectoryPath(this.#root, id));
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
@@ -443,7 +446,8 @@ class FileFeedbackStore implements FeedbackStore {
         await this.#writeRecord(id, feedback);
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
-        await rm(directory, { recursive: true, force: true });
+        const now = await stat(directory).catch(() => null);
+        if (now && now.dev === made.dev && now.ino === made.ino) await rm(directory, { recursive: true, force: true });
         // A write that failed because the folder was swapped under it reports the swap, not the missing path.
         if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
           await this.#assertBatchContinues(batchContinues, content.batchId!);

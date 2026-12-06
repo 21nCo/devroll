@@ -1235,10 +1235,9 @@ export class IterbarBarElement extends ElementBase {
     }
     const { id: batchId, batch, send: submitted } = plan;
     // Sent before, and the store shows it took them: they leave the tray as sent.
-    for (const { draft, feedback } of plan.stored) {
-      if (this.#connection === connection) this.#threads.merge(feedback);
-      this.#drafts = this.#drafts.filter((each) => each !== draft);
-    }
+    // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
+    for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
+    if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
     const size = batch.size;
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
@@ -1286,7 +1285,7 @@ export class IterbarBarElement extends ElementBase {
             draft.error = null;
             draft.mayBeStored = false;
             batch.stored.set(copy.id, draft.batchIndex!);
-            if (this.#connection === connection) this.#threads.merge(copy);
+            if (this.#connection === connection) connection.refresh();
             this.#drafts = this.#drafts.filter((each) => each !== draft);
             sent += 1;
             continue;

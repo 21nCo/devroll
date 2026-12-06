@@ -380,7 +380,8 @@ describe("batch continuity", () => {
     const first = await store.create(inBatch(0));
     swap = true;
     await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
-    expect(await readdir(feedbackDirectory)).toEqual([]);
+    // No comment appears in the replacement; the folder made there by another writer is not this write's to remove.
+    expect(await store.list()).toEqual([]);
   });
 
   it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
@@ -419,6 +420,27 @@ describe("batch continuity", () => {
     const created = await writing;
     await listing;
     expect(listed!.map((item) => item.id)).toEqual([created.id]);
+  });
+
+  it("leaves an item of the replacement folder alone when it has the id of the continuation it refuses", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    let other: Feedback | null = null;
+    const store = await open({
+      afterAttachmentsWritten: async (feedbackId) => {
+        if (!swap) return;
+        // Another store's folder takes this one's place, holding an item that happens to have the same id.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId, "attachments"), { recursive: true });
+        other = { ...plain, id: feedbackId, screenshot: null, evidence: null, replies: [], status: "open",
+          createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-11-04T10:00:00.000Z" } as Feedback;
+        await writeFile(feedbackRecordPath(root, feedbackId), JSON.stringify(other));
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list()).map((item) => [item.id, item.text])).toEqual([[other!.id, other!.text]]);
   });
 
   it("continues a batch after the project moves, intact, between two daemon starts, but not in an empty replacement", async () => {
