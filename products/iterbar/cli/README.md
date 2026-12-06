@@ -49,7 +49,8 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
   (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
 - `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (with `iterbar()` in
   its Vite config), and exits with code 1 while any `Variants` slot still has more than one variant, or one whose
-  variants cannot be read statically; see `@iterbar/vite`'s README. It writes the build's usual output.
+  variants cannot be read statically, or while a build or bundled worker that the analysis did not read may use
+  `Variants`. See `@iterbar/vite`'s README. It writes the build's usual output.
 
 `--root` defaults to the current directory.
 

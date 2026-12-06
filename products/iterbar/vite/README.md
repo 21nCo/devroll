@@ -115,7 +115,7 @@ that imports either package but that the analysis did not read, such as one
 that plugin's Babel options cannot parse as the plugin receives it (after
 every earlier transform, with the options every `api.reactBabel` hook
 leaves), such as decorators that only esbuild compiles; the
-build itself still succeeds) counts as more than one, and so does a build that never ran the plugin. Uses
+build itself still succeeds) counts as more than one. Uses
 that are only types (`import type`, `export type { Variants }`) are ignored.
 A dependency the build bundles is followed through its imports. One it leaves
 external is judged by its real path (links resolved): a package in
@@ -128,14 +128,26 @@ outside `node_modules`) fails closed, and so does an `exports` field the
 check cannot expand. An external package that imports
 `@iterbar/react` or `@iterbar/svelte` without declaring it is not detected.
 
-The check always builds once, even when the app's config sets
-`build.watch`, and counts a build only once the Iterbar analysis has finished
-in it (a plugin that applies to no built environment counts for none).
-Known limits, tracked in ROLL-64: a build that a plugin of the check's build
-starts itself (SvelteKit's client build) is not guaranteed to build once or to
-finish before the check returns, and `runCheck` from `@iterbar/vite/check` is
-not isolated from other Vite builds in the same process: such a build can add
-to or change the check's result, or lose its own warnings. `iterbar check`
+The check runs each build the app's builder requests itself, one at a time
+(even when the builder requests them together), and once, even when the app's
+config sets `build.watch`. It then reads Vite's final output: that of each of
+its builds, that of each build one of their plugins starts and waits for
+(SvelteKit's client build, which loads `iterbar()` from the app's Vite config
+file), and that of each worker any of them bundles. Each output counts the
+usages that the Iterbar analysis found in the build that made it. An output no
+analysis read fails the check, naming the build, unless it bundles no Iterbar
+package and imports none (that is, unless the output itself shows no
+`Variants`). This covers a build that leaves out the plugin, or whose
+`applyToEnvironment` excludes it. A worker is analysed only with `iterbar()` in
+`worker.plugins`. Without it, a worker that uses an Iterbar package fails the
+check. So does a worker the check cannot match to its output, such as one whose
+options a plugin replaced during the build. A failed build fails the check,
+and the usages of the builds that finished stay in the report. A build a
+plugin starts that is still running when the build that started it returns
+fails the check. One that starts later, and any other Vite build in the same
+process, is not the check's: it warns as any build does. Not covered yet: a
+build a plugin starts with a plugin list of its own that leaves out
+`iterbar()`, such as SvelteKit's service worker build (ROLL-132). `iterbar check`
 runs one check in its own process. `--root` (the app's directory, where Vite finds its config,
 whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
