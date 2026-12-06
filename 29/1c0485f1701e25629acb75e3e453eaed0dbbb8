@@ -1,0 +1,49 @@
+pnpm-lock.yaml
+  s_ce7f78291fe243::t_01e35af34dc224 113,529,535,555-556,559,5138,5144-5145,5157,5512,5518,7279,7806,7872,7908,7926
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_ce7f78291fe243::t_978deb4cb309dd 218-233
+products/iterbar/cli/src/daemon/http.ts
+  s_ce7f78291fe243::t_f9c52cb75e3f1d 80-81
+products/iterbar/cli/src/daemon/routes.ts
+  s_ce7f78291fe243::t_4ccf71abede5c2 272,278
+products/iterbar/cli/src/mcp/daemon-client.ts
+  s_ce7f78291fe243::t_0319181130a4da 240,242
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_ce7f78291fe243::t_514afb33b8ffbe 36-44
+products/iterbar/cli/src/mcp/tools.test.ts
+  s_ce7f78291fe243::t_95c1981bd446ed 10,144-160
+products/iterbar/cli/src/mcp/tools.ts
+  s_ce7f78291fe243::t_de411e59a9f3e5 298-300,304-306,310
+products/iterbar/cli/src/store/errors.ts
+  s_ce7f78291fe243::t_08bb1a754b3078 5,15,26
+products/iterbar/cli/src/store/store.test.ts
+  s_ce7f78291fe243::t_7d3182d62ad16c 127-136
+products/iterbar/cli/src/store/store.ts
+  s_ce7f78291fe243::t_dcee08a0042a6f 107-112,649,653,656-658
+products/iterbar/core/src/contract.test.ts
+  s_ce7f78291fe243::t_ecf04302fbea55 322
+products/iterbar/core/src/daemon.ts
+  s_ce7f78291fe243::t_407b894b325916 124-128,169-170
+products/iterbar/skills/iterbar/SKILL.md
+  s_ce7f78291fe243::t_489873306999ea 67-71,92,132-133,213-214
+products/iterbar/skills/iterbar/references/tools.md
+  s_ce7f78291fe243::t_e5643335cabbeb 136-137,139-140
+products/iterbar/svelte/package.json
+  s_ce7f78291fe243::t_b59b9f01bff739 55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "291c0485f1701e25629acb75e3e453eaed0dbbb8",
+  "prompts": {},
+  "sessions": {
+    "s_ce7f78291fe243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "68babcdd-1416-4ca1-a569-1258e71494a2",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
