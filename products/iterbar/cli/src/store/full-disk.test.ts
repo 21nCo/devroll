@@ -139,6 +139,13 @@ it("removes a new item's private folder that a failed write left, in Delete all 
   expect(await fs.readdir(feedback)).toHaveLength(1);
   expect(await store.deleteAll()).toEqual({ deleted: [], failed: [], leftover: [] });
   expect(await fs.readdir(feedback)).toEqual([]);
+  // Removed, but not flushed: reported as left over, since a crash could bring it back.
+  disk.failFlushOf = STAGING;
+  disk.failRemovalOf = STAGING;
+  await expect(store.create(commentDraft, { evidence: EVIDENCE })).rejects.toMatchObject({ code: "EIO" });
+  const [staging] = await fs.readdir(feedback);
+  disk.failFlushOf = /[/\\]feedback$/;
+  expect(await store.deleteAll()).toEqual({ deleted: [], failed: [], leftover: [staging] });
 
   // One that can't be removed at the next open is left there, and the store opens all the same.
   disk.failFlushOf = STAGING;

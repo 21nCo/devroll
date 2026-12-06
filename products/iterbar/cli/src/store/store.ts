@@ -664,10 +664,15 @@ class FileFeedbackStore implements FeedbackStore {
       const deleted: string[] = [];
       const failed: string[] = [];
       const leftover: string[] = [];
+      /** Private folders of failed writes removed here: gone for good only once the removal is flushed. */
+      const staged: string[] = [];
       for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
         // A new item a failed write could not remove: it was never published, but its comment and files are there.
         if (entry.isDirectory() && entry.name.startsWith(STAGING_PREFIX)) {
-          await removeStaging(join(this.paths.feedbackDirectory, entry.name)).catch(() => leftover.push(entry.name));
+          await removeStaging(join(this.paths.feedbackDirectory, entry.name)).then(
+            () => staged.push(entry.name),
+            () => leftover.push(entry.name),
+          );
           continue;
         }
         if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
@@ -688,7 +693,9 @@ class FileFeedbackStore implements FeedbackStore {
           leftover.push(feedbackId);
         }
       }
-      if (deleted.length > 0) await syncDirectory(this.paths.feedbackDirectory).catch(() => undefined);
+      if (deleted.length > 0 || staged.length > 0) {
+        await syncDirectory(this.paths.feedbackDirectory).catch(() => leftover.push(...staged));
+      }
       return { deleted, failed, leftover };
     });
   }
