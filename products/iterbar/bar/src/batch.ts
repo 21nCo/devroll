@@ -17,6 +17,11 @@ export interface BatchState {
   readonly stored: Map<string, number | null>;
   /** A draft that may have been stored was withdrawn: the next Send all checks the store before going on. */
   uncertain: boolean;
+  /**
+   * The places of withdrawn drafts that may have been stored, still counted in {@link size}; one the store turns out
+   * not to hold stops counting.
+   */
+  readonly withdrawn: Set<number>;
 }
 
 /** The part of a tray draft that belongs to its batch. */
@@ -47,7 +52,7 @@ export interface BatchPlan<D extends BatchDraft> {
 export class BatchCheckError extends Error {}
 
 function freshBatch(): BatchState {
-  return { next: 0, size: 0, stored: new Map(), uncertain: false };
+  return { next: 0, size: 0, stored: new Map(), uncertain: false, withdrawn: new Set() };
 }
 
 /**
@@ -112,6 +117,9 @@ export async function planBatch<D extends BatchDraft>(
     }
     for (const record of records) if (!batch.stored.has(record.id)) batch.stored.set(record.id, record.batchIndex ?? null);
     batch.uncertain = false;
+    // A withdrawn draft the store does not hold will never arrive: the batch no longer counts it.
+    for (const index of batch.withdrawn) if (!records.some((record) => record.batchIndex === index)) batch.size -= 1;
+    batch.withdrawn.clear();
     // A send whose answer was lost, and which the store holds: sent.
     for (const draft of members) {
       const record = draft.mayBeStored ? storedCopy(draft, records) : null;

@@ -379,9 +379,6 @@ class FileFeedbackStore implements FeedbackStore {
   async create(draft: FeedbackDraft, files: FeedbackFiles = {}): Promise<Feedback> {
     this.#assertOpen();
     const { evidenceWindow, batchContinues, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
-    if (batchContinues !== undefined && content.batchId === undefined) {
-      throw new IterbarStoreError("invalid_request", "batchContinues needs the batchId of the batch it continues");
-    }
     const screenshotData = files.screenshot == null ? null : checkScreenshot(files.screenshot);
     const evidenceData = files.evidence == null ? null : checkEvidence(files.evidence);
     if (screenshotData && content.screenshotUnavailableReason !== null) {
@@ -444,17 +441,19 @@ class FileFeedbackStore implements FeedbackStore {
         madeAttachments = true;
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
         // record leaves a directory without feedback.json, which the next open sweeps.
+        // Each file is created only where nothing is (never replacing another item's), and counted as this write's
+        // once it is.
         for (const [ref, data] of [[screenshot, screenshotData], [evidenceAttachment, evidenceData]] as const) {
           if (!ref || !data) continue;
+          await this.#createFile(attachmentPath(this.#root, id, ref), data);
           written.push(attachmentPath(this.#root, id, ref));
-          await this.#writeAttachment(id, ref, data);
         }
         await this.#afterAttachmentsWritten?.(id);
         // Checked again right before the record appears, and once more after: a folder swapped while the attachments
         // were written never shows the comment, and one swapped as the record lands has it taken back out.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
+        await this.#createFile(feedbackRecordPath(this.#root, id), `${JSON.stringify(feedback, null, 2)}\n`);
         written.push(feedbackRecordPath(this.#root, id));
-        await this.#writeRecord(id, feedback);
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
         // Files first, then the folders only if that leaves them empty; whatever stays is swept as a folder without a
@@ -491,8 +490,11 @@ class FileFeedbackStore implements FeedbackStore {
     }
   }
 
-  async #writeAttachment(feedbackId: string, attachment: AttachmentRef, data: Uint8Array): Promise<void> {
-    await writeFileAtomic(this.paths.tmpDirectory, attachmentPath(this.#root, feedbackId, attachment), data);
+  /** Creates the new file `path` atomically; throws `corrupt_store`, leaving it alone, when a file is already there. */
+  async #createFile(path: string, data: string | Uint8Array): Promise<void> {
+    if (!(await createFileAtomic(this.paths.tmpDirectory, path, data))) {
+      throw new IterbarStoreError("corrupt_store", `${path} already exists, so a new item cannot be written there`);
+    }
   }
 
   async reply(feedbackId: string, input: ReplyInput): Promise<Feedback> {

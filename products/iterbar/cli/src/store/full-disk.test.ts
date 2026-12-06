@@ -57,6 +57,7 @@ for (const code of ["ENOSPC", "EDQUOT"]) {
     disk.full = true;
     const result = await store.deleteAll();
     expect(result.failed).toEqual([]);
+    expect(result.leftover).toEqual([]);
     expect(result.deleted).toHaveLength(2);
     expect(await store.list()).toEqual([]);
     // The batch's comment is gone, so it is not continued, and the refusal allocates nothing either.

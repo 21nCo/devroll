@@ -542,6 +542,7 @@ describe("feedback invariants", () => {
     expect(() => parseMessage(api.feedbackDraftSchema, { ...continued, batchContinues: null })).toThrow(InvalidMessageError);
     expect(() => parseMessage(api.feedbackDraftSchema, { ...continued, batchIndex: 1000 })).toThrow(InvalidMessageError);
     expect(parseMessage(feedbackSchema, { ...comment, batchContinues: "feedback-1" })).not.toHaveProperty("batchContinues");
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...draft, batchContinues: "feedback-1" })).toThrow(/batchContinues/);
     expect(api.daemonErrorCodeSchema.parse("batch_changed")).toBe("batch_changed");
   });
 

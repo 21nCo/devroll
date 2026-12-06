@@ -167,7 +167,11 @@ const draftFields = {
 export const feedbackDraftSchema = z.discriminatedUnion("kind", [
   z.object({ ...contentFields, ...commentFields, ...draftFields }),
   z.object({ ...contentFields, ...chooseVariantFields, ...draftFields }),
-]);
+]).superRefine((draft, context) => {
+  if (draft.batchContinues !== undefined && draft.batchId === undefined) {
+    context.addIssue({ code: "custom", path: ["batchContinues"], message: "needs the batchId of the batch it continues" });
+  }
+});
 
 const recordFields = {
   id: idSchema,

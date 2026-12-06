@@ -425,8 +425,12 @@ test("after Delete all, the next Send all starts a new batch and does not recrea
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon.url, daemon.token);
   const batchId = await sendWithSecondRefused(page, daemon);
-  daemon.store.records = [];
-  daemon.items = [];
+  await openPanel(page, "settings");
+  await inBar(page, "[data-role=data-delete]").click();
+  await inBar(page, "[data-role=data-delete-confirm]").click();
+  await expect(inBar(page, "[data-role=settings-message]")).toContainText("Deleted");
+  expect(daemon.store.records).toEqual([]);
+  await openPanel(page, "drafts");
   await inBar(page, "[data-role=drafts-send]").click();
   await expect.poll(() => daemon.posts.length).toBe(2);
   expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);

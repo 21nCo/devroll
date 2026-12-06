@@ -273,6 +273,8 @@ function storedFeedback(draft: FeedbackDraft, screenshot: Buffer | null, index: 
   // A stored item keeps the draft's evidence window in its evidence reference.
   const content: Partial<FeedbackDraft> = { ...draft };
   delete content.evidenceWindow;
+  // Only checked, never stored.
+  delete content.batchContinues;
   // A daemon from before batches drops their fields.
   if (dropBatch) {
     delete content.batchId;

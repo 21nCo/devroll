@@ -485,7 +485,8 @@ describe("batch continuity", () => {
     await expect(replacement.create(inBatch(2, first.id))).rejects.toMatchObject({ code: "batch_changed" });
   });
 
-  it("still continues a batch after a Delete all that left the record in place", async () => {
+  // Root removes files from a read-only folder all the same.
+  it.skipIf(process.getuid?.() === 0)("still continues a batch after a Delete all that left the record in place", async () => {
     const store = await open();
     const first = await store.create(inBatch(0));
     const directory = join(iterbarPaths(root).feedbackDirectory, first.id);
@@ -502,7 +503,7 @@ describe("batch continuity", () => {
   it("refuses batchContinues without a batchId", async () => {
     const store = await open();
     const first = await store.create(inBatch(0));
-    await expect(store.create({ ...plain, batchContinues: first.id })).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(store.create({ ...plain, batchContinues: first.id })).rejects.toMatchObject({ code: "invalid_message" });
     await expect(store.create({ ...inBatch(1), batchContinues: "Not An Id" })).rejects.toMatchObject({ code: "invalid_message" });
   });
 

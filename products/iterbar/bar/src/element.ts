@@ -1160,7 +1160,10 @@ export class IterbarBarElement extends ElementBase {
       const batch = this.#batches.get(draft!.batchId);
       if (batch && !draft!.mayBeStored) batch.size -= 1;
       // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
-      if (batch && draft!.mayBeStored) batch.uncertain = true;
+      if (batch && draft!.mayBeStored) {
+        batch.uncertain = true;
+        if (draft!.batchIndex !== null) batch.withdrawn.add(draft!.batchIndex);
+      }
       if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
     }
     this.#picker.mark(null);
