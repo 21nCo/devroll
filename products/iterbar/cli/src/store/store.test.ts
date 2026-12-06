@@ -443,6 +443,28 @@ describe("batch continuity", () => {
     expect((await store.list()).map((item) => [item.id, item.text])).toEqual([[other!.id, other!.text]]);
   });
 
+  it("leaves a record-only item of a folder swapped in right after the comment's folder was made", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    let otherId: string | null = null;
+    const store = await open({
+      afterAttachmentsWritten: async (feedbackId) => {
+        if (!swap) return;
+        // The replacement holds an item with the same id and no attachments folder: feedback.json alone.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId), { recursive: true });
+        otherId = feedbackId;
+        await writeFile(feedbackRecordPath(root, feedbackId), JSON.stringify({ ...plain, id: feedbackId, text: "Another store's",
+          screenshot: null, evidence: null, replies: [], status: "open",
+          createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-11-04T10:00:00.000Z" }));
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list()).map((item) => [item.id, item.text])).toEqual([[otherId, "Another store's"]]);
+  });
+
   it("continues a batch after the project moves, intact, between two daemon starts, but not in an empty replacement", async () => {
     const project = join(root, "shop");
     const moved = join(root, "shop-renamed");

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -420,13 +420,9 @@ class FileFeedbackStore implements FeedbackStore {
       }, "feedback");
 
       const directory = feedbackDirectoryPath(this.#root, id);
-      // Not recursive: an existing directory would be an id collision, which must never overwrite an item. The folder
-      // this write made is remembered (device and inode), so a rollback never removes another one found at its path
-      // later: a replacement feedback folder from another store can hold an item with the same id.
-      let made: { dev: number; ino: number };
+      // Not recursive: an existing directory would be an id collision, which must never overwrite an item.
       try {
         await mkdir(directory);
-        made = await stat(directory);
       } catch (error) {
         // The feedback folder itself is gone: moved away or replaced under a continuation, which then reports that.
         if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
@@ -434,27 +430,33 @@ class FileFeedbackStore implements FeedbackStore {
         }
         throw error;
       }
+      // What this write put in the folder, the only things its rollback removes: a feedback folder swapped in under it
+      // can hold another store's item with the same id, which must survive.
+      const written: string[] = [];
+      let madeAttachments = false;
       try {
-        try {
-          await mkdir(attachmentsDirectoryPath(this.#root, id));
-        } catch (error) {
-          // A folder this write just made has no attachments folder yet: one that has is another writer's.
-          if (errnoCode(error) === "EEXIST") made = { dev: -1, ino: -1 };
-          throw error;
-        }
+        await mkdir(attachmentsDirectoryPath(this.#root, id));
+        madeAttachments = true;
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
         // record leaves a directory without feedback.json, which the next open sweeps.
-        if (screenshot && screenshotData) await this.#writeAttachment(id, screenshot, screenshotData);
-        if (evidenceAttachment && evidenceData) await this.#writeAttachment(id, evidenceAttachment, evidenceData);
+        for (const [ref, data] of [[screenshot, screenshotData], [evidenceAttachment, evidenceData]] as const) {
+          if (!ref || !data) continue;
+          written.push(attachmentPath(this.#root, id, ref));
+          await this.#writeAttachment(id, ref, data);
+        }
         await this.#afterAttachmentsWritten?.(id);
         // Checked again right before the record appears, and once more after: a folder swapped while the attachments
         // were written never shows the comment, and one swapped as the record lands has it taken back out.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
+        written.push(feedbackRecordPath(this.#root, id));
         await this.#writeRecord(id, feedback);
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
-        const now = await stat(directory).catch(() => null);
-        if (now && now.dev === made.dev && now.ino === made.ino) await rm(directory, { recursive: true, force: true });
+        // Files first, then the folders only if that leaves them empty; whatever stays is swept as a folder without a
+        // record, or is another item's.
+        for (const path of written) await rm(path, { force: true }).catch(() => undefined);
+        if (madeAttachments) await rmdir(attachmentsDirectoryPath(this.#root, id)).catch(() => undefined);
+        await rmdir(directory).catch(() => undefined);
         // A write that failed because the folder was swapped under it reports the swap, not the missing path.
         if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
           await this.#assertBatchContinues(batchContinues, content.batchId!);
