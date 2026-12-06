@@ -227,12 +227,14 @@ the same `Variants` element (a query string the app ignores, for example).
    - `none` or `close`: once the superseded picks are closed, clean up as step 4 says if `cleanupPending` is true;
      otherwise nothing is left for this slot.
    - `clarify`: `next` waits for the user. Change no code for this slot.
-   - `review`: `next`'s thread ends with a user reply; read it. If it declines the pick, `reply` starting with
-     `Not applied.` and `set_status` `resolved`: the `fallback` picks stay in order. If it names another variant of
-     the slot, `reply` that you will not apply this one and ask them to choose that variant from the bar, then
-     `set_status` `needs-info`: the pick waits, and the `fallback` picks wait behind it. If it confirms the pick
+   - `review`: `next`'s thread ends with a user reply; read it. Set the status before you answer, so a stop in between
+     never leaves the pick eligible. If it declines the pick, `set_status` `resolved`, then `reply` starting with
+     `Not applied.`: the `fallback` picks stay in order. If it names another variant of the slot, `set_status`
+     `needs-info`, then `reply` that you will not apply this one and ask them to choose that variant from the bar
+     (or, when the bar shows no chooser for the slot, to send a comment naming the slot and variant): the pick waits,
+     and the `fallback` picks wait behind it. If it confirms the pick
      without doubt, handle it as `apply` (claiming a `needs-info` pick with `expectedStatus` `needs-info`) and answer
-     it once claimed. Otherwise answer it, ask what they want, and `set_status` `needs-info`.
+     it once claimed. Otherwise `set_status` `needs-info`, then answer it and ask what they want.
    - `apply`: apply `next` as step 4 says.
    Every `reply` and `set_status` answers with the thread: if it shows a user reply you had not read, handle that
    reply as `review` says before anything else. After each status you set here, call `get_slot_picks` again and
@@ -265,8 +267,8 @@ the same `Variants` element (a query string the app ignores, for example).
      with `status_changed`, never post the `Applied` line: go back to step 3, which puts the render back and asks or
      applies the next pick through this same step (the other variants' code is all still there). If the thread the status returns shows a user reply you had not read, handle it now as step 3's
      `review` says: for a decline, put back what the slot rendered before your edit and `reply` starting with
-     `Not applied.`; for anything but a confirmation, answer it, `set_status` `needs-info` with `expectedStatus`
-     `done`, and go back to step 3, which puts the render back. Otherwise `reply` with the `Applied` line, then the
+     `Not applied.`; for anything but a confirmation, `set_status` `needs-info` with `expectedStatus` `done`, then
+     answer it, and go back to step 3, which puts the render back. Otherwise `reply` with the `Applied` line, then the
      files you changed.
    - Clean up, only after the pick is applied: call `get_slot_picks` again. Unless `appliedBy` is this pick,
      `cleanupPending` is true and the action is `none` or `close`, delete nothing and go back to step 3. Otherwise keep
@@ -281,6 +283,7 @@ the same `Variants` element (a query string the app ignores, for example).
 5. An applied pick is never applied again: a repeated event for it changes nothing. An interrupted session resumes
    from step 3, judging what the slot renders now. A user reply on an applied, closed or withdrawn pick never reopens
    it (an exception to reopening a thread on a reply, above): answer it, change no code for it, and if it asks for
-   another variant, say that they choose it from the bar.
+   another variant, say that they choose it from the bar (or name the slot and variant in a new comment when the bar
+   shows no chooser for the slot).
 
 Never collapse a slot without an explicit pick from the user.

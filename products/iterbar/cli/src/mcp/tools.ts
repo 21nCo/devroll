@@ -107,7 +107,8 @@ export const SESSION_RULE =
   "item it returns, whatever its status, resolved and done ones included, using the replies each item carries: " +
   "handle open and working items, and answer any user reply that no later agent reply answers, judged by what the " +
   "replies say, not by who wrote last. Such a reply on a resolved or done thread reopens it: set_status working and " +
-  "handle it like new feedback. For that check, call get_feedback only when you need an item's detail, with " +
+  "handle it like new feedback, except on a winner pick (a choose_variant item, or a comment get_slot_picks lists " +
+  "as a pick), which a reply never reopens: answer it through get_slot_picks and the skill's collapse steps. For that check, call get_feedback only when you need an item's detail, with " +
   "includeAttachments: false unless you need its screenshot or evidence. Right before you reply and set a thread " +
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
   "call list_feedback without filters and with your latest cursor once more, and handle what it returns.";

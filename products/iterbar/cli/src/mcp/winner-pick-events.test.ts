@@ -169,11 +169,10 @@ function runAgent(world: World, hooks: Hooks = {}): void {
       const verdict = hooks.review?.(id) ?? "decline";
       if (verdict === "decline") {
         hooks.beforeReviewWrite?.(id);
-        world.agentReply(id, `${NOT_APPLIED_MARKER}\nAs you asked.`);
-        world.setStatus(id, "resolved", status);
+        // The status first: a stop before the answer never leaves the declined pick eligible.
+        if (world.setStatus(id, "resolved", status)) world.agentReply(id, `${NOT_APPLIED_MARKER}\nAs you asked.`);
       } else if (verdict === "correct") {
-        world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
-        world.setStatus(id, "needs-info", status);
+        if (world.setStatus(id, "needs-info", status)) world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
       } else if (world.setStatus(id, "working", status)) {
         world.agentReply(id, "Applying it.");
       }
@@ -212,8 +211,7 @@ function runAgent(world: World, hooks: Hooks = {}): void {
         continue;
       }
       if (verdict === "correct") {
-        world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
-        world.setStatus(id, "needs-info", "done");
+        if (world.setStatus(id, "needs-info", "done")) world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
         continue;
       }
     }

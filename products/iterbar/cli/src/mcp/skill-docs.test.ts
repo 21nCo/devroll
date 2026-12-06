@@ -72,8 +72,8 @@ describe("the shipped Iterbar skill", () => {
     // The tool's action decides; a decline leaves the fallback picks in order, and a waiting pick changes no code.
     expect(choose).toContain("clarify: next waits for the user. Change no code for this slot");
     // A correction waits for the user's new pick, and the fallback picks wait behind it.
-    expect(choose).toContain("then set_status needs-info: the pick waits, and the fallback picks wait behind it");
-    expect(choose).toContain("If it declines the pick, reply starting with Not applied. and set_status resolved: the fallback picks stay in order");
+    expect(choose).toContain("the pick waits, and the fallback picks wait behind it");
+    expect(choose).toContain("If it declines the pick, set_status resolved, then reply starting with Not applied.: the fallback picks stay in order");
     const apply = choose.slice(choose.indexOf("4. To apply next"));
     const order = [
       "Claim it with set_status working",
