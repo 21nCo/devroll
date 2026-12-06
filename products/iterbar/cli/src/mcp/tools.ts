@@ -320,23 +320,29 @@ export function registerTools(context: ToolContext): void {
     description:
       "Read every winner pick for one Variants slot, oldest first (by creation time, then id), and what to do next. " +
       "A pick is a choose_variant item for the slot, or a comment you name in commentPicks after reading it as " +
-      "choosing exactly one variant of this slot. For picks, done means applied, resolved means closed without " +
-      "being applied (declined, or superseded by a later pick), archived means withdrawn, needs-info means waiting " +
-      "for the user, and open or working means eligible. next is the newest eligible or waiting pick after the newest " +
-      "applied one; applied is the variant the newest applied pick set. action says what to do: apply next, review " +
-      "next's user reply first, clarify (change no code while next waits for the user), close the superseded picks, " +
-      "or none. fallback lists older picks that stay eligible behind next (one becomes next if next is withdrawn or " +
-      "declined). Call it again right before every code change: act only while it still names the same next.",
+      "choosing exactly one variant of this slot. A pick is applied once it is closed (done, resolved or archived) and " +
+      "the first line of your newest marker reply on it is \"Applied variant `<variant>`.\" for its variant, not " +
+      "\"Not applied.\". Otherwise done or resolved means closed without being applied, archived means withdrawn, " +
+      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
+      "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, which " +
+      "the slot should render. action says what to do: read the unread comments first (any open comment on the " +
+      "slot's pages you have not named in commentPicks or readComments), apply next, review next's user reply first, " +
+      "clarify (change no code while next waits for the user), close the superseded picks, or none. fallback lists " +
+      "older picks that stay eligible behind next. Call it again right before every code change: act only while it " +
+      "still names the same next.",
     inputSchema: {
       slot: z.string().min(1).max(200).describe("The slot name (choice.slot)."),
       pageUrls: z.array(pageUrlSchema).min(1).max(20).describe(
         "The slot's page URL, and any other URL you found renders the same Variants element."),
       commentPicks: z.array(z.object({ feedbackId: idSchema, variant: z.string().min(1).max(200) })).max(100).optional()
         .describe("Comments you read as picking exactly one variant of this slot, with that variant."),
+      readComments: z.array(idSchema).max(1000).optional()
+        .describe("Comments on the slot's pages you read and found are not picks for this slot."),
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, (input) => run(context, async () => {
-    const picks = reconcileSlot(await client.listFeedback(), input.slot, input.pageUrls, input.commentPicks ?? []);
+    const picks = reconcileSlot(
+      await client.listFeedback(), input.slot, input.pageUrls, input.commentPicks ?? [], input.readComments ?? []);
     return success({ ...picks });
   }));
 

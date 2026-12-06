@@ -46,7 +46,7 @@ describe("the shipped Iterbar skill", () => {
     expect(text).toContain("If it is now archived, resolved, done or deleted, drop the change that failed; an unanswered user reply in it is still handled as step 1 and step 7 say");
     expect(text).toContain("3. set_status to working, with expectedStatus the status you last read, before you change code");
     expect(text).toContain("Then set_status working on every other unfinished item of the batch (leave items already done alone), each with expectedStatus the status get_batch gave it");
-    expect(text).toContain("Claim it with set_status working, with expectedStatus the status you last read (open, or working for your own). If it fails with status_changed, change no code");
+    expect(text).toContain("Claim it with set_status working, with expectedStatus the status you last read (open, needs-info, or working for your own). If it fails with status_changed, change no code");
   });
 
   it("applies winner picks only through one ordered history per slot", async () => {
@@ -55,14 +55,21 @@ describe("the shipped Iterbar skill", () => {
     expect(start).toBeGreaterThan(-1);
     const choose = text.slice(start);
     expect(choose).toContain("Every pick for a slot belongs to one ordered history, which get_slot_picks reads: apply picks only through it, one slot at a time");
-    expect(choose).toContain("For picks, statuses mean: done applied, resolved closed without being applied (declined, or decided by a later pick), archived withdrawn by the user, needs-info waiting for the user, open or working eligible");
+    // Applied is the agent's record, not a status alone: a pick marked Done in the bar is closed, and an archive after the record only puts it away.
+    expect(choose).toContain("The reply that records it applied starts with the line Applied variant <variant>.; one that closes it without applying it (declined, decided by a later pick, a replaced copy, or withdrawn while you applied it) starts with the line Not applied.");
+    expect(choose).toContain("A pick counts as applied only once it is closed (done, resolved or archived) and your newest such line on it is the applied one: a pick the user marks Done in the bar without it is closed, not applied, and archiving an applied pick only puts it away");
+    // The render always matches the history first: an unrecorded edit is put back from code that is still there.
+    expect(choose).toContain("First make the slot render applied: through its Variants element when applied is null, or that variant directly. If it renders something else, an edit of yours was never recorded");
+    expect(choose).toContain("read: read each unread comment with get_feedback, and add it to commentPicks or readComments as step 1 says");
     // A comment counts only when it names one slot and variant, and the agent then passes it on every call.
     expect(choose).toContain("pass it to get_slot_picks in commentPicks, with that variant, every time you call it for that slot");
-    expect(choose).toContain("For any other comment that chooses a winner, change no code");
+    expect(choose).toContain("For a comment that chooses a winner but is not a clear pick, change no code");
     expect(choose).toContain("If more than one Variants element named choice.slot can render under the item's pageUrl");
     // The tool's action decides; a decline leaves the fallback picks in order, and a waiting pick changes no code.
     expect(choose).toContain("clarify: next waits for the user. Change no code for this slot");
-    expect(choose).toContain("If it declines the pick, reply that you will not apply it and set_status resolved: the fallback picks stay in order");
+    // A correction waits for the user's new pick, and the fallback picks wait behind it.
+    expect(choose).toContain("then set_status needs-info: the pick waits, and the fallback picks wait behind it");
+    expect(choose).toContain("If it declines the pick, reply starting with Not applied. and set_status resolved: the fallback picks stay in order");
     const apply = choose.slice(choose.indexOf("4. To apply next"));
     const order = [
       "Claim it with set_status working",
@@ -70,19 +77,21 @@ describe("the shipped Iterbar skill", () => {
       "Immediately before the render edit, call get_slot_picks again, and only after it read next again with get_feedback as the last read",
       "Render edit: replace the Variants element (or the variant it renders directly) with next's variant rendered directly from its own code, and change no other file",
       "Verify: run the build and the tests, and run npx iterbar check",
-      "then set_status done with expectedStatus working",
-      "Clean up, only after the pick is recorded done",
+      "Otherwise reply with the line Applied variant <variant>., then the files you changed",
+      "Then set_status done with expectedStatus working",
+      "Clean up, only after the pick is recorded",
       "Delete only discarded code used nowhere else in the app",
     ];
     const at = order.map((step) => apply.indexOf(step));
     expect(at.every((index) => index > -1), JSON.stringify(at)).toBe(true);
     expect(at).toEqual([...at].sort((left, right) => left - right));
     // A withdrawal before the record never marks the pick applied, and the other variants' code is still there.
-    expect(apply).toContain("never mark it applied: go back to step 3, whose answer applies the next pick through this same step (the other variants' code is all still there). If nothing is left to apply, put back what the slot rendered before your edit");
+    expect(apply).toContain("unless it is now done or resolved, the user withdrew it, so reply starting with Not applied. and go back to step 3, which puts the render back or applies the next pick through this same step (the other variants' code is all still there)");
+    expect(apply).toContain("If the thread the reply returns shows a user reply you had not read before your own, handle it now as step 3's review says");
     expect(apply).toContain("next's variant's code is gone, or the slot cannot be found: change no code");
-    expect(apply).toContain("If a newer pick is now next, delete nothing and go back to step 3");
+    expect(apply).toContain("Unless appliedBy is this pick and next is null, delete nothing and go back to step 3");
     expect(apply).toContain("keep the applied variant's code at its own path and under its own name; never move or rename it");
-    expect(choose).toContain("A pick that is done is never applied again: a repeated event for it changes nothing");
+    expect(choose).toContain("An applied pick is never applied again: a repeated event for it changes nothing");
     expect(choose).toContain("A user reply on an applied, closed or withdrawn pick never reopens it");
     expect(choose).toContain("Never collapse a slot without an explicit pick from the user");
   });
@@ -100,8 +109,8 @@ describe("the shipped Iterbar skill", () => {
     const batches = section("### Batches", "When nothing new is left");
     const aside = "2. First set aside every pick in the batch (see \"Collapse to a chosen variant\"), before any set_status";
     expect(batches).toContain(aside);
-    expect(batches).toContain("when an entry or the copy its link names is a pick, leave the link to that section");
-    expect(batches).toContain("An entry whose link joins two comments that are not picks is an earlier copy: act on the copy it names");
+    expect(batches).toContain("when the entry with the link is itself a pick, leave it to that section");
+    expect(batches).toContain("An entry that is not a pick and has such a link is an earlier copy, even when the copy it names is a pick");
     expect(batches.indexOf(aside)).toBeLessThan(batches.indexOf("set_status working on every other unfinished item"));
   });
 

@@ -151,20 +151,26 @@ Inputs:
 - `pageUrls`: the slot's page URL, and any other URL you found renders the same `Variants` element (1 to 20).
 - `commentPicks` (optional): comments you read as picking exactly one variant of this slot, as
   `{ feedbackId, variant }`. Pass them on every call for the slot.
+- `readComments` (optional): ids of comments on those pages you read and found are not picks for this slot. Pass
+  them on every call for the slot.
 
 Result:
 
 - `events`: every pick, oldest first (by creation time, then id), each with `feedbackId`, `source`
   (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state` and `userReplyPending` (the
-  thread's newest reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied`
-  (done), `closed` (resolved: declined, or decided by a later pick), `withdrawn` (archived) or `replaced` (an earlier
-  copy in the same batch place, with `replacedBy`).
-- `applied`: the variant of the newest applied pick, or `null`.
+  thread's newest reply is the user's). `state` is `eligible` (open or working), `waiting` (needs-info), `applied`,
+  `closed` (done or resolved without being applied: declined, decided by a later pick, or marked done by the user),
+  `withdrawn` (archived before it was applied) or `replaced` (an earlier copy in the same batch place, with
+  `replacedBy`). A pick is `applied` when it is `done`, `resolved` or `archived` and the first line of the agent's
+  newest marker reply on it is ``Applied variant `<variant>`.`` for its variant rather than `Not applied.`.
+- `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
+  pick's id, or `null`.
 - `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
 - `fallback`: older picks that stay eligible behind `next`, oldest first.
 - `superseded`: picks to close as `resolved` without applying them.
-- `action`: `apply`, `review` (read `next`'s user reply first), `clarify` (change no code), `close` (only
-  `superseded` is left) or `none`.
+- `unread`: open or working comments on the pages that are in neither `commentPicks` nor `readComments`.
+- `action`: `read` (classify the `unread` comments first), `apply`, `review` (read `next`'s user reply first),
+  `clarify` (change no code), `close` (only `superseded` is left) or `none`.
 
 The same items always give the same answer, however often an event is delivered.
 

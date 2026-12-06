@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { DaemonClient } from "./daemon-client.js";
 import { feedbackItem } from "./test-support/feedback.js";
 import { registerTools } from "./tools.js";
-import { reconcileSlot, type SlotPicks } from "./winner-picks.js";
+import { appliedMarker, NOT_APPLIED_MARKER, reconcileSlot, type SlotPicks } from "./winner-picks.js";
 
 const PAGE = "http://localhost:5173/";
 const BASE = Date.parse("2026-12-07T10:00:00.000Z");
@@ -33,14 +33,23 @@ class World {
     return id;
   }
 
+  /** A status the user sets in the bar. */
   status(id: string, status: FeedbackStatus): void {
     this.items.set(id, { ...this.items.get(id)!, status });
   }
 
-  userReply(id: string): void {
+  #reply(id: string, kind: "user" | "agent", text: string): void {
     const item = this.items.get(id)!;
-    const reply = { id: `reply-${item.replies.length + 1}-${id}`, author: { kind: "user" as const, name: null }, text: "r", createdAt: new Date(this.#time += 1_000).toISOString() };
+    const reply = { id: `reply-${item.replies.length + 1}-${id}`, author: { kind, name: null }, text, createdAt: new Date(this.#time += 1_000).toISOString() };
     this.items.set(id, { ...item, replies: [...item.replies, reply] });
+  }
+
+  userReply(id: string): void {
+    this.#reply(id, "user", "r");
+  }
+
+  agentReply(id: string, text: string): void {
+    this.#reply(id, "agent", text);
   }
 
   /** set_status with expectedStatus: as the store does it, in one write. */
@@ -56,6 +65,11 @@ class World {
     return this.writes.filter((write) => write.id === id).map((write) => write.status);
   }
 
+  /** The first lines of the agent's replies on a pick. */
+  markersOf(id: string): string[] {
+    return this.items.get(id)!.replies.filter((reply) => reply.author.kind === "agent").map((reply) => reply.text.split("\n")[0]!);
+  }
+
   picks(): SlotPicks {
     // Repeated delivery and arrival order never change the answer.
     const items = [...this.items.values()];
@@ -66,45 +80,56 @@ class World {
 interface Hooks {
   /** After the render edit, before the pick is recorded. */
   afterRender?: (pick: string) => void;
+  /** After the last read before the applied marker, before the marker is posted. */
+  beforeMarker?: (pick: string) => void;
   /** After the pick is recorded done, before clean-up. */
   afterRecord?: (pick: string) => void;
   /** Right before the agent writes the status that ends a reviewed pick. */
   beforeReviewWrite?: (pick: string) => void;
   /** How the agent reads a pick's pending user reply. */
-  review?: (pick: string) => "decline" | "confirm";
+  review?: (pick: string) => "decline" | "correct" | "confirm";
 }
 
 /** An agent following the skill's "Collapse to a chosen variant" steps 3 and 4 for the `pricing` slot. */
 function runAgent(world: World, hooks: Hooks = {}): void {
-  let restore: string | null = null;
-  for (let turn = 0; turn < 30; turn += 1) {
+  for (let turn = 0; turn < 40; turn += 1) {
     const picks = world.picks();
+    // Step 3: the slot renders `applied`, unless it already renders the pick about to be applied.
+    const target = picks.applied ?? "Variants";
+    if (world.render !== target && !(picks.action === "apply" && picks.next?.variant === world.render)) {
+      expect(target === "Variants" || world.code.has(target)).toBe(true);
+      world.render = target;
+    }
     for (const id of picks.superseded) {
       const status = world.items.get(id)!.status;
-      if (status === "open" || status === "working" || status === "needs-info") world.setStatus(id, "resolved", status);
+      if (status !== "open" && status !== "working" && status !== "needs-info") continue;
+      world.agentReply(id, `${NOT_APPLIED_MARKER}\nA later pick decided this one.`);
+      world.setStatus(id, "resolved", status);
     }
     const next = picks.next;
-    if (picks.action === "none" || picks.action === "close" || picks.action === "clarify" || next === null) {
-      if (picks.action !== "clarify" && restore !== null && picks.next === null) world.render = restore;
-      return;
-    }
+    if ((picks.action !== "apply" && picks.action !== "review") || next === null) return;
+    const id = next.feedbackId;
+    const status = world.items.get(id)!.status;
     if (picks.action === "review") {
-      const verdict = hooks.review?.(next.feedbackId) ?? "decline";
-      const status = world.items.get(next.feedbackId)!.status;
+      const verdict = hooks.review?.(id) ?? "decline";
       if (verdict === "decline") {
-        hooks.beforeReviewWrite?.(next.feedbackId);
-        world.setStatus(next.feedbackId, "resolved", status);
-        continue;
+        hooks.beforeReviewWrite?.(id);
+        world.agentReply(id, `${NOT_APPLIED_MARKER}\nAs you asked.`);
+        world.setStatus(id, "resolved", status);
+      } else if (verdict === "correct") {
+        world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
+        world.setStatus(id, "needs-info", status);
+      } else if (world.setStatus(id, "working", status)) {
+        world.agentReply(id, "Applying it.");
       }
-      const reply = { id: `agent-${turn}`, author: { kind: "agent" as const, name: null }, text: "a", createdAt: new Date(BASE).toISOString() };
-      world.items.set(next.feedbackId, { ...world.items.get(next.feedbackId)!, replies: [...world.items.get(next.feedbackId)!.replies, reply] });
       continue;
     }
-    const id = next.feedbackId;
-    if (!world.setStatus(id, "working", world.items.get(id)!.status)) continue;
+    // Step 4.
+    if (!world.setStatus(id, "working", status)) continue;
     const variant = next.variant;
     const edit = world.render !== variant;
     if (edit && !world.code.has(variant)) {
+      world.agentReply(id, "The chosen variant's code is no longer there.");
       world.setStatus(id, "needs-info", "working");
       continue;
     }
@@ -112,15 +137,38 @@ function runAgent(world: World, hooks: Hooks = {}): void {
       world.items.get(id)!.status === "working";
     if (edit) {
       if (!still(world.picks())) continue;
-      restore ??= world.render;
       world.render = variant;
       world.renderEdits += 1;
     }
     hooks.afterRender?.(id);
-    if (!still(world.picks()) || !world.setStatus(id, "done", "working")) continue;
-    restore = null;
+    if (!still(world.picks())) continue;
+    const read = world.items.get(id)!.replies.length;
+    hooks.beforeMarker?.(id);
+    const marker = appliedMarker(variant);
+    if (world.markersOf(id).filter((line) => line === marker || line === NOT_APPLIED_MARKER).at(-1) !== marker) {
+      world.agentReply(id, `${marker}\nsrc/Pricing.tsx`);
+      if (world.items.get(id)!.replies.slice(read, -1).some((reply) => reply.author.kind === "user")) {
+        const verdict = hooks.review?.(id) ?? "decline";
+        if (verdict === "decline") {
+          world.agentReply(id, `${NOT_APPLIED_MARKER}\nAs you asked.`);
+          world.setStatus(id, "resolved", "working");
+          continue;
+        }
+        if (verdict === "correct") {
+          world.agentReply(id, "I will not apply this one: choose that variant from the bar.");
+          world.setStatus(id, "needs-info", "working");
+          continue;
+        }
+      }
+    }
+    if (!world.setStatus(id, "done", "working")) {
+      const now = world.items.get(id)!.status;
+      if (now !== "done" && now !== "resolved") world.agentReply(id, `${NOT_APPLIED_MARKER}\nYou withdrew it.`);
+      continue;
+    }
     hooks.afterRecord?.(id);
-    if (world.picks().next !== null) continue;
+    const after = world.picks();
+    if (after.appliedBy !== id || after.next !== null) continue;
     world.code = new Set([variant]);
   }
   throw new Error("the agent did not settle");
@@ -266,12 +314,117 @@ describe("winner picks: one ordered history per slot", () => {
     expect(reconcileSlot([...world.items.values()], "hero", [PAGE])).toMatchObject({ action: "apply", next: { variant: "v3" } });
   });
 
-  it("counts a comment the agent names as a pick, on any of the slot's pages", () => {
+  it("counts a comment the agent names as a pick, on any of the slot's pages, and reads every other comment first", () => {
     const comment = { ...feedbackItem("comment-1", BASE + 1_000), pageUrl: "http://localhost:5173/?ref=mail" };
-    const ignored = feedbackItem("comment-2", BASE + 2_000);
-    const picks = reconcileSlot([comment, ignored], "pricing", [PAGE, comment.pageUrl], [{ feedbackId: "comment-1", variant: "v3" }]);
-    expect(picks).toMatchObject({ action: "apply", next: { feedbackId: "comment-1", source: "comment", variant: "v3" } });
+    const other = feedbackItem("comment-2", BASE + 2_000);
+    const elsewhere = { ...feedbackItem("comment-3", BASE + 3_000), pageUrl: "http://localhost:5173/about" };
+    const items = [comment, other, elsewhere];
+    const pages = [PAGE, comment.pageUrl];
+    const commentPicks = [{ feedbackId: "comment-1", variant: "v3" }];
+    // A comment on the slot's pages the agent has not classified may be a pick: it is read before anything is applied.
+    expect(reconcileSlot(items, "pricing", pages, commentPicks)).toMatchObject({ action: "read", unread: ["comment-2"] });
+    const picks = reconcileSlot(items, "pricing", pages, commentPicks, ["comment-2"]);
+    expect(picks).toMatchObject({ action: "apply", unread: [], next: { feedbackId: "comment-1", source: "comment", variant: "v3" } });
     expect(picks.events).toHaveLength(1);
+  });
+
+  it("keeps an applied pick applied when the user archives it after it is recorded, and cleans up", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    runAgent(world, { afterRecord: (id) => world.status(id, "archived") });
+    expect(world.picks()).toMatchObject({ applied: "v2", appliedBy: only, next: null, action: "none" });
+    expect([world.render, world.code]).toEqual(["v2", new Set(["v2"])]);
+  });
+
+  it("puts back the render when the only pick is withdrawn while the agent records it, and never counts it applied", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    // The user archives it after the applied marker is posted, before `done` is written.
+    runAgent(world, { beforeMarker: (id) => { world.items.set(id, { ...world.items.get(id)!, status: "archived" }); } });
+    expect(world.markersOf(only).at(-1)).toBe(NOT_APPLIED_MARKER);
+    expect(world.picks()).toMatchObject({ applied: null, events: [{ state: "withdrawn" }] });
+    expect([world.render, world.code]).toEqual(["Variants", new Set(["v1", "v2", "v3"])]);
+    expect(world.writesFor(only)).toEqual(["working"]);
+  });
+
+  it("puts back an unrecorded render edit after a restart whose only pick was withdrawn meanwhile", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    // A session claimed it and edited the render, then stopped; the user archived it before the next session.
+    world.status(only, "archived");
+    world.render = "v2";
+    runAgent(world);
+    expect([world.render, world.code, world.writes]).toEqual(["Variants", new Set(["v1", "v2", "v3"]), []]);
+  });
+
+  it("puts back the render when the newer pick is withdrawn mid-collapse and the older one waits for the user", () => {
+    const world = new World();
+    const older = world.pick("v1");
+    world.status(older, "needs-info");
+    const newer = world.pick("v2");
+    runAgent(world, { afterRender: (id) => world.status(id, "archived") });
+    expect(world.picks()).toMatchObject({ action: "clarify", next: { feedbackId: older } });
+    expect(world.render).toBe("Variants");
+    expect(world.writesFor(newer)).toEqual(["working"]);
+  });
+
+  it("does not apply a pick the user marked done in the bar, and keeps the older pick eligible", () => {
+    const world = new World();
+    const older = world.pick("v1");
+    const newer = world.pick("v2");
+    world.status(newer, "done");
+    expect(world.picks()).toMatchObject({ applied: null, superseded: [], next: { feedbackId: older } });
+    expect(world.picks().events[1]).toMatchObject({ state: "closed" });
+    runAgent(world);
+    expect(world.render).toBe("v1");
+    expect(world.writesFor(newer)).toEqual([]);
+  });
+
+  it("waits, without applying the fallback, when the user's reply names another variant", () => {
+    const world = new World();
+    const older = world.pick("v1");
+    const newer = world.pick("v2");
+    world.userReply(newer);
+    runAgent(world, { review: () => "correct" });
+    expect(world.picks()).toMatchObject({ action: "clarify", next: { feedbackId: newer }, fallback: [older] });
+    expect([world.render, world.code, world.writesFor(older)]).toEqual(["Variants", new Set(["v1", "v2", "v3"]), []]);
+    // The user then picks v3 from the bar: it is applied, and the two earlier picks are closed.
+    const corrected = world.pick("v3");
+    runAgent(world);
+    expect(world.render).toBe("v3");
+    expect(world.writesFor(corrected)).toEqual(["working", "done"]);
+    expect([world.items.get(older)!.status, world.items.get(newer)!.status]).toEqual(["resolved", "resolved"]);
+  });
+
+  it("applies a pick waiting for the user once their reply confirms it", () => {
+    const world = new World();
+    const waiting = world.pick("v2");
+    world.status(waiting, "needs-info");
+    world.userReply(waiting);
+    runAgent(world, { review: () => "confirm" });
+    expect(world.render).toBe("v2");
+    // Claimed from needs-info when the reply is confirmed, then claimed again (a no-op check) as step 4 starts.
+    expect(world.writesFor(waiting)).toEqual(["working", "working", "done"]);
+  });
+
+  it("does not record a pick applied when a user reply that declines it arrives before the record", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    runAgent(world, { beforeMarker: (id) => world.userReply(id) });
+    expect(world.markersOf(only).slice(-2)).toEqual([appliedMarker("v2"), NOT_APPLIED_MARKER]);
+    expect(world.picks()).toMatchObject({ applied: null, events: [{ state: "closed" }] });
+    expect([world.render, world.code]).toEqual(["Variants", new Set(["v1", "v2", "v3"])]);
+  });
+
+  it("finishes a pick whose session stopped after the applied marker, without a second marker or render edit", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    world.status(only, "working");
+    world.render = "v2";
+    world.agentReply(only, `${appliedMarker("v2")}\nsrc/Pricing.tsx`);
+    runAgent(world);
+    expect(world.markersOf(only).filter((line) => line === appliedMarker("v2"))).toHaveLength(1);
+    expect([world.renderEdits, world.writesFor(only), world.code]).toEqual([0, ["working", "done"], new Set(["v2"])]);
   });
 });
 
