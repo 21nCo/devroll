@@ -470,7 +470,7 @@ test("a store replaced after the check and before the post refuses the batch, an
     release = resolve;
   });
   await inBar(page, "[data-role=drafts-send]").click();
-  await expect.poll(() => daemon.requests.filter((request) => request.method === "POST").length).toBe(2);
+  await expect.poll(() => daemon.requests.filter((request) => request.method === "POST").length).toBe(3);
   // The batch was checked and B is on its way: the store is swapped for an empty one before it is written.
   daemon.store.records = [];
   daemon.holdFeedback = null;
