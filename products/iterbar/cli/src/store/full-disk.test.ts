@@ -5,7 +5,7 @@ import { openFeedbackStore, type FeedbackStore } from "./store.js";
 import { commentDraft, EVIDENCE, temporaryProject } from "./test-support/helpers.js";
 
 // A full disk (or exhausted quota or inodes): nothing new can be allocated, while removing files still works.
-const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC", failFlushOf: null as RegExp | null, failRemovalOf: null as RegExp | null }));
+const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC", failFlushOf: null as RegExp | null, failRemovalOf: null as RegExp | null, failRenameOf: null as RegExp | null }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
@@ -21,6 +21,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.rm(...args);
     }) as typeof actual.rm,
+    rename: (async (...args: Parameters<typeof actual.rename>) => {
+      if (disk.failRenameOf !== null && disk.failRenameOf.test(String(args[0]))) {
+        disk.failRenameOf = null;
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      return actual.rename(...args);
+    }) as typeof actual.rename,
     open: (async (path: string, flags?: string | number, mode?: number) => {
       // Flushing this folder fails, as a directory sync that returns EIO.
       if (disk.failFlushOf !== null && flags === "r" && disk.failFlushOf.test(String(path))) {
@@ -57,6 +64,7 @@ afterEach(async () => {
   disk.full = false;
   disk.failFlushOf = null;
   disk.failRemovalOf = null;
+  disk.failRenameOf = null;
   await store?.close();
   store = undefined;
   await cleanup();
@@ -147,4 +155,27 @@ it("removes a new item's private folder that a failed write left, in Delete all 
   }
   expect(await store.list()).toEqual([]);
   expect(await fs.readdir(feedback)).toHaveLength(1);
+});
+
+it("does not refuse a continuation it could not take back out, and files its resend as that item", async () => {
+  let remove: string | null = null;
+  store = await openFeedbackStore(root, {
+    beforePublish: async () => {
+      if (remove === null) return;
+      // The batch's comment is removed in place after the last check, and the new item can't be moved back out.
+      await fs.rm(join(root, ".iterbar", "feedback", remove), { recursive: true, force: true });
+      disk.failRenameOf = /[/\\]feedback[/\\][a-z0-9][^/\\]*$/;
+    },
+  });
+  const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 2 };
+  const first = await store.create({ ...inBatch, batchIndex: 0 });
+  remove = first.id;
+  const continued = { ...inBatch, batchIndex: 1, batchContinues: first.id, attemptId: "attempt-1" };
+  const error = await store.create(continued).then(() => null, (cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toMatchObject({ code: "batch_changed" });
+  remove = null;
+  const [left] = await store.list();
+  expect(left).toMatchObject({ batchIndex: 1 });
+  expect(await store.create(continued)).toEqual(left);
 });

@@ -509,8 +509,10 @@ class FileFeedbackStore implements FeedbackStore {
         const moved = !sameFile(folder, await stat(this.paths.feedbackDirectory, { bigint: true }).catch(() => null));
         const continues = !moved && await this.#assertBatchContinues(batchContinues, content.batchId!).then(() => true, () => false);
         if (!continues) {
-          await this.#takeBack(directory, made);
-          throw batchChanged(batchContinues, content.batchId!);
+          if (await this.#takeBack(directory, made)) throw batchChanged(batchContinues, content.batchId!);
+          // Still in place: the write is not refused, but neither confirmed. A resend of the attempt gets this item.
+          if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
+          throw new Error(`Batch ${content.batchId} changed while ${id} was written, and ${id} could not be taken back out`);
         }
       }
       // Published, and the store files any resend of this attempt as this item from now on. A failed flush leaves it in
@@ -524,18 +526,22 @@ class FileFeedbackStore implements FeedbackStore {
 
   /**
    * Removes a just-published item at `directory` that this write made (`made`), moving it aside first and checking it
-   * is still that folder before removing it, so another store's item at the same path is never touched.
+   * is still that folder before removing it, so another store's item at the same path is never touched. Returns whether
+   * the item is out of the store's folder: false when it is still published there.
    */
-  async #takeBack(directory: string, made: BigIntStats): Promise<void> {
-    if (!sameFile(made, await stat(directory, { bigint: true }).catch(() => null))) return;
+  async #takeBack(directory: string, made: BigIntStats): Promise<boolean> {
+    // Not there (it landed in a folder that is no longer the store's), or another item is: nothing of it to take back.
+    if (!sameFile(made, await stat(directory, { bigint: true }).catch(() => null))) return true;
     const away = join(this.paths.feedbackDirectory, `${STAGING_PREFIX}${randomBytes(8).toString("hex")}`);
-    if (!(await rename(directory, away).then(() => true, () => false))) return;
+    if (!(await renameDirectory(directory, away).then(() => true, () => false))) return false;
     if (sameFile(made, await stat(away, { bigint: true }).catch(() => null))) {
+      // Unpublished now; if removing it fails, the next open sweeps it.
       await removeStaging(away).catch(() => undefined);
     } else {
       // Something else was put there meanwhile: it goes back where it was.
       await rename(away, directory).catch(() => undefined);
     }
+    return true;
   }
 
   /**
