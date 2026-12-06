@@ -1,0 +1,29 @@
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_a6070073545e94::t_6ad767293603f9 49,58-63,66,70-72,80-82,89-90,92,94,112-113
+products/iterbar/cli/src/mcp/tools.ts
+  s_a6070073545e94::t_fd7f7f7ca07e12 323-332,339-340,344-345
+products/iterbar/cli/src/mcp/winner-pick-events.test.ts
+  s_a6070073545e94::t_d2ccae23056b81 10,36,41,43,47-54,68-72,83-84,90,95,97-102,105-107,110-112,114,116-123,127-128,132,144-168,170-171,317,319-327,330-428
+products/iterbar/cli/src/mcp/winner-picks.ts
+  s_a6070073545e94::t_668552854d65ac 4,7-9,16-17,48,50-51,57-58,61-62,72-81,87-113,120,124,126-129,139-140,143,147,151,164-166,171,175
+products/iterbar/skills/iterbar/SKILL.md
+  s_a6070073545e94::t_fc22afbe781a2a 130-131,136-137,180-185,193-197,201-211,213-218,220-222,224-225,241-262
+products/iterbar/skills/iterbar/references/tools.md
+  s_a6070073545e94::t_5e097877abe8b8 154-155,161-167,171-173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "84e5f9eafb8b6586335b7568adf1aa7a9479daef",
+  "prompts": {},
+  "sessions": {
+    "s_a6070073545e94": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6c8bf7f3-cdcc-4368-86b8-0255983669d3",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
