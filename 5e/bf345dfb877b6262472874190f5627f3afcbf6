@@ -1,0 +1,33 @@
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_ce7f78291fe243::t_734a884e144d19 80
+products/iterbar/cli/src/daemon/daemon.ts
+  s_ce7f78291fe243::t_7c53c522d98acc 7,236
+products/iterbar/cli/src/mcp/daemon-client.test.ts
+  s_ce7f78291fe243::t_33f4b06bb74625 27,35,98-129
+products/iterbar/cli/src/mcp/daemon-client.ts
+  s_ce7f78291fe243::t_98c4f9a658a5e7 17,50-51,128-130,249-250
+products/iterbar/cli/src/mcp/errors.ts
+  s_ce7f78291fe243::t_3525eb5aa2c7fa 5-6,8
+products/iterbar/core/src/contract.test.ts
+  s_ce7f78291fe243::t_aecbe062f980cc 283
+products/iterbar/core/src/daemon.ts
+  s_ce7f78291fe243::t_bac941ef70a1e5 19-26,37-38
+products/iterbar/skills/iterbar/references/tools.md
+  s_ce7f78291fe243::t_93df3ecd44585f 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5ebf345dfb877b6262472874190f5627f3afcbf6",
+  "prompts": {},
+  "sessions": {
+    "s_ce7f78291fe243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "68babcdd-1416-4ca1-a569-1258e71494a2",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
