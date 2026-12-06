@@ -2,9 +2,10 @@ import type { DaemonErrorCode } from "@iterbar/core";
 
 /**
  * The `error.code` of a failed Iterbar tool call. `daemon_unavailable` means no daemon serves the project (or the
- * one described by `daemon.json` is gone); every other code is the daemon's own, passed through.
+ * one described by `daemon.json` is gone); `daemon_outdated` means that the running daemon lacks a feature the call needs;
+ * every other code is the daemon's own, passed through.
  */
-export type IterbarToolErrorCode = "daemon_unavailable" | DaemonErrorCode;
+export type IterbarToolErrorCode = "daemon_unavailable" | "daemon_outdated" | DaemonErrorCode;
 
 export interface IterbarToolErrorOptions extends ErrorOptions {
   /** Fields reported next to `error`, such as the `cursor` a failed wait resumes from. */

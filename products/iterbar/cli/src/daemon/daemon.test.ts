@@ -77,7 +77,7 @@ describe("daemon.json", () => {
     const { daemonFile } = iterbarPaths(root);
     const info = parseMessageJson(daemonInfoSchema, await readFile(daemonFile, "utf8"), "daemon.json");
     expect(info).toEqual(daemon.info);
-    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root });
+    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root, features: ["expectedStatus"] });
     expect(info.token).toMatch(/^[0-9a-f]{64}$/);
     if (process.platform !== "win32") expect((await stat(daemonFile)).mode & 0o777).toBe(0o600);
     expect((await call(daemon, "/feedback")).status).toBe(200);
@@ -235,6 +235,22 @@ describe("feedback API", () => {
     const tooSmall = await postJson(daemon, "/batches/batch-1/size", { schemaVersion: 2, size: 1 });
     expect(tooSmall.status).toBe(409);
     expect(await tooSmall.json()).toMatchObject({ error: { code: "batch_changed" } });
+  });
+
+  it("refuses a status change whose expected status no longer holds, with 409 and no event", async () => {
+    const daemon = await start();
+    const created = await create(daemon, { feedback: chooseVariantDraft });
+    expect(created.status).toBe(201);
+    const item = JSON.parse(created.text) as Feedback;
+    const client = await events(daemon);
+    expect((await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "archived" })).status).toBe(200);
+    const claim = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "open" });
+    expect(claim.status).toBe(409);
+    expect(await claim.json()).toMatchObject({ error: { code: "status_changed" } });
+    const accepted = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "archived" });
+    expect(accepted.status).toBe(200);
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "archived" } });
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "working" } });
   });
 
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {

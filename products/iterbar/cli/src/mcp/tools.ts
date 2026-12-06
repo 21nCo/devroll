@@ -295,14 +295,21 @@ export function registerTools(context: ToolContext): void {
     description:
       "Post a feedback item's status, shown live in the dev bar: \"working\" when you start on it, \"needs-info\" when " +
       "you asked a question, \"done\" when the change is made or nothing more is needed. \"resolved\" is an older " +
-      "name for \"done\"; the bar shows both as Done.",
+      "name for \"done\"; the bar shows both as Done. Every change after reading an item passes expectedStatus: the " +
+      "status you last read. Set no status over an item that read showed archived, resolved or done, unless a user " +
+      "reply in it reopens it (\"working\"). " +
+      "The change is then made only while the item still has it; otherwise the tool fails with status_changed and " +
+      "changes nothing (the user archived it meanwhile, or another agent claimed it): read it again before acting.",
     inputSchema: {
       feedbackId,
       status: z.enum(AGENT_STATUSES).describe("working, needs-info or done (resolved is an older name for done)."),
+      expectedStatus: feedbackStatusSchema.optional().describe(
+        "Change the status only while the item still has this one, as you last read it; otherwise fail with status_changed.",
+      ),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (input) => run(context, async () => {
-    const feedback = await client.setStatus(input.feedbackId, input.status);
+    const feedback = await client.setStatus(input.feedbackId, input.status, input.expectedStatus);
     return success({ feedback });
   }));
 

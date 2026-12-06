@@ -153,6 +153,16 @@ describe("records", () => {
     await expect(store.setBatchSize("batch-1", 0)).rejects.toMatchObject({ code: "invalid_request" });
   });
 
+  it("changes a status with an expected one only while the item still has it", async () => {
+    const store = await open();
+    const item = await store.create(chooseVariantDraft);
+    expect(await store.setStatus(item.id, "working", "open")).toMatchObject({ status: "working" });
+    // The user archived it after the agent read it as open: the claim made from that read changes nothing.
+    await store.setStatus(item.id, "archived");
+    await expect(store.setStatus(item.id, "working", "open")).rejects.toMatchObject({ code: "status_changed" });
+    expect(await store.get(item.id)).toMatchObject({ status: "archived" });
+  });
+
   it("does not rewrite an item when its status is set to the current one", async () => {
     const clock = manualClock("2026-11-04T10:00:00.000Z");
     const store = await open({ now: clock.now });

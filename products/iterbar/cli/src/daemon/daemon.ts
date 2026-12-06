@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import {
   DAEMON_HOST,
+  DAEMON_FEATURES,
   daemonInfoSchema,
   daemonPath,
   parseMessage,
@@ -232,6 +233,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
       pid: process.pid,
       projectRoot: store.paths.projectRoot,
       startedAt: new Date().toISOString(),
+      features: [...DAEMON_FEATURES],
     }, "daemon info");
     await writeDaemonFile(store.paths, info);
     daemon = new Daemon(info, server, store, events, upgrades);
