@@ -1276,7 +1276,8 @@ export class IterbarBarElement extends ElementBase {
           draft.mayBeStored = true;
           // Asked at once, so the comments after it continue from it if it was stored, and are not posted unguarded.
           const copy = await connection.batchFeedback(batchId).then((records) => storedCopy(draft, records), () => null);
-          if (!copy && batchAnchor(batch) === null) {
+          // A daemon that drops batches files each comment on its own, so the rest are sent as before.
+          if (!copy && batchAnchor(batch) === null && !ungrouped) {
             // Nothing in the store shows where the batch is, so nothing after it is posted unguarded under its id.
             changed = "Not sent yet: an earlier comment of this batch got no answer, and the daemon's store could not show it was stored. Send all checks the store again before sending it.";
           }

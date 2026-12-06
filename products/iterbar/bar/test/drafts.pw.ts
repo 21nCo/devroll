@@ -514,6 +514,29 @@ test("says so when an older daemon drops the batch", async ({ page, openFixture,
   await expect(inBar(page, "[data-role=drafts-error]")).toBeVisible();
 });
 
+test("an older daemon that drops batches still gets every draft after a lost answer", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  daemon.dropBatch = true;
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await draft(page, "logo", "C");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  // A is answered without its batch, B is stored but its answer is lost: C is still sent.
+  await page.route(`${daemon.url}/feedback`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    daemon.dropFeedbackAnswer = daemon.posts.length === 1;
+    return route.fallback();
+  });
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(3);
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B", "C"]);
+  await expect(inBar(page, ".draft")).toHaveCount(1);
+  await expect(inBar(page, ".draft .composer-error")).toContainText("may already be stored");
+});
+
 test("the page's own style attribute on the root survives comment mode", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon.url, daemon.token);
