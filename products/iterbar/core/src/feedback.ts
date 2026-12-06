@@ -153,9 +153,20 @@ const chooseVariantFields = {
  * `feedback` part of a multipart `POST /feedback`, with optional `screenshot` (image/png) and
  * `evidence` (application/json) file parts. `evidenceWindow` describes the `evidence` part.
  */
+const draftFields = {
+  evidenceWindow: evidenceWindowSchema.nullable(),
+  /**
+   * Continues a batch the store already holds: the id of a stored record of the same {@link batchId}, which the bar was
+   * told it stored. The daemon checks, as part of the write, that this record is still in its feedback folder with the
+   * same batchId, and otherwise refuses the draft (`batch_changed`) and stores nothing, so a batch is never continued in
+   * a store that was cleared or replaced. Not stored. Absent on a batch's first comment and from bars that predate it.
+   */
+  batchContinues: idSchema.optional(),
+};
+
 export const feedbackDraftSchema = z.discriminatedUnion("kind", [
-  z.object({ ...contentFields, ...commentFields, evidenceWindow: evidenceWindowSchema.nullable() }),
-  z.object({ ...contentFields, ...chooseVariantFields, evidenceWindow: evidenceWindowSchema.nullable() }),
+  z.object({ ...contentFields, ...commentFields, ...draftFields }),
+  z.object({ ...contentFields, ...chooseVariantFields, ...draftFields }),
 ]);
 
 const recordFields = {

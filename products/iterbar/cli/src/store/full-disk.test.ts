@@ -1,0 +1,65 @@
+import * as fs from "node:fs/promises";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openFeedbackStore, type FeedbackStore } from "./store.js";
+import { commentDraft, temporaryProject } from "./test-support/helpers.js";
+
+// A full disk (or exhausted quota or inodes): nothing new can be allocated, while removing files still works.
+const disk = vi.hoisted(() => ({ full: false, code: "ENOSPC" }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  const refuse = (): never => {
+    throw Object.assign(new Error(`${disk.code}: no space left on device`), { code: disk.code });
+  };
+  return {
+    ...actual,
+    open: (async (path: string, flags?: string | number, mode?: number) => {
+      if (disk.full && typeof flags === "string" && /[wa+]/.test(flags)) refuse();
+      return actual.open(path, flags, mode);
+    }) as typeof actual.open,
+    mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
+      if (disk.full) refuse();
+      return actual.mkdir(...args);
+    }) as typeof actual.mkdir,
+    writeFile: (async (...args: Parameters<typeof actual.writeFile>) => {
+      if (disk.full) refuse();
+      return actual.writeFile(...args);
+    }) as typeof actual.writeFile,
+    link: (async (...args: Parameters<typeof actual.link>) => {
+      if (disk.full) refuse();
+      return actual.link(...args);
+    }) as typeof actual.link,
+  };
+});
+
+let root: string;
+let cleanup: () => Promise<void>;
+let store: FeedbackStore | undefined;
+
+beforeEach(async () => {
+  ({ root, cleanup } = await temporaryProject());
+});
+
+afterEach(async () => {
+  disk.full = false;
+  await store?.close();
+  store = undefined;
+  await cleanup();
+});
+
+for (const code of ["ENOSPC", "EDQUOT"]) {
+  it(`Delete all reclaims every item when nothing can be allocated (${code}), and the batch does not continue`, async () => {
+    store = await openFeedbackStore(root);
+    const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 2, batchIndex: 0 };
+    const first = await store.create(draft);
+    await store.create({ ...commentDraft, evidenceWindow: null });
+    disk.code = code;
+    disk.full = true;
+    const result = await store.deleteAll();
+    expect(result.failed).toEqual([]);
+    expect(result.deleted).toHaveLength(2);
+    expect(await store.list()).toEqual([]);
+    // The batch's comment is gone, so it is not continued, and the refusal allocates nothing either.
+    await expect(store.create({ ...draft, batchIndex: 1, batchContinues: first.id })).rejects.toMatchObject({ code: "batch_changed" });
+  });
+}

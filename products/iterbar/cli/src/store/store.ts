@@ -371,7 +371,10 @@ class FileFeedbackStore implements FeedbackStore {
 
   async create(draft: FeedbackDraft, files: FeedbackFiles = {}): Promise<Feedback> {
     this.#assertOpen();
-    const { evidenceWindow, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
+    const { evidenceWindow, batchContinues, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
+    if (batchContinues !== undefined && content.batchId === undefined) {
+      throw new IterbarStoreError("invalid_request", "batchContinues needs the batchId of the batch it continues");
+    }
     const screenshotData = files.screenshot == null ? null : checkScreenshot(files.screenshot);
     const evidenceData = files.evidence == null ? null : checkEvidence(files.evidence);
     if (screenshotData && content.screenshotUnavailableReason !== null) {
@@ -382,6 +385,9 @@ class FileFeedbackStore implements FeedbackStore {
     }
 
     return this.#exclusive(async () => {
+      // Checked in the write, against the feedback folder as it is now: a folder cleared, moved away or replaced since
+      // the bar last looked no longer holds the record, so the draft is refused before anything is written.
+      if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       const created = this.#clock.tick();
       const id = formatId("feedback", created);
       const timestamp = formatTimestamp(created);
@@ -428,6 +434,24 @@ class FileFeedbackStore implements FeedbackStore {
       await syncDirectory(this.paths.feedbackDirectory);
       return feedback;
     });
+  }
+
+  /** Throws `batch_changed` unless the record `feedbackId` is in the store, in batch `batchId`. */
+  async #assertBatchContinues(feedbackId: string, batchId: string): Promise<void> {
+    let record: StoredRecord | null;
+    try {
+      record = await this.#read(feedbackId);
+    } catch (error) {
+      // An unreadable record proves nothing about the batch.
+      if (error instanceof IterbarStoreError && error.code === "corrupt_store") record = null;
+      else throw error;
+    }
+    if (record?.feedback.batchId !== batchId) {
+      throw new IterbarStoreError(
+        "batch_changed",
+        `Batch ${batchId} cannot continue here: its comment ${feedbackId} is not in this feedback store, which was cleared or replaced`,
+      );
+    }
   }
 
   async #writeAttachment(feedbackId: string, attachment: AttachmentRef, data: Uint8Array): Promise<void> {

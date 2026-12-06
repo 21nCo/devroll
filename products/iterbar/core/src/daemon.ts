@@ -159,6 +159,8 @@ export const daemonErrorCodeSchema = z.enum([
   "unsupported_schema_version",
   "payload_too_large",
   "store_locked",
+  /** A draft continued a batch whose stored record is no longer in the store (it was cleared or replaced). */
+  "batch_changed",
   "internal",
 ]);
 

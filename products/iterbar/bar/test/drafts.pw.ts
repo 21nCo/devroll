@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { SCHEMA_VERSION } from "@iterbar/core";
-import { comment, fakeDaemon } from "./support/fake-daemon.js";
+import { comment, fakeDaemon, fakeStore, type FakeDaemon } from "./support/fake-daemon.js";
 import { expect, inBar, mountBar, openPanel, test } from "./support/fixtures.js";
 
 // The draft tray (several picks sent as one batch), readable target labels, the inbox layout and a screenshot of an
@@ -203,9 +203,33 @@ test("a draft that may already be stored still counts toward its batch when with
   await expect(inBar(page, ".draft .composer-error").first()).toContainText("may already be stored");
   daemon.dropFeedbackAnswer = false;
   await inBar(page, ".draft").first().locator("[data-role=draft-remove]").click();
+  // Edited, B is no longer the comment the store holds at its place, so it is sent again there.
+  await editDraft(page, 0, "B, edited");
   await inBar(page, "[data-role=drafts-send]").click();
   await expect.poll(() => daemon.posts.length).toBe(3);
-  expect(daemon.posts[2]!.draft).toMatchObject({ text: "B", batchIndex: 1, batchSize: 2 });
+  expect(daemon.posts[2]!.draft).toMatchObject({ text: "B, edited", batchIndex: 1, batchSize: 2 });
+});
+
+test("a send whose answer was lost is matched with the stored comment and not sent again", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  daemon.dropFeedbackAnswer = true;
+  daemon.failFeedbackText = "B";
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  daemon.dropFeedbackAnswer = false;
+  daemon.failFeedbackText = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  // A was stored the first time: only B is posted, continuing from A.
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);
+  expect(daemon.posts[1]!.draft).toMatchObject({ batchId: daemon.posts[0]!.draft.batchId, batchIndex: 1, batchContinues: "posted-1" });
+  await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments as one batch.");
 });
 
 test("a custom element with an unusual labels property can still be picked", async ({ page, openFixture, fixtureServer }) => {
@@ -310,6 +334,143 @@ test("one draft is edited at a time", async ({ page, openFixture, fixtureServer 
   await draft(page, "logo", "Three");
   await expect(inBar(page, "[data-role=draft-text]")).not.toBeFocused();
   await expect(inBar(page, "[data-role=draft-text]")).toHaveValue("One");
+});
+
+/** Edits the tray's draft at `index` to `text`. */
+async function editDraft(page: Page, index: number, text: string): Promise<void> {
+  await inBar(page, ".draft").nth(index).locator("[data-role=draft-edit]").click();
+  const box = inBar(page, ".draft").nth(index).locator("textarea");
+  await box.fill(text);
+  await box.press("Control+Enter");
+  await expect(inBar(page, ".draft").nth(index).locator(".draft-text")).toHaveText(text);
+}
+
+/** Points the bar at `daemon`, as when the dev server restarts its daemon on another port or with another token. */
+async function switchDaemon(page: Page, daemon: FakeDaemon): Promise<void> {
+  await page.evaluate(({ url, token }) => {
+    const bar = document.querySelector("iterbar-bar") as HTMLElement & { daemonUrl: string; token: string };
+    bar.daemonUrl = url;
+    bar.token = token;
+  }, { url: daemon.url, token: daemon.token });
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+}
+
+/** Drafts A and B, sends them with B refused, and leaves the drafts panel open: A is stored, B waits in its batch. */
+async function sendWithSecondRefused(page: Page, daemon: FakeDaemon): Promise<string> {
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  daemon.failFeedbackText = "B";
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, "[data-role=drafts-error]")).toContainText("1 of 2 not sent");
+  daemon.failFeedbackText = null;
+  return daemon.posts[0]!.draft.batchId!;
+}
+
+test("a daemon restarted with another port over the same store continues the batch", async ({ page, openFixture, fixtureServer }) => {
+  const store = fakeStore();
+  const before = await fakeDaemon(page, fixtureServer.origin, [], { store });
+  const after = await fakeDaemon(page, fixtureServer.origin, [], { store });
+  await open(page, openFixture, before.url, before.token);
+  const batchId = await sendWithSecondRefused(page, before);
+  await switchDaemon(page, after);
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => after.posts.length).toBe(1);
+  expect(after.posts[0]!.draft).toMatchObject({ text: "B", batchId, batchIndex: 1, batchSize: 2, batchContinues: "posted-1" });
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+});
+
+test("a daemon over another, empty store gets a new batch, and the stored comment is never sent again", async ({ page, openFixture, fixtureServer }) => {
+  const before = await fakeDaemon(page, fixtureServer.origin);
+  const other = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, before.url, before.token);
+  const batchId = await sendWithSecondRefused(page, before);
+  await switchDaemon(page, other);
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => other.posts.length).toBe(1);
+  expect(other.posts[0]!.draft).toMatchObject({ text: "B", batchIndex: 0, batchSize: 1 });
+  expect(other.posts[0]!.draft.batchId).not.toBe(batchId);
+  expect(other.posts[0]!.draft).not.toHaveProperty("batchContinues");
+});
+
+test("after Delete all, the next Send all starts a new batch and does not recreate the deleted comment", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  const batchId = await sendWithSecondRefused(page, daemon);
+  daemon.store.records = [];
+  daemon.items = [];
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  expect(daemon.posts.map((post) => post.draft.text)).toEqual(["A", "B"]);
+  expect(daemon.posts[1]!.draft.batchId).not.toBe(batchId);
+  expect(daemon.posts[1]!.draft).toMatchObject({ batchIndex: 0, batchSize: 1 });
+  expect(daemon.posts[1]!.draft).not.toHaveProperty("batchContinues");
+});
+
+test("after a partial clear, the batch continues from the comments that survived", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await draft(page, "logo", "C");
+  await page.keyboard.press("Escape");
+  daemon.failFeedbackText = "C";
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, "[data-role=drafts-error]")).toContainText("1 of 3 not sent");
+  daemon.failFeedbackText = null;
+  // The latest stored comment, B, is deleted; A is still there.
+  daemon.store.records = daemon.store.records.filter((record) => record.text !== "B");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(3);
+  expect(daemon.posts[2]!.draft).toMatchObject({
+    text: "C", batchId: daemon.posts[0]!.draft.batchId, batchIndex: 2, batchSize: 3, batchContinues: "posted-1",
+  });
+});
+
+test("a store replaced after the check and before the post refuses the batch, and the retry starts a new one", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  const batchId = await sendWithSecondRefused(page, daemon);
+  let release!: () => void;
+  daemon.holdFeedback = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.requests.filter((request) => request.method === "POST").length).toBe(2);
+  // The batch was checked and B is on its way: the store is swapped for an empty one before it is written.
+  daemon.store.records = [];
+  daemon.holdFeedback = null;
+  release();
+  await expect(inBar(page, "[data-role=drafts-error]")).toHaveText("1 of 1 not sent; Send all tries it again in a new batch.");
+  await expect(inBar(page, ".draft .composer-error")).toContainText("no longer has this batch's earlier comments");
+  expect(daemon.posts).toHaveLength(1);
+
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  expect(daemon.posts[1]!.draft).toMatchObject({ text: "B", batchIndex: 0, batchSize: 1 });
+  expect(daemon.posts[1]!.draft.batchId).not.toBe(batchId);
+  expect(daemon.posts[1]!.draft).not.toHaveProperty("batchContinues");
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+});
+
+test("a batch that cannot be checked is not sent, and is sent in the same batch once it can be", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  const batchId = await sendWithSecondRefused(page, daemon);
+  daemon.failBatchLookup = 500;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, "[data-role=drafts-error]")).toContainText("Could not check which comments of this batch the daemon already has");
+  expect(daemon.posts).toHaveLength(1);
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(1);
+
+  daemon.failBatchLookup = null;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  expect(daemon.posts[1]!.draft).toMatchObject({ text: "B", batchId, batchIndex: 1, batchContinues: "posted-1" });
 });
 
 test("says so when an older daemon drops the batch", async ({ page, openFixture, fixtureServer }) => {
