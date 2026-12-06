@@ -239,8 +239,10 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   async createFeedback(context) {
     const { draft, files } = await readFeedbackForm(context.request);
-    const feedback = await context.store.create(draft, files);
-    context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.created", feedback });
+    // Announced once per item: a resend of the same draft attempt is answered with it, but not announced again.
+    const feedback = await context.store.create(draft, files, {
+      announce: (created) => context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.created", feedback: created }),
+    });
     sendJson(context.response, 201, feedback, context.headers);
   },
 

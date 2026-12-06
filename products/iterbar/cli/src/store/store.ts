@@ -49,6 +49,10 @@ export interface FeedbackFiles {
 }
 
 /** A new reply: the `POST /feedback/:feedbackId/replies` body without `schemaVersion`. */
+export interface CreateOptions {
+  readonly announce?: (feedback: Feedback) => void;
+}
+
 export interface ReplyInput {
   readonly author: ReplyAuthor;
   readonly text: string;
@@ -93,7 +97,11 @@ export interface FeedbackStore {
   /** An attachment's contents, checked against the size and SHA-256 in its record. */
   readAttachment(feedbackId: string, attachmentId: string): Promise<AttachmentContent>;
   /** Stores a new `open` item with its attachments. */
-  create(draft: FeedbackDraft, files?: FeedbackFiles): Promise<Feedback>;
+  /**
+   * Stores a new item. `options.announce` is called once per item, inside the write, when the item is first answered:
+   * by this call, or by the first resend of its attempt that succeeds after this call failed.
+   */
+  create(draft: FeedbackDraft, files?: FeedbackFiles, options?: CreateOptions): Promise<Feedback>;
   /** Appends a reply. */
   reply(feedbackId: string, input: ReplyInput): Promise<Feedback>;
   /** Changes an item's status; setting the current status changes nothing. */
@@ -123,8 +131,13 @@ function batchChanged(feedbackId: string, batchId: string): IterbarStoreError {
   );
 }
 
-function sameFile(a: BigIntStats, b: BigIntStats | null): boolean {
-  return b !== null && a.dev === b.dev && a.ino === b.ino;
+/** The file's identity, `null` when it does not exist, or `undefined` when it can't be told. */
+async function statOrNull(path: string): Promise<BigIntStats | null | undefined> {
+  return stat(path, { bigint: true }).catch((error: unknown) => (errnoCode(error) === "ENOENT" ? null : undefined));
+}
+
+function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
+  return b !== null && b !== undefined && a.dev === b.dev && a.ino === b.ino;
 }
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
@@ -265,7 +278,7 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #afterDirectoryCreated: OpenFeedbackStoreOptions["afterDirectoryCreated"];
   readonly #beforePublish: OpenFeedbackStoreOptions["beforePublish"];
   /** The item each recent draft attempt was stored as, oldest first. */
-  readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string; readonly folder: BigIntStats }>();
+  readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string; readonly folder: BigIntStats; announced: boolean }>();
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -399,7 +412,7 @@ class FileFeedbackStore implements FeedbackStore {
     return { attachment, data };
   }
 
-  async create(draft: FeedbackDraft, files: FeedbackFiles = {}): Promise<Feedback> {
+  async create(draft: FeedbackDraft, files: FeedbackFiles = {}, options: CreateOptions = {}): Promise<Feedback> {
     this.#assertOpen();
     const { evidenceWindow, batchContinues, attemptId, ...content } = parseMessage(feedbackDraftSchema, draft, "feedback draft");
     const screenshotData = files.screenshot == null ? null : checkScreenshot(files.screenshot);
@@ -419,6 +432,7 @@ class FileFeedbackStore implements FeedbackStore {
         if (earlier) {
           // Its first write may have failed to flush it; it is answered only once it is on disk.
           await syncDirectory(this.paths.feedbackDirectory);
+          this.#announce(attemptId, earlier, options);
           return earlier;
         }
       }
@@ -520,6 +534,7 @@ class FileFeedbackStore implements FeedbackStore {
       // store rather than assume either.
       if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
       await syncDirectory(this.paths.feedbackDirectory);
+      this.#announce(attemptId, feedback, options);
       return feedback;
     });
   }
@@ -530,18 +545,23 @@ class FileFeedbackStore implements FeedbackStore {
    * the item is out of the store's folder: false when it is still published there.
    */
   async #takeBack(directory: string, made: BigIntStats): Promise<boolean> {
-    // Not there (it landed in a folder that is no longer the store's), or another item is: nothing of it to take back.
-    if (!sameFile(made, await stat(directory, { bigint: true }).catch(() => null))) return true;
+    // Not there (it landed in a folder that is no longer the store's), or another item is: nothing of it to take back. A
+    // check that fails proves neither.
+    const there = await statOrNull(directory);
+    if (there === undefined) return false;
+    if (!sameFile(made, there)) return true;
     const away = join(this.paths.feedbackDirectory, `${STAGING_PREFIX}${randomBytes(8).toString("hex")}`);
     if (!(await renameDirectory(directory, away).then(() => true, () => false))) return false;
-    if (sameFile(made, await stat(away, { bigint: true }).catch(() => null))) {
+    const moved = await statOrNull(away);
+    if (moved !== undefined && sameFile(made, moved)) {
       // Unpublished now; if removing it fails, the next open sweeps it.
       await removeStaging(away).catch(() => undefined);
-    } else {
-      // Something else was put there meanwhile: it goes back where it was.
-      await rename(away, directory).catch(() => undefined);
+      return true;
     }
-    return true;
+    // Something else was put there meanwhile, or what was moved can't be told: it goes back where it was, and only
+    // another item going back means this one is out.
+    const restored = await rename(away, directory).then(() => true, () => false);
+    return moved !== undefined && moved !== null && restored;
   }
 
   /**
@@ -567,9 +587,17 @@ class FileFeedbackStore implements FeedbackStore {
     return record?.feedback.createdAt === stored.createdAt ? record.feedback : null;
   }
 
+  /** Announces an item answered for the first time; an attempt's later answers are not announced again. */
+  #announce(attemptId: string | undefined, feedback: Feedback, options: CreateOptions): void {
+    const stored = attemptId === undefined ? undefined : this.#attempts.get(attemptId);
+    if (stored?.announced) return;
+    if (stored) stored.announced = true;
+    options.announce?.(feedback);
+  }
+
   #rememberAttempt(attemptId: string, feedback: Feedback, folder: BigIntStats): void {
     this.#attempts.delete(attemptId);
-    this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder });
+    this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder, announced: false });
     // The oldest go first; an attempt is retried within moments of its first send.
     if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) this.#attempts.delete(this.#attempts.keys().next().value!);
   }

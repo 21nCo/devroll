@@ -22,8 +22,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return actual.rm(...args);
     }) as typeof actual.rm,
     rename: (async (...args: Parameters<typeof actual.rename>) => {
+      // Every try fails until the test clears it, Windows retries included.
       if (disk.failRenameOf !== null && disk.failRenameOf.test(String(args[0]))) {
-        disk.failRenameOf = null;
         throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
       }
       return actual.rename(...args);
@@ -175,7 +175,13 @@ it("does not refuse a continuation it could not take back out, and files its res
   expect(error).toBeInstanceOf(Error);
   expect(error).not.toMatchObject({ code: "batch_changed" });
   remove = null;
+  disk.failRenameOf = null;
   const [left] = await store.list();
   expect(left).toMatchObject({ batchIndex: 1 });
-  expect(await store.create(continued)).toEqual(left);
+  // Never answered before, so its first answer announces it, and only that one.
+  const announced: string[] = [];
+  const announce = (feedback: { id: string }) => void announced.push(feedback.id);
+  expect(await store.create(continued, {}, { announce })).toEqual(left);
+  expect(await store.create(continued, {}, { announce })).toEqual(left);
+  expect(announced).toEqual([left!.id]);
 });

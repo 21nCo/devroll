@@ -177,8 +177,9 @@ describe("feedback API", () => {
     expect(await storedItems()).toEqual([]);
   });
 
-  it("files a comment once when its first send is still arriving while the bar looks it up and sends it again", async () => {
+  it("files and announces a comment once when its first send is still arriving while the bar looks it up and sends it again", async () => {
     const daemon = await start();
+    const client = await events(daemon);
     const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 1, batchIndex: 0, attemptId: "attempt-1" };
     const form = await multipart({ feedback: draft });
     // The first send's body arrives in two parts; the second part waits until after the lookup and the resend.
@@ -208,6 +209,10 @@ describe("feedback API", () => {
     expect(first.status).toBe(201);
     expect((JSON.parse(first.text) as Feedback).id).toBe(stored.id);
     expect(await storedItems()).toEqual([stored.id]);
+    // One announcement: the next event is a later item's, not the replay's.
+    const later = JSON.parse((await create(daemon, { feedback: chooseVariantDraft })).text) as Feedback;
+    expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: stored.id } });
+    expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
   });
 
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
