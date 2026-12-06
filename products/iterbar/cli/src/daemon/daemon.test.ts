@@ -77,7 +77,7 @@ describe("daemon.json", () => {
     const { daemonFile } = iterbarPaths(root);
     const info = parseMessageJson(daemonInfoSchema, await readFile(daemonFile, "utf8"), "daemon.json");
     expect(info).toEqual(daemon.info);
-    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root });
+    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root, features: ["expectedStatus"] });
     expect(info.token).toMatch(/^[0-9a-f]{64}$/);
     if (process.platform !== "win32") expect((await stat(daemonFile)).mode & 0o777).toBe(0o600);
     expect((await call(daemon, "/feedback")).status).toBe(200);

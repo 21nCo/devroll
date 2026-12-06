@@ -14,6 +14,7 @@ import {
   slotListResponseSchema,
   webSocketProtocols,
   type DaemonEndpointName,
+  type DaemonFeature,
   type DaemonInfo,
   type Feedback,
   type FeedbackListQuery,
@@ -46,6 +47,8 @@ interface RequestOptions {
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly json?: unknown;
   readonly signal?: AbortSignal;
+  /** A feature the request relies on: a daemon whose `daemon.json` does not list it gets no request. */
+  readonly requires?: DaemonFeature;
 }
 
 /** False only when no process has `pid`; a process owned by another user still counts as alive. */
@@ -122,6 +125,9 @@ export class DaemonClient {
     options: RequestOptions = {},
   ): Promise<T> {
     const info = await this.info();
+    if (options.requires !== undefined && !info.features?.includes(options.requires)) {
+      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${options.requires}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
+    }
     const { method } = daemonEndpoints[endpoint];
     let path: string;
     try {
@@ -240,6 +246,8 @@ export class DaemonClient {
   setStatus(feedbackId: string, status: FeedbackStatus, expectedStatus?: FeedbackStatus): Promise<Feedback> {
     return this.#json("setStatus", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"), {
       json: { schemaVersion: SCHEMA_VERSION, status, ...(expectedStatus === undefined ? {} : { expectedStatus }) },
+      // An older daemon would drop expectedStatus and set the status unconditionally.
+      ...(expectedStatus === undefined ? {} : { requires: "expectedStatus" as const }),
     });
   }
 

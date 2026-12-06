@@ -16,6 +16,14 @@ import {
 /** The only interface the daemon binds to. */
 export const DAEMON_HOST = "127.0.0.1";
 
+/**
+ * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
+ * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway).
+ */
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus"] as const);
+
+export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
+
 /** Contents of `.iterbar/daemon.json`, written with mode 0600 while a daemon runs. */
 export const daemonInfoSchema = z.object({
   schemaVersion: schemaVersionSchema,
@@ -26,6 +34,8 @@ export const daemonInfoSchema = z.object({
   /** Absolute project root the daemon serves; clients only reuse a daemon whose root matches theirs. */
   projectRoot: absolutePathSchema,
   startedAt: timestampSchema,
+  /** {@link DAEMON_FEATURES} this daemon supports; absent from a daemon older than every feature. Unknown ones are kept. */
+  features: z.array(z.string().max(64)).max(64).optional(),
 });
 
 /** Contents of `.iterbar/store.lock`: the single writer that owns the store. */
