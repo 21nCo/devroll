@@ -63,6 +63,8 @@ export interface FakeDaemon {
   readonly store: FakeStore;
   /** A status to answer `GET /feedback?batchId=` with instead of the batch. */
   failBatchLookup: number | null;
+  /** When true, `POST /batches/:batchId/size` fails with a 500 (the request is still logged). */
+  failBatchSize: boolean;
   /** When true, `GET /feedback?batchId=` lists nothing, as if what the store holds were still arriving. */
   lookupMisses: boolean;
   readonly sockets: WebSocketRoute[];
@@ -111,6 +113,7 @@ export async function fakeDaemon(
     dropBatch: false,
     store: options.store ?? fakeStore(),
     failBatchLookup: null,
+    failBatchSize: false,
     lookupMisses: false,
     failFeedbackText: null,
     sockets: [],
@@ -217,8 +220,11 @@ export async function fakeDaemon(
     if (request.method() === "POST" && sizePath) {
       const { size } = request.postDataJSON() as { size: number };
       daemon.batchSizes.push({ batchId: sizePath[1]!, size });
-      if (!daemon.store.records.some((record) => record.batchId === sizePath[1])) {
-        await route.fulfill({ status: 404, headers: cors });
+      const failure = daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
+        : daemon.store.records.some((record) => record.batchId === sizePath[1]) ? null
+        : { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` };
+      if (failure) {
+        await route.fulfill({ status: failure.status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: failure.code, message: failure.message } }) });
         return;
       }
       const changed: Feedback[] = [];

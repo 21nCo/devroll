@@ -311,6 +311,12 @@ export class IterbarBarElement extends ElementBase {
   #swallowLogoClick = false;
   #project: string | null = null;
   #pendingPinReveal: { panel: "inbox" | "drafts"; id: string } | null = null;
+  /**
+   * Batch sizes to record with the daemon (batch id to size): kept until a size update succeeds, and retried at the next
+   * Send all. Kept across a daemon switch, as drafts keep their batch: a store without the batch answers `not_found`,
+   * which ends the update.
+   */
+  #pendingSizes = new Map<string, number>();
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
@@ -1111,6 +1117,22 @@ export class IterbarBarElement extends ElementBase {
     return null;
   }
 
+  /** Records the pending batch sizes; one the daemon could not take stays pending, and the inbox lists them again. */
+  async #recordSizes(connection: DaemonConnection): Promise<void> {
+    let recorded = false;
+    for (const [batchId, size] of [...this.#pendingSizes]) {
+      const ok = await connection.setBatchSize(batchId, size).then(() => true, (error: unknown) =>
+        // A store that no longer holds the batch has nothing to correct.
+        error instanceof DaemonRequestError && error.code === "not_found");
+      if (this.#connection !== connection) return;
+      if (ok) {
+        this.#pendingSizes.delete(batchId);
+        recorded = true;
+      }
+    }
+    if (recorded) connection.refresh();
+  }
+
   #feedbackDraft(
     pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
@@ -1328,10 +1350,9 @@ export class IterbarBarElement extends ElementBase {
     // store does not hold), which only a size update corrects. A daemon that cannot record it leaves the agent to wait
     // out the batch, as before.
     if (submitted.length === 0 && plan.stored.length > 0 && this.#connection === connection) {
-      await connection.setBatchSize(batchId, postedSize(batch)).then((changed) => {
-        for (const feedback of changed) this.#threads.merge(feedback);
-      }, () => undefined);
+      this.#pendingSizes.set(batchId, postedSize(batch));
     }
+    if (this.#connection === connection) await this.#recordSizes(connection);
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;

@@ -287,8 +287,10 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
   /** Records a batch's size on its stored comments and announces each comment it changed. */
   async setBatchSize(context) {
     const { size } = await readJson(context.request, batchSizeRequestSchema, "batch size request");
-    const changed = await context.store.setBatchSize(param(context, "batchId"), size);
-    for (const feedback of changed) context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback });
+    // Each comment is announced as it is rewritten: one changed before a later write fails is announced too.
+    const changed = await context.store.setBatchSize(param(context, "batchId"), size, {
+      announce: (feedback) => context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback }),
+    });
     sendJson(context.response, 200, changed, context.headers);
   },
 

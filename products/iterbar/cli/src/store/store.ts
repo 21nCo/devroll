@@ -109,8 +109,10 @@ export interface FeedbackStore {
   /**
    * Records that batch `batchId` holds `size` comments: on each of its stored comments that carries a size, in the write
    * queue. Resolves with the comments it changed; throws `not_found` when the store holds no comment of the batch.
+   * `options.announce` is called for each comment as soon as it is rewritten, so one changed before a later write
+   * fails is still announced.
    */
-  setBatchSize(batchId: string, size: number): Promise<Feedback[]>;
+  setBatchSize(batchId: string, size: number, options?: { readonly announce?: (feedback: Feedback) => void }): Promise<Feedback[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -586,7 +588,9 @@ class FileFeedbackStore implements FeedbackStore {
     // Something else was put there meanwhile, or what was moved can't be told: it goes back where it was, if it is
     // still what was moved (a folder put at the private name since is not moved into the item's place), and only another
     // item going back means this one is out.
-    if (moved === undefined || moved === null) return "in";
+    // Moved, but what was moved can't be told: not durably out, so a resend waits for a flush to settle it.
+    if (moved === undefined) return "unflushed";
+    if (moved === null) return "in";
     const still = await statOrNull(away);
     if (still === undefined || still === null || !sameFile(moved, still)) return "in";
     const restored = await renameDirectory(away, directory).then(() => true, () => false);
@@ -629,8 +633,8 @@ class FileFeedbackStore implements FeedbackStore {
   /** Announces an item answered for the first time; an attempt's later answers are not announced again. */
   #announce(attemptId: string | undefined, feedback: Feedback, options: CreateOptions): void {
     const stored = attemptId === undefined ? undefined : this.#attempts.get(attemptId);
-    if (stored?.announced) return;
-    options.announce?.(feedback);
+    if (stored?.announced || options.announce === undefined) return;
+    options.announce(feedback);
     // Only once it was announced: a callback that throws leaves it for the next answer.
     if (stored) stored.announced = true;
   }
@@ -638,8 +642,15 @@ class FileFeedbackStore implements FeedbackStore {
   #rememberAttempt(attemptId: string, feedback: Feedback, folder: BigIntStats, unresolved = false): void {
     this.#attempts.delete(attemptId);
     this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder, announced: false, ...(unresolved ? { unresolved } : {}) });
-    // The oldest go first; an attempt is retried within moments of its first send.
-    if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) this.#attempts.delete(this.#attempts.keys().next().value!);
+    // The oldest go first; an attempt is retried within moments of its first send. An unresolved take-back is kept
+    // until a flush settles it, so its resend never files the draft a second time.
+    if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) {
+      for (const [key, entry] of this.#attempts) {
+        if (entry.unresolved) continue;
+        this.#attempts.delete(key);
+        break;
+      }
+    }
   }
 
   /** Throws `batch_changed` unless the record `feedbackId` is in the store, in batch `batchId`. */
@@ -684,7 +695,7 @@ class FileFeedbackStore implements FeedbackStore {
     });
   }
 
-  async setBatchSize(batchId: string, size: number): Promise<Feedback[]> {
+  async setBatchSize(batchId: string, size: number, options: { readonly announce?: (feedback: Feedback) => void } = {}): Promise<Feedback[]> {
     this.#assertOpen();
     assertSafeId(batchId, "batch id");
     if (!Number.isInteger(size) || size < 1 || size > 1000) {
@@ -699,7 +710,9 @@ class FileFeedbackStore implements FeedbackStore {
         if (current?.feedback.batchId !== batchId) continue;
         found = true;
         if (current.feedback.batchSize === undefined || current.feedback.batchSize === size) continue;
-        changed.push(await this.#update(current, { batchSize: size, updatedAt: formatTimestamp(this.#clock.tick()) }));
+        const updated = await this.#update(current, { batchSize: size, updatedAt: formatTimestamp(this.#clock.tick()) });
+        changed.push(updated);
+        options.announce?.(updated);
       }
       if (!found) throw new IterbarStoreError("not_found", `No feedback has batchId ${batchId}`);
       return changed;

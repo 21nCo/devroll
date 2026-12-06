@@ -130,7 +130,9 @@ describe("records", () => {
     const first = await store.create({ ...inBatch, batchIndex: 0 });
     const third = await store.create({ ...inBatch, batchIndex: 2 });
     const other = await store.create({ ...commentDraft, evidenceWindow: null, batchId: "batch-2", batchSize: 3, batchIndex: 0 });
-    const changed = await store.setBatchSize("batch-1", 2);
+    const announced: string[] = [];
+    const changed = await store.setBatchSize("batch-1", 2, { announce: (item) => void announced.push(item.id) });
+    expect(announced).toEqual(changed.map((item) => item.id));
     expect(changed.map((item) => [item.id, item.batchSize])).toEqual(expect.arrayContaining([[first.id, 2], [third.id, 2]]));
     expect(changed).toHaveLength(2);
     expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);

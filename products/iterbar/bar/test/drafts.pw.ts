@@ -265,6 +265,42 @@ test("a batch that ends with the store's copies alone records its reduced size",
   expect(daemon.store.records.filter((record) => record.batchId === batchId).map((record) => record.batchSize)).toEqual([2, 2]);
 });
 
+test("a batch size the daemon could not record is recorded at the next Send all", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  // A is stored, but its answer is lost and the check after it fails; B is refused.
+  daemon.dropFeedbackAnswerText = "A";
+  daemon.failFeedbackText = "B";
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  daemon.dropFeedbackAnswerText = null;
+  daemon.failFeedbackText = null;
+  daemon.failBatchLookup = null;
+  // B is removed; the store has A, so the batch now holds one, but the size update fails.
+  daemon.failBatchSize = true;
+  await inBar(page, ".draft").last().locator("[data-role=draft-remove]").click();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const batchId = daemon.posts[0]!.draft.batchId!;
+  await expect.poll(() => daemon.batchSizes.length).toBe(1);
+  daemon.failBatchSize = false;
+  // The next Send all records it first.
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "logo", "C");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.batchSizes).toEqual([{ batchId, size: 1 }, { batchId, size: 1 }]);
+  expect(daemon.store.records.find((record) => record.batchId === batchId)!.batchSize).toBe(1);
+});
+
 test("a custom element with an unusual labels property can still be picked", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await open(page, openFixture, daemon.url, daemon.token);

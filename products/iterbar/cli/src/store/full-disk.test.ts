@@ -169,14 +169,17 @@ it("removes a new item's private folder that a failed write left, in Delete all 
   expect(await fs.readdir(feedback)).toHaveLength(1);
 });
 
-it("does not refuse a continuation it could not take back out, and files its resend as that item", async () => {
+/**
+ * Opens the store so that the batch's first comment is removed in place right before the continuation is published,
+ * then `breakTakeBack` runs; writes that comment and sends the continuation, which fails without a refusal.
+ */
+async function continueRemovedBatch(breakTakeBack: () => void) {
   let remove: string | null = null;
   store = await openFeedbackStore(root, {
     beforePublish: async () => {
       if (remove === null) return;
-      // The batch's comment is removed in place after the last check, and the new item can't be moved back out.
       await fs.rm(join(root, ".iterbar", "feedback", remove), { recursive: true, force: true });
-      disk.failRenameOf = /[/\\]feedback[/\\][a-z0-9][^/\\]*$/;
+      breakTakeBack();
     },
   });
   const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 2 };
@@ -184,51 +187,42 @@ it("does not refuse a continuation it could not take back out, and files its res
   remove = first.id;
   const continued = { ...inBatch, batchIndex: 1, batchContinues: first.id, attemptId: "attempt-1" };
   const error = await store.create(continued).then(() => null, (cause: unknown) => cause);
+  remove = null;
   expect(error).toBeInstanceOf(Error);
   expect(error).not.toMatchObject({ code: "batch_changed" });
-  expect((error as Error).message).toContain("could not be taken back out");
-  remove = null;
+  return { continued, error: error as Error };
+}
+
+it("does not refuse a continuation it could not take back out, and files its resend as that item", async () => {
+  // The new item can't be moved back out.
+  const { continued, error } = await continueRemovedBatch(() => void (disk.failRenameOf = /[/\\]feedback[/\\][a-z0-9][^/\\]*$/));
+  expect(error.message).toContain("could not be taken back out");
   disk.failRenameOf = null;
-  const listed = await store.list();
+  const listed = await store!.list();
   expect(listed).toHaveLength(1);
   const [left] = listed;
   expect(left).toMatchObject({ batchIndex: 1 });
   // Never answered before, so its first answer announces it, and only that one.
   const announced: string[] = [];
   const announce = (feedback: { id: string }) => void announced.push(feedback.id);
-  expect(await store.create(continued, {}, { announce })).toEqual(left);
-  expect(await store.create(continued, {}, { announce })).toEqual(left);
+  expect(await store!.create(continued, {}, { announce })).toEqual(left);
+  expect(await store!.create(continued, {}, { announce })).toEqual(left);
   expect(announced).toEqual([left!.id]);
 });
 
 it("does not refuse a continuation whose take-back could not be flushed", async () => {
-  let remove: string | null = null;
-  store = await openFeedbackStore(root, {
-    beforePublish: async () => {
-      if (remove === null) return;
-      await fs.rm(join(root, ".iterbar", "feedback", remove), { recursive: true, force: true });
-      // The next flush of the feedback folder is the take-back's.
-      disk.failFlushOf = /[/\\]feedback$/;
-    },
-  });
-  const inBatch = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 2 };
-  const first = await store.create({ ...inBatch, batchIndex: 0 });
-  remove = first.id;
-  const continued = { ...inBatch, batchIndex: 1, batchContinues: first.id, attemptId: "attempt-1" };
-  const error = await store.create(continued).then(() => null, (cause: unknown) => cause);
-  expect(error).toBeInstanceOf(Error);
-  expect(error).not.toMatchObject({ code: "batch_changed" });
+  // The next flush of the feedback folder is the take-back's.
+  const { continued } = await continueRemovedBatch(() => void (disk.failFlushOf = /[/\\]feedback$/));
   expect(disk.failFlushOf).toBeNull();
-  remove = null;
-  expect(await store.list()).toEqual([]);
+  expect(await store!.list()).toEqual([]);
   // The take-back is not on disk yet, so a crash could bring the item back: a resend fails rather than file it again,
   // until a flush settles it.
   disk.failFlushOf = /[/\\]feedback$/;
-  await expect(store.create(continued)).rejects.toThrow("could not be saved yet");
-  expect(await store.list()).toEqual([]);
+  await expect(store!.create(continued)).rejects.toThrow("could not be saved yet");
+  expect(await store!.list()).toEqual([]);
   // Settled: the item is gone for good, and the resend is filed (here refused, as the batch is still gone).
-  await expect(store.create(continued)).rejects.toMatchObject({ code: "batch_changed" });
-  expect(await store.list()).toEqual([]);
+  await expect(store!.create(continued)).rejects.toMatchObject({ code: "batch_changed" });
+  expect(await store!.list()).toEqual([]);
 });
 
 it("announces an item once it is visible, even when the write then fails to flush it", async () => {
@@ -257,4 +251,15 @@ it("announces an item at its next answer when the announcement failed", async ()
   const stored = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" }, {}, { announce });
   expect(announced).toEqual([stored.id]);
   expect(await store.list()).toEqual([stored]);
+});
+
+it("announces an item first answered without an announcement at its next answer that has one", async () => {
+  store = await openFeedbackStore(root);
+  const draft = { ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" };
+  const stored = await store.create(draft);
+  const announced: string[] = [];
+  const announce = (feedback: { id: string }) => void announced.push(feedback.id);
+  expect(await store.create(draft, {}, { announce })).toEqual(stored);
+  expect(await store.create(draft, {}, { announce })).toEqual(stored);
+  expect(announced).toEqual([stored.id]);
 });
