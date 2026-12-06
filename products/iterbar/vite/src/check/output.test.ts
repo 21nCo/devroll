@@ -181,6 +181,39 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(result.report).toContain("1 Variants usage found so far still has more than one variant:\n  src/Client.tsx:4:28 hero: a, b");
   });
 
+  it("fails when a build a running build's hook requested, and the check refused, never runs", async () => {
+    await clientAndServer(ONE.replace("pricing", "hero"), TWO);
+    const nested: Plugin = {
+      name: "unawaited-nested-request",
+      applyToEnvironment: (environment) => environment.name === "client",
+      closeBundle() {
+        void builder!.build(builder!.environments.ssr!).catch(() => undefined);
+      },
+    };
+    let builder: Parameters<NonNullable<NonNullable<InlineConfig["builder"]>["buildApp"]>>[0] | undefined;
+    const result = await check(twoEnvironments([react(), iterbar(), nested], async (app) => {
+      builder = app;
+      await app.build(app.environments.client!);
+    }));
+    expect(result).toMatchObject({ passed: false, error: "the ssr build was requested while another build of the check ran, and never ran" });
+  });
+
+  it("runs another app's check from a hook of a check build", async () => {
+    await clientAndServer(ONE.replace("pricing", "hero"), ONE);
+    await write({ "other/index.html": '<!doctype html><script type="module" src="./main.tsx"></script>', "other/main.tsx": `import { Panel } from "./Panel";\nconsole.log(Panel);\n`, "other/Panel.tsx": TWO });
+    let inner: CheckResult | undefined;
+    const nested: Plugin = {
+      name: "nested-check",
+      async closeBundle() {
+        inner = await runCheck({ root: join(root, "other"), configFile: false, inlineConfig: { logLevel: "silent", plugins: [react(), iterbar()], build: { write: false, rollupOptions: EXTERNAL } } });
+      },
+    };
+    const outer = await check({ plugins: [react(), iterbar(), nested], build: { write: false, rollupOptions: EXTERNAL } });
+    expect(outer).toMatchObject({ passed: true, error: null });
+    expect(inner).toMatchObject({ passed: false, error: null });
+    expect(inner!.leftovers.map((usage) => usage.file)).toEqual(["Panel.tsx"]);
+  });
+
   it("still runs a requested build after an earlier one fails, and keeps its usages", async () => {
     await clientAndServer(ONE.replace("pricing", "hero"), TWO);
     const failing: Plugin = {
@@ -393,6 +426,31 @@ describe("iterbar check of other emitted scripts and split workers", () => {
     const read = await check(copiedEnvironment([react(), iterbar()], { plugins: () => [react(), iterbar()] }));
     expect(read).toMatchObject({ passed: false, error: null });
     expect(found(read)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
+  });
+
+  it("matches a worker's files whatever their extension", async () => {
+    await workerApp(TWO);
+    const result = await check(copiedEnvironment([react(), iterbar()], {
+      plugins: () => [react(), iterbar()],
+      rollupOptions: { ...EXTERNAL, output: { entryFileNames: "workers/[name]-[hash].JS" } },
+    }));
+    expect(result).toMatchObject({ passed: false, error: null });
+    expect(found(result)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
+  });
+
+  it("matches a worker that a second environment of a shared config reuses without bundling it again", async () => {
+    await workerApp(PLAIN);
+    const input = join(root, "index.html");
+    const result = await check({
+      plugins: [react(), iterbar()],
+      worker: { format: "es", rollupOptions: EXTERNAL },
+      builder: { sharedConfigBuild: true, sharedPlugins: true },
+      environments: {
+        client: { build: { write: false, rollupOptions: { ...EXTERNAL, input } } },
+        second: { consumer: "client", build: { write: false, outDir: "dist-second", rollupOptions: { ...EXTERNAL, input } } },
+      },
+    });
+    expect(result).toMatchObject({ passed: true, error: null });
   });
 
   it("matches the clean worker of a build a plugin starts with its own config", async () => {

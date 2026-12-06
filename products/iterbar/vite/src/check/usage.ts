@@ -87,6 +87,8 @@ export interface BuildReport {
  */
 export interface CheckScope {
   open: boolean;
+  /** The check the build belongs to: a build of another check, run from one of this build's hooks, is not refused. */
+  readonly check: object;
   readonly reports: BuildReport[];
 }
 

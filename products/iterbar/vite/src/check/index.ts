@@ -3,7 +3,7 @@ import { createBuilder, type InlineConfig, type Plugin } from "vite";
 import { VariantsAnalysis } from "./analysis.js";
 import { coverBuild } from "./output.js";
 import {
-  checkScope, describeUsage, inCheckBuild, isLeftover, mergeUsage, usageKey, workerProbe, type CheckScope, type OutputFile,
+  checkScope, describeUsage, inCheckBuild, isLeftover, mergeUsage, usageKey, workerProbe, type BuildReport, type CheckScope, type OutputFile,
   type VariantsUsage,
 } from "./usage.js";
 
@@ -110,7 +110,6 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
   const problems: string[] = [];
   const analysis = new VariantsAnalysis();
   let error: string | null = null;
-  let built = 0;
   let closed = false;
   try {
     const builder = await createBuilder({
@@ -130,35 +129,43 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
       // requests them (together with Promise.all, or without waiting).
       const build = builder.build.bind(builder);
       let queue: Promise<unknown> = Promise.resolve();
+      /** This check, which its builds' scopes name, and the worker reports of its finished builds. */
+      const check = {};
+      const workers: BuildReport[] = [];
+      /** The builds a hook of a running build requested, which were refused, and those that ran. */
+      const refused = new Set<{ readonly name: string }>();
+      const built = new Set<{ readonly name: string }>();
       const collect = (coverage: { usages: readonly VariantsUsage[] }) => {
         for (const usage of coverage.usages) found.set(usageKey(usage), mergeUsage(found.get(usageKey(usage)), usage));
       };
       builder.build = (environment) => {
         // A build that a running build of the check requests (from one of its hooks) would wait for the build it runs
         // in, which waits for it: refused, by name.
-        if (checkScope() !== null) {
-          const refused = Promise.reject(new Error(`the ${environment.name} build was requested while another build of the check ran; iterbar check runs builds one at a time`));
-          refused.catch(() => {});
-          return refused as ReturnType<typeof build>;
+        if (checkScope()?.check === check) {
+          refused.add(environment);
+          const refusal = Promise.reject(new Error(`the ${environment.name} build was requested while another build of the check ran; iterbar check runs builds one at a time`));
+          refusal.catch(() => {});
+          return refusal as ReturnType<typeof build>;
         }
         const run = queue.then(async () => {
           if (closed) throw new Error(`iterbar check returned before the ${environment.name} build`);
           // A late config hook can turn watch on again: refuse it before Vite starts a watcher.
           if (environment.config.build.watch) throw new Error(`build.watch is still on for the ${environment.name} build; iterbar check builds once`);
-          const scope: CheckScope = { open: true, reports: [] };
+          const scope: CheckScope = { open: true, check, reports: [] };
           try {
             const result = await inCheckBuild(scope, () => build(environment));
             scope.open = false;
-            const coverage = coverBuild(scope, environment, outputFiles(result), analysis);
+            const coverage = coverBuild(scope, environment, outputFiles(result), analysis, workers);
+            workers.push(...scope.reports.filter((report) => report.worker));
+            built.add(environment);
             collect(coverage);
             problems.push(...coverage.problems);
-            built += 1;
             return result;
           } catch (cause) {
             // The usages the build's analysis and the builds it started had finished stay in the result; the next
             // requested build still runs.
             scope.open = false;
-            collect(coverBuild(scope, environment, [], analysis));
+            collect(coverBuild(scope, environment, [], analysis, workers));
             error ??= `the ${environment.name} build failed: ${message(cause)}`;
             throw cause;
           } finally {
@@ -178,7 +185,9 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
         pending = queue;
         await pending;
       }
-      if (error === null && built === 0) error = "the app's builder requested no build";
+      if (error === null && built.size === 0) error = "the app's builder requested no build";
+      // A refused build that never ran after all is one the check did not cover.
+      for (const environment of refused) if (!built.has(environment)) problems.push(`the ${environment.name} build was requested while another build of the check ran, and never ran`);
     }
   } catch (cause) {
     error ??= `the build failed: ${message(cause)}`;

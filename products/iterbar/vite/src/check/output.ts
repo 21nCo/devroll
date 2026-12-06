@@ -7,7 +7,7 @@ import type { BuildReport, CheckScope, OutputFile, VariantsUsage } from "./usage
 const WORKER_QUERY = /[?&](?:worker|sharedworker)(?:=[^&]*)?(?:&|$)/;
 const INLINE_QUERY = /[?&]inline(?:=[^&]*)?(?:&|$)/;
 /** A script among a build's emitted assets: a bundled worker, or code the check cannot see into. */
-const SCRIPT_ASSET = /\.[cm]?js$/;
+const SCRIPT_ASSET = /\.[cm]?js$/i;
 
 /** The usages and coverage problems of one check-owned build, its builds and its workers, from their outputs. */
 export interface BuildCoverage {
@@ -71,6 +71,7 @@ export function coverBuild(
   environment: object & { readonly name: string; readonly config: { readonly root: string; readonly resolve: { readonly builtins: readonly (string | RegExp)[] } } },
   output: readonly OutputFile[],
   analysis: VariantsAnalysis,
+  earlierWorkers: readonly BuildReport[] = [],
 ): BuildCoverage {
   const usages: VariantsUsage[] = [];
   const problems: string[] = [];
@@ -88,7 +89,9 @@ export function coverBuild(
     if (report.usages === null || report.output === null || !report.done) problems.push(`${label} did not finish before it`);
     else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
   }
-  const workers = scope.reports.filter((report) => report.worker);
+  // A worker an earlier build of the check bundled counts too: Vite reuses a worker's bundle in a later build of a
+  // shared config without running its hooks again. Matched by file name, which hashes the worker's content.
+  const workers = [...scope.reports.filter((report) => report.worker), ...earlierWorkers];
   const covered = new Set<BuildReport>();
   const cover = (unit: Unit, worker: BuildReport | undefined, what: string) => {
     if (worker === undefined || worker.output === null) {
@@ -116,8 +119,11 @@ export function coverBuild(
     // as assets with no original file; a script copied as it is (`?url`, `new URL(…, import.meta.url)`) has one, and
     // is no bundled code. An inline worker is matched by its entry module.
     for (const file of unit.output) {
-      if (file.type !== "asset" || !SCRIPT_ASSET.test(file.fileName) || (file.originalFileNames?.length ?? 0) > 0 || file.originalFileName) continue;
-      cover(unit, workers.find((worker) => worker.output?.some((own) => own.fileName === file.fileName)), file.fileName);
+      if (file.type !== "asset" || (file.originalFileNames?.length ?? 0) > 0 || file.originalFileName) continue;
+      // Any emitted file a worker produced, whatever its extension; a script no worker reported is one the check
+      // cannot read.
+      const worker = workers.find((report) => report.output?.some((own) => own.fileName === file.fileName));
+      if (worker !== undefined || SCRIPT_ASSET.test(file.fileName)) cover(unit, worker, file.fileName);
     }
     for (const id of modules) {
       if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
