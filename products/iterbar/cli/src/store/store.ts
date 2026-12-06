@@ -458,7 +458,11 @@ class FileFeedbackStore implements FeedbackStore {
         // record, or is another item's.
         // Newest first: the record goes before its attachments, so an interrupted rollback leaves a folder without a
         // record (swept at the next start), never a record pointing at a missing attachment.
-        for (const path of [...written].reverse()) await rm(path, { force: true }).catch(() => undefined);
+        // A file that cannot be removed (or its removal flushed) stops the rollback there, so the files it needs stay.
+        for (const path of [...written].reverse()) {
+          const removed = await rm(path, { force: true }).then(() => syncDirectory(dirname(path))).then(() => true, () => false);
+          if (!removed) break;
+        }
         if (madeAttachments) await rmdir(attachmentsDirectoryPath(this.#root, id)).catch(() => undefined);
         await rmdir(directory).catch(() => undefined);
         // A write that failed because the folder was swapped under it reports the swap, not the missing path.
