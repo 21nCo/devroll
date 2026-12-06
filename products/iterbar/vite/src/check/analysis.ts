@@ -605,6 +605,13 @@ export class VariantsAnalysis {
    * project's. It returns the usages by the id of the module they are in, for `iterbar check`. With `warn` (any build that is not the check's), it warns about each leftover it did
    * not warn about in the environment's last build.
    */
+  /** The end of a build that failed before its graph was complete: it forgets the modules still waiting for Babel. */
+  abort(): void {
+    this.#pending.clear();
+    this.#targets.clear();
+    this.#clean.clear();
+  }
+
   async finish(root: SourceRoot, graph: ModuleGraph, warn: ((message: string) => void) | null, environment = ""): Promise<Map<string, VariantsUsage[]>> {
     for (const [id, file] of this.#pending) {
       this.#unreadable(id, file, "react", `the module imports ${REACT_PACKAGE} but @vitejs/plugin-react's Babel pass did not compile it, so its Variants cannot be checked`);

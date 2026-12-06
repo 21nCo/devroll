@@ -311,6 +311,38 @@ describe("iterbar check of builds an app builder requests together", () => {
     expect(result.leftovers.map(({ file, variants }) => ({ file, variants }))).toEqual([{ file: "Panel.tsx", variants: ["a", "b"] }]);
   });
 
+  it("keeps the usages of a worker a started build bundled when that build then fails", async () => {
+    await clientAndServer(ONE, ONE);
+    await write({
+      "child/index.html": '<!doctype html><script type="module" src="./main.ts"></script>',
+      "child/main.ts": 'new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });\n',
+      "child/worker.ts": 'import { Panel } from "./Panel";\nself.postMessage(String(Panel));\n',
+      "child/Panel.tsx": TWO,
+    });
+    const failing: Plugin = { name: "fail-child-output", generateBundle() { throw new Error("test child output failure"); } };
+    const parent: Plugin = {
+      name: "build-failing-child",
+      async closeBundle() {
+        await build({
+          root: join(root, "child"), configFile: false, logLevel: "silent", plugins: [react(), iterbar(), failing],
+          worker: { format: "es", rollupOptions: EXTERNAL, plugins: () => [react(), iterbar()] },
+          build: { write: false, rollupOptions: EXTERNAL },
+        }).catch(() => {});
+      },
+    };
+    const result = await check({ plugins: [react(), iterbar(), parent], build: { write: false, rollupOptions: EXTERNAL } });
+    expect(result).toMatchObject({ passed: false, error: expect.stringContaining("that the client build started did not finish before it") });
+    expect(result.leftovers.map(({ file, variants }) => ({ file, variants }))).toEqual([{ file: "Panel.tsx", variants: ["a", "b"] }]);
+  });
+
+  it("reports only the build error when a build fails before Babel compiled a module that imports Iterbar", async () => {
+    await clientAndServer(TWO, ONE);
+    const failing: Plugin = { name: "fail-transform", transform(_code, id) { if (id.endsWith("/src/Client.tsx")) throw new Error("test transform failure"); } };
+    const result = await check({ plugins: [iterbar(), failing, react()], build: { write: false, rollupOptions: EXTERNAL } });
+    expect(result.error).toContain("test transform failure");
+    expect(result.usages).toEqual([]);
+  });
+
   it("refuses, by name, a build that a hook of a running build requests, instead of waiting forever", async () => {
     await clientAndServer(ONE.replace("pricing", "hero"), ONE);
     let refusal: unknown;
@@ -386,8 +418,16 @@ describe("iterbar check of bundled workers", () => {
     expect(found(result)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
   });
 
-  it("fails on a worker whose options a buildStart hook replaces, so the check cannot see it (ROLL-81)", async () => {
+  it.each(["worker", "my worker"])("fails on a worker whose options a buildStart hook replaces, so the check cannot see it (ROLL-81): %s.ts", async (name) => {
     await workerApp(TWO);
+    if (name !== "worker") {
+      await rm(join(root, "src/worker.ts"));
+      await write({
+        [`src/${name}.ts`]: 'import { Panel } from "./Panel";\nself.postMessage(String(Panel));\n',
+        "src/main.tsx": 'import { createRoot } from "react-dom/client";\nimport { Page } from "./Page";\n'
+          + `new Worker(new URL("./${name}.ts", import.meta.url), { type: "module" });\ncreateRoot(document.getElementById("root")!).render(<Page />);\n`,
+      });
+    }
     let resolved: { worker: ResolvedConfig["worker"] } | undefined;
     const replace: Plugin = {
       name: "replace-worker",
@@ -411,7 +451,7 @@ describe("iterbar check of bundled workers", () => {
     };
     const result = await check({ plugins: [react(), iterbar(), replace], worker: { format: "es", rollupOptions: EXTERNAL }, build: { write: false, rollupOptions: EXTERNAL } });
     expect(result.passed).toBe(false);
-    expect(result.error).toMatch(/^the client build bundles the worker assets\/worker-[\w-]+\.js, whose output iterbar check cannot read$/);
+    expect(result.error).toMatch(new RegExp(`^the client build bundles the worker assets/${name}-[\\w-]+\\.js, whose output iterbar check cannot read$`));
   });
 
   it("leaves a worker of a separate build that a closeBundle hook starts with the app's worker options to that build (ROLL-82)", async () => {

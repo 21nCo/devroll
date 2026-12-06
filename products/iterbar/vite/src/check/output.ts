@@ -42,10 +42,15 @@ function graphOf(output: readonly OutputFile[]): { modules: Set<string>; externa
   return { modules, externals };
 }
 
-/** Whether any chunk of an output may load a file: its code names the file, or a chunk's code is not available. */
-function loads(output: readonly OutputFile[], fileName: string): boolean {
+/**
+ * Whether any chunk of these outputs may load a file: its code names the file, as written or URI-encoded (as Vite writes
+ * a worker's URL), or a chunk's code is not available.
+ */
+function loads(outputs: readonly (readonly OutputFile[])[], fileName: string): boolean {
   const name = fileName.slice(fileName.lastIndexOf("/") + 1);
-  return output.some((file) => file.type === "chunk" && (typeof file.code !== "string" || file.code.includes(name)));
+  const encoded = encodeURI(name);
+  return outputs.some((output) => output.some((file) => file.type === "chunk"
+    && (typeof file.code !== "string" || file.code.includes(name) || file.code.includes(encoded))));
 }
 
 /**
@@ -89,11 +94,13 @@ export function coverBuild(
     output,
     usages: self?.usages ?? null,
   }];
+  let unfinished = false;
   for (const report of scope.reports) {
     if (report.worker || report === self) continue;
     const label = `the ${report.name} build of ${relative(environment.config.root, report.root) || "."} that the ${environment.name} build started`;
     if (report.usages === null || report.output === null || !report.done) {
       problems.push(`${label} did not finish before it`);
+      unfinished = true;
       // What its analysis finished stays in the result, as for a check build that fails.
       if (report.usages !== null) for (const found of report.usages.values()) usages.push(...found);
     } else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
@@ -135,7 +142,9 @@ export function coverBuild(
       // cannot read when the unit's code loads it; one only the page loads (such as a service worker registration a
       // plugin writes into the HTML) is not part of the bundled code.
       const worker = workers.find((report) => report.output?.some((emitted) => emitted.fileName === file.fileName));
-      if (worker !== undefined || (SCRIPT_ASSET.test(file.fileName) && loads(unit.output, file.fileName))) cover(unit, worker, file.fileName);
+      // A worker can start another one: Vite emits both into the app's output, and only the first one's code names it.
+      const code = [unit.output, ...workers.map((report) => report.output ?? [])];
+      if (worker !== undefined || (SCRIPT_ASSET.test(file.fileName) && loads(code, file.fileName))) cover(unit, worker, file.fileName);
     }
     for (const id of modules) {
       if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
@@ -145,5 +154,8 @@ export function coverBuild(
       cover(unit, matching.find((worker) => !covered.has(worker)) ?? matching[0], relative(unit.root, entry) || entry);
     }
   }
+  // A started build that did not finish has no output to match its workers to: those whose analysis finished keep
+  // their usages, as for a check build that fails.
+  if (unfinished) for (const worker of own) if (!covered.has(worker) && worker.usages !== null) for (const found of worker.usages.values()) usages.push(...found);
   return { usages, problems };
 }

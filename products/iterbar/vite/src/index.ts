@@ -363,9 +363,15 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       if (scope) reportOf(scope, this.environment, () => describeBuild(this.environment));
     },
 
-    async buildEnd() {
+    async buildEnd(error) {
       const config = this.environment.getTopLevelConfig();
       if (!building(config)) return;
+      // A build that failed before its graph was complete has no analysis: the modules Babel had yet to compile are
+      // not unreadable usages.
+      if (error) {
+        analysis.abort();
+        return;
+      }
       const graph: ModuleGraph = {
         ids: this.getModuleIds(),
         importsOf: (id) => {
