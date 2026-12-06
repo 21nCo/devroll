@@ -420,9 +420,13 @@ class FileFeedbackStore implements FeedbackStore {
       }, "feedback");
 
       const directory = feedbackDirectoryPath(this.#root, id);
-      // Not recursive: an existing directory would be an id collision, which must never overwrite an item.
+      // Not recursive: an existing directory would be an id collision, which must never overwrite an item. The folder
+      // this write made is remembered (device and inode), so a rollback never removes another one found at its path
+      // later: a replacement feedback folder from another store can hold an item with the same id.
+      let made: { dev: number; ino: number };
       try {
         await mkdir(directory);
+        made = await stat(directory);
       } catch (error) {
         // The feedback folder itself is gone: moved away or replaced under a continuation, which then reports that.
         if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
@@ -430,11 +434,14 @@ class FileFeedbackStore implements FeedbackStore {
         }
         throw error;
       }
-      // The folder this write made, so a rollback never removes another one found at its path later (a replacement
-      // feedback folder from another store can hold an item with the same id).
-      const made = await stat(directory);
       try {
-        await mkdir(attachmentsDirectoryPath(this.#root, id));
+        try {
+          await mkdir(attachmentsDirectoryPath(this.#root, id));
+        } catch (error) {
+          // A folder this write just made has no attachments folder yet: one that has is another writer's.
+          if (errnoCode(error) === "EEXIST") made = { dev: -1, ino: -1 };
+          throw error;
+        }
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
         // record leaves a directory without feedback.json, which the next open sweeps.
         if (screenshot && screenshotData) await this.#writeAttachment(id, screenshot, screenshotData);
