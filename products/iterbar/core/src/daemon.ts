@@ -121,6 +121,11 @@ export const replyRequestSchema = z.object({
 export const statusRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
   status: feedbackStatusSchema,
+  /**
+   * Changes the status only while the item still has this one, checked in the same write; otherwise the daemon
+   * answers `409 status_changed` and changes nothing. Absent from clients that predate it.
+   */
+  expectedStatus: feedbackStatusSchema.optional(),
 });
 
 /** Response of `GET /slots`: the latest report per page URL. */
@@ -161,6 +166,8 @@ export const daemonErrorCodeSchema = z.enum([
   "store_locked",
   /** A draft continued a batch whose stored record is no longer in the store (it was cleared or replaced). */
   "batch_changed",
+  /** A status change made with `expectedStatus` found the item with another status, and changed nothing. */
+  "status_changed",
   "internal",
 ]);
 

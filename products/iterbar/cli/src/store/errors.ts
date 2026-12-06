@@ -2,7 +2,7 @@ import type { StoreLock } from "@iterbar/core";
 
 /**
  * Stable machine-readable codes of {@link IterbarStoreError}. `store_locked`, `not_found`, `invalid_request`,
- * `payload_too_large` and `batch_changed` match the daemon error codes of the same name.
+ * `payload_too_large`, `batch_changed` and `status_changed` match the daemon error codes of the same name.
  */
 export type IterbarStoreErrorCode =
   | "store_locked"
@@ -12,6 +12,7 @@ export type IterbarStoreErrorCode =
   | "invalid_request"
   | "payload_too_large"
   | "batch_changed"
+  | "status_changed"
   | "corrupt_store";
 
 const storeErrorCodes: ReadonlySet<string> = new Set<IterbarStoreErrorCode>([
@@ -22,6 +23,7 @@ const storeErrorCodes: ReadonlySet<string> = new Set<IterbarStoreErrorCode>([
   "invalid_request",
   "payload_too_large",
   "batch_changed",
+  "status_changed",
   "corrupt_store",
 ]);
 

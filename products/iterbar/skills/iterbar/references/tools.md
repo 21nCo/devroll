@@ -133,9 +133,11 @@ client.
 ## `set_status`
 
 Inputs: `feedbackId`, `status`: `working`, `needs-info` or `done` (`resolved`, an older name for `done`, is still
-accepted). Agents never set `open` or `archived`; those are the user's, from the bar.
+accepted). Agents never set `open` or `archived`; those are the user's, from the bar. `expectedStatus` (optional): the
+status you last read; the change is made only while the item still has it, checked in the same write.
 
-Result: `{ feedback }`. Setting the current status again changes nothing.
+Result: `{ feedback }`. Setting the current status again changes nothing. With `expectedStatus`, an item whose status
+changed since you read it fails with `status_changed` and is left as it is.
 
 ## `list_slots`
 

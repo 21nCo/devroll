@@ -237,9 +237,9 @@ export class DaemonClient {
     });
   }
 
-  setStatus(feedbackId: string, status: FeedbackStatus): Promise<Feedback> {
+  setStatus(feedbackId: string, status: FeedbackStatus, expectedStatus?: FeedbackStatus): Promise<Feedback> {
     return this.#json("setStatus", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"), {
-      json: { schemaVersion: SCHEMA_VERSION, status },
+      json: { schemaVersion: SCHEMA_VERSION, status, ...(expectedStatus === undefined ? {} : { expectedStatus }) },
     });
   }
 

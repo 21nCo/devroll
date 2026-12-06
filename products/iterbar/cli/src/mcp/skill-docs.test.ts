@@ -33,6 +33,15 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
+  it("claims and changes statuses only from the status last read, so a withdrawal in between is never overwritten", async () => {
+    const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
+    expect(text).toContain("Every status you set after reading an item passes expectedStatus: the status you last read for it");
+    expect(text).toContain("If set_status fails with status_changed, the user or another agent changed the item since you read it (archived it, say): read it again with get_feedback, change no code for it, and handle it from what it says now");
+    expect(text).toContain("3. set_status to working, with expectedStatus the status you last read, before you change code");
+    expect(text).toContain("Then set_status working on every other unfinished item of the batch (leave items already done alone), each with expectedStatus the status get_batch gave it");
+    expect(text).toContain("Claim it with set_status working, with expectedStatus the status you last read (open, or working for your own). If it fails with status_changed, change no code");
+  });
+
   it("applies one unambiguous choice per slot and changes no code in every other case (the fail-closed rules 1 to 6)", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replaceAll("**", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");

@@ -215,6 +215,22 @@ describe("feedback API", () => {
     expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
   });
 
+  it("refuses a status change whose expected status no longer holds, with 409 and no event", async () => {
+    const daemon = await start();
+    const created = await create(daemon, { feedback: chooseVariantDraft });
+    expect(created.status).toBe(201);
+    const item = JSON.parse(created.text) as Feedback;
+    const client = await events(daemon);
+    expect((await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "archived" })).status).toBe(200);
+    const claim = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "open" });
+    expect(claim.status).toBe(409);
+    expect(await claim.json()).toMatchObject({ error: { code: "status_changed" } });
+    const accepted = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "archived" });
+    expect(accepted.status).toBe(200);
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "archived" } });
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "working" } });
+  });
+
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
     const daemon = await start();
     const client = await events(daemon);

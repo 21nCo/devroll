@@ -319,7 +319,7 @@ const cases: Case[] = [
   },
   {
     schema: "statusRequestSchema",
-    valid: { schemaVersion: 2, status: "resolved" },
+    valid: { schemaVersion: 2, status: "resolved", expectedStatus: "open" },
     invalid: { schemaVersion: 2, status: "closed" },
     path: "status",
   },

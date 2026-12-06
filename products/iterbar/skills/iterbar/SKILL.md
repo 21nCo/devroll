@@ -64,6 +64,11 @@ a comment that chooses a winner for a slot) is a choice: handle it only under "C
 The steps here and under Batches never claim a choice, change code for it, set it done or resolved, or reopen it on a
 reply, and a later choice never replaces an earlier one.
 
+Every status you set after reading an item passes `expectedStatus`: the status you last read for it. The change is
+then made only while the item still has that status. If `set_status` fails with `status_changed`, the user or another
+agent changed the item since you read it (archived it, say): read it again with `get_feedback`, change no code for
+it, and handle it from what it says now. A withdrawn item (archived, resolved, done or deleted) gets no reply and no
+further status.
 
 1. At the start of a session, before you have a cursor, call `list_feedback` without filters and keep its `cursor`.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
@@ -84,7 +89,7 @@ reply, and a later choice never replaces an earlier one.
    the variant that was active when it was sent (`activeVariants`); change that variant, not the others, unless the
    user asks otherwise. The evidence attachment holds network, WebSocket, and masked console and error events from around that moment;
    read it when the comment is about broken behavior.
-3. `set_status` to `working` before you change code.
+3. `set_status` to `working`, with `expectedStatus` the status you last read, before you change code.
 4. Make the change. Keep it scoped to what the comment asks.
 5. Right before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply
    covers every user reply in it. Then `reply` with what you changed in a sentence or two (file and variant), and
@@ -124,7 +129,8 @@ that thread only: handle it like any reply, without reopening the rest of the ba
      `get_feedback`; only if it is still `open` or `working`, reply on it that it was sent again and set it
      `resolved`. Leave a withdrawn (archived, resolved, done or deleted) entry and its thread as they are.
 
-   Then `set_status` `working` on every other unfinished item of the batch (leave items already done alone). An entry
+   Then `set_status` `working` on every other unfinished item of the batch (leave items already done alone), each with
+   `expectedStatus` the status `get_batch` gave it; one that fails with `status_changed` is read again first. An entry
    whose link joins two comments that are not choices is an earlier copy: act on the copy it names, and
    on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
    if the code already does what it asks (an earlier copy you finished may have done it), reply that it is done and
@@ -204,7 +210,8 @@ before any edit, whether a choice can be applied:
    fragment, so different hash routes or views count), change no code: `reply` naming where each one renders, then
    `set_status` `needs-info`.
 6. To apply a choice:
-   - Claim it with `set_status` `working`.
+   - Claim it with `set_status` `working`, with `expectedStatus` the status you last read (`open`, or `working` for your
+     own). If it fails with `status_changed`, change no code: the choice was withdrawn or claimed meanwhile.
    - Immediately before the first edit, look up the slot's choices again (both kinds), and only after both lookups read
      the item again as the last read: with `get_feedback`, or, for an item with a `batchId`, with `get_batch`
      (`includeAttachments: false`), whose entry for the item gives its status, thread and current `supersededBy` in
