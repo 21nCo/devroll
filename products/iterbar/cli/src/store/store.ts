@@ -324,6 +324,9 @@ class FileFeedbackStore implements FeedbackStore {
   async list(query: FeedbackListQuery = {}): Promise<Feedback[]> {
     this.#assertOpen();
     const filter = parseMessage(feedbackListQuerySchema, query, "feedback list query");
+    // A batch is listed to learn whether a comment sent without an answer was stored: a write still queued must land
+    // (or fail) first, or the answer could be "not stored" for a comment about to be.
+    if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
@@ -418,7 +421,15 @@ class FileFeedbackStore implements FeedbackStore {
 
       const directory = feedbackDirectoryPath(this.#root, id);
       // Not recursive: an existing directory would be an id collision, which must never overwrite an item.
-      await mkdir(directory);
+      try {
+        await mkdir(directory);
+      } catch (error) {
+        // The feedback folder itself is gone: moved away or replaced under a continuation, which then reports that.
+        if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
+          await this.#assertBatchContinues(batchContinues, content.batchId!);
+        }
+        throw error;
+      }
       try {
         await mkdir(attachmentsDirectoryPath(this.#root, id));
         // Attachments first, record last: a record never points at a missing attachment, and a crash before the
@@ -426,9 +437,10 @@ class FileFeedbackStore implements FeedbackStore {
         if (screenshot && screenshotData) await this.#writeAttachment(id, screenshot, screenshotData);
         if (evidenceAttachment && evidenceData) await this.#writeAttachment(id, evidenceAttachment, evidenceData);
         await this.#afterAttachmentsWritten?.(id);
+        // Checked again right before the record appears, and once more after: a folder swapped while the attachments
+        // were written never shows the comment, and one swapped as the record lands has it taken back out.
+        if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
         await this.#writeRecord(id, feedback);
-        // Checked again with the record written: a folder swapped after the first check holds the new record without
-        // the batch's earlier comment, so the record is taken back out of it.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
         await rm(directory, { recursive: true, force: true });

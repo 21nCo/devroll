@@ -1,6 +1,6 @@
 import type { Feedback } from "@iterbar/core";
 import { describe, expect, it, vi } from "vitest";
-import { abandonBatch, batchAnchor, BatchCheckError, MAX_BATCH, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
+import { batchAnchor, BatchCheckError, MAX_BATCH, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 
 function draft(text: string, fields: Partial<BatchDraft> = {}): BatchDraft {
   return { text, batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, ...fields };
@@ -167,16 +167,5 @@ describe("storedCopy", () => {
     expect(storedCopy(pending, [record("fb-1", "batch-1", 1, "B, before an edit")])).toBeNull();
     expect(storedCopy(pending, [record("fb-1", "batch-2", 1, "B")])).toBeNull();
     expect(storedCopy(draft("B"), [newest])).toBeNull();
-  });
-});
-
-describe("abandonBatch", () => {
-  it("moves what is left of a batch the daemon refused into the next new batch", () => {
-    const batches = new Map<string, BatchState>([["batch-1", { next: 2, size: 2, stored: new Map([["fb-0", 0]]), uncertain: false }]]);
-    const drafts = [draft("B", { batchId: "batch-1", batchIndex: 1, mayBeStored: true }), draft("other", { batchId: "batch-2", batchIndex: 0 })];
-    abandonBatch(batches, "batch-1", drafts);
-    expect(batches.size).toBe(0);
-    expect(drafts[0]).toMatchObject({ batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: true });
-    expect(drafts[1]).toMatchObject({ batchId: "batch-2", batchIndex: 0 });
   });
 });

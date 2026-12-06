@@ -382,6 +382,33 @@ describe("batch continuity", () => {
     expect(await readdir(feedbackDirectory)).toEqual([]);
   });
 
+  it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
+    const store = await open();
+    const first = await store.create(inBatch(0));
+    const { feedbackDirectory } = iterbarPaths(root);
+    await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+  });
+
+  it("lists a batch only once the writes queued before the listing have landed", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store = await open({ afterAttachmentsWritten: () => held });
+    const writing = store.create(inBatch(0));
+    let listed: Feedback[] | null = null;
+    const listing = store.list({ batchId: "batch-1" }).then((items) => {
+      listed = items;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listed).toBeNull();
+    release();
+    const created = await writing;
+    await listing;
+    expect(listed!.map((item) => item.id)).toEqual([created.id]);
+  });
+
   it("continues a batch after the project moves, intact, between two daemon starts, but not in an empty replacement", async () => {
     const project = join(root, "shop");
     const moved = join(root, "shop-renamed");

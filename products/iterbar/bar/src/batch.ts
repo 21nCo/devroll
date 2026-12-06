@@ -152,9 +152,3 @@ export async function planBatch<D extends BatchDraft>(
 export function batchAnchor(batch: BatchState): string | null {
   return [...batch.stored.keys()].at(-1) ?? null;
 }
-
-/** After the daemon refused to continue batch `id` (its store changed): the drafts left go in a new batch. */
-export function abandonBatch(batches: Map<string, BatchState>, id: string, drafts: readonly BatchDraft[]): void {
-  batches.delete(id);
-  leaveBatch(drafts.filter((draft) => draft.batchId === id));
-}

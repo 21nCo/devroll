@@ -208,8 +208,9 @@ test("a draft that may already be stored still counts toward its batch when with
   // Edited, B is no longer the comment the store holds at its place, so it is sent again there.
   await editDraft(page, 0, "B, edited");
   await inBar(page, "[data-role=drafts-send]").click();
-  await expect.poll(() => daemon.posts.length).toBe(3);
-  expect(daemon.posts[2]!.draft).toMatchObject({ text: "B, edited", batchIndex: 1, batchSize: 2 });
+  // B was held back the first time: nothing showed where A went, so it was not posted unguarded after it.
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  expect(daemon.posts[1]!.draft).toMatchObject({ text: "B, edited", batchIndex: 1, batchSize: 2, batchContinues: "posted-1" });
 });
 
 test("a send whose answer was lost is matched with the stored comment and not sent again", async ({ page, openFixture, fixtureServer }) => {
@@ -470,7 +471,7 @@ test("a store replaced after the check and before the post refuses the batch, an
   daemon.store.records = [];
   daemon.holdFeedback = null;
   release();
-  await expect(inBar(page, "[data-role=drafts-error]")).toHaveText("1 of 1 not sent; Send all tries it again in a new batch.");
+  await expect(inBar(page, "[data-role=drafts-error]")).toHaveText("1 of 1 not sent; Send all tries it again once the store is checked.");
   await expect(inBar(page, ".draft .composer-error")).toContainText("no longer has this batch's earlier comments");
   expect(daemon.posts).toHaveLength(1);
 

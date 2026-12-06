@@ -1,5 +1,5 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
-import { abandonBatch, batchAnchor, BatchCheckError, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
+import { batchAnchor, BatchCheckError, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
@@ -1277,6 +1277,10 @@ export class IterbarBarElement extends ElementBase {
           draft.mayBeStored = true;
           // Asked at once, so the comments after it continue from it if it was stored, and are not posted unguarded.
           const copy = await connection.batchFeedback(batchId).then((records) => storedCopy(draft, records), () => null);
+          if (!copy && batchAnchor(batch) === null) {
+            // Nothing in the store shows where the batch is, so nothing after it is posted unguarded under its id.
+            changed = "Not sent yet: an earlier comment of this batch got no answer, and the daemon's store could not show it was stored. Send all checks the store again before sending it.";
+          }
           if (copy) {
             draft.state = "draft";
             draft.error = null;
@@ -1289,7 +1293,7 @@ export class IterbarBarElement extends ElementBase {
           }
         }
         if (error instanceof DaemonRequestError && error.code === "batch_changed") {
-          changed = "Not sent: the daemon's feedback store no longer has this batch's earlier comments (it was cleared or replaced). Send all sends it in a new batch.";
+          changed = "Not sent: the daemon's feedback store no longer has this batch's earlier comments (it was cleared or replaced). Send all checks the store again, and starts a new batch if it has none of this one.";
           draft.error = changed;
         }
       }
@@ -1300,8 +1304,12 @@ export class IterbarBarElement extends ElementBase {
     const failed = submitted.length - sent;
     sent += plan.stored.length;
     if (failed === 0) this.#batches.delete(batchId);
-    // Nothing of the old batch is in this store: what is left starts a new batch, numbered afresh.
-    if (changed !== null) abandonBatch(this.#batches, batchId, this.#drafts);
+    // The store did not show the batch: the next Send all decides from its records, keeping the places of drafts whose
+    // copies it may hold, and starts a new batch if it has none of the batch.
+    if (changed !== null && this.#batches.get(batchId) === batch) {
+      batch.stored.clear();
+      batch.uncertain = true;
+    }
     if (ungrouped) {
       // The daemon drops batches, so what is left is not part of one either: a retry starts afresh.
       this.#batches.delete(batchId);
@@ -1316,7 +1324,7 @@ export class IterbarBarElement extends ElementBase {
       draft.state === "failed" && (draft.mayBeStored || draft.mayBeStoredInEarlierBatch)
     ).length;
     const refused = failed - unconfirmed;
-    const where = ungrouped ? "" : changed !== null ? " in a new batch" : " in the same batch";
+    const where = ungrouped ? "" : changed !== null ? " once the store is checked" : " in the same batch";
     const notSent = [
       refused ? `${refused} of ${submitted.length} not sent; Send all tries ${refused === 1 ? "it" : "them"} again${where}.` : "",
       unconfirmed ? `${unconfirmed} may already be stored; check the inbox before sending ${unconfirmed === 1 ? "it" : "them"} again.` : "",
