@@ -1,0 +1,19 @@
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_e70af3977f9b97::t_8a4118cc3c52e8 188-189,191-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aaf21e5622b019a339a87887c85f99dee56ebf51",
+  "prompts": {},
+  "sessions": {
+    "s_e70af3977f9b97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a5150613-7b12-447c-8418-7b7b77a9a269",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
