@@ -166,6 +166,8 @@ export async function runCheck(options: CheckOptions = {}): Promise<CheckResult>
             // requested build still runs.
             scope.open = false;
             collect(coverBuild(scope, environment, [], analysis, workers));
+            // With no output to match them to, the workers whose analysis finished keep their usages too.
+            for (const report of scope.reports) if (report.worker && report.usages) collect({ usages: [...report.usages.values()].flat() });
             error ??= `the ${environment.name} build failed: ${message(cause)}`;
             throw cause;
           } finally {

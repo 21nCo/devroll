@@ -428,6 +428,14 @@ describe("iterbar check of other emitted scripts and split workers", () => {
     expect(found(read)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
   });
 
+  it("keeps the usages of an analysed worker when the build that bundles it fails during output", async () => {
+    await workerApp(TWO);
+    const failing: Plugin = { name: "fail-output", generateBundle() { throw new Error("test output failure"); } };
+    const result = await check(copiedEnvironment([react(), iterbar(), failing], { plugins: () => [react(), iterbar()] }));
+    expect(result.error).toContain("test output failure");
+    expect(found(result)).toEqual([{ file: "src/Panel.tsx", line: 4, variants: ["a", "b"] }]);
+  });
+
   it("matches a worker's files whatever their extension", async () => {
     await workerApp(TWO);
     const result = await check(copiedEnvironment([react(), iterbar()], {
