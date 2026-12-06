@@ -109,3 +109,39 @@ it("leaves a new item whole when the feedback folder cannot be flushed after it 
   expect(item).toBeDefined();
   expect((await store.readAttachment(item!.id, item!.evidence?.attachment.id as string)).data).toEqual(EVIDENCE);
 });
+
+it("files a resent attempt once even when the first write failed to flush after the item was in place", async () => {
+  store = await openFeedbackStore(root);
+  const draft = { ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" };
+  disk.failFlushOf = /[/\\]feedback$/;
+  await expect(store.create(draft)).rejects.toMatchObject({ code: "EIO" });
+  const again = await store.create(draft);
+  expect((await store.list()).map((item) => item.id)).toEqual([again.id]);
+});
+
+it("removes a new item's private folder that a failed write left, in Delete all and at the next open", async () => {
+  store = await openFeedbackStore(root);
+  const feedback = join(root, ".iterbar", "feedback");
+  disk.failFlushOf = STAGING;
+  disk.failRemovalOf = STAGING;
+  await expect(store.create(commentDraft, { evidence: EVIDENCE })).rejects.toMatchObject({ code: "EIO" });
+  expect(await fs.readdir(feedback)).toHaveLength(1);
+  expect(await store.deleteAll()).toEqual({ deleted: [], failed: [], leftover: [] });
+  expect(await fs.readdir(feedback)).toEqual([]);
+
+  // One that can't be removed at the next open is left there, and the store opens all the same.
+  disk.failFlushOf = STAGING;
+  disk.failRemovalOf = STAGING;
+  await expect(store.create(commentDraft, { evidence: EVIDENCE })).rejects.toMatchObject({ code: "EIO" });
+  await store.close();
+  disk.failRemovalOf = STAGING;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    store = await openFeedbackStore(root);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("left by an interrupted write"));
+  } finally {
+    warn.mockRestore();
+  }
+  expect(await store.list()).toEqual([]);
+  expect(await fs.readdir(feedback)).toHaveLength(1);
+});

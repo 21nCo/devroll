@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Dirent } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import {
   assertSafeId,
@@ -36,7 +36,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
+import { createFileAtomic, renameDirectory, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -115,6 +115,17 @@ const STAGING_PREFIX = ".new-";
 const STAGING_LOST = new Set(["ENOENT", "EEXIST", "ENOTEMPTY", "ENOTDIR"]);
 /** How many draft attempts the store remembers, to file a resent draft once. */
 const MAX_REMEMBERED_ATTEMPTS = 1000;
+
+function batchChanged(feedbackId: string, batchId: string): IterbarStoreError {
+  return new IterbarStoreError(
+    "batch_changed",
+    `Batch ${batchId} cannot continue here: its comment ${feedbackId} is not in this feedback store, which was cleared or replaced`,
+  );
+}
+
+function sameFile(a: BigIntStats, b: BigIntStats | null): boolean {
+  return b !== null && a.dev === b.dev && a.ino === b.ino;
+}
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
@@ -254,7 +265,7 @@ class FileFeedbackStore implements FeedbackStore {
   readonly #afterDirectoryCreated: OpenFeedbackStoreOptions["afterDirectoryCreated"];
   readonly #beforePublish: OpenFeedbackStoreOptions["beforePublish"];
   /** The item each recent draft attempt was stored as, oldest first. */
-  readonly #attempts = new Map<string, string>();
+  readonly #attempts = new Map<string, { readonly id: string; readonly createdAt: string }>();
   #writes: Promise<unknown> = Promise.resolve();
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -445,8 +456,12 @@ class FileFeedbackStore implements FeedbackStore {
       // replaced meanwhile, the replacement has no such folder, so nothing of this item can appear in it and the
       // rollback never touches what it holds.
       const staging = join(this.paths.feedbackDirectory, `${STAGING_PREFIX}${randomBytes(8).toString("hex")}`);
+      let folder: BigIntStats;
+      let made: BigIntStats;
       try {
         await mkdir(staging);
+        // The feedback folder the private folder is in, by identity: read through the private folder itself.
+        [folder, made] = await Promise.all([stat(`${staging}${sep}..`, { bigint: true }), stat(staging, { bigint: true })]);
       } catch (error) {
         // The feedback folder itself is gone: moved away or replaced under a continuation, which then reports that.
         if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
@@ -470,7 +485,7 @@ class FileFeedbackStore implements FeedbackStore {
         // to rename, so the rename fails rather than publish there.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
         await this.#beforePublish?.(id);
-        await rename(staging, directory);
+        await renameDirectory(staging, directory);
       } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => undefined);
         // A write that failed because the folder was replaced under it (the private folder is missing, or the new id is
@@ -483,25 +498,38 @@ class FileFeedbackStore implements FeedbackStore {
         }
         throw error;
       }
-      // Published. A failed flush leaves it in place: complete, and either kept or gone after a crash, never partial.
-      // The write fails, so the caller checks the store rather than assume either.
+      // A rename looks its two names up one after the other, so a feedback folder replaced at that instant can receive
+      // the item. A continuation then takes it back out of the store's folder as it is now, if it landed there.
+      if (batchContinues !== undefined && !sameFile(folder, await stat(this.paths.feedbackDirectory, { bigint: true }).catch(() => null))) {
+        if (sameFile(made, await stat(directory, { bigint: true }).catch(() => null))) {
+          const away = join(this.paths.feedbackDirectory, `${STAGING_PREFIX}${randomBytes(8).toString("hex")}`);
+          if (await rename(directory, away).then(() => true, () => false)) await rm(away, { recursive: true, force: true }).catch(() => undefined);
+        }
+        throw batchChanged(batchContinues, content.batchId!);
+      }
+      // Published, and the store files any resend of this attempt as this item from now on. A failed flush leaves it in
+      // place: complete, and either kept or gone after a crash, never partial. The write fails, so the caller checks the
+      // store rather than assume either.
+      if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback);
       await syncDirectory(this.paths.feedbackDirectory);
-      if (attemptId !== undefined) this.#rememberAttempt(attemptId, id);
       return feedback;
     });
   }
 
-  /** The item an earlier write of draft attempt `attemptId` stored, if it is still there. */
+  /**
+   * The item an earlier write of draft attempt `attemptId` stored, if it is still there: the same id and creation time,
+   * so another store's item that happens to have its id does not count.
+   */
   async #attempted(attemptId: string): Promise<Feedback | null> {
-    const feedbackId = this.#attempts.get(attemptId);
-    if (feedbackId === undefined) return null;
-    const record = await this.#read(feedbackId).catch(() => null);
-    return record?.feedback ?? null;
+    const stored = this.#attempts.get(attemptId);
+    if (stored === undefined) return null;
+    const record = await this.#read(stored.id).catch(() => null);
+    return record?.feedback.createdAt === stored.createdAt ? record.feedback : null;
   }
 
-  #rememberAttempt(attemptId: string, feedbackId: string): void {
+  #rememberAttempt(attemptId: string, feedback: Feedback): void {
     this.#attempts.delete(attemptId);
-    this.#attempts.set(attemptId, feedbackId);
+    this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt });
     // The oldest go first; an attempt is retried within moments of its first send.
     if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) this.#attempts.delete(this.#attempts.keys().next().value!);
   }
@@ -516,12 +544,7 @@ class FileFeedbackStore implements FeedbackStore {
       if (error instanceof IterbarStoreError && error.code === "corrupt_store") record = null;
       else throw error;
     }
-    if (record?.feedback.batchId !== batchId) {
-      throw new IterbarStoreError(
-        "batch_changed",
-        `Batch ${batchId} cannot continue here: its comment ${feedbackId} is not in this feedback store, which was cleared or replaced`,
-      );
-    }
+    if (record?.feedback.batchId !== batchId) throw batchChanged(feedbackId, batchId);
   }
 
   async reply(feedbackId: string, input: ReplyInput): Promise<Feedback> {
@@ -565,7 +588,13 @@ class FileFeedbackStore implements FeedbackStore {
     return this.#exclusive(async () => {
       const deleted: string[] = [];
       const failed: string[] = [];
+      const leftover: string[] = [];
       for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
+        // A new item a failed write could not remove: it was never published, but its comment and files are there.
+        if (entry.isDirectory() && entry.name.startsWith(STAGING_PREFIX)) {
+          await removeStaging(join(this.paths.feedbackDirectory, entry.name)).catch(() => leftover.push(entry.name));
+          continue;
+        }
         if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
         try {
           await this.#delete(entry.name);
@@ -576,7 +605,6 @@ class FileFeedbackStore implements FeedbackStore {
       }
       // Items whose record went but whose folder (attachments) could not be removed: deleted, yet files remain. One
       // more try now; the next start's sweep removes what is still there.
-      const leftover: string[] = [];
       for (const feedbackId of deleted) {
         try {
           if (!(await directoryExists(feedbackDirectoryPath(this.#root, feedbackId)))) continue;
@@ -628,6 +656,10 @@ class FileFeedbackStore implements FeedbackStore {
  * attachment file its record does not reference. Directories whose record cannot be read are left untouched. Advances
  * the clock past every existing id and timestamp.
  */
+async function removeStaging(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true });
+}
+
 async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
   for (const entry of await listDirectory(paths.tmpDirectory)) {
     await rm(join(paths.tmpDirectory, entry.name), { recursive: true, force: true });
@@ -635,7 +667,10 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
   for (const entry of await listDirectory(paths.feedbackDirectory)) {
     // A new item a writer was putting together when it stopped: never published, so removed whole.
     if (entry.isDirectory() && entry.name.startsWith(STAGING_PREFIX)) {
-      await rm(join(paths.feedbackDirectory, entry.name), { recursive: true, force: true });
+      // One that can't be removed (a permission problem) is reported and left; no reader looks inside it.
+      await removeStaging(join(paths.feedbackDirectory, entry.name)).catch((error: unknown) => {
+        console.warn(`[iterbar] Could not remove ${entry.name}, left by an interrupted write: ${error instanceof Error ? error.message : String(error)}`);
+      });
       continue;
     }
     if (!entry.isDirectory() || !isSafeId(entry.name)) continue;

@@ -242,8 +242,11 @@ interface Pick {
 /** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
   readonly id: string;
-  /** Sent with every send of the draft, so the daemon files it once even if a resend overtakes a send still arriving. */
-  readonly attemptId: string;
+  /**
+   * Sent with every send of the draft's current text, so the daemon files it once even if a resend overtakes a send
+   * still arriving. An edit makes a new attempt: the edited comment is filed, as a copy of the earlier one.
+   */
+  attemptId: string;
   readonly pick: Pick;
   text: string;
   state: DraftView["state"];
@@ -1195,6 +1198,7 @@ export class IterbarBarElement extends ElementBase {
   #editDraft(id: string, text: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft || this.#sendingBatch || text.trim().length === 0) return;
+    if (text !== draft.text) draft.attemptId = localId("attempt");
     draft.text = text;
     this.#renderDrafts();
     this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
@@ -1245,7 +1249,7 @@ export class IterbarBarElement extends ElementBase {
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
-    const size = postedSize(batch);
+    let size = postedSize(batch);
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
@@ -1272,6 +1276,11 @@ export class IterbarBarElement extends ElementBase {
         // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
         if (feedback.batchId === undefined) ungrouped = true;
         else if (feedback.batchId === batchId) batch.stored.set(feedback.id, draft.batchIndex!);
+        else {
+          // It is in that other batch, so this one holds one comment fewer: the comments still to post say so.
+          batch.size -= 1;
+          size = postedSize(batch);
+        }
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
         sent += 1;

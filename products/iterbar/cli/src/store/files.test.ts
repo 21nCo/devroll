@@ -2,7 +2,7 @@ import { mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFileAtomic, writeFileAtomic } from "./files.js";
+import { createFileAtomic, renameDirectory, writeFileAtomic } from "./files.js";
 import { acquireStoreLock } from "./lock.js";
 import { openFeedbackStore } from "./store.js";
 import { temporaryProject } from "./test-support/helpers.js";
@@ -102,5 +102,41 @@ describe("a temporary file whose close fails", () => {
     expect(await readdir(tmpDirectory)).toEqual([]);
     await expect(stat(lockFile)).rejects.toMatchObject({ code: "ENOENT" });
     await (await acquireStoreLock(lockFile, tmpDirectory)).release();
+  });
+});
+
+describe("renameDirectory", () => {
+  const busy = () => Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+
+  it("tries a rename Windows refuses while a file inside is held open again, briefly", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    await renameDirectory(join(root, "from"), join(root, "to"), {
+      platform: "win32",
+      rename: async () => {
+        calls += 1;
+        if (calls < 3) throw busy();
+      },
+      wait: async (ms) => void waits.push(ms),
+    });
+    expect(calls).toBe(3);
+    expect(waits).toEqual([20, 40]);
+  });
+
+  it("gives up after about a second, and reports an occupied target on Windows as EEXIST", async () => {
+    const options = { platform: "win32" as const, rename: async () => Promise.reject(busy()), wait: async () => undefined };
+    await expect(renameDirectory(join(root, "from"), join(root, "to"), options)).rejects.toMatchObject({ code: "EPERM" });
+    await mkdir(join(root, "taken"));
+    await expect(renameDirectory(join(root, "from"), join(root, "taken"), options)).rejects.toMatchObject({ code: "EEXIST" });
+  });
+
+  it("does not retry elsewhere", async () => {
+    let calls = 0;
+    const rename = async () => {
+      calls += 1;
+      throw busy();
+    };
+    await expect(renameDirectory(join(root, "from"), join(root, "to"), { platform: "linux", rename })).rejects.toMatchObject({ code: "EPERM" });
+    expect(calls).toBe(1);
   });
 });

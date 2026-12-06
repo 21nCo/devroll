@@ -405,6 +405,28 @@ describe("batch continuity", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  it("takes the comment back out of a replacement folder the rename put it in, and refuses the batch", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    const store = await open({
+      beforePublish: async () => {
+        if (!swap) return;
+        // As if the rename looked up its source in the old folder and its target in the replacement: the private
+        // folder ends up in the replacement, and the rename puts the comment there.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(feedbackDirectory);
+        for (const name of await readdir(`${feedbackDirectory}-old`)) {
+          if (name.startsWith(".new-")) await rename(join(`${feedbackDirectory}-old`, name), join(feedbackDirectory, name));
+        }
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(await readdir(feedbackDirectory)).toEqual([]);
+    expect(await readdir(`${feedbackDirectory}-old`)).toEqual([first.id]);
+  });
+
   it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
     const { feedbackDirectory } = iterbarPaths(root);
     let move = false;
@@ -546,6 +568,18 @@ describe("draft attempts", () => {
     expect(JSON.parse(await readFile(feedbackRecordPath(root, first.id), "utf8"))).not.toHaveProperty("attemptId");
     const other = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-2" });
     expect((await store.list()).map((item) => item.id)).toEqual([first.id, other.id]);
+  });
+
+  it("files a draft again when another item now has its first item's id", async () => {
+    const store = await open();
+    const first = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    // Another store's item with the same id, created at another time, is in its place.
+    const record = JSON.parse(await readFile(feedbackRecordPath(root, first.id), "utf8")) as Feedback;
+    await writeFile(feedbackRecordPath(root, first.id), JSON.stringify({ ...record, text: "Another store's",
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }));
+    const again = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    expect(again.id).not.toBe(first.id);
+    expect((await store.list()).map((item) => item.text)).toEqual(["Another store's", commentDraft.text]);
   });
 
   it("files a draft again once its first item was deleted", async () => {
