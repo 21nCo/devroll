@@ -1,5 +1,5 @@
 import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
-import { abandonBatch, batchAnchor, BatchCheckError, planBatch, type BatchDraft, type BatchState } from "./batch.js";
+import { abandonBatch, batchAnchor, BatchCheckError, planBatch, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
@@ -1159,6 +1159,8 @@ export class IterbarBarElement extends ElementBase {
       // One that may be stored already still counts: the batch may hold it.
       const batch = this.#batches.get(draft!.batchId);
       if (batch && !draft!.mayBeStored) batch.size -= 1;
+      // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
+      if (batch && draft!.mayBeStored) batch.uncertain = true;
       if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
     }
     this.#picker.mark(null);
@@ -1211,12 +1213,20 @@ export class IterbarBarElement extends ElementBase {
     // Nothing in the tray can change while the batch is checked and sent.
     this.#sendingBatch = true;
     this.#batchError = null;
+    // The batch's evidence window is anchored now, when Send all is pressed; every draft that keeps its evidence gets it.
+    const evidence = this.#evidence && tray.some((draft) => draft.evidence)
+      ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
+      : null;
+    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(tray) } : null;
+    this.#batchEvidence = batchEvidence;
     this.#renderDrafts();
     let plan;
     try {
       plan = await planBatch(this.#batches, tray, (id) => connection.batchFeedback(id), () => localId("batch"));
     } catch (error) {
       this.#sendingBatch = false;
+      evidence?.remove();
+      if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
       if (!(error instanceof BatchCheckError)) throw error;
       this.#batchError = `Could not check which comments of this batch the daemon already has (${error.message}). Nothing was sent; Send all checks again.`;
       this.#renderDrafts();
@@ -1233,12 +1243,6 @@ export class IterbarBarElement extends ElementBase {
     let ungrouped = false;
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
-    // The batch's evidence window is anchored now, when Send all is pressed; every draft that keeps its evidence gets it.
-    const evidence = this.#evidence && submitted.some((draft) => draft.evidence)
-      ? new EvidenceCapture(pageEvidence(), { onSettle: () => this.#refreshDraftEvidence() })
-      : null;
-    const batchEvidence = evidence ? { capture: evidence, drafts: new Set(submitted) } : null;
-    this.#batchEvidence = batchEvidence;
     let sent = 0;
     for (const draft of submitted) {
       if (changed !== null) {
@@ -1260,7 +1264,7 @@ export class IterbarBarElement extends ElementBase {
           snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch.
         if (feedback.batchId !== batchId) ungrouped = true;
-        else batch.stored.set(draft.batchIndex!, feedback.id);
+        else batch.stored.set(feedback.id, draft.batchIndex!);
         if (this.#connection === connection) this.#threads.merge(feedback);
         this.#drafts = this.#drafts.filter((each) => each !== draft);
         sent += 1;
@@ -1271,6 +1275,18 @@ export class IterbarBarElement extends ElementBase {
         // reconnection to the same daemon leaves it there, where the comment may be stored.
         if (error instanceof DaemonRequestError && error.mayBeStored && draft.batchId === batchId) {
           draft.mayBeStored = true;
+          // Asked at once, so the comments after it continue from it if it was stored, and are not posted unguarded.
+          const copy = await connection.batchFeedback(batchId).then((records) => storedCopy(draft, records), () => null);
+          if (copy) {
+            draft.state = "draft";
+            draft.error = null;
+            draft.mayBeStored = false;
+            batch.stored.set(copy.id, draft.batchIndex!);
+            if (this.#connection === connection) this.#threads.merge(copy);
+            this.#drafts = this.#drafts.filter((each) => each !== draft);
+            sent += 1;
+            continue;
+          }
         }
         if (error instanceof DaemonRequestError && error.code === "batch_changed") {
           changed = "Not sent: the daemon's feedback store no longer has this batch's earlier comments (it was cleared or replaced). Send all sends it in a new batch.";
@@ -1314,7 +1330,8 @@ export class IterbarBarElement extends ElementBase {
     if (this.#batchError) {
       this.#announce(this.#batchError);
     } else {
-      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"} as one batch.`);
+      // A full batch sends the rest in a new one, apart from the comments the store already had.
+      this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${plan.split ? "" : " as one batch"}.`);
       // Focus moves with the switch only if it was in the panel; a user who went on to write a comment keeps it.
       const focused = this.#root.activeElement;
       const inPanel = focused !== null && this.#panel.contains(focused);

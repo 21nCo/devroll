@@ -10,10 +10,13 @@ export interface BatchState {
   /** How many comments the batch holds once it is all sent: its size as last posted. */
   size: number;
   /**
-   * The batch's comments the daemon said it stored, by place: the evidence that a store holds this batch. A batch
-   * continues only in a store that still has at least one of them.
+   * The batch's comments known to be in the store, by id, with their place: the ones the daemon said it stored and the
+   * ones a lookup found. The evidence that a store holds this batch; a batch continues only in a store that still has
+   * at least one of them.
    */
-  readonly stored: Map<number, string>;
+  readonly stored: Map<string, number | null>;
+  /** A draft that may have been stored was withdrawn: the next Send all checks the store before going on. */
+  uncertain: boolean;
 }
 
 /** The part of a tray draft that belongs to its batch. */
@@ -36,13 +39,26 @@ export interface BatchPlan<D extends BatchDraft> {
   readonly stored: readonly { readonly draft: D; readonly feedback: Feedback }[];
   /** The drafts to post, in tray order, each with its place in the batch. */
   readonly send: readonly D[];
+  /** The {@link stored} drafts are in an earlier batch than {@link send} (the batch was full). */
+  readonly split: boolean;
 }
 
 /** A batch's continuity could not be checked: the daemon could not list it. Nothing was sent. */
 export class BatchCheckError extends Error {}
 
 function freshBatch(): BatchState {
-  return { next: 0, size: 0, stored: new Map() };
+  return { next: 0, size: 0, stored: new Map(), uncertain: false };
+}
+
+/**
+ * The record among `records` (the store's records of `draft`'s batch) that is `draft`'s earlier send, or `null`: the
+ * newest at its place with its text. A tray draft's place is never another draft's, so any record there is an attempt
+ * of this draft; one with other text was sent before an edit, and the edited draft is sent again at that place.
+ */
+export function storedCopy(draft: BatchDraft, records: readonly Feedback[]): Feedback | null {
+  if (draft.batchIndex === null) return null;
+  const record = [...records].reverse().find((each) => each.batchId === draft.batchId && each.batchIndex === draft.batchIndex);
+  return record && record.kind === "comment" && record.text === draft.text ? record : null;
 }
 
 /** Moves `drafts` out of their batch: a new batch numbers them afresh, and a possible earlier copy is remembered. */
@@ -64,8 +80,7 @@ function leaveBatch(drafts: readonly BatchDraft[]): void {
  * Before deciding, the batch is checked against `lookup` (the store's records of the batch now) when anything of it
  * may be stored: stored comments that are gone stop counting as evidence, any record of the batch the store holds
  * counts, and a draft whose earlier send the store holds (its answer was lost) is reconciled as sent rather than sent
- * twice. A draft sent again after an edit keeps its
- * place, as before. A batch nothing of which can be in a store keeps its id and places without asking.
+ * twice. A draft sent again after an edit keeps its place, as before. A batch nothing of which can be in a store keeps its id and places without asking.
  *
  * Mutates `batches` and the drafts' batch fields; rejects with {@link BatchCheckError}, changing nothing, when the
  * lookup fails.
@@ -80,31 +95,27 @@ export async function planBatch<D extends BatchDraft>(
   let batch = (id === null ? undefined : batches.get(id)) ?? freshBatch();
   const members = drafts.filter((draft) => id !== null && draft.batchId === id);
   const stored: { draft: D; feedback: Feedback }[] = [];
-  if (id !== null && (batch.stored.size > 0 || members.some((draft) => draft.mayBeStored))) {
+  if (id !== null && (batch.stored.size > 0 || batch.uncertain || members.some((draft) => draft.mayBeStored))) {
     let records: readonly Feedback[];
     try {
       records = (await lookup(id)).filter((record) => record.batchId === id);
     } catch (error) {
       throw new BatchCheckError((error as Error).message, { cause: error });
     }
-    const present = new Set(records.map((record) => record.id));
-    const known = new Set(batch.stored.values());
-    for (const [index, feedbackId] of [...batch.stored]) if (!present.has(feedbackId)) batch.stored.delete(index);
-    // A send whose answer was lost: the newest record at its place, unless that is a comment the bar knows of, is it.
-    for (const draft of members) {
-      if (!draft.mayBeStored || draft.batchIndex === null) continue;
-      const record = [...records].reverse().find((each) => each.batchIndex === draft.batchIndex && !known.has(each.id));
-      if (!record || record.kind !== "comment" || record.text !== draft.text) continue;
-      batch.stored.set(draft.batchIndex, record.id);
-      known.add(record.id);
-      stored.push({ draft, feedback: record });
+    // Exactly the batch's records in the store now are the evidence: gone ones stop counting, and any other (sent
+    // again after an edit, withdrawn after a lost answer, or with no place) counts too.
+    const acknowledged = [...batch.stored.keys()];
+    batch.stored.clear();
+    for (const feedbackId of acknowledged) {
+      const record = records.find((each) => each.id === feedbackId);
+      if (record) batch.stored.set(record.id, record.batchIndex ?? null);
     }
-    // Any other comment of the batch in the store (one sent again after an edit, or withdrawn after a lost answer)
-    // shows the store holds the batch too.
-    for (const record of records) {
-      if (known.has(record.id) || record.batchIndex === undefined || batch.stored.has(record.batchIndex)) continue;
-      batch.stored.set(record.batchIndex, record.id);
-      known.add(record.id);
+    for (const record of records) if (!batch.stored.has(record.id)) batch.stored.set(record.id, record.batchIndex ?? null);
+    batch.uncertain = false;
+    // A send whose answer was lost, and which the store holds: sent.
+    for (const draft of members) {
+      const record = draft.mayBeStored ? storedCopy(draft, records) : null;
+      if (record) stored.push({ draft, feedback: record });
     }
     // The store holds nothing of the batch (it was cleared, or is another one, or an unanswered send never got there):
     // the rest goes in a new batch.
@@ -134,12 +145,12 @@ export async function planBatch<D extends BatchDraft>(
     batch.size += 1;
   }
   batches.set(id, batch);
-  return { id, batch, stored, send };
+  return { id, batch, stored, send, split: stored.length > 0 && stored[0]!.draft.batchId !== id };
 }
 
 /** The stored comment a continuation of `batch` names (`batchContinues`): its latest, or `null` for a first send. */
 export function batchAnchor(batch: BatchState): string | null {
-  return [...batch.stored.values()].at(-1) ?? null;
+  return [...batch.stored.keys()].at(-1) ?? null;
 }
 
 /** After the daemon refused to continue batch `id` (its store changed): the drafts left go in a new batch. */

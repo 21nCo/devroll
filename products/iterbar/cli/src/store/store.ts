@@ -427,8 +427,15 @@ class FileFeedbackStore implements FeedbackStore {
         if (evidenceAttachment && evidenceData) await this.#writeAttachment(id, evidenceAttachment, evidenceData);
         await this.#afterAttachmentsWritten?.(id);
         await this.#writeRecord(id, feedback);
+        // Checked again with the record written: a folder swapped after the first check holds the new record without
+        // the batch's earlier comment, so the record is taken back out of it.
+        if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
       } catch (error) {
         await rm(directory, { recursive: true, force: true });
+        // A write that failed because the folder was swapped under it reports the swap, not the missing path.
+        if (batchContinues !== undefined && errnoCode(error) === "ENOENT") {
+          await this.#assertBatchContinues(batchContinues, content.batchId!);
+        }
         throw error;
       }
       await syncDirectory(this.paths.feedbackDirectory);

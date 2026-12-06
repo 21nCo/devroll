@@ -364,6 +364,24 @@ describe("batch continuity", () => {
     expect(await store.create({ ...plain, batchId: "batch-3", batchIndex: 0 })).toMatchObject({ batchId: "batch-3" });
   });
 
+  it("takes the comment back out when the folder is swapped after the check, while the comment is being written", async () => {
+    const { feedbackDirectory } = iterbarPaths(root);
+    let swap = false;
+    const store = await open({
+      afterAttachmentsWritten: async (feedbackId) => {
+        if (!swap) return;
+        // The new comment's folder moves away with the old feedback folder; an empty one takes its place, where the
+        // comment's folder is made again as if the write had raced the swap.
+        await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+        await mkdir(join(feedbackDirectory, feedbackId, "attachments"), { recursive: true });
+      },
+    });
+    const first = await store.create(inBatch(0));
+    swap = true;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(await readdir(feedbackDirectory)).toEqual([]);
+  });
+
   it("continues a batch after the project moves, intact, between two daemon starts, but not in an empty replacement", async () => {
     const project = join(root, "shop");
     const moved = join(root, "shop-renamed");

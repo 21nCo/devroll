@@ -195,13 +195,15 @@ test("a draft that may already be stored still counts toward its batch when with
   await inBar(page, "[data-role=comment]").click();
   await draft(page, "suggest", "A");
   await draft(page, "card", "B");
-  // Both are stored, but no answer comes back: the bar cannot tell.
+  // Both are stored, but no answer comes back, and the store cannot be asked: the bar cannot tell.
   daemon.dropFeedbackAnswer = true;
+  daemon.failBatchLookup = 500;
   await openPanel(page, "drafts");
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
   await expect(inBar(page, ".draft .composer-error").first()).toContainText("may already be stored");
   daemon.dropFeedbackAnswer = false;
+  daemon.failBatchLookup = null;
   await inBar(page, ".draft").first().locator("[data-role=draft-remove]").click();
   // Edited, B is no longer the comment the store holds at its place, so it is sent again there.
   await editDraft(page, 0, "B, edited");
@@ -218,11 +220,13 @@ test("a send whose answer was lost is matched with the stored comment and not se
   await draft(page, "card", "B");
   await page.keyboard.press("Escape");
   daemon.dropFeedbackAnswer = true;
+  daemon.failBatchLookup = 500;
   daemon.failFeedbackText = "B";
   await openPanel(page, "drafts");
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
   daemon.dropFeedbackAnswer = false;
+  daemon.failBatchLookup = null;
   daemon.failFeedbackText = null;
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(inBar(page, ".draft")).toHaveCount(0);
@@ -334,6 +338,27 @@ test("one draft is edited at a time", async ({ page, openFixture, fixtureServer 
   await draft(page, "logo", "Three");
   await expect(inBar(page, "[data-role=draft-text]")).not.toBeFocused();
   await expect(inBar(page, "[data-role=draft-text]")).toHaveValue("One");
+});
+
+test("a send whose answer was lost is checked at once, and the next comment continues from it", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  // A is stored but its answer is lost; the bar asks the store before posting B.
+  await page.route(`${daemon.url}/feedback`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    daemon.dropFeedbackAnswer = daemon.posts.length === 0;
+    return route.fallback();
+  });
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  expect(daemon.posts[1]!.draft).toMatchObject({ text: "B", batchIndex: 1, batchContinues: "posted-1" });
+  await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments as one batch.");
 });
 
 /** Edits the tray's draft at `index` to `text`. */
