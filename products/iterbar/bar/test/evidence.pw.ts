@@ -135,6 +135,28 @@ test("the composer counts the last 30 s of evidence; a comment sent with it wait
   await expect(inBar(page, "[data-role=composer-evidence]")).toBeChecked();
 });
 
+test("removing a draft's evidence after a failed send makes its resend a new attempt", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon);
+  await inBar(page, "[data-role=comment]").click();
+  await page.getByTestId("first").click();
+  await inBar(page, "[data-role=composer-text]").fill("Drop its evidence");
+  await inBar(page, "[data-role=composer-text]").press("Control+Enter");
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  daemon.failFeedbackText = "Drop its evidence";
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.attempts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(1);
+  daemon.failFeedbackText = null;
+  await inBar(page, ".draft").first().locator("[data-role=draft-evidence-remove]").click();
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect.poll(() => daemon.posts.length, { timeout: EVIDENCE_SEND_TIMEOUT_MS }).toBe(1);
+  expect(daemon.posts[0]!.evidence).toBeNull();
+  expect(daemon.attempts).toHaveLength(2);
+  expect(daemon.attempts[1]).not.toBe(daemon.attempts[0]);
+});
+
 test("a draft's evidence window opens at Send all: older events are left out, a draft being edited keeps its editor, and a removed one goes without", async ({ page, openFixture, fixtureServer }) => {
   // The page's clock runs as usual; the test moves it forward to put events outside the window.
   await page.clock.install();

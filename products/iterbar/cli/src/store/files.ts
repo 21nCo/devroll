@@ -103,15 +103,17 @@ export async function renameDirectory(from: string, to: string, options: RenameD
   const platform = options.platform ?? process.platform;
   const move = options.rename ?? rename;
   const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const occupied = () => lstat(to).then(() => true, () => false);
+  const taken = (cause?: unknown) => Object.assign(new Error(`EEXIST: ${to} already exists`), { code: "EEXIST", cause });
+  // Windows' rename replaces a file at the target instead of failing, so the target is checked first there.
+  if (platform === "win32" && await occupied()) throw taken();
   for (let attempt = 1; ; attempt += 1) {
     try {
       await move(from, to);
       return;
     } catch (error) {
       if (platform !== "win32" || !WINDOWS_BUSY.has(errnoCode(error) ?? "")) throw error;
-      if (await lstat(to).then(() => true, () => false)) {
-        throw Object.assign(new Error(`EEXIST: ${to} already exists`), { code: "EEXIST", cause: error });
-      }
+      if (await occupied()) throw taken(error);
       if (attempt >= 10) throw error;
       await wait(attempt * 20);
     }

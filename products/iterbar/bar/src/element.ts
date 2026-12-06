@@ -243,8 +243,8 @@ interface Pick {
 interface Draft extends BatchDraft {
   readonly id: string;
   /**
-   * Sent with every send of the draft's current text, so the daemon files it once even if a resend overtakes a send
-   * still arriving. An edit makes a new attempt: the edited comment is filed, as a copy of the earlier one.
+   * Sent with every send of the draft as it is now, so the daemon files it once even if a resend overtakes a send still
+   * arriving. An edit, or removing its evidence, makes a new attempt: the changed comment is filed, as a copy.
    */
   attemptId: string;
   readonly pick: Pick;
@@ -658,7 +658,11 @@ export class IterbarBarElement extends ElementBase {
     this.#releaseEvidence = null;
     this.#sendEvidence?.remove();
     this.#batchEvidence?.capture.remove();
-    for (const draft of this.#drafts) draft.evidence = false;
+    for (const draft of this.#drafts) {
+      // Without its evidence a draft is a new attempt: a copy already filed with it does not stand in for it.
+      if (draft.evidence) draft.attemptId = localId("attempt");
+      draft.evidence = false;
+    }
     // In place: a draft being edited keeps its editor.
     this.#refreshDraftEvidence();
   }
@@ -1189,6 +1193,8 @@ export class IterbarBarElement extends ElementBase {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft?.evidence || this.#sendingBatch) return;
     draft.evidence = false;
+    // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
+    draft.attemptId = localId("attempt");
     // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
     // the same draft's Remove.
     this.#refreshDraftEvidence();

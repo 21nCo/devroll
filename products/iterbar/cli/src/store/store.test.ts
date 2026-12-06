@@ -427,6 +427,19 @@ describe("batch continuity", () => {
     expect(await readdir(`${feedbackDirectory}-old`)).toEqual([first.id]);
   });
 
+  it("takes the comment back out when the batch's comment is removed in place after the last check", async () => {
+    let remove: string | null = null;
+    const store = await open({
+      beforePublish: async () => {
+        if (remove !== null) await rm(join(iterbarPaths(root).feedbackDirectory, remove), { recursive: true, force: true });
+      },
+    });
+    const first = await store.create(inBatch(0));
+    remove = first.id;
+    await expect(store.create(inBatch(1, first.id))).rejects.toMatchObject({ code: "batch_changed" });
+    expect(await readdir(iterbarPaths(root).feedbackDirectory)).toEqual([]);
+  });
+
   it("reports a feedback folder moved away under a continuation as batch_changed, not a failed write", async () => {
     const { feedbackDirectory } = iterbarPaths(root);
     let move = false;
@@ -578,6 +591,26 @@ describe("draft attempts", () => {
     await writeFile(feedbackRecordPath(root, first.id), JSON.stringify({ ...record, text: "Another store's",
       createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }));
     const again = await store.create({ ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" });
+    expect(again.id).not.toBe(first.id);
+    expect((await store.list()).map((item) => item.text)).toEqual(["Another store's", commentDraft.text]);
+  });
+
+  it("files a draft again in a swapped-in folder whose item has its first item's id and creation time", async () => {
+    const clock = manualClock("2026-11-04T10:00:00.000Z");
+    const store = await open({ now: clock.now });
+    const draft = { ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" };
+    const first = await store.create(draft);
+    // Another project's store, on the same clock, makes an item with the same id and time.
+    const other = join(root, "other");
+    await mkdir(other);
+    const otherStore = await openFeedbackStore(other, { now: () => Date.parse("2026-11-04T10:00:00.000Z") });
+    const twin = await otherStore.create({ ...commentDraft, evidenceWindow: null, text: "Another store's" });
+    await otherStore.close();
+    expect([twin.id, twin.createdAt]).toEqual([first.id, first.createdAt]);
+    const { feedbackDirectory } = iterbarPaths(root);
+    await rename(feedbackDirectory, `${feedbackDirectory}-old`);
+    await rename(iterbarPaths(other).feedbackDirectory, feedbackDirectory);
+    const again = await store.create(draft);
     expect(again.id).not.toBe(first.id);
     expect((await store.list()).map((item) => item.text)).toEqual(["Another store's", commentDraft.text]);
   });

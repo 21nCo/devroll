@@ -130,6 +130,14 @@ describe("renameDirectory", () => {
     await expect(renameDirectory(join(root, "from"), join(root, "taken"), options)).rejects.toMatchObject({ code: "EEXIST" });
   });
 
+  it("never moves a directory onto a file on Windows, whose rename would replace it", async () => {
+    await writeFile(join(root, "taken"), "another file");
+    let calls = 0;
+    const rename = async () => void (calls += 1);
+    await expect(renameDirectory(join(root, "from"), join(root, "taken"), { platform: "win32", rename })).rejects.toMatchObject({ code: "EEXIST" });
+    expect(calls).toBe(0);
+  });
+
   it("does not retry elsewhere", async () => {
     let calls = 0;
     const rename = async () => {

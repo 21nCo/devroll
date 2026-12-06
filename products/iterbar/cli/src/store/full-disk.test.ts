@@ -115,6 +115,9 @@ it("files a resent attempt once even when the first write failed to flush after 
   const draft = { ...commentDraft, evidenceWindow: null, attemptId: "attempt-1" };
   disk.failFlushOf = /[/\\]feedback$/;
   await expect(store.create(draft)).rejects.toMatchObject({ code: "EIO" });
+  // The resend is answered only once the item is flushed: a flush that fails again fails it too.
+  disk.failFlushOf = /[/\\]feedback$/;
+  await expect(store.create(draft)).rejects.toMatchObject({ code: "EIO" });
   const again = await store.create(draft);
   expect((await store.list()).map((item) => item.id)).toEqual([again.id]);
 });
