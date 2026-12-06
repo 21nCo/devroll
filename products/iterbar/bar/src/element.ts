@@ -322,6 +322,8 @@ export class IterbarBarElement extends ElementBase {
    */
   #pendingSizes = new Map<string, number>();
   #sizeRetry: ReturnType<typeof setTimeout> | null = null;
+  /** The size update in flight, if any. */
+  #sizeRun: Promise<void> | null = null;
   #sizeDelay = SIZE_RETRY_MS;
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
@@ -1131,19 +1133,33 @@ export class IterbarBarElement extends ElementBase {
    * than the size (one arrived since), ends it. The inbox then lists the batch again.
    */
   async #recordSizes(connection: DaemonConnection): Promise<void> {
+    // One run at a time: Send all, a reconnect and the timer all wait for the run in flight, which goes on through
+    // whichever connection is current when it schedules its retry.
+    while (this.#sizeRun) await this.#sizeRun;
+    const run = this.#recordSizesOnce(connection);
+    this.#sizeRun = run;
+    try {
+      await run;
+    } finally {
+      this.#sizeRun = null;
+    }
+  }
+
+  async #recordSizesOnce(connection: DaemonConnection): Promise<void> {
     if (this.#sizeRetry !== null) clearTimeout(this.#sizeRetry);
     this.#sizeRetry = null;
     let recorded = false;
     for (const [batchId, size] of [...this.#pendingSizes]) {
+      // Switched daemons meanwhile: the rest go through the current connection, at the retry scheduled below.
+      if (this.#connection !== connection) break;
       const done = await connection.setBatchSize(batchId, size).then(() => true, (error: unknown) =>
         error instanceof DaemonRequestError && (error.code === "not_found" || error.code === "batch_changed"));
-      if (this.#connection !== connection) return;
-      if (done && this.#pendingSizes.get(batchId) === size) {
+      if (done && this.#connection === connection && this.#pendingSizes.get(batchId) === size) {
         this.#pendingSizes.delete(batchId);
         recorded = true;
       }
     }
-    if (recorded) connection.refresh();
+    if (recorded && this.#connection === connection) connection.refresh();
     if (this.#pendingSizes.size === 0 || !this.isConnected) {
       this.#sizeDelay = SIZE_RETRY_MS;
       return;
@@ -1765,7 +1781,9 @@ export class IterbarBarElement extends ElementBase {
         // A page list asked for before the connection opened comes from this daemon now.
         if (status.kind === "connected" && this.#state.panel === "variants") void this.#slots.refreshPages();
         // A size update cut short by a daemon switch goes on through this connection.
-        if (status.kind === "connected" && this.#pendingSizes.size > 0 && this.#sizeRetry === null) void this.#recordSizes(connection);
+        if (status.kind === "connected" && this.#pendingSizes.size > 0 && this.#sizeRetry === null && this.#sizeRun === null) {
+          void this.#recordSizes(connection);
+        }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
       onDeleted: (feedbackId) => {

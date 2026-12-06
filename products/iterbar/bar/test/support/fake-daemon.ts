@@ -2,6 +2,12 @@ import { createHash } from "node:crypto";
 import type { Page, Request, WebSocketRoute } from "@playwright/test";
 import { feedbackDraftSchema, SCHEMA_VERSION, type DaemonEvent, type Feedback, type FeedbackDraft, type SlotReport } from "@iterbar/core";
 
+/** Counts a batch's comments as the store does: copies share their index and count once; unindexed ones count each. */
+function batchComments(records: readonly Feedback[]): number {
+  const indexed = records.filter((record) => record.batchIndex !== undefined);
+  return new Set(indexed.map((record) => record.batchIndex)).size + records.length - indexed.length;
+}
+
 export const FAKE_TOKEN = "0123456789abcdef".repeat(4);
 
 let nextPort = 47_100;
@@ -223,7 +229,7 @@ export async function fakeDaemon(
       const failure = daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
         : !daemon.store.records.some((record) => record.batchId === sizePath[1])
           ? { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` }
-        : new Set(daemon.store.records.filter((record) => record.batchId === sizePath[1]).map((record) => record.batchIndex)).size > size
+        : batchComments(daemon.store.records.filter((record) => record.batchId === sizePath[1])) > size
           ? { status: 409, code: "batch_changed", message: `Batch ${sizePath[1]} holds more comments` }
         : null;
       if (failure) {
