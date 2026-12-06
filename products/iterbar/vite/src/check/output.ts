@@ -75,23 +75,25 @@ export function coverBuild(
 ): BuildCoverage {
   const usages: VariantsUsage[] = [];
   const problems: string[] = [];
-  const own = scope.reports.find((report) => report.environment === environment);
+  const self = scope.reports.find((report) => report.environment === environment);
   const units: Unit[] = [{
     label: `the ${environment.name} build`,
     root: environment.config.root,
     builtins: environment.config.resolve.builtins,
     output,
-    usages: own?.usages ?? null,
+    usages: self?.usages ?? null,
   }];
   for (const report of scope.reports) {
-    if (report.worker || report === own) continue;
+    if (report.worker || report === self) continue;
     const label = `the ${report.name} build of ${relative(environment.config.root, report.root) || "."} that the ${environment.name} build started`;
     if (report.usages === null || report.output === null || !report.done) problems.push(`${label} did not finish before it`);
     else units.push({ label, root: report.root, builtins: report.builtins, output: report.output, usages: report.usages });
   }
-  // A worker an earlier build of the check bundled counts too: Vite reuses a worker's bundle in a later build of a
-  // shared config without running its hooks again. Matched by file name, which hashes the worker's content.
-  const workers = [...scope.reports.filter((report) => report.worker), ...earlierWorkers];
+  const own = scope.reports.filter((report) => report.worker);
+  // By its files, a worker an earlier build of the check bundled counts too: Vite reuses a worker's bundle in a later
+  // build of a shared config without running its hooks again, and the file names hash the worker's content. An inline
+  // worker's entry path says nothing of the bundle, so only this build's own workers match it.
+  const workers = [...own, ...earlierWorkers];
   const covered = new Set<BuildReport>();
   const cover = (unit: Unit, worker: BuildReport | undefined, what: string) => {
     if (worker === undefined || worker.output === null) {
@@ -122,13 +124,13 @@ export function coverBuild(
       if (file.type !== "asset" || (file.originalFileNames?.length ?? 0) > 0 || file.originalFileName) continue;
       // Any emitted file a worker produced, whatever its extension; a script no worker reported is one the check
       // cannot read.
-      const worker = workers.find((report) => report.output?.some((own) => own.fileName === file.fileName));
+      const worker = workers.find((report) => report.output?.some((emitted) => emitted.fileName === file.fileName));
       if (worker !== undefined || SCRIPT_ASSET.test(file.fileName)) cover(unit, worker, file.fileName);
     }
     for (const id of modules) {
       if (!WORKER_QUERY.test(id) || !INLINE_QUERY.test(id)) continue;
       const entry = id.split("?")[0]!;
-      cover(unit, workers.find((worker) => entryOf(worker)?.facadeModuleId === entry), relative(unit.root, entry) || entry);
+      cover(unit, own.find((worker) => entryOf(worker)?.facadeModuleId === entry), relative(unit.root, entry) || entry);
     }
   }
   return { usages, problems };
