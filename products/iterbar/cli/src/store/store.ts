@@ -104,8 +104,12 @@ export interface FeedbackStore {
   create(draft: FeedbackDraft, files?: FeedbackFiles, options?: CreateOptions): Promise<Feedback>;
   /** Appends a reply. */
   reply(feedbackId: string, input: ReplyInput): Promise<Feedback>;
-  /** Changes an item's status; setting the current status changes nothing. */
-  setStatus(feedbackId: string, status: FeedbackStatus): Promise<Feedback>;
+  /**
+   * Changes an item's status; setting the current status changes nothing. With `expected`, only while the item still
+   * has that status, checked in the same write: otherwise it throws `status_changed` and changes nothing, so a status
+   * the user set meanwhile (an archive, say) is never overwritten by a claim made from an older read.
+   */
+  setStatus(feedbackId: string, status: FeedbackStatus, expected?: FeedbackStatus): Promise<Feedback>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -642,12 +646,16 @@ class FileFeedbackStore implements FeedbackStore {
     });
   }
 
-  async setStatus(feedbackId: string, status: FeedbackStatus): Promise<Feedback> {
+  async setStatus(feedbackId: string, status: FeedbackStatus, expected?: FeedbackStatus): Promise<Feedback> {
     this.#assertOpen();
     assertSafeId(feedbackId, "feedback id");
     const next = parseMessage(feedbackStatusSchema, status, "status");
+    const from = expected === undefined ? undefined : parseMessage(feedbackStatusSchema, expected, "expected status");
     return this.#exclusive(async () => {
       const current = await this.#require(feedbackId);
+      if (from !== undefined && current.feedback.status !== from) {
+        throw new IterbarStoreError("status_changed", `Feedback ${feedbackId} is ${current.feedback.status}, not ${from}, so its status was not changed`);
+      }
       if (current.feedback.status === next) return current.feedback;
       return this.#update(current, { status: next, updatedAt: formatTimestamp(this.#clock.tick()) });
     });

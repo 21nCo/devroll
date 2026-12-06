@@ -77,7 +77,7 @@ describe("daemon.json", () => {
     const { daemonFile } = iterbarPaths(root);
     const info = parseMessageJson(daemonInfoSchema, await readFile(daemonFile, "utf8"), "daemon.json");
     expect(info).toEqual(daemon.info);
-    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root });
+    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root, features: ["expectedStatus"] });
     expect(info.token).toMatch(/^[0-9a-f]{64}$/);
     if (process.platform !== "win32") expect((await stat(daemonFile)).mode & 0o777).toBe(0o600);
     expect((await call(daemon, "/feedback")).status).toBe(200);
@@ -215,6 +215,22 @@ describe("feedback API", () => {
     expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
   });
 
+  it("refuses a status change whose expected status no longer holds, with 409 and no event", async () => {
+    const daemon = await start();
+    const created = await create(daemon, { feedback: chooseVariantDraft });
+    expect(created.status).toBe(201);
+    const item = JSON.parse(created.text) as Feedback;
+    const client = await events(daemon);
+    expect((await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "archived" })).status).toBe(200);
+    const claim = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "open" });
+    expect(claim.status).toBe(409);
+    expect(await claim.json()).toMatchObject({ error: { code: "status_changed" } });
+    const accepted = await postJson(daemon, `/feedback/${item.id}/status`, { schemaVersion: 2, status: "working", expectedStatus: "archived" });
+    expect(accepted.status).toBe(200);
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "archived" } });
+    expect(await client.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "working" } });
+  });
+
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
     const daemon = await start();
     const client = await events(daemon);
@@ -282,29 +298,6 @@ describe("feedback API", () => {
     expect(accepted.status).toBe(201);
     const { evidence } = JSON.parse(accepted.text) as Feedback;
     expect(evidence?.attachment.byteLength).toBe(MAX_ATTACHMENT_BYTES);
-  });
-
-  it("archives and deletes feedback, announcing the delete and removing its files", async () => {
-    const daemon = await start();
-    const client = await events(daemon);
-    const form = new FormData();
-    form.append("feedback", JSON.stringify(commentDraft));
-    form.append("screenshot", new Blob([PNG], { type: "image/png" }), "screenshot.png");
-    form.append("evidence", new Blob([EVIDENCE], { type: "application/json" }), "evidence.json");
-    const created = await call(daemon, "/feedback", { method: "POST", body: form });
-    expect(created.status).toBe(201);
-    const feedback = parseMessageJson(feedbackSchema, await created.text(), "feedback");
-    const archived = await postJson(daemon, `/feedback/${feedback.id}/status`, { schemaVersion: 2, status: "archived" });
-    expect(((await archived.json()) as Feedback).status).toBe("archived");
-    const deleted = await call(daemon, `/feedback/${feedback.id}`, { method: "DELETE" });
-    expect(deleted.status).toBe(204);
-    expect(await storedItems()).toEqual([]);
-    expect((await call(daemon, `/feedback/${feedback.id}`)).status).toBe(404);
-    const again = await call(daemon, `/feedback/${feedback.id}`, { method: "DELETE" });
-    expect(again.status).toBe(404);
-    expect((await client.next()).type).toBe("feedback.created");
-    expect((await client.next()).type).toBe("feedback.updated");
-    expect(await client.next()).toEqual({ schemaVersion: 2, type: "feedback.deleted", feedbackId: feedback.id });
   });
 
   // Moves tens of MiB through the daemon.

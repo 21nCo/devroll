@@ -7,6 +7,7 @@ import type { Feedback, FeedbackListQuery } from "@iterbar/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_CURSOR_SEEN, MAX_CURSOR_TIME_MS } from "./cursor.js";
 import type { DaemonClient } from "./daemon-client.js";
+import { IterbarToolError } from "./errors.js";
 import { feedbackItem } from "./test-support/feedback.js";
 import { MAX_BATCH_INLINE_BYTES, registerTools } from "./tools.js";
 
@@ -137,6 +138,23 @@ describe("batches from a daemon that predates them", () => {
     expect((listed.items as Feedback[]).map((item) => item.id)).toEqual(["feedback-a"]);
     const none = (await client.callTool({ name: "get_batch", arguments: { batchId: "batch-2" } })) as CallToolResult;
     expect(none.structuredContent).toMatchObject({ error: { code: "not_found" } });
+  });
+});
+
+describe("set_status", () => {
+  it("passes the expected status, and reports a status changed meanwhile as status_changed", async () => {
+    const calls: unknown[][] = [];
+    const client = await connect(() => [], {
+      setStatus: async (...args: unknown[]) => {
+        calls.push(args);
+        if (args[2] === "open") throw new IterbarToolError("status_changed", "Feedback feedback-a is archived, not open");
+        return feedbackItem("feedback-a", Date.now());
+      },
+    });
+    const refused = (await client.callTool({ name: "set_status", arguments: { feedbackId: "feedback-a", status: "working", expectedStatus: "open" } })) as CallToolResult;
+    expect(refused.structuredContent).toMatchObject({ error: { code: "status_changed" } });
+    await ok(client, "set_status", { feedbackId: "feedback-a", status: "done" });
+    expect(calls).toEqual([["feedback-a", "working", "open"], ["feedback-a", "done", undefined]]);
   });
 });
 

@@ -280,6 +280,7 @@ const cases: Case[] = [
   },
   // daemon
   { schema: "daemonInfoSchema", valid: daemonInfo, invalid: { ...daemonInfo, host: "0.0.0.0" }, path: "host" },
+  { schema: "daemonInfoSchema", valid: { ...daemonInfo, features: ["expectedStatus", "a-later-feature"] }, invalid: { ...daemonInfo, features: "expectedStatus" }, path: "features" },
   {
     schema: "storeLockSchema",
     valid: { schemaVersion: 2, pid: 4242, startedAt: createdAt },
@@ -319,7 +320,7 @@ const cases: Case[] = [
   },
   {
     schema: "statusRequestSchema",
-    valid: { schemaVersion: 2, status: "resolved" },
+    valid: { schemaVersion: 2, status: "resolved", expectedStatus: "open" },
     invalid: { schemaVersion: 2, status: "closed" },
     path: "status",
   },

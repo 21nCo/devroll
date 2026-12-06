@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 /** A stand-in daemon that answers every request with `handler`, recorded in the project's daemon.json. */
-async function fakeDaemon(handler: Handler, requestTimeoutMs = 5_000): Promise<DaemonClient> {
+async function fakeDaemon(handler: Handler, requestTimeoutMs = 5_000, features: string[] | null = ["expectedStatus"]): Promise<DaemonClient> {
   server = createServer(handler);
   await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -32,7 +32,7 @@ async function fakeDaemon(handler: Handler, requestTimeoutMs = 5_000): Promise<D
   await mkdir(directory, { recursive: true });
   await writeFile(daemonFile, JSON.stringify({
     schemaVersion: 2, host: "127.0.0.1", port, token: "a".repeat(64), pid: process.pid, projectRoot: root,
-    startedAt: "2026-11-05T10:00:00.000Z",
+    startedAt: "2026-11-05T10:00:00.000Z", ...(features === null ? {} : { features }),
   }));
   return new DaemonClient({ projectRoot: root, requestTimeoutMs });
 }
@@ -93,5 +93,41 @@ describe("DaemonClient response bodies", () => {
       response.end("{not json");
     });
     await expect(client.listFeedback()).rejects.toEqual(expect.objectContaining({ code: "internal", message: expect.stringContaining("not valid JSON") }));
+  });
+});
+
+describe("DaemonClient daemon features", () => {
+  const answerItem: Handler = (_request, response) => {
+    response.writeHead(500, { "content-type": "application/json" });
+    response.end(JSON.stringify({ schemaVersion: 2, error: { code: "internal", message: "test daemon" } }));
+  };
+
+  it("sends no conditional status change to a daemon that does not list expectedStatus", async () => {
+    let requests = 0;
+    const client = await fakeDaemon((request, response) => {
+      requests += 1;
+      expect([request.method, request.url]).toEqual(["POST", "/feedback/feedback-1/status"]);
+      answerItem(request, response);
+    }, 5_000, null);
+    await expect(client.setStatus("feedback-1", "working", "open")).rejects.toEqual(
+      expect.objectContaining({ code: "daemon_outdated", message: expect.stringContaining("nothing was sent") }));
+    expect(requests).toBe(0);
+    // A plain status change needs nothing new, so it is still sent.
+    await expect(client.setStatus("feedback-1", "working")).rejects.toEqual(expect.objectContaining({ code: "internal" }));
+    expect(requests).toBe(1);
+  });
+
+  it("sends a conditional status change to a daemon that lists expectedStatus", async () => {
+    let body = "";
+    let target: (string | undefined)[] = [];
+    const client = await fakeDaemon((request, response) => {
+      target = [request.method, request.url];
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => (body += chunk));
+      request.on("end", () => answerItem(request, response));
+    });
+    await expect(client.setStatus("feedback-1", "working", "open")).rejects.toEqual(expect.objectContaining({ code: "internal" }));
+    expect(JSON.parse(body)).toMatchObject({ status: "working", expectedStatus: "open" });
+    expect(target).toEqual(["POST", "/feedback/feedback-1/status"]);
   });
 });

@@ -33,6 +33,22 @@ describe("the shipped Iterbar skill", () => {
     expect(problems.every((problem) => problem.startsWith("wrong rule: "))).toBe(true);
   });
 
+  it("claims and changes statuses only from the status last read, so a withdrawal in between is never overwritten", async () => {
+    const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
+    expect(text).toContain("Every status you set after reading an item passes expectedStatus: the status you last read for it");
+    expect(text).toContain("If set_status fails with status_changed, the user or another agent changed the item since you read it (archived it, say): read it again with get_feedback, change no code for it, and handle it from what it says now");
+    // An older MCP server would drop expectedStatus and write unconditionally, so the agent checks the tool first.
+    expect(text).toContain("If the set_status tool you have lists no expectedStatus input, the project's Iterbar MCP server is older than this skill and would drop it: set no status, change no code, and ask the user to update Iterbar in the project and restart the MCP server");
+    // A read that shows a withdrawal stops the step's own status, so done never replaces an archive.
+    expect(text).toContain("A last read that shows the item archived, resolved or done sets no status and changes no code from the step you were on");
+    expect(text).toContain("If set_status fails with daemon_outdated, the running daemon is the older one: set no status, change no code, and ask the user to update Iterbar and restart the dev server (iterbar dev)");
+    // Only the change that failed is dropped: a later user reply on a done thread still reopens it.
+    expect(text).toContain("If it is now archived, resolved, done or deleted, drop the change that failed; an unanswered user reply in it is still handled as step 1 and step 7 say");
+    expect(text).toContain("3. set_status to working, with expectedStatus the status you last read, before you change code");
+    expect(text).toContain("Then set_status working on every other unfinished item of the batch (leave items already done alone), each with expectedStatus the status get_batch gave it");
+    expect(text).toContain("Claim it with set_status working, with expectedStatus the status you last read (open, or working for your own). If it fails with status_changed, change no code");
+  });
+
   it("applies one unambiguous choice per slot and changes no code in every other case (the fail-closed rules 1 to 6)", async () => {
     const text = (await readFile(skill("SKILL.md"), "utf8")).replaceAll("`", "").replaceAll("**", "").replace(/\s+/g, " ");
     const start = text.indexOf("## Collapse to a chosen variant");

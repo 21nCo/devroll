@@ -269,13 +269,13 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   /** Changes one item's status in sequence and emits an event only when the status actually changes. */
   async setStatus(context) {
-    const { status } = await readJson(context.request, statusRequestSchema, "status request");
+    const { status, expectedStatus } = await readJson(context.request, statusRequestSchema, "status request");
     const feedbackId = param(context, "feedbackId");
     // The prior status is read under the same serialized section as the write, and compared by value: a
     // timestamp is no revision (two writes can share one), and a reply in between does not change the status.
     const { feedback, changed } = await context.statusChanges.run(feedbackId, async () => {
       const before = await context.store.get(feedbackId);
-      const after = await context.store.setStatus(feedbackId, status);
+      const after = await context.store.setStatus(feedbackId, status, expectedStatus);
       return { feedback: after, changed: after.status !== before.status };
     });
     // Setting the current status changes nothing, so it is not an update.

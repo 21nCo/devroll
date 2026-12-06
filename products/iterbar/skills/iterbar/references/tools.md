@@ -13,8 +13,10 @@ second line of the text block); continue with that cursor.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `daemon_unavailable` | No daemon serves the project: none was started, it stopped, or `.iterbar/daemon.json` is stale or for another project. | Ask the user to run `iterbar dev` in the project root, then retry. |
+| `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`). Nothing was sent. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
+| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
 | `unsupported_schema_version` | The daemon speaks a newer protocol than this server. | Ask the user to update Iterbar. |
 | `internal` | Anything unexpected. | Report the message to the user. |
 
@@ -133,9 +135,11 @@ client.
 ## `set_status`
 
 Inputs: `feedbackId`, `status`: `working`, `needs-info` or `done` (`resolved`, an older name for `done`, is still
-accepted). Agents never set `open` or `archived`; those are the user's, from the bar.
+accepted). Agents never set `open` or `archived`; those are the user's, from the bar. `expectedStatus` (optional): the
+status you last read; the change is made only while the item still has it, checked in the same write.
 
-Result: `{ feedback }`. Setting the current status again changes nothing.
+Result: `{ feedback }`. Setting the current status again changes nothing. With `expectedStatus`, an item whose status
+changed since you read it fails with `status_changed` and is left as it is.
 
 ## `list_slots`
 
