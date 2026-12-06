@@ -1,0 +1,29 @@
+products/iterbar/cli/README.md
+  s_c1e5c4d05d1b55::t_ec3b41a5eafa05 50-54
+products/iterbar/vite/README.md
+  s_c1e5c4d05d1b55::t_29ebecadc737cf 134,139
+products/iterbar/vite/src/check/index.ts
+  s_c1e5c4d05d1b55::t_69c1d937883da5 27,29
+products/iterbar/vite/src/check/output.test.ts
+  s_c1e5c4d05d1b55::t_eb3266a847f740 299-313,454-466
+products/iterbar/vite/src/check/output.ts
+  s_c1e5c4d05d1b55::t_6892b6f4616f6c 45-50,95-99,134-136,138
+products/iterbar/vite/src/check/usage.ts
+  s_c1e5c4d05d1b55::t_2943cfe97936fd 54-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "28ec750f88574c70bfc4363a5875d2d8a47b21c4",
+  "prompts": {},
+  "sessions": {
+    "s_c1e5c4d05d1b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fecab51d-0e59-4410-a796-df3f756ad30d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
