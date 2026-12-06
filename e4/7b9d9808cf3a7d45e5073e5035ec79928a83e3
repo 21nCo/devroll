@@ -1,0 +1,19 @@
+products/iterbar/bar/src/element.ts
+  s_126c222ca1a0df::t_0803ed4e8a9ddb 1167-1171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e47b9d9808cf3a7d45e5073e5035ec79928a83e3",
+  "prompts": {},
+  "sessions": {
+    "s_126c222ca1a0df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7fecaaa6-433e-4209-b6a5-eac0d48a4a09",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
