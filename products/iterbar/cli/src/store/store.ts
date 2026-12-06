@@ -108,9 +108,11 @@ export interface FeedbackStore {
   setStatus(feedbackId: string, status: FeedbackStatus): Promise<Feedback>;
   /**
    * Records that batch `batchId` holds `size` comments: on each of its stored comments that carries a size, in the write
-   * queue. Resolves with the comments it changed; throws `not_found` when the store holds no comment of the batch.
-   * `options.announce` is called for each comment as soon as it is rewritten, so one changed before a later write
-   * fails is still announced.
+   * queue. Resolves with every comment of the batch that carries a size, now `size`: one already at that size (a retry
+   * after a write whose flush failed, say) is flushed again and announced too. Throws `not_found` when the store holds
+   * no comment of the batch, and `batch_changed` when it holds more than `size` (a comment that arrived since the
+   * size was worked out). `options.announce` is called for each comment as soon as it is written, so one changed
+   * before a later write fails is still announced.
    */
   setBatchSize(batchId: string, size: number, options?: { readonly announce?: (feedback: Feedback) => void }): Promise<Feedback[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
@@ -644,12 +646,17 @@ class FileFeedbackStore implements FeedbackStore {
     this.#attempts.set(attemptId, { id: feedback.id, createdAt: feedback.createdAt, folder, announced: false, ...(unresolved ? { unresolved } : {}) });
     // The oldest go first; an attempt is retried within moments of its first send. An unresolved take-back is kept
     // until a flush settles it, so its resend never files the draft a second time.
+    // Should every older one be unresolved, the oldest of them goes: the store never forgets the attempt just made.
     if (this.#attempts.size > MAX_REMEMBERED_ATTEMPTS) {
+      let evict: string | undefined;
       for (const [key, entry] of this.#attempts) {
+        if (key === attemptId) continue;
+        evict ??= key;
         if (entry.unresolved) continue;
-        this.#attempts.delete(key);
+        evict = key;
         break;
       }
+      if (evict !== undefined) this.#attempts.delete(evict);
     }
   }
 
@@ -702,20 +709,26 @@ class FileFeedbackStore implements FeedbackStore {
       throw new IterbarStoreError("invalid_request", "A batch size is a whole number from 1 to 1000");
     }
     return this.#exclusive(async () => {
-      let found = false;
-      const changed: Feedback[] = [];
+      const held: StoredRecord[] = [];
       for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
         if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
         const current = await this.#read(entry.name);
-        if (current?.feedback.batchId !== batchId) continue;
-        found = true;
-        if (current.feedback.batchSize === undefined || current.feedback.batchSize === size) continue;
-        const updated = await this.#update(current, { batchSize: size, updatedAt: formatTimestamp(this.#clock.tick()) });
-        changed.push(updated);
-        options.announce?.(updated);
+        if (current?.feedback.batchId === batchId) held.push(current);
       }
-      if (!found) throw new IterbarStoreError("not_found", `No feedback has batchId ${batchId}`);
-      return changed;
+      if (held.length === 0) throw new IterbarStoreError("not_found", `No feedback has batchId ${batchId}`);
+      if (held.length > size) {
+        throw new IterbarStoreError("batch_changed", `Batch ${batchId} holds ${held.length} comments, more than ${size}`);
+      }
+      const sized: Feedback[] = [];
+      for (const current of held) {
+        if (current.feedback.batchSize === undefined) continue;
+        let feedback = current.feedback;
+        if (feedback.batchSize === size) await syncDirectory(feedbackDirectoryPath(this.#root, feedback.id));
+        else feedback = await this.#update(current, { batchSize: size, updatedAt: formatTimestamp(this.#clock.tick()) });
+        sized.push(feedback);
+        options.announce?.(feedback);
+      }
+      return sized;
     });
   }
 

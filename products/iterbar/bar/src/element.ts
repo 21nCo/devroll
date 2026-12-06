@@ -34,6 +34,10 @@ import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
 
+/** The first pause before a batch size the daemon could not record is tried again; it doubles up to the maximum. */
+const SIZE_RETRY_MS = 5_000;
+const MAX_SIZE_RETRY_MS = 60_000;
+
 /** The bar's tag name. */
 export const BAR_TAG = "iterbar-bar";
 
@@ -312,11 +316,13 @@ export class IterbarBarElement extends ElementBase {
   #project: string | null = null;
   #pendingPinReveal: { panel: "inbox" | "drafts"; id: string } | null = null;
   /**
-   * Batch sizes to record with the daemon (batch id to size): kept until a size update succeeds, and retried at the next
-   * Send all. Kept across a daemon switch, as drafts keep their batch: a store without the batch answers `not_found`,
-   * which ends the update.
+   * Batch sizes to record with the daemon (batch id to size): kept until a size update succeeds, and retried after a
+   * pause and at the next Send all. Kept across a daemon switch, as drafts keep their batch: a store without the batch
+   * answers `not_found`, which ends the update.
    */
   #pendingSizes = new Map<string, number>();
+  #sizeRetry: ReturnType<typeof setTimeout> | null = null;
+  #sizeDelay = SIZE_RETRY_MS;
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
@@ -793,6 +799,8 @@ export class IterbarBarElement extends ElementBase {
 
   disconnectedCallback(): void {
     this.#pendingPinReveal = null;
+    if (this.#sizeRetry !== null) clearTimeout(this.#sizeRetry);
+    this.#sizeRetry = null;
     // Leaving comment mode withdraws a screenshot still being taken (see #leavePicking).
     this.commentMode = false;
     this.#setCrosshair(false);
@@ -1117,20 +1125,36 @@ export class IterbarBarElement extends ElementBase {
     return null;
   }
 
-  /** Records the pending batch sizes; one the daemon could not take stays pending, and the inbox lists them again. */
+  /**
+   * Records the pending batch sizes. One the daemon could not take stays pending and is tried again after a pause
+   * (doubling up to a minute) and at the next Send all; a store that no longer holds the batch, or holds more comments
+   * than the size (one arrived since), ends it. The inbox then lists the batch again.
+   */
   async #recordSizes(connection: DaemonConnection): Promise<void> {
+    if (this.#sizeRetry !== null) clearTimeout(this.#sizeRetry);
+    this.#sizeRetry = null;
     let recorded = false;
     for (const [batchId, size] of [...this.#pendingSizes]) {
-      const ok = await connection.setBatchSize(batchId, size).then(() => true, (error: unknown) =>
-        // A store that no longer holds the batch has nothing to correct.
-        error instanceof DaemonRequestError && error.code === "not_found");
+      const done = await connection.setBatchSize(batchId, size).then(() => true, (error: unknown) =>
+        error instanceof DaemonRequestError && (error.code === "not_found" || error.code === "batch_changed"));
       if (this.#connection !== connection) return;
-      if (ok) {
+      if (done && this.#pendingSizes.get(batchId) === size) {
         this.#pendingSizes.delete(batchId);
         recorded = true;
       }
     }
     if (recorded) connection.refresh();
+    if (this.#pendingSizes.size === 0 || !this.isConnected) {
+      this.#sizeDelay = SIZE_RETRY_MS;
+      return;
+    }
+    const delay = this.#sizeDelay;
+    this.#sizeDelay = Math.min(delay * 2, MAX_SIZE_RETRY_MS);
+    this.#sizeRetry = setTimeout(() => {
+      this.#sizeRetry = null;
+      const current = this.#connection;
+      if (current && this.isConnected) void this.#recordSizes(current);
+    }, delay);
   }
 
   #feedbackDraft(
@@ -1273,6 +1297,8 @@ export class IterbarBarElement extends ElementBase {
       return;
     }
     const { id: batchId, batch, send: submitted } = plan;
+    /** The size each stored comment of the batch was seen to carry in this Send all: the rest may carry an older one. */
+    const seenSizes = new Map<string, number | undefined>(plan.stored.map(({ feedback }) => [feedback.id, feedback.batchSize]));
     // Sent before, and the store shows it took them: they leave the tray as sent.
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
     for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
@@ -1305,7 +1331,10 @@ export class IterbarBarElement extends ElementBase {
         // A daemon from before batches stores the comment but drops its batch. One that already filed this draft, from
         // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
         if (feedback.batchId === undefined) ungrouped = true;
-        else if (feedback.batchId === batchId) batch.stored.set(feedback.id, draft.batchIndex!);
+        else if (feedback.batchId === batchId) {
+          batch.stored.set(feedback.id, draft.batchIndex!);
+          seenSizes.set(feedback.id, feedback.batchSize);
+        }
         else {
           // It is in that other batch, so this one holds one comment fewer: the comments still to post say so.
           batch.size -= 1;
@@ -1334,6 +1363,7 @@ export class IterbarBarElement extends ElementBase {
             draft.error = null;
             draft.mayBeStored = false;
             batch.stored.set(copy.id, draft.batchIndex!);
+            seenSizes.set(copy.id, copy.batchSize);
             if (this.#connection === connection) connection.refresh();
             this.#drafts = this.#drafts.filter((each) => each !== draft);
             sent += 1;
@@ -1346,11 +1376,12 @@ export class IterbarBarElement extends ElementBase {
         }
       }
     }
-    // The batch ended with the store's copies alone: its stored comments may say it holds more (a withdrawn draft the
-    // store does not hold), which only a size update corrects. A daemon that cannot record it leaves the agent to wait
-    // out the batch, as before.
-    if (submitted.length === 0 && plan.stored.length > 0 && this.#connection === connection) {
-      this.#pendingSizes.set(batchId, postedSize(batch));
+    // The batch is all sent, but a stored comment may still say it holds more (stored before a draft was withdrawn, or
+    // before one turned out to be in an earlier batch): only a size update corrects it. Kept across a daemon switch;
+    // a daemon that cannot record it leaves the agent to wait out the batch, as before.
+    const final = postedSize(batch);
+    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some((id) => seenSizes.get(id) !== final)) {
+      this.#pendingSizes.set(batchId, final);
     }
     if (this.#connection === connection) await this.#recordSizes(connection);
     this.#sendingBatch = false;

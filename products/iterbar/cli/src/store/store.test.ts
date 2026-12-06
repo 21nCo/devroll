@@ -137,8 +137,13 @@ describe("records", () => {
     expect(changed).toHaveLength(2);
     expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);
     expect(await store.get(other.id)).toEqual(other);
-    // The size it already has changes nothing.
-    expect(await store.setBatchSize("batch-1", 2)).toEqual([]);
+    // The size it already has rewrites nothing, but answers (and announces) the comments again.
+    const again = await store.setBatchSize("batch-1", 2);
+    expect(again).toEqual(expect.arrayContaining(changed));
+    expect(again).toHaveLength(2);
+    // Fewer than the comments it holds: one arrived since the size was worked out.
+    await expect(store.setBatchSize("batch-1", 1)).rejects.toMatchObject({ code: "batch_changed" });
+    expect((await store.list({ batchId: "batch-1" })).map((item) => item.batchSize)).toEqual([2, 2]);
     await expect(store.setBatchSize("batch-3", 2)).rejects.toMatchObject({ code: "not_found" });
     await expect(store.setBatchSize("batch-1", 0)).rejects.toMatchObject({ code: "invalid_request" });
   });

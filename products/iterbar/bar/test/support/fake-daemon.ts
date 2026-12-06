@@ -221,8 +221,11 @@ export async function fakeDaemon(
       const { size } = request.postDataJSON() as { size: number };
       daemon.batchSizes.push({ batchId: sizePath[1]!, size });
       const failure = daemon.failBatchSize ? { status: 500, code: "internal", message: "The store is unavailable" }
-        : daemon.store.records.some((record) => record.batchId === sizePath[1]) ? null
-        : { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` };
+        : !daemon.store.records.some((record) => record.batchId === sizePath[1])
+          ? { status: 404, code: "not_found", message: `No feedback in batch ${sizePath[1]}` }
+        : daemon.store.records.filter((record) => record.batchId === sizePath[1]).length > size
+          ? { status: 409, code: "batch_changed", message: `Batch ${sizePath[1]} holds more comments` }
+        : null;
       if (failure) {
         await route.fulfill({ status: failure.status, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: failure.code, message: failure.message } }) });
         return;

@@ -667,6 +667,37 @@ test("a draft the daemon had already filed in an earlier batch no longer counts 
   expect(daemon.posts[1]!.draft.batchId).not.toBe(firstBatch);
   expect(daemon.posts[1]!.draft).toMatchObject({ batchIndex: 1, batchSize: 1 });
   await expect(inBar(page, "[data-role=announce]")).toHaveText("Sent 2 comments.");
+  // Every comment of the new batch went with its final size, so there is nothing to correct.
+  expect(daemon.batchSizes).toEqual([]);
+});
+
+test("a batch whose last draft turns out to be in an earlier batch records its reduced size", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  await inBar(page, "[data-role=comment]").click();
+  await draft(page, "suggest", "A");
+  await draft(page, "card", "B");
+  await page.keyboard.press("Escape");
+  // A is refused; B is stored, but its answer is lost and the check after it fails.
+  daemon.failFeedbackText = "A";
+  daemon.dropFeedbackAnswerText = "B";
+  daemon.failBatchLookup = 500;
+  await openPanel(page, "drafts");
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft[data-state=failed]")).toHaveCount(2);
+  const firstBatch = daemon.posts.find((post) => post.draft.text === "B")!.draft.batchId;
+  // The next check finds nothing of the batch, so a new one starts: A goes in it as one of two, then B's resend is
+  // answered with the copy filed in the first batch.
+  daemon.failFeedbackText = null;
+  daemon.dropFeedbackAnswerText = null;
+  daemon.failBatchLookup = null;
+  daemon.lookupMisses = true;
+  await inBar(page, "[data-role=drafts-send]").click();
+  await expect(inBar(page, ".draft")).toHaveCount(0);
+  const a = daemon.store.records.find((record) => record.text === "A")!;
+  expect(a.batchId).not.toBe(firstBatch);
+  expect(daemon.batchSizes).toEqual([{ batchId: a.batchId, size: 1 }]);
+  expect(daemon.store.records.find((record) => record.id === a.id)!.batchSize).toBe(1);
 });
 
 test("every send of a draft carries the same attempt id, and each draft its own", async ({ page, openFixture, fixtureServer }) => {

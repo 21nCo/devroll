@@ -217,7 +217,7 @@ describe("feedback API", () => {
     expect(await client.next()).toMatchObject({ type: "feedback.created", feedback: { id: later.id } });
   });
 
-  it("records a batch's size on its stored comments, announcing each one it changes, and refuses a batch it does not hold", async () => {
+  it("records a batch's size on its stored comments, announcing each one, and refuses a batch it does not hold or a size below it", async () => {
     const daemon = await start();
     const draft = { ...commentDraft, evidenceWindow: null, batchId: "batch-1", batchSize: 3 };
     const first = JSON.parse((await create(daemon, { feedback: { ...draft, batchIndex: 0 } })).text) as Feedback;
@@ -232,6 +232,9 @@ describe("feedback API", () => {
     expect(missing.status).toBe(404);
     expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
     expect((await postJson(daemon, "/batches/batch-1/size", { schemaVersion: 2, size: 0 })).status).toBe(400);
+    const tooSmall = await postJson(daemon, "/batches/batch-1/size", { schemaVersion: 2, size: 1 });
+    expect(tooSmall.status).toBe(409);
+    expect(await tooSmall.json()).toMatchObject({ error: { code: "batch_changed" } });
   });
 
   it("archives and deletes feedback, announcing the delete and removing its files", async () => {
