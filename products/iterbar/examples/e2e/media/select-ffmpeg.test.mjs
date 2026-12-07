@@ -103,24 +103,25 @@ test("replaces an existing link", posix, async (t) => {
 });
 
 // Runs the script as the workflow does, with only `directory` ahead of the
-// system tools on PATH, and returns what it prints to stdout.
+// system tools on PATH, and returns what it prints.
 async function runCli(directory, installed, install, linkDir) {
   const script = fileURLToPath(new URL("./select-ffmpeg.mjs", import.meta.url));
   const env = { ...process.env, PATH: [directory, "/usr/bin", "/bin"].join(delimiter) };
-  const { stdout } = await promisify(execFile)(process.execPath, [script, installed, install, linkDir], { env });
-  return stdout;
+  return promisify(execFile)(process.execPath, [script, installed, install, linkDir], { env });
 }
 
 test("CLI prints nothing when the FFmpeg on PATH encodes VP9", posix, async (t) => {
   const { preinstalled, installed, linkDir, install } = await fixture(t);
   await fakeFfmpeg(preinstalled, vp9);
-  assert.equal(await runCli(preinstalled, installed, install(vp9), linkDir), "");
+  assert.equal((await runCli(preinstalled, installed, install(vp9), linkDir)).stdout, "");
 });
 
-test("CLI prints only the link directory after installing FFmpeg", posix, async (t) => {
+test("CLI prints only the link directory after installing FFmpeg, sending the install's output to stderr", posix, async (t) => {
   const { preinstalled, installed, linkDir, install } = await fixture(t);
   await fakeFfmpeg(preinstalled, noVp9);
-  assert.equal(await runCli(preinstalled, installed, install(vp9), linkDir), `${linkDir}\n`);
+  const { stdout, stderr } = await runCli(preinstalled, installed, `echo install-output && ${install(vp9)}`, linkDir);
+  assert.equal(stdout, `${linkDir}\n`);
+  assert.match(stderr, /^install-output$/m);
   await assertLinked(linkDir, installed);
 });
 
