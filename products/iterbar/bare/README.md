@@ -65,14 +65,14 @@ Stop Vite with Ctrl+C when you finish.
 
 ## Add the bar to your app
 
-Install the Vite plugin:
+The plugin requires Vite `^7.3.8`. In a compatible app, install it as a dev dependency:
 
 ```bash
 npm install --save-dev @iterbar/vite
 ```
 
-For `Variants` components, run `npm install @iterbar/react` in React apps or
-`npm install @iterbar/svelte` in Svelte apps.
+For `Variants` components, run `npm install @iterbar/react` in React 18 or 19 apps, or
+`npm install @iterbar/svelte` in apps using Svelte `^5.57.3`.
 
 The bar is mounted by the Iterbar Vite plugin, which also starts the daemon in `vite dev`; `vite build` contains no
 Iterbar runtime. A Vite app adds `iterbar()` to its plugins, and a SvelteKit app also imports the bar's client from
