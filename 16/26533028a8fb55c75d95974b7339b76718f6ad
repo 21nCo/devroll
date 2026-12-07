@@ -1,0 +1,21 @@
+products/iterbar/examples/e2e/media/select-ffmpeg.mjs
+  s_9e07816ac99693::t_5e777850b25f3f 11,18-20,23
+products/iterbar/examples/e2e/media/select-ffmpeg.test.mjs
+  s_9e07816ac99693::t_ce8ed8b3d51059 1,67-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1626533028a8fb55c75d95974b7339b76718f6ad",
+  "prompts": {},
+  "sessions": {
+    "s_9e07816ac99693": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7acdee85-8466-494c-bc49-f00ada9d2001",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
