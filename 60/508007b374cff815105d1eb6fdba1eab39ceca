@@ -1,0 +1,21 @@
+products/iterbar/examples/e2e/media/select-ffmpeg.mjs
+  s_1487bccd7314b2::t_d4823fb7af557e 8,46-50,52-54,64
+products/iterbar/examples/e2e/media/select-ffmpeg.test.mjs
+  s_1487bccd7314b2::t_dd7ae6947e9506 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60508007b374cff815105d1eb6fdba1eab39ceca",
+  "prompts": {},
+  "sessions": {
+    "s_1487bccd7314b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "db05312b-0839-4040-ae30-dc1ca7aacae5",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
