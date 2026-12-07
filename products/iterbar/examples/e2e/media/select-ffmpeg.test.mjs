@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import assert from "node:assert/strict";
@@ -89,6 +89,31 @@ test("fails when the installed FFmpeg also lacks libvpx-vp9", posix, async (t) =
 test("fails when the install command fails", posix, async (t) => {
   const { preinstalled, installed, linkDir } = await fixture(t);
   await assert.rejects(selectFfmpeg(installed, "exit 3", linkDir, { path: preinstalled }), /install command exited with 3/);
+});
+
+test("an abort stops the install command and everything it started", posix, async (t) => {
+  const { root, preinstalled, installed, linkDir } = await fixture(t);
+  const pidFile = join(root, "sleep.pid");
+  const controller = new AbortController();
+  const install = `sleep 30 & echo $! > '${pidFile}'; wait`;
+  const selecting = selectFfmpeg(installed, install, linkDir, { path: preinstalled, signal: controller.signal });
+  let pid;
+  for (let attempt = 0; !pid && attempt < 100; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    pid = Number(await readFile(pidFile, "utf8").catch(() => "")) || undefined;
+  }
+  assert.ok(pid, "the install command started");
+  controller.abort(new Error("stopped by the test"));
+  await assert.rejects(selecting, /stopped by the test/);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("replaces an existing link", posix, async (t) => {
+  const { preinstalled, installed, linkDir, install } = await fixture(t);
+  await selectFfmpeg(installed, install(vp9), linkDir, { path: preinstalled });
+  assert.equal(await selectFfmpeg(installed, install(vp9), linkDir, { path: preinstalled }), linkDir);
+  await assertLinked(linkDir, installed);
 });
 
 test("rejects relative paths or a missing install command", async () => {
