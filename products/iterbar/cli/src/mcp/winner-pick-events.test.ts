@@ -193,9 +193,10 @@ function runAgent(world: World, hooks: Hooks = {}): void {
         continue;
       }
       hooks.beforeDelete?.(appliedBy);
-      // Right before the deletion: still answered, with that same yes as the newest user reply.
+      // Right before the deletion: the same applied pick, nothing new to handle, and that same yes as the newest reply.
       const again = world.picks();
-      if (again.cleanup !== "answered" || again.cleanupReply !== picks.cleanupReply) continue;
+      if (again.appliedBy !== appliedBy || (again.action !== "none" && again.action !== "close") ||
+        again.cleanup !== "answered" || again.cleanupReply !== picks.cleanupReply) continue;
       world.code = new Set([picks.applied!]);
       world.answer(appliedBy, CLEANED_UP_MARKER, "Removed the other variants.");
       continue;
@@ -754,6 +755,18 @@ describe("winner picks: one ordered history per slot", () => {
     expect(world.code).toEqual(new Set(["v1", "v2", "v3"]));
     expect(world.picks()).toMatchObject({ applied: "v2", appliedBy: only, cleanup: "await", cleanupReply: null });
     expect(world.markersOf(only).at(-1)).toBe("Keeping them.");
+  });
+
+  it("keeps a new pick's code when it arrives between the clean-up yes and the deletion", () => {
+    const world = new World();
+    const first = world.pick("v2");
+    let later = "";
+    runAgent(world, {
+      beforeDelete: () => { if (later === "") later = world.pick("v3"); },
+      cleanupAnswer: (id) => (id === first ? "yes" : null),
+    });
+    expect(world.code).toEqual(new Set(["v1", "v2", "v3"]));
+    expect(world.picks()).toMatchObject({ applied: "v3", appliedBy: later, cleanup: "await" });
   });
 });
 

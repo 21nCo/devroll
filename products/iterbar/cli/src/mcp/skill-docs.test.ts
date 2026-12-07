@@ -69,7 +69,7 @@ describe("the shipped Iterbar skill", () => {
     expect(choose).toContain("first set_status needs-info with expectedStatus the status you read: it then waits in front of the older picks, so none of them is applied or cleaned up until the user answers");
     // Deleting discarded variants' code waits for the user's explicit yes, and a put-back restores the quoted code exactly.
     expect(choose).toContain("Unless it says yes without doubt, delete nothing");
-    expect(choose).toContain("delete it only while cleanup is still answered with the same cleanupReply (the user's newest reply in the thread is still that yes)");
+    expect(choose).toContain("delete it only while appliedBy is still this pick, the action is still none or close, and cleanup is still answered with the same cleanupReply");
     expect(choose).toContain("A reply to your Clean up the other variants? question (cleanup is answered) is handled by step 4's clean-up first, including after a restart");
     expect(choose).toContain("If that place still holds the quoted code exactly (the session stopped before the edit), there is nothing to put back");
     expect(choose).toContain("then the file and line of the code you are about to replace and that code exactly as it is, in a fenced block");

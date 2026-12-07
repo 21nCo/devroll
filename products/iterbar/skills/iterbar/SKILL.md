@@ -192,7 +192,7 @@ other reply on a pick with one of these:
 - `Clean up the other variants?` when you ask the user whether to delete the discarded variants' code, naming it;
 - `Cleaned up.` after deleting that code, once the user said yes.
 
-For a comment that a later user reply made a pick, these lines end `` from reply `<replyId>`.`` (that reply's id)
+For a comment that a later user reply made a pick, the lines above that name a variant and slot end `` from reply `<replyId>`.`` (that reply's id)
 instead of `.`, so the pick keeps its place in the history in a later session.
 
 Every reply that answers a user reply on a pick also has the line ``Read up to reply `<replyId>`.``, naming the newest
@@ -302,9 +302,10 @@ the same `Variants` element (a query string the app ignores, for example).
        or name. Delete only discarded code used nowhere else in the app: the other variants' components (the original
        included), their imports, the `Variants` import if nothing else uses it, and test or story files written only
        for them. A component another file still uses stays, whether it imports it or finds it by path (a glob, for
-       example). Call `get_slot_picks` again right before each deletion, and delete it only while
-       `cleanup` is still `answered` with the same `cleanupReply` (the user's newest reply in the thread is still that
-       yes); once it is not, or the answer otherwise changes, delete nothing more and go back to step 3. Run the build, the tests and `npx iterbar check` again, search for
+       example). Call `get_slot_picks` again right before each deletion, and delete it only while `appliedBy` is
+       still this pick, the action is still `none` or `close`, and `cleanup` is still `answered` with the same
+       `cleanupReply` (the user's newest reply in the thread is still that yes); once any of these changes (a new pick
+       or comment arrived, or the answer changed), delete nothing more and go back to step 3. Run the build, the tests and `npx iterbar check` again, search for
        the deleted variants' names, and `reply` on the pick starting with `Cleaned up.`, saying what was removed, with
        the `Read up to reply` line.
      Then go back to step 3 to close any picks the applied one decided.
