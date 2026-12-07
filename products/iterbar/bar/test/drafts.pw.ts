@@ -895,7 +895,8 @@ async function sendAllFromKeyboard(page: Page, daemon: FakeDaemon, texts: readon
   });
   await inBar(page, "[data-role=drafts-send]").focus();
   await page.keyboard.press("Enter");
-  await expect.poll(() => daemon.requests.filter((request) => request.method === "POST").length).toBe(1);
+  // The first comment's post is held (other posts, such as the page's slots, are not).
+  await expect.poll(() => daemon.requests.some((request) => request.method === "POST" && request.path === "/feedback")).toBe(true);
   return () => {
     daemon.holdFeedback = null;
     release();
