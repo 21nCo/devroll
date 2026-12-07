@@ -95,9 +95,7 @@ export async function registerSlots(page: Page, slots: readonly SlotDefinitionIn
 export async function mountBar(
   page: Page, options: { daemonUrl?: string; token?: string; project?: string; expanded?: boolean; evidence?: boolean } = {},
 ): Promise<void> {
-  // Evidence is off unless a test asks for it: attaching it holds each send for the window's last 5 s.
-  const { expanded = true, evidence = false, ...rest } = options;
-  const config = { ...rest, evidence };
+  const { expanded = true, ...config } = options;
   await page.evaluate(({ config, expanded }) => {
     const bar = window.fixture.mountIterbarBar(config);
     if (expanded) bar.expanded = true;

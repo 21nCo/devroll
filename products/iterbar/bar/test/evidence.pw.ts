@@ -377,6 +377,7 @@ test("the collectors run only while a bar that uses evidence is in the page, and
   expect(await patched()).toEqual({ fetch: false, console: false });
   await inBar(page, "[data-role=comment]").click();
   await page.locator("main").click({ position: { x: 5, y: 5 } });
+  await expect(inBar(page, "[data-role=composer-text]")).toBeVisible();
   await expect(inBar(page, "[data-role=composer-evidence-row]")).toBeHidden();
   await page.keyboard.press("Escape");
 
