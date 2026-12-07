@@ -38,8 +38,8 @@ jobs:
         run: pnpm --filter @iterbar/bar exec playwright install --with-deps chromium
       - name: Select an FFmpeg with VP9 encoding for the media capture smoke test
         run: |
-          # Keep the FFmpeg on PATH only if it provides libvpx-vp9; otherwise
-          # install one and put it first on PATH for the following steps.
+          # Keep the FFmpeg on PATH if it provides libvpx-vp9. Otherwise install
+          # one and put a folder holding only a link to it first on PATH.
           if [ "$RUNNER_OS" = Linux ]; then
             installed=/usr/bin/ffmpeg
             install='sudo apt-get update && sudo apt-get install -y ffmpeg'
@@ -47,7 +47,7 @@ jobs:
             installed="$(brew --prefix)/opt/ffmpeg/bin/ffmpeg"
             install='HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg'
           fi
-          node products/iterbar/examples/e2e/media/select-ffmpeg.mjs "$installed" "$install" >> "$GITHUB_PATH"
+          node products/iterbar/examples/e2e/media/select-ffmpeg.mjs "$installed" "$install" "$RUNNER_TEMP/iterbar-ffmpeg" >> "$GITHUB_PATH"
       - name: Run the bar's browser tests
         env:
           CI: "true"
