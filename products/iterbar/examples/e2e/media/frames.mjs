@@ -1,6 +1,9 @@
 import { videoFps } from "./encode.mjs";
 
-export async function finishScreencast(page, frames, donePath, doneElapsedMs) {
+// Frame timestamps are wall-clock milliseconds from Chromium's compositor.
+// doneAt must come from the same clock (Date.now()) so a late first delivery
+// cannot shift the Done frame against the live frames.
+export async function finishScreencast(page, frames, donePath, doneAt) {
   await page.screencast.stop();
 
   // Keep the last frame in each output tick. Timestamp gaps preserve pauses
@@ -18,7 +21,7 @@ export async function finishScreencast(page, frames, donePath, doneElapsedMs) {
   // Chromium can assign a fresh timestamp to a reused compositor frame.
   // End with the screenshot taken after the caller verified the Done state.
   const done = await page.screenshot({ path: donePath, quality: 92, animations: "disabled", caret: "hide" });
-  const doneTick = Math.max(sequence.at(-1)[0] + 1, Math.round(doneElapsedMs * videoFps / 1_000));
+  const doneTick = Math.max(sequence.at(-1)[0] + 1, Math.round((doneAt - start) * videoFps / 1_000));
   sequence.push([doneTick, done]);
   return sequence;
 }

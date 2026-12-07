@@ -64,16 +64,12 @@ async function capturePage(page, preview, stage, signal) {
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
   const frameReady = new AbortController();
-  let startedAt;
   await page.screencast.start({
     size: viewport,
     fps: 25,
     onFrame: ({ data, timestamp }) => {
       frames.push({ data, timestamp });
-      if (frames.length === 1) {
-        startedAt = performance.now();
-        frameReady.abort();
-      }
+      if (frames.length === 1) frameReady.abort();
     },
   });
   await waitForFirstFrame(frameReady.signal, signal);
@@ -113,7 +109,7 @@ async function capturePage(page, preview, stage, signal) {
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  return finishScreencast(page, frames, join(stage, mediaNames[1]), performance.now() - startedAt);
+  return finishScreencast(page, frames, join(stage, mediaNames[1]), Date.now());
 }
 
 export async function record(preview, stage, signal) {
