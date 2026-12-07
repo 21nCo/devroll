@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
 import { checkEncoder, encodeVideo, videoFps } from "./encode.mjs";
-import { finishScreencast } from "./frames.mjs";
+import { finishScreencast, frameRecorder } from "./frames.mjs";
 import { mediaNames } from "./runner.mjs";
 
 const viewport = { width: 1200, height: 750 };
@@ -51,7 +51,7 @@ async function waitForFirstFrame(ready, signal) {
 
 async function capturePage(page, preview, stage, signal) {
   const { daemon, send } = await connect(preview, signal);
-  const frames = [];
+  const recorder = frameRecorder();
   const shot = (name) => page.screenshot({ path: join(stage, name), quality: 92, animations: "disabled", caret: "hide" });
   const bar = page.locator("iterbar-bar");
   const loaded = await page.goto(preview.href, { waitUntil: "domcontentloaded" });
@@ -64,16 +64,12 @@ async function capturePage(page, preview, stage, signal) {
   await page.addStyleTag({ content: 'body { font-family: "Iterbar Twenty One Native", sans-serif; }' });
   await page.evaluate(() => Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 16px "Iterbar Twenty One Native"`))));
   const frameReady = new AbortController();
-  let startedAt;
   await page.screencast.start({
     size: viewport,
     fps: 25,
-    onFrame: ({ data, timestamp }) => {
-      frames.push({ data, timestamp });
-      if (frames.length === 1) {
-        startedAt = performance.now();
-        frameReady.abort();
-      }
+    onFrame: (frame) => {
+      recorder.onFrame(frame);
+      if (recorder.frames.length === 1) frameReady.abort();
     },
   });
   await waitForFirstFrame(frameReady.signal, signal);
@@ -113,7 +109,7 @@ async function capturePage(page, preview, stage, signal) {
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
   await expect(message).toBeVisible();
-  return finishScreencast(page, frames, join(stage, mediaNames[1]), performance.now() - startedAt);
+  return finishScreencast(page, recorder.frames, join(stage, mediaNames[1]), recorder.now());
 }
 
 export async function record(preview, stage, signal) {
