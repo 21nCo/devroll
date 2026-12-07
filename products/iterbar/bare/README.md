@@ -2,8 +2,8 @@
 
 Iterbar is a dev-mode bar for iterating on a web UI with a local coding agent. In your running dev page you switch
 between design variants of a section and point at an element to leave a comment (on the variant you prefer, say); the
-feedback goes, with runtime evidence (the element, its source location, a screenshot, the variants shown), to a coding
-agent such as Claude Code, Codex or Cursor through an MCP server. The agent changes the code and answers in the same
+feedback includes the element, its source location, a screenshot, and the active variants. A coding agent such as
+Claude Code, Codex or Cursor receives it through an MCP server. The agent changes the code and answers in the same
 thread, and you see its replies and statuses live in the bar.
 
 ```bash
@@ -14,85 +14,62 @@ That one command sets a project up for your agent (`claude`, `codex`, `cursor` o
 agent skill and registers the Iterbar MCP server (for Codex it prints the `config.toml` lines to add instead).
 Requires Node.js 22.13 or newer.
 
-> **What's on npm today.** The agent side is: this package, the command line (`@iterbar/cli`) and the contracts
-> (`@iterbar/core`). The browser side isn't yet: the Vite plugin that shows the bar (`@iterbar/vite`) and the React
-> and Svelte `Variants` components (`@iterbar/react`, `@iterbar/svelte`). So the quick start below uses only what's
-> on npm and ends with your agent answering a test comment; the bar itself runs from a Devroll checkout until those
-> packages are released ([Add the bar to your app](#add-the-bar-to-your-app)).
+## Quick start: leave feedback in your dev page
 
-## Quick start: your agent's first reply
+In a new folder with Node.js 22.13 or newer, initialize a small Vite app and set up Iterbar for
+[Claude Code](https://code.claude.com/docs/en/setup). The
+[setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md)
+also covers Codex and Cursor.
 
-About a minute, with Iterbar entirely from npm and [Claude Code](https://code.claude.com/docs/en/setup) installed
-and signed in, in bash or zsh, in a new empty folder outside any Git repository, so no repository
-config is in play (for an existing project, see [Commands](#commands) and the setup guide). If you registered an
-`iterbar` server in your own user scope, use step 4's command without a session, which loads only this folder's
-`.mcp.json`. The steps use Claude Code; the
-[setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers
-Codex and Cursor.
-
-1. Set the project up:
+1. Install Vite and Iterbar and register the MCP server:
 
    ```bash
-   npx iterbar init --agent claude
+   npm init -y
+   npm install --save-dev "vite@^7.3.8" @iterbar/vite @iterbar/cli
+   npx iterbar init --agent claude --scope project
    ```
 
-   This writes the `iterbar` server to `.mcp.json` and installs the skill in your user skills folder
-   (`--scope project` puts it in `.claude/skills` instead).
+   This writes the server to `.mcp.json` and installs the skill in `.claude/skills`.
 
-2. Start the Iterbar daemon and leave it running:
+2. Add `vite.config.mjs`:
 
-   ```bash
-   npx iterbar dev
+   ```js
+   import { iterbar } from "@iterbar/vite";
+   import { defineConfig } from "vite";
+
+   export default defineConfig({ plugins: [iterbar()] });
    ```
 
-   It keeps the feedback in `.iterbar/` (which comes with its own `.gitignore`) and writes its address and token to
-   `.iterbar/daemon.json`. Once the bar is in your app, the Vite plugin starts the daemon for you.
+   Add `index.html`:
 
-3. In a second terminal, in the same folder, leave a test comment. The bar normally sends feedback; here it goes
-   straight to the daemon's HTTP API:
-
-   ```bash
-   node --input-type=module -e '
-   import { readFileSync } from "node:fs";
-   const daemon = JSON.parse(readFileSync(".iterbar/daemon.json", "utf8"));
-   const body = new FormData();
-   body.set("feedback", JSON.stringify({ schemaVersion: 2, kind: "comment", text: "Test comment: please reply to it.", pageUrl: "http://localhost:5173/", target: null, activeVariants: [], screenshotUnavailableReason: null, evidenceWindow: null }));
-   const response = await fetch(`http://${daemon.host}:${daemon.port}/feedback`, { method: "POST", headers: { authorization: `Bearer ${daemon.token}` }, body });
-   console.log(response.status, (await response.json()).id);
-   '
+   ```html
+   <!doctype html>
+   <html lang="en">
+     <head><meta charset="utf-8"><title>Iterbar demo</title></head>
+     <body><main><h1>Hello from Vite</h1></main></body>
+   </html>
    ```
 
-   It prints `201` and the new item's id, such as `fb_0mx23oldh_0000`.
+3. Run `npx vite --host 127.0.0.1` and open the local URL Vite prints. The plugin starts the Iterbar daemon
+   when the bar loads. In the bar, choose **Comment**, click the heading, type “Please make this heading
+   friendlier”, and press **Send**.
 
-4. Have your agent answer it. Start `claude` in the folder, accept the project's `iterbar` server when Claude Code
-   asks, and paste this, with the id from step 3:
+4. In a second terminal in the same folder, start `claude` and approve the project’s Iterbar MCP server when
+   prompted. Paste the prompt printed by `init` so the agent can read the feedback and reply. Open **Inbox**
+   in the bar to see the reply on the page.
 
-   ```text
-   Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it, and set it to done.
-   ```
-
-   Or run it without a session. This starts every server `.mcp.json` lists, so use it in a folder where that is only
-   `iterbar`, as in a fresh folder after step 1:
-
-   ```bash
-   claude -p --mcp-config .mcp.json --strict-mcp-config --allowedTools "mcp__iterbar__list_feedback mcp__iterbar__get_feedback mcp__iterbar__reply mcp__iterbar__set_status" -- "Use the iterbar MCP tools to read Iterbar feedback item <id>, reply to it with one short sentence, and set it to done. Don't edit any files."
-   ```
-
-5. Read the answer, with the same id:
-
-   ```bash
-   cat .iterbar/feedback/<id>/feedback.json
-   ```
-
-   The item's `status` is now `done` and `replies` holds the agent's reply. With the bar, that reply shows up in the
-   comment's thread on the page.
-
-Stop the daemon with Ctrl+C. When you leave feedback in the bar, the prompt to paste is the one `init` printed.
+Stop Vite with Ctrl+C when you finish.
 
 ## Add the bar to your app
 
-> **Waits on the unpublished packages.** `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte` are not on npm
-> yet, so `npm install` can't add them. Until they are, try the bar in a Devroll checkout (below).
+Install the Vite plugin:
+
+```bash
+npm install --save-dev @iterbar/vite
+```
+
+For `Variants` components, run `npm install @iterbar/react` in React apps or
+`npm install @iterbar/svelte` in Svelte apps.
 
 The bar is mounted by the Iterbar Vite plugin, which also starts the daemon in `vite dev`; `vite build` contains no
 Iterbar runtime. A Vite app adds `iterbar()` to its plugins, and a SvelteKit app also imports the bar's client from
@@ -117,7 +94,7 @@ The slots whose variants the bar switches come from the `Variants` components fo
 [Vite plugin's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/vite/README.md) covers its
 options and source locations.
 
-### Try the bar today, from a Devroll checkout
+### Run the examples from a Devroll checkout
 
 The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and the pnpm version
 the repository pins (`npm install --global pnpm@11.16.0`):
@@ -149,9 +126,6 @@ A SvelteKit example is in
   agent must run in that same root (Cursor's entry passes `--root ${workspaceFolder}`). If a daemon is already
   running there and the tools still fail, read the error's message (a daemon that stops answering gives the same
   code) and restart that daemon.
-- **The test comment fails with `ECONNREFUSED` or can't read `.iterbar/daemon.json`.** The daemon isn't running in
-  this folder: start step 2 again, from the folder you run step 3 in. If `iterbar dev` then reports a held store
-  lock, follow the next entry.
 - **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
   another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
   Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
@@ -161,9 +135,8 @@ A SvelteKit example is in
   `Rejected` means a settings file lists `iterbar` in `disabledMcpjsonServers`; remove that entry (the
   [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md#checking-and-approving-the-project-server-in-claude-code)
   lists the files).
-- **Claude Code refuses the server, or exits when given `--mcp-config`.** An organization can manage which MCP
-  servers Claude Code may use; then servers outside that list, and the step 4 command without a session, can be
-  blocked. Ask your administrator to allow `iterbar`.
+- **Claude Code refuses the server.** If your organization restricts which MCP servers Claude Code may use,
+  ask your administrator to allow `iterbar`.
 - **`init` kept an existing skill or server entry.** It keeps one that differs from its own (some older entries it
   wrote itself are updated; [Commands](#commands) has the exact rules); pass `--force` to replace it, or `--dry-run`
   to see what it would change.
@@ -265,16 +238,17 @@ Before 0.2.0 this package was the command line itself.
 
 ## Packages
 
-`iterbar`, `@iterbar/core` and `@iterbar/cli` are released together, always at one version.
+All eight Iterbar packages are released together at one version.
 
 | Package | What it is |
 | --- | --- |
 | `iterbar` | The front door: the `iterbar` command and the contracts as `import "iterbar"` |
 | `@iterbar/core` | The contracts that `iterbar` re-exports, with the `@iterbar/core/node` path helpers |
 | `@iterbar/cli` | The command line that `npx iterbar` runs: the daemon, the MCP server, `init` and the agent skill |
-
-The Vite plugin (`@iterbar/vite`), the bar (`@iterbar/bar`), the slot registry (`@iterbar/variants`) and the React and
-Svelte `Variants` components (`@iterbar/react`, `@iterbar/svelte`) are in the repository and not yet on npm (see
-[Add the bar to your app](#add-the-bar-to-your-app)).
+| `@iterbar/variants` | The browser registry for slots and variants |
+| `@iterbar/bar` | The browser toolbar for variant switching and feedback |
+| `@iterbar/vite` | The Vite plugin that mounts the bar and starts the daemon in dev |
+| `@iterbar/react` | The React `Variants` component |
+| `@iterbar/svelte` | The Svelte `Variants` component |
 
 Source: [21nCo/devroll](https://github.com/21nCo/devroll/tree/main/products/iterbar).
