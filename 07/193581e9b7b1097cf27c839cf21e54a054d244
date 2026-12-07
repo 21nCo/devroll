@@ -1,0 +1,19 @@
+products/iterbar/bare/README.md
+  s_b542ef17385305::t_a3d480122dd624 54-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07193581e9b7b1097cf27c839cf21e54a054d244",
+  "prompts": {},
+  "sessions": {
+    "s_b542ef17385305": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a250b4-410d-7511-87e6-e19de7a74d09",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
