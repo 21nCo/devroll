@@ -1,0 +1,23 @@
+products/iterbar/examples/e2e/media/record.mjs
+  s_b542ef17385305::t_9c448609b49e31 84-85
+products/iterbar/bar/test/support/fixtures.ts
+  s_b542ef17385305::t_9c448609b49e31 98
+products/iterbar/bar/test/evidence.pw.ts
+  s_b542ef17385305::t_9c448609b49e31 380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6aa95ed003b68f198c2729d02ead56275006d2e7",
+  "prompts": {},
+  "sessions": {
+    "s_b542ef17385305": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a250b4-410d-7511-87e6-e19de7a74d09",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
