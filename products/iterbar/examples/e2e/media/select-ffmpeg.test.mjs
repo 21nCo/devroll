@@ -1,6 +1,9 @@
 import { chmod, mkdir, mkdtemp, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { selectFfmpeg } from "./select-ffmpeg.mjs";
@@ -96,6 +99,28 @@ test("replaces an existing link", posix, async (t) => {
   await mkdir(linkDir);
   await symlink(join(root, "stale-ffmpeg"), join(linkDir, "ffmpeg"));
   assert.equal(await selectFfmpeg(installed, install(vp9), linkDir, { path: preinstalled }), linkDir);
+  await assertLinked(linkDir, installed);
+});
+
+// Runs the script as the workflow does, with only `directory` ahead of the
+// system tools on PATH, and returns what it prints to stdout.
+async function runCli(directory, installed, install, linkDir) {
+  const script = fileURLToPath(new URL("./select-ffmpeg.mjs", import.meta.url));
+  const env = { ...process.env, PATH: [directory, "/usr/bin", "/bin"].join(delimiter) };
+  const { stdout } = await promisify(execFile)(process.execPath, [script, installed, install, linkDir], { env });
+  return stdout;
+}
+
+test("CLI prints nothing when the FFmpeg on PATH encodes VP9", posix, async (t) => {
+  const { preinstalled, installed, linkDir, install } = await fixture(t);
+  await fakeFfmpeg(preinstalled, vp9);
+  assert.equal(await runCli(preinstalled, installed, install(vp9), linkDir), "");
+});
+
+test("CLI prints only the link directory after installing FFmpeg", posix, async (t) => {
+  const { preinstalled, installed, linkDir, install } = await fixture(t);
+  await fakeFfmpeg(preinstalled, noVp9);
+  assert.equal(await runCli(preinstalled, installed, install(vp9), linkDir), `${linkDir}\n`);
   await assertLinked(linkDir, installed);
 });
 
