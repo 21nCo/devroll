@@ -297,6 +297,11 @@ export class ThreadsPanel {
     this.#render();
   }
 
+  /** Focuses the inbox's first control: the button of the filter shown. */
+  focusFirst(): void {
+    this.#filterButtons.get(this.#filter)?.focus();
+  }
+
   /** Which threads are listed. Changing it goes back to the first page and keeps the selection. */
   get filter(): InboxFilter {
     return this.#filter;

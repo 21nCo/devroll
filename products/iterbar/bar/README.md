@@ -393,7 +393,11 @@ Removing the element closes the stream and cancels every timer.
 - Every control is a native button, select or summary, so it can be reached
   with Tab in visual order (the toolbar, then the open panel), and each one
   shows a focus ring. Counts, the connection and what a send did are
-  announced to screen readers.
+  announced to screen readers. While **Send all** sends, focus that was on it
+  (or on a draft being sent) waits on the panel's Close button. When the send
+  succeeds with no warning and empties the tray while Drafts is still open, the
+  inbox opens, and focus moves to its filter unless you moved focus out of the
+  panel meanwhile.
 - The toolbar sits 20 px above the bottom edge. While it is awake, a grab
   handle shows at its start: drag it to move the toolbar anywhere along the
   bottom edge (it stops at the margins), or focus it and press ← and → (Shift

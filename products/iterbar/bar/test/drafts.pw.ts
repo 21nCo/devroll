@@ -879,3 +879,53 @@ test("a draft gets a dashed pin on its element that opens it, and Inbox and Draf
   await inBar(page, "[data-role=drafts-send]").click();
   await expect(pin).toHaveCount(0);
 });
+
+/**
+ * Drafts `texts`, opens Drafts and presses Send all from the keyboard with the daemon holding the first post; resolves
+ * once that post has arrived, with a function that lets the daemon answer.
+ */
+async function sendAllFromKeyboard(page: Page, daemon: FakeDaemon, texts: readonly string[]): Promise<() => void> {
+  await inBar(page, "[data-role=comment]").click();
+  for (const [index, text] of texts.entries()) await draft(page, ["suggest", "card", "logo"][index]!, text);
+  await page.keyboard.press("Escape");
+  await openPanel(page, "drafts");
+  let release!: () => void;
+  daemon.holdFeedback = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await inBar(page, "[data-role=drafts-send]").focus();
+  await page.keyboard.press("Enter");
+  // The first comment's post is held (other posts, such as the page's slots, are not).
+  await expect.poll(() => daemon.requests.some((request) => request.method === "POST" && request.path === "/feedback")).toBe(true);
+  return () => {
+    daemon.holdFeedback = null;
+    release();
+  };
+}
+
+test("Send all from the keyboard keeps focus in the panel while sending, then moves it into the inbox", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  const release = await sendAllFromKeyboard(page, daemon, ["First", "Second"]);
+  // Send all is disabled while the batch is sent: focus waits on the panel's Close button.
+  await expect(inBar(page, "[data-role=drafts-send]")).toBeDisabled();
+  await expect(inBar(page, "[data-role=panel-close]")).toBeFocused();
+  release();
+  await expect.poll(() => daemon.posts.length).toBe(2);
+  // The tray empties and the inbox opens with focus on its first control.
+  await expect(inBar(page, "[data-role=inbox-tab]")).toHaveAttribute("aria-selected", "true");
+  await expect(inBar(page, "[data-role=inbox-filters] [data-filter=all]")).toBeFocused();
+});
+
+test("Send all leaves focus where the user moved it during the send", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await open(page, openFixture, daemon.url, daemon.token);
+  const release = await sendAllFromKeyboard(page, daemon, ["First"]);
+  await expect(inBar(page, "[data-role=panel-close]")).toBeFocused();
+  // The user goes back to the page while the batch is on its way.
+  await page.getByTestId("suggest").focus();
+  release();
+  await expect.poll(() => daemon.posts.length).toBe(1);
+  await expect(inBar(page, "[data-role=inbox-tab]")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("suggest")).toBeFocused();
+});
