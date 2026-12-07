@@ -1,0 +1,35 @@
+pnpm-lock.yaml
+  s_39a868e1585a27::t_d20851a632f62e 391-393
+products/iterbar/examples/e2e/media/README.md
+  s_39a868e1585a27::t_0ffce397da32fe 10-22,28,34
+products/iterbar/examples/e2e/media/agent.mjs
+  s_39a868e1585a27::t_dad6424b7efd3e 1-56
+products/iterbar/examples/e2e/media/capture.mjs
+  s_39a868e1585a27::t_20482317a8d503 4,12-17,19-29,32,34,36-48,51
+products/iterbar/examples/e2e/media/preview.mjs
+  s_39a868e1585a27::t_520e94ccf0555e 1-177
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_39a868e1585a27::t_32bbd8cf15c29f 1-148
+products/iterbar/examples/e2e/media/record.mjs
+  s_39a868e1585a27::t_4e3aee024d6365 7,53,55,105,108-109,117-120,142
+products/iterbar/examples/e2e/package.json
+  s_39a868e1585a27::t_c5ebd114554fa8 17-18
+products/iterbar/examples/e2e/test/evidence.pw.ts
+  s_39a868e1585a27::t_324ea0dc2e6085 2-3,17,96-129,139,141,143,154-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "be3d8371a7ced8cd6a6a9d828f7ffd89b57fdeac",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
