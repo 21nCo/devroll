@@ -1,0 +1,19 @@
+products/iterbar/examples/e2e/media/select-ffmpeg.test.mjs
+  s_ca96c34ca8c78d::t_ac0854510eb803 95-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2693d4cadc494cbf07cc1db7e1c41939a1662530",
+  "prompts": {},
+  "sessions": {
+    "s_ca96c34ca8c78d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d2d07258-7525-4b93-a6e2-74340381d711",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
