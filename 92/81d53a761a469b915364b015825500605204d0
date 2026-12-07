@@ -1,0 +1,23 @@
+.github/workflows/iterbar-browser.yml
+  s_89dbcbe948583a::t_328856b232cee5 41-42,50
+products/iterbar/examples/e2e/media/select-ffmpeg.mjs
+  s_89dbcbe948583a::t_a49a1ef8a38b89 1-5,7,10-11,15-19,21-22,24,44-47,49,56-60,65-68
+products/iterbar/examples/e2e/media/select-ffmpeg.test.mjs
+  s_89dbcbe948583a::t_423a882e9af367 1,3,29,32-38,40,44-45,47,49,53-67,71,73,77-78,81-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9281d53a761a469b915364b015825500605204d0",
+  "prompts": {},
+  "sessions": {
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
