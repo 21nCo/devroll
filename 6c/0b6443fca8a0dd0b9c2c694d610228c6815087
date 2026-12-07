@@ -1,0 +1,23 @@
+products/iterbar/examples/e2e/media/frames.mjs
+  s_39a868e1585a27::t_a2bf51efe3783f 3-6,24
+products/iterbar/examples/e2e/media/frames.test.mjs
+  s_39a868e1585a27::t_ed661a3aa79aee 28,40,45-61,67
+products/iterbar/examples/e2e/media/record.mjs
+  s_39a868e1585a27::t_6a1196390ea1ab 72,112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c0b6443fca8a0dd0b9c2c694d610228c6815087",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
