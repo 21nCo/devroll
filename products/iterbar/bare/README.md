@@ -51,8 +51,8 @@ also covers Codex and Cursor.
    ```
 
 3. Run `npx vite --host 127.0.0.1` and open the local URL Vite prints. The plugin starts the Iterbar daemon
-   when the bar loads. In the bar, choose **Comment**, click the heading, type “Please make this heading
-   friendlier”, and press **Send**.
+   when the bar loads. If the toolbar is collapsed, click the Iterbar logo to expand it. Choose **Comment**,
+   click the heading, type “Please make this heading friendlier”, and press **Send**.
 
 4. In a second terminal in the same folder, start `claude` and approve this project's Iterbar MCP server if prompted.
    If you already have an Iterbar server configured for your user account, run
