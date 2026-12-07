@@ -1,6 +1,6 @@
 {
   "name": "@iterbar/vite",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Vite plugin that shows the Iterbar dev bar on every page in vite dev, connected to the project's daemon.",
   "type": "module",
   "license": "MIT",
