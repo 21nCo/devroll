@@ -48,3 +48,16 @@ test("preserves an output directory claimed during capture", nativePublisher, as
   assert.deepEqual(await readdir(output), []);
   assert.deepEqual(await readdir(parent), ["media"]);
 });
+
+test("names python3 when it is not on PATH", nativePublisher, async (t) => {
+  const { output, parent } = await fixture(t);
+  const emptyPath = join(parent, "empty-path");
+  await mkdir(emptyPath);
+  const path = process.env.PATH;
+  t.after(() => {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+  });
+  process.env.PATH = emptyPath;
+  await assert.rejects(stageMedia(output, new AbortController().signal, checkPublisher), /requires python3 on PATH/);
+});

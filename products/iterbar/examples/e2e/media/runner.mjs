@@ -17,6 +17,7 @@ function publisher(args) {
 }
 
 function requirePublished(result) {
+  if (result.error?.code === "ENOENT") throw new Error("Media capture requires python3 on PATH");
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || `Media publisher failed (${result.status ?? result.signal})`);
 }

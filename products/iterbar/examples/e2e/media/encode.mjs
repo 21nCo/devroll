@@ -6,9 +6,9 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 export const videoFps = 50;
 
-async function ffmpeg(args, signal, timeout) {
+async function ffmpeg(args, signal, timeout, binary = "ffmpeg") {
   signal.throwIfAborted();
-  const encoding = exec("ffmpeg", ["-nostdin", "-hide_banner", ...args], { signal, timeout, killSignal: "SIGKILL" });
+  const encoding = exec(binary, ["-nostdin", "-hide_banner", ...args], { signal, timeout, killSignal: "SIGKILL" });
   const child = encoding.child;
   const closed = new Promise((resolve) => child.once("close", resolve));
   try {
@@ -19,9 +19,15 @@ async function ffmpeg(args, signal, timeout) {
   }
 }
 
+// True when the FFmpeg binary describes the libvpx-vp9 encoder. A binary
+// without it prints "Codec 'libvpx-vp9' is not recognized" and exits 0.
+export async function providesVp9(signal, binary = "ffmpeg") {
+  const { stdout } = await ffmpeg(["-h", "encoder=libvpx-vp9"], signal, 5_000, binary);
+  return stdout.startsWith("Encoder libvpx-vp9 [");
+}
+
 export async function checkEncoder(signal) {
-  const { stdout } = await ffmpeg(["-h", "encoder=libvpx-vp9"], signal, 5_000);
-  if (!stdout.startsWith("Encoder libvpx-vp9 [")) throw new Error("FFmpeg must provide libvpx-vp9");
+  if (!await providesVp9(signal)) throw new Error("FFmpeg must provide libvpx-vp9");
 }
 
 export async function encodeVideo(directory, frames, output, signal) {

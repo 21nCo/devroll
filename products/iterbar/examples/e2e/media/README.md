@@ -1,6 +1,11 @@
 # Capture Iterbar product media
 
-Use a fresh devroll checkout on macOS or Linux with the locked workspace dependencies installed. Put Python 3 and FFmpeg with VP9 encoding (`libvpx-vp9`) on `PATH`. From the checkout root, build the React example's dependencies and install Playwright's bundled Chromium.
+Use a fresh devroll checkout on macOS or Linux with the locked workspace dependencies installed. Put these on `PATH`:
+
+- `python3`, Python 3 under that exact name. The capture runs `python3`, so an installation that provides only `python` is not enough.
+- `ffmpeg` with the VP9 encoder (`libvpx-vp9`). Check with `ffmpeg -hide_banner -h encoder=libvpx-vp9`: it should begin with `Encoder libvpx-vp9`. The capture runs the same check before it starts.
+
+From the checkout root, build the React example's dependencies and install Playwright's bundled Chromium.
 
 ```sh
 pnpm --filter '@iterbar/example-vite-react^...' build
