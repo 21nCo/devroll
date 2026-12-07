@@ -180,7 +180,8 @@ Result:
   `replaced` (an earlier copy in the same batch place, with `replacedBy`).
 - `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
   pick's id, or `null`; `cleanup`: where its clean-up stands: `ask` (post the question), `await` (no answer yet), `answered` (read the
-  user's reply after the question; delete only on an explicit yes) or `null`.
+  user's reply after the question; delete only on an explicit yes) or `null`; `cleanupReply`: when `answered`, the
+  newest user reply after the question, which must still be that yes before each deletion.
 - `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
 - `fallback`: older picks that stay eligible behind `next`, oldest first.
 - `superseded`: picks to close as `resolved` without applying them.

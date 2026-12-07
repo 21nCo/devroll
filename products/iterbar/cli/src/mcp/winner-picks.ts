@@ -76,6 +76,8 @@ export interface SlotPicks {
   readonly appliedBy: string | null;
   /** Where the newest applied pick's clean-up stands. */
   readonly cleanup: CleanupStep;
+  /** When `cleanup` is `answered`: the newest user reply after the clean-up question, which deletion waits on. */
+  readonly cleanupReply: string | null;
   /** The pick to act on: the newest eligible or waiting pick after the newest applied one. */
   readonly next: PickEvent | null;
   /** Older eligible or waiting picks after the newest applied one: they stay in order, behind `next`. */
@@ -262,6 +264,7 @@ export function reconcileSlot(
   const events: PickEvent[] = [];
   const unrecordedIds = new Set<string>();
   const cleanupOf = new Map<string, CleanupStep>();
+  const cleanupReplyOf = new Map<string, string>();
   const unread: string[] = [];
   for (const item of all) {
     if (!pages.has(item.pageUrl)) continue;
@@ -288,6 +291,10 @@ export function reconcileSlot(
       : progress?.kind === "cleanup-asked"
         ? (thread.unreadReplies.some((at) => at > progress.at) ? "answered" : "await")
         : null);
+    if (cleanupOf.get(item.id) === "answered") {
+      const newest = findLast(item.replies, (reply) => reply.author.kind === "user");
+      if (newest !== undefined) cleanupReplyOf.set(item.id, newest.id);
+    }
     const place = placeOf(item);
     const newest = place === undefined ? undefined : newestOfPlace.get(place);
     const replaced = newest !== undefined && newest !== item.id && state !== "applied";
@@ -325,6 +332,7 @@ export function reconcileSlot(
     applied: appliedEvent?.variant ?? null,
     appliedBy: appliedEvent?.feedbackId ?? null,
     cleanup: appliedEvent === undefined ? null : cleanupOf.get(appliedEvent.feedbackId) ?? null,
+    cleanupReply: appliedEvent === undefined ? null : cleanupReplyOf.get(appliedEvent.feedbackId) ?? null,
     next,
     fallback: after.slice(0, -1).map((event) => event.feedbackId),
     superseded,

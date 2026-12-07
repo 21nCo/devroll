@@ -228,12 +228,14 @@ the same `Variants` element (a query string the app ignores, for example).
    `next` and the action is `apply` or `read`. For one that is `done` or `resolved` (a session stopped before its
    `Applied` line, the user marked it Done meanwhile, or a user reply arrived before its `Applied` line), first
    `set_status` `needs-info` with `expectedStatus` the status you read: it then waits in front of the older picks, so
-   none of them is applied or cleaned up until the user answers. Then read its thread, and if the slot still renders its
+   none of them is applied or cleaned up until the user answers. Then read its thread. If the slot still renders its
    variant exactly as your edit left it, put back the code its `Rendering` reply quotes, at the place it names (the
-   other variants' code is all still there, since nothing is cleaned up before a pick is applied), and `reply` with the
-   `Put back` line, asking whether they still want the variant when the pick is `needs-info`. If that code has changed
-   since your edit, change nothing: set it `needs-info` and ask the user how to go on. Leave a render your replies do not explain as it is, such as an
-   earlier collapse or an edit the user made. Then close every pick listed in `superseded`: read it again with
+   other variants' code is all still there, since nothing is cleaned up before a pick is applied). If that place still
+   holds the quoted code exactly (the session stopped before the edit), there is nothing to put back. Either way,
+   `reply` with the `Put back` line, asking whether they still want the variant when the pick is `needs-info`. If that
+   place holds neither, someone changed it since: change nothing, `reply` naming the change and asking the user how to
+   go on, and set it `needs-info` first unless it is `archived`. Leave a render your replies do not explain as it is,
+   such as an earlier collapse or an edit the user made. Then close every pick listed in `superseded`: read it again with
    `get_feedback` and, only if it is still `open`, `working` or `needs-info`, `set_status` `resolved` with
    `expectedStatus` the status you read, then `reply` with the `Not applying` line that a later pick for this slot
    decided it (or that it was sent again, for a replaced copy). Then follow the `action`:
@@ -293,21 +295,24 @@ the same `Variants` element (a query string the app ignores, for example).
      - `ask`: `reply` with the `Clean up the other variants?` line, naming the code you would delete (below), and
        delete nothing.
      - `await`: the user has not answered; delete nothing.
-     - `answered`: read their reply. Unless it says yes without doubt, delete nothing, answer it with the
+     - `answered`: read their reply, `cleanupReply`: the newest user reply after your question. Unless it says yes
+       without doubt, delete nothing, answer it with the
        `Read up to reply` line, and leave the code. On a yes, keep the applied variant's code at its own path and under
        its own name; never move or rename it, or move it over the original, since other code may find either by path
        or name. Delete only discarded code used nowhere else in the app: the other variants' components (the original
        included), their imports, the `Variants` import if nothing else uses it, and test or story files written only
        for them. A component another file still uses stays, whether it imports it or finds it by path (a glob, for
-       example). Call `get_slot_picks` again right before each deletion, and once it no longer gives the same answer,
-       delete nothing more and go back to step 3. Run the build, the tests and `npx iterbar check` again, search for
+       example). Call `get_slot_picks` again right before each deletion, and delete it only while
+       `cleanup` is still `answered` with the same `cleanupReply` (the user's newest reply in the thread is still that
+       yes); once it is not, or the answer otherwise changes, delete nothing more and go back to step 3. Run the build, the tests and `npx iterbar check` again, search for
        the deleted variants' names, and `reply` on the pick starting with `Cleaned up.`, saying what was removed, with
        the `Read up to reply` line.
      Then go back to step 3 to close any picks the applied one decided.
 5. An applied pick is never applied again: a repeated event for it changes nothing. An interrupted session resumes
    from step 3, judging what the slot renders now. A user reply after the `Applied` line of an applied pick, or on a
-   closed or withdrawn pick, never reopens it (an exception to reopening a thread on a reply, above): answer it with the
-   `Read up to reply` line, change no code for it, and if it asks for another variant, say that they choose it from
+   closed or withdrawn pick, never reopens it (an exception to reopening a thread on a reply, above). A reply to your
+   `Clean up the other variants?` question (`cleanup` is `answered`) is handled by step 4's clean-up first, including
+   after a restart, so its yes is not lost. Answer any other one with the `Read up to reply` line, change no code for it, and if it asks for another variant, say that they choose it from
    the bar (or name the slot and variant in a new comment when the bar shows no chooser for the slot).
 
 Never collapse a slot without an explicit pick from the user.

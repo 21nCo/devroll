@@ -123,6 +123,8 @@ interface Hooks {
   review?: (pick: string) => "decline" | "correct" | "confirm";
   /** Whether the session stops right after holding an unrecorded pick, before its reply. */
   stopAfterHold?: (pick: string) => boolean;
+  /** Right before the agent deletes the discarded variants' code. */
+  beforeDelete?: (pick: string) => void;
   /** The user's answer to the clean-up question, or null for none yet; "yes" by default. */
   cleanupAnswer?: (pick: string) => string | null;
   /** How the agent reads an unread comment: the variant it picks for the slot, or null. */
@@ -185,11 +187,15 @@ function runAgent(world: World, hooks: Hooks = {}): void {
         if (answer !== null) world.userReply(appliedBy, answer);
         continue;
       }
-      const reply = [...world.items.get(appliedBy)!.replies].reverse().find((entry) => entry.author.kind === "user")!;
+      const reply = world.items.get(appliedBy)!.replies.find((entry) => entry.id === picks.cleanupReply)!;
       if (reply.text !== "yes") {
         world.answer(appliedBy, "Keeping them.", "As you asked.");
         continue;
       }
+      hooks.beforeDelete?.(appliedBy);
+      // Right before the deletion: still answered, with that same yes as the newest user reply.
+      const again = world.picks();
+      if (again.cleanup !== "answered" || again.cleanupReply !== picks.cleanupReply) continue;
       world.code = new Set([picks.applied!]);
       world.answer(appliedBy, CLEANED_UP_MARKER, "Removed the other variants.");
       continue;
@@ -736,6 +742,18 @@ describe("winner picks: one ordered history per slot", () => {
     world.userReply(hero, "The first.");
     expect(world.picks()).toMatchObject({ action: "apply", unread: [] });
     expect(reconcileSlot([...world.items.values()], "hero", [PAGE])).toMatchObject({ action: "review", next: { feedbackId: hero } });
+  });
+
+  it("deletes nothing once the user takes back their yes to the clean-up before the deletion", () => {
+    const world = new World();
+    const only = world.pick("v2");
+    let yes = "";
+    runAgent(world, {
+      beforeDelete: (id) => { if (yes === "") yes = world.userReply(id, "Wait, keep v3."); },
+    });
+    expect(world.code).toEqual(new Set(["v1", "v2", "v3"]));
+    expect(world.picks()).toMatchObject({ applied: "v2", appliedBy: only, cleanup: "await", cleanupReply: null });
+    expect(world.markersOf(only).at(-1)).toBe("Keeping them.");
   });
 });
 

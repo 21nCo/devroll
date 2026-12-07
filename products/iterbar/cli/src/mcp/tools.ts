@@ -334,7 +334,7 @@ export function registerTools(context: ToolContext): void {
       "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
       "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
       "cleanup says where its clean-up stands: ask, await the user's answer, answered (delete only on an explicit " +
-      "yes), or null. unrecorded lists picks whose render edit was never " +
+      "yes, and only while cleanupReply, the newest user reply after the question, is still that yes), or null. unrecorded lists picks whose render edit was never " +
       "recorded applied or put back. action says what to do: read the unread comments first, apply next, review " +
       "next's unread user reply first, clarify (change no code while next waits for the user), close the superseded " +
       "picks, or none. fallback lists older picks that stay eligible behind next. Call it again right before every " +
