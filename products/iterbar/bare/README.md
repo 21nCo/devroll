@@ -54,9 +54,12 @@ also covers Codex and Cursor.
    when the bar loads. In the bar, choose **Comment**, click the heading, type “Please make this heading
    friendlier”, and press **Send**.
 
-4. In a second terminal in the same folder, run `claude --mcp-config .mcp.json --strict-mcp-config` so the demo uses
-   this project's Iterbar MCP server. Approve it if prompted. Paste the prompt printed by `init` so the agent can read
-   the feedback and reply. Open **Inbox** in the bar to see the reply on the page.
+4. In a second terminal in the same folder, start `claude` and approve this project's Iterbar MCP server if prompted.
+   If you already have an Iterbar server configured for your user account, run
+   `claude --mcp-config .mcp.json --strict-mcp-config` to load just the demo's server. If your organization manages
+   MCP configuration, start `claude` normally with an administrator-provisioned server for the demo folder.
+   Paste the prompt printed by `init` so the agent can read the feedback and reply. Open **Inbox** in the bar to see
+   the reply on the page.
 
 Stop Vite with Ctrl+C when you finish.
 
