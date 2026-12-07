@@ -92,8 +92,9 @@ test("fails when the install command fails", posix, async (t) => {
 });
 
 test("replaces an existing link", posix, async (t) => {
-  const { preinstalled, installed, linkDir, install } = await fixture(t);
-  await selectFfmpeg(installed, install(vp9), linkDir, { path: preinstalled });
+  const { root, preinstalled, installed, linkDir, install } = await fixture(t);
+  await mkdir(linkDir);
+  await symlink(join(root, "stale-ffmpeg"), join(linkDir, "ffmpeg"));
   assert.equal(await selectFfmpeg(installed, install(vp9), linkDir, { path: preinstalled }), linkDir);
   await assertLinked(linkDir, installed);
 });
