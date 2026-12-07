@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import assert from "node:assert/strict";
@@ -63,6 +63,19 @@ test("finds FFmpeg through a relative PATH entry and skips a directory named ffm
   t.after(() => process.chdir(cwd));
   process.chdir(root);
   const path = [join(root, "formula"), "bin"].join(delimiter);
+  assert.equal(await selectFfmpeg(installed, install(vp9), linkDir, { path }), undefined);
+  assert.equal(await installRan(), false);
+});
+
+test("follows a symlink before '..' in a PATH entry, as command lookup does", posix, async (t) => {
+  const { root, installed, linkDir, install, installRan } = await fixture(t);
+  // real/a/b holds the only VP9 FFmpeg in reach of "alias/../b": alias is a
+  // link to real/a, so the shell reaches real/b, not root/b.
+  await fakeFfmpeg(join(root, "real", "b"), vp9);
+  await mkdir(join(root, "real", "a"), { recursive: true });
+  await symlink(join(root, "real", "a"), join(root, "alias"));
+  await fakeFfmpeg(join(root, "b"), noVp9);
+  const path = join(root, "alias") + "/../b";
   assert.equal(await selectFfmpeg(installed, install(vp9), linkDir, { path }), undefined);
   assert.equal(await installRan(), false);
 });

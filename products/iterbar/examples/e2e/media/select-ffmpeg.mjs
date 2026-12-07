@@ -8,18 +8,19 @@
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdir, rm, stat, symlink } from "node:fs/promises";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { providesVp9 } from "./encode.mjs";
 
 const usage = "Usage: node media/select-ffmpeg.mjs <installed-ffmpeg-path> <install-command> <link-dir>";
 
 // The first regular, executable file of that name on PATH, as a shell finds
-// it: relative entries resolve against the working directory, and an empty
-// entry means the working directory.
+// it: relative entries resolve against the working directory, an empty entry
+// means the working directory, and ".." is left for the filesystem to follow
+// after symlinks, never collapsed first.
 async function onPath(name, path = process.env.PATH ?? "") {
   for (const entry of path.split(delimiter)) {
-    const candidate = resolve(entry || ".", name);
+    const candidate = `${entry || "."}${sep}${name}`;
     try {
       if (!(await stat(candidate)).isFile()) continue;
       await access(candidate, constants.X_OK);
