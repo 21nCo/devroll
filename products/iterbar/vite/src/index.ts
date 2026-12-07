@@ -66,7 +66,7 @@ function clientModule(
   configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
 ): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
-  const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence === true},`;
+  const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence},`;
   return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
 
 async function readConfig() {
@@ -139,6 +139,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
   if (commentShortcut !== undefined
     && (typeof commentShortcut !== "string" || (commentShortcut !== "" && !/^\p{L}$/u.test(commentShortcut)))) {
     throw new TypeError("Iterbar: commentShortcut must be a single letter or an empty string.");
+  }
+  if (evidence !== undefined && typeof evidence !== "boolean") {
+    throw new TypeError("Iterbar: evidence must be a boolean.");
   }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
   /**

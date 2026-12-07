@@ -185,6 +185,10 @@ describe("iterbar() in vite dev", () => {
     expect(client.body).toMatch(new RegExp(`mountIterbarBar\\(\\{[^}]+evidence: ${evidence},`));
   });
 
+  it.each(["true", 1, null])("rejects a non-boolean evidence option %j", (evidence) => {
+    expect(() => iterbar({ evidence: evidence as unknown as boolean })).toThrow("evidence must be a boolean");
+  });
+
   it.each(["mm", "1"])("rejects an unsupported commentShortcut %j", (commentShortcut) => {
     expect(() => iterbar({ commentShortcut })).toThrow("commentShortcut must be a single letter or an empty string");
   });
