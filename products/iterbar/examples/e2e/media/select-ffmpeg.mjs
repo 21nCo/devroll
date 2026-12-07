@@ -5,9 +5,8 @@
 // adding it to PATH changes no other tool.
 //
 // Usage: node media/select-ffmpeg.mjs <installed-ffmpeg-path> <install-command> <link-dir>
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { constants } from "node:fs";
 import { access, mkdir, rename, rm, stat, symlink } from "node:fs/promises";
 import { delimiter, isAbsolute, join, sep } from "node:path";
@@ -44,28 +43,15 @@ async function encodesVp9(binary, signal) {
   }
 }
 
-// Runs the install command in its own process group, so an abort stops the
-// shell and every process it started. Its output goes to stderr.
-async function runInstall(install, signal) {
+// Runs the install command and waits for it. An abort does not interrupt it:
+// the selector runs once in a CI step, and the job's own timeout and
+// cancellation stop the install (apt runs as root under sudo, beyond this
+// process's reach). Its output goes to stderr.
+function runInstall(install, signal) {
   signal.throwIfAborted();
-  const child = spawn("/bin/sh", ["-c", install], { stdio: ["ignore", 2, 2], detached: true });
-  const stop = () => {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // The group has already exited.
-    }
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  let status;
-  let exitSignal;
-  try {
-    [status, exitSignal] = await once(child, "close");
-  } finally {
-    signal.removeEventListener("abort", stop);
-  }
-  signal.throwIfAborted();
-  if (status !== 0) throw new Error(`The FFmpeg install command exited with ${status ?? exitSignal}`);
+  const result = spawnSync("/bin/sh", ["-c", install], { stdio: ["ignore", 2, 2] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`The FFmpeg install command exited with ${result.status ?? result.signal}`);
 }
 
 // Returns the directory to put first on PATH, or undefined when the FFmpeg
@@ -75,7 +61,7 @@ export async function selectFfmpeg(installed, install, linkDir, { signal = Abort
   const current = await onPath("ffmpeg", path);
   if (current && await encodesVp9(current, signal)) return undefined;
   console.error(current ? `${current} lacks libvpx-vp9; installing FFmpeg` : "FFmpeg is not on PATH; installing it");
-  await runInstall(install, signal);
+  runInstall(install, signal);
   if (!await encodesVp9(installed, signal)) throw new Error(`${installed} does not provide libvpx-vp9`);
   await mkdir(linkDir, { recursive: true });
   // Replace the link in one rename, so a concurrent reader never finds it missing.
