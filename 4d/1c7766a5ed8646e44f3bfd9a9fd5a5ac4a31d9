@@ -1,0 +1,21 @@
+products/iterbar/cli/README.md
+  s_3da22def69c7bc::t_3e8f9a657feb71 51-52
+products/iterbar/vite/README.md
+  s_3da22def69c7bc::t_7a05e91130393c 139-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d1c7766a5ed8646e44f3bfd9a9fd5a5ac4a31d9",
+  "prompts": {},
+  "sessions": {
+    "s_3da22def69c7bc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d8811271-e0e6-4176-8836-34d8879e608d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

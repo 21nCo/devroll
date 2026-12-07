@@ -1,0 +1,25 @@
+products/iterbar/bar/src/element.ts
+  s_e70af3977f9b97::t_6f05b05cefb37b 1399-1401,1404-1406
+products/iterbar/bar/test/drafts.pw.ts
+  s_e70af3977f9b97::t_ddede70cf3a087 312
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_e70af3977f9b97::t_d5ebc02dc38f2c 231-233,243-244,246-248,251
+products/iterbar/cli/src/store/store.test.ts
+  s_e70af3977f9b97::t_5f3d776d6ca335 141-142,145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "346648a0103dde25af662566d4e5e1d61d6eace1",
+  "prompts": {},
+  "sessions": {
+    "s_e70af3977f9b97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a5150613-7b12-447c-8418-7b7b77a9a269",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

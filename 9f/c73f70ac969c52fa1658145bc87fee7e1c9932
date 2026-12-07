@@ -1,0 +1,21 @@
+products/iterbar/cli/src/store/store.test.ts
+  s_ac3e81b9af613f::t_f5f2173d00a2bb 446-467
+products/iterbar/cli/src/store/store.ts
+  s_ac3e81b9af613f::t_15ba3ff1908178 3,423,433-436,438-439,442-446,451,455-459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fc73f70ac969c52fa1658145bc87fee7e1c9932",
+  "prompts": {},
+  "sessions": {
+    "s_ac3e81b9af613f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4574f4a8-0d60-4d91-a0dc-aa022f7f16e8",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

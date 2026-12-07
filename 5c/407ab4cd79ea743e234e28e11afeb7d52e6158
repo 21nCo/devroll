@@ -1,0 +1,23 @@
+packages/front-door-launcher/src/index.test.ts
+  s_002648ccb486a8::t_528fae3fcf84d2 1,4,8,140,146-147,345-422
+.github/workflows/verify.yml
+  s_002648ccb486a8::t_e50618b3c2db00 32-38
+.github/workflows/windows-process.yml
+  s_002648ccb486a8::t_5a9b405cd8ab76 37-40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5c407ab4cd79ea743e234e28e11afeb7d52e6158",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+products/iterbar/vite/src/check/index.ts
+  s_f7f19bc56629c9::t_ef233716f55b9d 169-170
+products/iterbar/vite/src/check/output.test.ts
+  s_f7f19bc56629c9::t_267f5488cb44df 431-438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2fa913e4aa77c7dc09a81b948132c842d10e377b",
+  "prompts": {},
+  "sessions": {
+    "s_f7f19bc56629c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "656c3a0c-deb3-49ea-b106-7622b0f5bc3c",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

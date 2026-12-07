@@ -1,0 +1,19 @@
+products/iterbar/core/src/contract.test.ts
+  s_84c3ae6e3088dc::t_cd8d9afefda07d 181
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75dce51fbadfc3427277f36fd912f7c787d34e15",
+  "prompts": {},
+  "sessions": {
+    "s_84c3ae6e3088dc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23cac-aebd-72a3-8b31-b70074bf3fdd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

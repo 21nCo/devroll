@@ -1,0 +1,21 @@
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_4fd6855d3ee7cc::t_84c2b794a795fa 142-148
+products/iterbar/cli/src/store/store.ts
+  s_4fd6855d3ee7cc::t_362536d251ac73 667-668,672-675,696-698
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2312aa4b902c5e60d4f39ea824f9bff273a65263",
+  "prompts": {},
+  "sessions": {
+    "s_4fd6855d3ee7cc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "61ef7e7a-fe6c-4e46-9f59-4e98961ebfd8",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

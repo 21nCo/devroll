@@ -1,0 +1,45 @@
+products/iterbar/bar/README.md
+  s_3da22def69c7bc::t_0f84d43f46dc87 94-98
+products/iterbar/bar/src/connection.ts
+  s_3da22def69c7bc::t_aad2d961892caf 312-322,381
+products/iterbar/bar/src/element.ts
+  s_3da22def69c7bc::t_2b1c42433f5987 1327-1334
+products/iterbar/bar/test/drafts.pw.ts
+  s_3da22def69c7bc::t_efbd902114908f 240-267,623-624,627
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_3da22def69c7bc::t_f6e20e819db190 33-34,51-52,66-67,81,101,109,114,148,179,181,190-191,196,216-233
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_3da22def69c7bc::t_177e9472bac41b 213-215,220-236
+products/iterbar/cli/src/daemon/routes.ts
+  s_3da22def69c7bc::t_8702f46488b136 16,287-294
+products/iterbar/cli/src/store/files.test.ts
+  s_3da22def69c7bc::t_3bf1a22a680b74 141-156
+products/iterbar/cli/src/store/files.ts
+  s_3da22def69c7bc::t_c147d10c23b549 98-100,106-110,113
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_3da22def69c7bc::t_85ed162c07effa 189,192-194,217-218,222-259
+products/iterbar/cli/src/store/store.test.ts
+  s_3da22def69c7bc::t_41006a77d9b1b5 127-143,404
+products/iterbar/cli/src/store/store.ts
+  s_3da22def69c7bc::t_228ea45aa487dc 101-102,109-113,286-290,444-446,448,545-549,557-558,560,567-569,571,575-576,578,582,584,586-591,593,604-613,634-635,638,640,687-708
+products/iterbar/core/src/contract.test.ts
+  s_3da22def69c7bc::t_845324813d6d2f 326-331
+products/iterbar/core/src/daemon.ts
+  s_3da22def69c7bc::t_55c4eef1ea7fc9 48-52,131-136,219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3231ac549554e4af4be70f9df918bd8bfefb98e5",
+  "prompts": {},
+  "sessions": {
+    "s_3da22def69c7bc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d8811271-e0e6-4176-8836-34d8879e608d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

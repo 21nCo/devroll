@@ -1,0 +1,29 @@
+products/iterbar/cli/src/mcp/tools.ts
+  s_c651e8101d5b89::t_54cfff734c3461 337
+products/iterbar/cli/src/mcp/winner-picks.ts
+  s_c651e8101d5b89::t_8992378b2b042b 79-80,267,294-297,335
+products/iterbar/skills/iterbar/SKILL.md
+  s_c651e8101d5b89::t_d0e5fcd4dc7502 231,233-238,298-299,305-307,313-315
+products/iterbar/skills/iterbar/references/tools.md
+  s_c651e8101d5b89::t_ee82f9769441ac 183-184
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_c651e8101d5b89::t_a367ad30be7362 71-74,76
+products/iterbar/cli/src/mcp/winner-pick-events.test.ts
+  s_c651e8101d5b89::t_b119c52956b982 126-127,190,195-198,746-757
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bddd708d93a13469130acf489a8558d84cd917e7",
+  "prompts": {},
+  "sessions": {
+    "s_c651e8101d5b89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81058614-4754-4db3-8221-f1f8ea2edfc2",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

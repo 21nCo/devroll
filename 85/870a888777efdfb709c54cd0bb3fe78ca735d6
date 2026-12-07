@@ -1,0 +1,32 @@
+products/iterbar/skills/iterbar/SKILL.md
+  s_40fd3fef369b6c::t_066a6c75f01de5 224-226,306-311
+  s_40fd3fef369b6c::t_a6a181c7055207 220-223
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_40fd3fef369b6c::t_a6a181c7055207 90-94,96-97
+  s_40fd3fef369b6c::t_066a6c75f01de5 95,129
+  s_ab09f7ac48d51b::t_72dc18aab83504 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "85870a888777efdfb709c54cd0bb3fe78ca735d6",
+  "prompts": {},
+  "sessions": {
+    "s_40fd3fef369b6c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239f7-6b6b-78e3-b530-76f5b75dd16e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_ab09f7ac48d51b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239f1-7e9d-7ae0-8bf6-57b07ed9af6a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

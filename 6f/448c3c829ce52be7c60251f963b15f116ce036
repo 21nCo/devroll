@@ -1,0 +1,75 @@
+scripts/workspace-test-scripts.test.mjs
+  s_e6b7f12ad90d00::t_8321b176e0a250 1-247
+  s_1e047eea81b06e::t_8db0d8d4d550aa 25,40,64,66-67,128,135-136,140
+  s_1e047eea81b06e::t_69ec85b04640ba 1-2,6,8,15,20,26,247
+  s_1e047eea81b06e::t_219a9721ec7636 25-26,33,39-40,45,47-48,64,66,96,171-172,214,223-224
+  s_1e047eea81b06e::t_100add2f0f1e7c 15
+  s_1e047eea81b06e::t_b60135019f6e54 223
+  s_1e047eea81b06e::t_296b6d40ce7526 64,66-67
+  s_c1e84e438f2109::t_73945340829103 81,140,161,170
+  s_c1e84e438f2109::t_5032c07a5128a8 47-48,97,122,124,126-128,171-172,214
+  s_a7e5e32c21d7b7::t_7704fba6628d7c 223
+  s_7acfbd280897e3::t_30d57883b3c17f 7
+  s_ebb8c18affe07e::t_8bda53d0176660 9-10,12-20,22-24,27-29,31-32,34-38,41-44,46,49-63,65,68-80,82-83,85-89,94-96,98-99,103-126,129-130,133-134
+  s_ebb8c18affe07e::t_eb07b3081d968d 3-5,84,90-93,141-160,162-164,173-189,191-213,215-216,218-222,225-233,236-246
+  s_ebb8c18affe07e::t_cc42088cb4961a 11,21,137-139,165-169,190,217
+turbo.json
+  s_e6b7f12ad90d00::t_7c9a8f31781c6f 23-24
+  s_1e047eea81b06e::t_ba96c49834ad51 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f448c3c829ce52be7c60251f963b15f116ce036",
+  "prompts": {},
+  "sessions": {
+    "s_1e047eea81b06e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a5-7846-72c0-bd02-11b35819e88e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_7acfbd280897e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239f1-7e9d-72c1-a050-8702b0f64c90",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_a7e5e32c21d7b7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239c2-ff68-75e0-b699-ee40c0e718ba",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c1e84e438f2109": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239d9-0a9b-7503-91e7-7c97b6b60032",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_e6b7f12ad90d00": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c7a-a552-7f83-98e1-1d82e03b1a1e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_ebb8c18affe07e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a68-eeeb-7060-8a9d-6c572675dc87",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

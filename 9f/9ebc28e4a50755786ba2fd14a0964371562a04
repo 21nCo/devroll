@@ -1,0 +1,24 @@
+products/iterbar/cli/src/daemon/test-support/client.ts
+  s_f6e5f58209771e::t_1ac37a023508ce 79,86,91,99-102,105-107
+products/iterbar/cli/src/daemon/access.test.ts
+  s_f6e5f58209771e::t_1ac37a023508ce 228-235
+products/iterbar/cli/src/daemon/routes.ts
+  s_f6e5f58209771e::t_1ac37a023508ce 81,165,268,291,321,335-342,345-347
+  s_f6e5f58209771e::t_8c65d0dea2bb7b 334
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f9ebc28e4a50755786ba2fd14a0964371562a04",
+  "prompts": {},
+  "sessions": {
+    "s_f6e5f58209771e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a54-8470-7ab3-9dbd-92fc5f469721",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

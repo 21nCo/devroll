@@ -1,0 +1,33 @@
+products/iterbar/bar/test/drafts.pw.ts
+  s_84c3ae6e3088dc::t_586dc6e9d6e0c3 259-260,276-358
+  s_ed4dc4df3f2b2a::t_09f5c5c0eb97af 359
+products/iterbar/bar/src/element.ts
+  s_84c3ae6e3088dc::t_ff73fbf552f955 253-254,383-384,1150,1172,1246,1248-1249,1257,1301,1303,1323,1661
+  s_84c3ae6e3088dc::t_7958d357a3ac78 1232-1233,1237,1247
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_84c3ae6e3088dc::t_586dc6e9d6e0c3 127-129,133-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "85227540c7dc5fbc39ee86adc90fbbac88582b68",
+  "prompts": {},
+  "sessions": {
+    "s_84c3ae6e3088dc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23cac-aebd-72a3-8b31-b70074bf3fdd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_ed4dc4df3f2b2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ccb-1f96-7450-998c-61b4f28cdc34",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

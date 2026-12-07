@@ -1,0 +1,21 @@
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_1e047eea81b06e::t_4c65f59c90ac2f 70-71
+products/iterbar/skills/iterbar/SKILL.md
+  s_1e047eea81b06e::t_1a7d8c5b5ec5f5 184-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a7fa225ace897cc9e52fee3000696a73f1f2c782",
+  "prompts": {},
+  "sessions": {
+    "s_1e047eea81b06e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a5-7846-72c0-bd02-11b35819e88e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

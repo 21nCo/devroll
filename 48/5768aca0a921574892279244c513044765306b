@@ -1,0 +1,62 @@
+products/iterbar/examples/e2e/test/media.pw.ts
+  s_d0740a4225d4a1::t_2fb314edad9121 11-12
+  s_d0740a4225d4a1::t_01a24db1e44ad8 8-10,16,29-41
+  s_d0740a4225d4a1::t_cfe18ebd155f81 1-7,13-15,17-28,42
+products/iterbar/examples/e2e/media/runner.fixture.mjs
+  s_d0740a4225d4a1::t_2fb314edad9121 32-33
+  s_d0740a4225d4a1::t_cfe18ebd155f81 1-31,34-36
+products/iterbar/examples/e2e/media/runner.test.mjs
+  s_d0740a4225d4a1::t_cfe18ebd155f81 1-114,119-121
+  s_d0740a4225d4a1::t_8aff33a5fb3839 115-118
+products/iterbar/examples/e2e/media/capture.mjs
+  s_d0740a4225d4a1::t_be36e1880d5eb2 1-25,27-35,37-39,42,44-84,86-118,122-135,137-141,152-158
+  s_d0740a4225d4a1::t_e306b5710bec6f 26,40
+  s_d0740a4225d4a1::t_1d515b09ce6029 85
+  s_d0740a4225d4a1::t_8aff33a5fb3839 136
+  s_d0740a4225d4a1::t_01a24db1e44ad8 142-151
+  s_d0740a4225d4a1::t_806c19952c74ff 119-121
+  s_d0740a4225d4a1::t_2844025c69a70f 36,41,43
+products/iterbar/examples/e2e/package.json
+  s_d0740a4225d4a1::t_1f6f23eb8b11d6 11
+  s_d0740a4225d4a1::t_cfe18ebd155f81 8,18
+  s_d0740a4225d4a1::t_02f1c06f5179d9 17
+products/iterbar/examples/e2e/media/README.md
+  s_d0740a4225d4a1::t_2fb314edad9121 1-18
+products/iterbar/examples/e2e/media/runner.mjs
+  s_d0740a4225d4a1::t_34f83e8e9c5982 1-2,4-22,25,32-64,68-75
+  s_d0740a4225d4a1::t_be36e1880d5eb2 26-31
+  s_d0740a4225d4a1::t_2fb314edad9121 65-67
+  s_d0740a4225d4a1::t_bfc16065304fdb 3,23-24
+products/iterbar/examples/e2e/media/vite-server.mjs
+  s_d0740a4225d4a1::t_be36e1880d5eb2 1-8,24,26,28,34-35,44-54,62
+  s_d0740a4225d4a1::t_806c19952c74ff 9,55-57,59-61
+  s_d0740a4225d4a1::t_ac83224ae1f10e 29-33,36
+  s_d0740a4225d4a1::t_685285d5f69e96 10-19,58
+  s_d0740a4225d4a1::t_8aff33a5fb3839 20-23,25,27,37-43
+pnpm-lock.yaml
+  s_a03c3f2aee0963::t_084cd9e42cd4bb 391-393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "485768aca0a921574892279244c513044765306b",
+  "prompts": {},
+  "sessions": {
+    "s_a03c3f2aee0963": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cd-634e-70f1-b9c2-956d121881af",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d0740a4225d4a1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cd-6519-72c3-82bc-3606c4310a8c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

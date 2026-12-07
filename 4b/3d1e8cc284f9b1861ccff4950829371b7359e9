@@ -1,0 +1,19 @@
+scripts/workspace-test-scripts.test.mjs
+  s_7acfbd280897e3::t_30d57883b3c17f 6,14-15,65-68,88-90,106-123,137,140,176,231-234,254,264,288-290,323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b3d1e8cc284f9b1861ccff4950829371b7359e9",
+  "prompts": {},
+  "sessions": {
+    "s_7acfbd280897e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239f1-7e9d-72c1-a050-8702b0f64c90",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

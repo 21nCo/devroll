@@ -1,0 +1,23 @@
+products/iterbar/bar/README.md
+  s_fcf12e917dced0::t_6ebc9a74e44da4 392-394
+products/iterbar/bar/src/element.ts
+  s_fcf12e917dced0::t_45d133949cca9a 1562-1564
+products/iterbar/bar/test/drafts.pw.ts
+  s_fcf12e917dced0::t_f79d4c627227bf 194-234,236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4a89e555a9ff936398c322d80ea1343f16612b6b",
+  "prompts": {},
+  "sessions": {
+    "s_fcf12e917dced0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c60-745e-7342-8c63-860351dc8100",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

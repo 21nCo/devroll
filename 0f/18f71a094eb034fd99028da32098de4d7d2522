@@ -1,0 +1,19 @@
+products/iterbar/vite/README.md
+  s_8232ffa91db5f4::t_ad87667a12a858 140,147-157,209-215
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f18f71a094eb034fd99028da32098de4d7d2522",
+  "prompts": {},
+  "sessions": {
+    "s_8232ffa91db5f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "59259169-0e21-42fe-8a0b-2c1d89e22e44",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

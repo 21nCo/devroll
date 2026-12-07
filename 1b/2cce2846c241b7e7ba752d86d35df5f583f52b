@@ -1,0 +1,49 @@
+products/iterbar/bar/README.md
+  s_8232ffa91db5f4::t_6c5fc09c825d5f 87-92
+products/iterbar/bar/src/batch.test.ts
+  s_8232ffa91db5f4::t_6a8d29fae5a197 1-141
+products/iterbar/bar/src/batch.ts
+  s_8232ffa91db5f4::t_7446385dc01df2 1-149
+products/iterbar/bar/src/connection.ts
+  s_8232ffa91db5f4::t_81ee36e19a97b6 135-136,145,148-151,156,280-303,564,584-585
+products/iterbar/bar/src/element.ts
+  s_8232ffa91db5f4::t_e981e2b148e030 2,242-243,372-374,376,1107,1119,1210-1224,1226-1230,1234-1235,1244-1249,1259-1260,1263,1275-1278,1285,1287-1288,1303,1637-1638
+products/iterbar/bar/test/drafts.pw.ts
+  s_8232ffa91db5f4::t_5c37cf4cd17e2d 3,206-207,210-232,339-475
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_8232ffa91db5f4::t_7c5bf589bf47bf 9-20,51-57,78,98-99,127-136,154-162,164-165,194,204
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_8232ffa91db5f4::t_a99ffdd12b6769 156-179
+products/iterbar/cli/src/daemon/http.ts
+  s_8232ffa91db5f4::t_3670a3ec26889b 78-79
+products/iterbar/cli/src/store/errors.ts
+  s_8232ffa91db5f4::t_a7d975435835ce 4-5,14,24
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_8232ffa91db5f4::t_9f1bee5ebe0cf3 1-65
+products/iterbar/cli/src/store/store.test.ts
+  s_8232ffa91db5f4::t_41dc5453e419d4 2,327-414
+products/iterbar/cli/src/store/store.ts
+  s_8232ffa91db5f4::t_5bf8895e90039f 374-377,388-390,439-456
+products/iterbar/core/src/contract.test.ts
+  s_8232ffa91db5f4::t_e43cf76d32d576 537-547
+products/iterbar/core/src/daemon.ts
+  s_8232ffa91db5f4::t_82a11daadccb12 162-163
+products/iterbar/core/src/feedback.ts
+  s_8232ffa91db5f4::t_6d20ded69ddaee 156-166,168-169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1b2cce2846c241b7e7ba752d86d35df5f583f52b",
+  "prompts": {},
+  "sessions": {
+    "s_8232ffa91db5f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "59259169-0e21-42fe-8a0b-2c1d89e22e44",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

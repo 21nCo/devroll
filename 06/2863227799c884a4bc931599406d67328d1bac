@@ -1,0 +1,19 @@
+products/iterbar/skills/README.md
+  s_377379984368fe::t_dcded9d5bf40c0 8-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "062863227799c884a4bc931599406d67328d1bac",
+  "prompts": {},
+  "sessions": {
+    "s_377379984368fe": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a54-8470-7f20-b070-df4f89421e94",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

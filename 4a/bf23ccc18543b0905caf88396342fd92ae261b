@@ -1,0 +1,25 @@
+products/iterbar/cli/src/mcp/daemon-client.test.ts
+  s_e70af3977f9b97::t_c438275719b54e 109,122,124,131
+products/iterbar/cli/src/mcp/errors.ts
+  s_e70af3977f9b97::t_86437e021fbe3d 5
+products/iterbar/cli/src/mcp/skill-docs.test.ts
+  s_e70af3977f9b97::t_f578536ba7c1ce 42-44
+products/iterbar/skills/iterbar/SKILL.md
+  s_e70af3977f9b97::t_c624581a268db9 68-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4abf23ccc18543b0905caf88396342fd92ae261b",
+  "prompts": {},
+  "sessions": {
+    "s_e70af3977f9b97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a5150613-7b12-447c-8418-7b7b77a9a269",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

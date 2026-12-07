@@ -1,0 +1,21 @@
+products/iterbar/bar/src/element.ts
+  s_fcf12e917dced0::t_f93b9c3c37f521 554-557,930-935,937,939-947,949-962,964-969,971,978-979,1465
+products/iterbar/bar/test/composer-panel.pw.ts
+  s_fcf12e917dced0::t_2282b6eeb922b8 47-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c2c826046ff6ebd1edfd9f443b0d4b3508fa65d",
+  "prompts": {},
+  "sessions": {
+    "s_fcf12e917dced0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c60-745e-7342-8c63-860351dc8100",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

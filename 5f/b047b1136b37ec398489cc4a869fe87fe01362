@@ -1,0 +1,27 @@
+products/iterbar/bar/src/drafts.ts
+  s_fcf12e917dced0::t_1b443e508ec3f3 43
+products/iterbar/bar/src/element.ts
+  s_fcf12e917dced0::t_320dc44a626e2c 318,859,866,868
+products/iterbar/bar/src/settings.ts
+  s_fcf12e917dced0::t_64ebe61ed2aca7 513
+products/iterbar/bar/src/threads.ts
+  s_fcf12e917dced0::t_70fa5af97661e3 233
+products/iterbar/bar/test/comment-shortcut.pw.ts
+  s_fcf12e917dced0::t_71da12023c0118 73-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5fb047b1136b37ec398489cc4a869fe87fe01362",
+  "prompts": {},
+  "sessions": {
+    "s_fcf12e917dced0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c60-745e-7342-8c63-860351dc8100",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

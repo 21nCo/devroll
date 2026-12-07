@@ -1,0 +1,21 @@
+package.json
+  s_1e047eea81b06e::t_18bf4b585b4fe3 28
+pnpm-lock.yaml
+  s_1e047eea81b06e::t_6dbc3180c0b2a5 30-31,3039-3042,6849-6852
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de4b1593980dab3654ba3e84cb7ee591893836db",
+  "prompts": {},
+  "sessions": {
+    "s_1e047eea81b06e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a5-7846-72c0-bd02-11b35819e88e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

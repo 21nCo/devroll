@@ -1,0 +1,21 @@
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_e3dfc99ae7a46f::t_8467c2c0fc7ffc 5,8,17-23,59-60,88-89,91-93,97-106
+products/iterbar/cli/src/store/store.ts
+  s_e3dfc99ae7a46f::t_f541fa8d071e71 459-461,503,510-511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4f7c85259685ac323692d1fc2d6d78ed7679b3b8",
+  "prompts": {},
+  "sessions": {
+    "s_e3dfc99ae7a46f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0e3402f6-61e9-443a-b88c-5242531ac815",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

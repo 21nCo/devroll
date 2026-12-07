@@ -1,0 +1,21 @@
+products/iterbar/examples/e2e/media/processes.mjs
+  s_412d6b51234f99::t_c599b8b7762db8 36,39,41,46-54,66-67,69,85-93,95-102,104-105,150-152,157,159,173-176,178-180,182-183
+products/iterbar/examples/e2e/media/record.mjs
+  s_412d6b51234f99::t_c599b8b7762db8 120-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7d4cd2fecccdd43fa919916da48f9c582b8ca57",
+  "prompts": {},
+  "sessions": {
+    "s_412d6b51234f99": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c5f-7de3-7240-b96d-69592b9e5de2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

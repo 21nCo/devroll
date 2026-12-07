@@ -1,0 +1,47 @@
+products/iterbar/bar/README.md
+  s_8232ffa91db5f4::t_c062ae64226df3 92-94
+products/iterbar/bar/src/element.ts
+  s_8232ffa91db5f4::t_05a585e4c0c359 245-246,1110,1123,1142,1269-1274,1328-1330
+products/iterbar/bar/test/drafts.pw.ts
+  s_8232ffa91db5f4::t_54fe6d7431bd9c 542-569
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_8232ffa91db5f4::t_5c11de689c826b 28-30,91,122,152,282
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_8232ffa91db5f4::t_33ae011ee958c6 180-212
+products/iterbar/cli/src/daemon/startup-failure.test.ts
+  s_8232ffa91db5f4::t_05d97745cce2ed 41,237-240,250-251
+products/iterbar/cli/src/store/crash.test.ts
+  s_8232ffa91db5f4::t_8f92a5dd0a4fbf 24-27,32,35,37-43,48,51-52
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_8232ffa91db5f4::t_3e7d6d8739afb2 8,18-19,59,83-85,87-89,92,94-96,98-99,102,104,106-107
+products/iterbar/cli/src/store/store.test.ts
+  s_8232ffa91db5f4::t_8460725eab7d3d 387-407,539-560
+products/iterbar/cli/src/store/store.ts
+  s_8232ffa91db5f4::t_51b8c9f1aee513 1,3-4,39,81,112-118,255-257,268,393,404-409,442-447,449,459-460,463,465,467-470,472-473,475-478,481-483,486-487,489,494-508,626-629,636-640
+products/iterbar/cli/src/store/test-support/helpers.ts
+  s_8232ffa91db5f4::t_fe5da10aa81f84 18,91
+products/iterbar/cli/src/store/test-support/store-process.mjs
+  s_8232ffa91db5f4::t_f8ca4941d3df11 7-8,29-34,42
+products/iterbar/core/src/contract.test.ts
+  s_8232ffa91db5f4::t_d27f70ee658238 549-555
+products/iterbar/core/src/feedback.ts
+  s_8232ffa91db5f4::t_08d7262d992136 165-170
+products/iterbar/core/src/layout.ts
+  s_8232ffa91db5f4::t_6c017e5405219b 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2aeed81709a2b30c7430d93feecc50a87d987802",
+  "prompts": {},
+  "sessions": {
+    "s_8232ffa91db5f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "59259169-0e21-42fe-8a0b-2c1d89e22e44",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

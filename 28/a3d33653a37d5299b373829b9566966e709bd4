@@ -1,0 +1,33 @@
+products/iterbar/vite/src/check/svelte.ts
+  s_002648ccb486a8::t_c03e9156a2a320 136-139,141-148,150-151
+  s_002648ccb486a8::t_59d0e2956dbff3 134-135,140,149,181,234,267
+  s_002648ccb486a8::t_5d48b46d599147 180,204-210
+  s_d45135e2d9b97b::t_a1da7448ad2a22 211-212
+products/iterbar/vite/src/check/svelte.test.ts
+  s_002648ccb486a8::t_59d0e2956dbff3 22,24-26
+  s_002648ccb486a8::t_5d48b46d599147 9-14,21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "28a3d33653a37d5299b373829b9566966e709bd4",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d45135e2d9b97b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d55-6643-7281-9a9c-c2c3fb41339a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

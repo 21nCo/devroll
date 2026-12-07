@@ -1,0 +1,25 @@
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_4fd6855d3ee7cc::t_135f67a95fe9fa 180,182,212-215
+products/iterbar/cli/src/daemon/routes.ts
+  s_4fd6855d3ee7cc::t_0ac65f76b49a08 242-245
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_4fd6855d3ee7cc::t_eb6853613641f9 25,178,181-186
+products/iterbar/cli/src/store/store.ts
+  s_4fd6855d3ee7cc::t_84a220b03ed806 52-55,100-104,134-140,281,415,435,537,548-552,555-556,559,561-564,590-597,600
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f2b619b534f25bd56fbb535449ee57c4b4aca2c",
+  "prompts": {},
+  "sessions": {
+    "s_4fd6855d3ee7cc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "61ef7e7a-fe6c-4e46-9f59-4e98961ebfd8",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,46 @@
+products/iterbar/bar/test/drafts.pw.ts
+  s_fcf12e917dced0::t_6dd9db7e872d37 21-23,26,194-243
+  s_fcf12e917dced0::t_6b6460d060a9c0 244
+products/iterbar/cli/src/store/store.ts
+  s_fcf12e917dced0::t_e9c1b3b2b8e7a2 1,3,84-85,134-149,259,267,269,632,634
+products/iterbar/bar/README.md
+  s_fcf12e917dced0::t_6dd9db7e872d37 397-399
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_fcf12e917dced0::t_f97e6d679b882c 217
+  s_fcf12e917dced0::t_0c154090f0bcc3 1,218,221-222,227
+  s_fcf12e917dced0::t_6dd9db7e872d37 3,189,205-216,219-220,223-226,228-229
+  s_d3e02a4dead8db::t_bd00813a129d4e 230-231
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_fcf12e917dced0::t_6dd9db7e872d37 59-64,171-172,175-178
+products/iterbar/cli/src/daemon/routes.ts
+  s_fcf12e917dced0::t_275a471002f971 309
+products/iterbar/core/src/daemon.ts
+  s_fcf12e917dced0::t_81638e600d1ea1 152
+  s_fcf12e917dced0::t_6dd9db7e872d37 153
+products/iterbar/bar/src/element.ts
+  s_fcf12e917dced0::t_6dd9db7e872d37 383-384,1213,1215,1221-1252,1292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c86dc35f618fa4819877e9910691bf960e4cb0a5",
+  "prompts": {},
+  "sessions": {
+    "s_d3e02a4dead8db": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c6d-e3ab-71f1-8b87-ee3dffbe59f6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_fcf12e917dced0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c60-745e-7342-8c63-860351dc8100",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

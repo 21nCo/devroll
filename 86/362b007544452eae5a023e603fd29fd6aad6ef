@@ -1,0 +1,29 @@
+products/iterbar/cli/src/daemon/routes.ts
+  s_fcf12e917dced0::t_c06774e34e0408 1,300-301,307-308
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_fcf12e917dced0::t_5a0b4b5afa633d 59-64,175-178
+products/iterbar/bar/src/element.ts
+  s_fcf12e917dced0::t_a0ce8af695db21 377-378,1161,1163,1172,1174,1182
+products/iterbar/cli/src/daemon/daemon.test.ts
+  s_fcf12e917dced0::t_283c79ec4eacb1 1,189,205,212-213,216,218-227
+products/iterbar/bar/test/drafts.pw.ts
+  s_fcf12e917dced0::t_86f414818c7333 194,198-199,222-225,233,238-239
+products/iterbar/core/src/daemon.ts
+  s_fcf12e917dced0::t_c591ddf5b4fdf3 152-153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86362b007544452eae5a023e603fd29fd6aad6ef",
+  "prompts": {},
+  "sessions": {
+    "s_fcf12e917dced0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c60-745e-7342-8c63-860351dc8100",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

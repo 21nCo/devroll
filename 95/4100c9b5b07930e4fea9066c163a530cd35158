@@ -1,0 +1,21 @@
+products/iterbar/cli/src/commands/check.ts
+  s_002648ccb486a8::t_92b72a095637c5 18-19,59-61
+products/iterbar/cli/src/commands/check.test.ts
+  s_002648ccb486a8::t_92b72a095637c5 89-93,96,99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "954100c9b5b07930e4fea9066c163a530cd35158",
+  "prompts": {},
+  "sessions": {
+    "s_002648ccb486a8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ced-6317-7061-abd6-b61b3db2074d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

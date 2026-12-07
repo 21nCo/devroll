@@ -1,0 +1,28 @@
+products/iterbar/bar/src/evidence/mask.ts
+  s_412d6b51234f99::t_9534d81ceb0db8 97-101,106-115
+  s_498cdbe7730651::t_361e86079c642d 116-117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "706d9a5789d6b8e0f7305bba3a9c1cee92129764",
+  "prompts": {},
+  "sessions": {
+    "s_412d6b51234f99": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c5f-7de3-7240-b96d-69592b9e5de2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_498cdbe7730651": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c87-58a1-7692-a9b5-321c9f0ae809",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

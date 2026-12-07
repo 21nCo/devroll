@@ -1,0 +1,47 @@
+products/iterbar/bar/src/batch.test.ts
+  s_10b3734eef5eb1::t_ed2bf8bfa27a3f 32,43,53,62,79,95,104,112,124,134,140-151,155,164
+products/iterbar/bar/src/batch.ts
+  s_10b3734eef5eb1::t_8662d80fa4b4a3 20-24,55,120-122
+products/iterbar/bar/src/element.ts
+  s_10b3734eef5eb1::t_b8d87ca12b0bb9 1163-1166
+products/iterbar/bar/test/drafts.pw.ts
+  s_10b3734eef5eb1::t_1ee18deebd03cc 428-433
+products/iterbar/bar/test/support/fake-daemon.ts
+  s_10b3734eef5eb1::t_869516f25ebd18 276-277
+products/iterbar/cli/src/daemon/startup-failure.test.ts
+  s_c34d1f5298bf77::t_02a508fa12bbd2 41-43,47
+products/iterbar/cli/src/store/full-disk.test.ts
+  s_10b3734eef5eb1::t_07ab52720429f6 60
+products/iterbar/cli/src/store/store.test.ts
+  s_c34d1f5298bf77::t_2cf955071e393e 488-489,506
+products/iterbar/cli/src/store/store.ts
+  s_10b3734eef5eb1::t_ba6be6bedbebab 444-445,448,455,493-497
+products/iterbar/core/src/contract.test.ts
+  s_10b3734eef5eb1::t_d9ab6677c8831f 545
+products/iterbar/core/src/feedback.ts
+  s_10b3734eef5eb1::t_9cb48b760e7203 170-174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "448d374671ac5a13eedac8369f6fd429930d115e",
+  "prompts": {},
+  "sessions": {
+    "s_10b3734eef5eb1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a663e06f-63a5-4c27-9ea1-b469af038569",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c34d1f5298bf77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "027abf40-e985-4b67-a7c8-f8b64dbfba78",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

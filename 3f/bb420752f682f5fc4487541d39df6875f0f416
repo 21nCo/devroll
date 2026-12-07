@@ -1,0 +1,39 @@
+pnpm-lock.yaml
+  s_b300838f1e0599::t_2dea5b72b5fdac 595-597
+products/iterbar/cli/README.md
+  s_b300838f1e0599::t_ad6e0c6e023b19 52-53
+products/iterbar/vite/README.md
+  s_b300838f1e0599::t_0c2fad50d50347 118,131-150
+products/iterbar/vite/package.json
+  s_b300838f1e0599::t_f52d714d295208 63
+products/iterbar/vite/src/check/analysis.ts
+  s_b300838f1e0599::t_00d22372affb53 10,605-606,608,618-624,640,645,650-667
+products/iterbar/vite/src/check/check.test.ts
+  s_b300838f1e0599::t_4f4d167f157ce0 157-162,1205,1208,1214-1219,1225,1253,1257-1258,1262,1265,1267-1270,1274-1275,1280,1284,1286,1322
+products/iterbar/vite/src/check/index.ts
+  s_b300838f1e0599::t_70c608ca0b1465 3-8,29,33-36,51-56,68-83,85-87,89,96,104-115,117-122,125-127,129-130,132-175,177-178,180-183,185-186,188,190,192-194
+products/iterbar/vite/src/check/output.test.ts
+  s_b300838f1e0599::t_9f880418904824 1-460
+products/iterbar/vite/src/check/output.ts
+  s_b300838f1e0599::t_8c4ac34ba97971 1-126
+products/iterbar/vite/src/check/usage.ts
+  s_b300838f1e0599::t_22fb917debd4e1 29-35,42-54,56-57,59-73,76-85,87-88,90-92,95-97,100-103,106-112,115-121,131-133
+products/iterbar/vite/src/index.ts
+  s_b300838f1e0599::t_22fafb4e9b0dd2 7,231-233,358-363,379-391
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3fbb420752f682f5fc4487541d39df6875f0f416",
+  "prompts": {},
+  "sessions": {
+    "s_b300838f1e0599": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fabc45d7-422e-41d7-80b1-1cbcf7476e90",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
