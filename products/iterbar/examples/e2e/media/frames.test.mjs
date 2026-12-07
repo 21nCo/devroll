@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { videoFps } from "./encode.mjs";
-import { finishScreencast } from "./frames.mjs";
+import { finishScreencast, frameRecorder } from "./frames.mjs";
 
 function mockPage(frames, reused, done, lateTimestamp) {
   return {
@@ -42,21 +42,28 @@ test("holds a sparse live frame for the full half-second pause before Done", asy
   assert.equal((sequence[2][0] - sequence[1][0]) * 1_000 / videoFps, 500);
 });
 
-test("a delayed first delivery does not shorten the pause before Done", async () => {
-  // Chromium captures the first frame at 1,000 ms but delivers it to Node at
+test("times Done on the frames' clock when the first frame arrives late", async () => {
+  // Chromium captures the first frame at 1,000 ms and Node receives it at
   // 1,100 ms. The last live frame is captured at 1,120 ms and Done is
-  // confirmed at 1,620 ms on the same wall clock. Timing Done from the first
-  // delivery would place it at tick 26 (a 400 ms hold); the capture clock
-  // keeps the full 500 ms.
+  // verified at 1,620 ms, so the pause before Done must stay 500 ms.
+  let wall = 1_100;
+  let mono = 50;
+  const recorder = frameRecorder({ wallNow: () => wall, monoNow: () => mono });
+  assert.throws(() => recorder.now(), /No screencast frame/);
   const composer = Buffer.from("composer image");
   const working = Buffer.from("working image");
   const done = Buffer.from("verified Done screenshot");
-  const frames = [{ data: composer, timestamp: 1_000 }, { data: working, timestamp: 1_120 }];
-  const page = mockPage(frames, working, done);
+  recorder.onFrame({ data: composer, timestamp: 1_000 });
+  mono += 30;
+  recorder.onFrame({ data: working, timestamp: 1_120 });
 
-  const sequence = await finishScreencast(page, frames, "comment-to-done.jpg", 1_620);
-  assert.deepEqual(sequence.at(-1), [31, done]);
-  assert.equal((sequence.at(-1)[0] - sequence.at(-2)[0]) * 1_000 / videoFps, 500);
+  // A system clock correction after the first frame does not move Done.
+  wall += 10_000;
+  mono += 490;
+  const page = mockPage(recorder.frames, working, done);
+  const sequence = await finishScreencast(page, recorder.frames, "comment-to-done.jpg", recorder.now());
+  assert.deepEqual(sequence, [[0, composer], [6, working], [31, done]]);
+  assert.equal((sequence[2][0] - sequence[1][0]) * 1_000 / videoFps, 500);
 });
 
 test("fresh timestamps alone do not make a frozen screencast usable", async () => {

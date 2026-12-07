@@ -1,8 +1,27 @@
 import { videoFps } from "./encode.mjs";
 
-// Frame timestamps are wall-clock milliseconds from Chromium's compositor.
-// doneAt must come from the same clock (Date.now()) so a late first delivery
-// cannot shift the Done frame against the live frames.
+// Chromium stamps each screencast frame with the wall-clock time of its swap,
+// in milliseconds. The recorder reads the wall clock once, when the first frame
+// arrives, and measures later times from there with the monotonic clock. Done
+// then shares the frames' origin even when delivery lags capture, and a system
+// clock correction during the capture cannot stretch or cut the final hold.
+export function frameRecorder({ wallNow = Date.now, monoNow = () => performance.now() } = {}) {
+  const frames = [];
+  let anchor;
+  return {
+    frames,
+    onFrame({ data, timestamp }) {
+      anchor ??= { wall: wallNow(), mono: monoNow() };
+      frames.push({ data, timestamp });
+    },
+    now() {
+      if (!anchor) throw new Error("No screencast frame has arrived yet");
+      return anchor.wall + monoNow() - anchor.mono;
+    },
+  };
+}
+
+// doneAt is the recorder's now() once the Done state is verified.
 export async function finishScreencast(page, frames, donePath, doneAt) {
   await page.screencast.stop();
 
