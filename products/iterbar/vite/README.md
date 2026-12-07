@@ -219,6 +219,8 @@ original host, add its `https` origin to `origins` (and the host to
 
 ## Options
 
+- `evidence`: set to `true` to capture console, error, network, and WebSocket
+  evidence for feedback. The bar starts no collectors by default.
 - `projectRoot`: the project whose `.iterbar/` store the daemon serves,
   relative to Vite's root (default: Vite's root). Use the directory your
   coding agent runs `iterbar mcp` in, so both reach the same daemon. Source

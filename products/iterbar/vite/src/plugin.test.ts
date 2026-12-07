@@ -178,6 +178,13 @@ describe("iterbar() in vite dev", () => {
     expect(client.body).toContain(`commentShortcut: ${JSON.stringify(commentShortcut)}, devServer: devServer(about)`);
   });
 
+  it.each([true, false])("passes evidence %j to the bar's mount call", async (evidence) => {
+    const { port } = await devServer({ plugins: [iterbar({ evidence })] });
+    const client = await get(port, `/@id/${CLIENT_ID}`);
+    expect(client.status).toBe(200);
+    expect(client.body).toMatch(new RegExp(`mountIterbarBar\\(\\{[^}]+evidence: ${evidence},`));
+  });
+
   it.each(["mm", "1"])("rejects an unsupported commentShortcut %j", (commentShortcut) => {
     expect(() => iterbar({ commentShortcut })).toThrow("commentShortcut must be a single letter or an empty string");
   });

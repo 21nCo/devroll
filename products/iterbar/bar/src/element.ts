@@ -415,7 +415,7 @@ export class IterbarBarElement extends ElementBase {
   #composerObserver: ResizeObserver | null = null;
   /** Releases this bar's use of the page's evidence collectors; set while the bar is in the document. */
   #releaseEvidence: (() => void) | null = null;
-  #evidence = true;
+  #evidence = false;
   /** The evidence of the comment Send is sending on its own, while it is being collected. */
   #sendEvidence: EvidenceCapture | null = null;
   /** The evidence of the batch Send all is sending, from when it was pressed, and the drafts it sends. */
@@ -423,6 +423,7 @@ export class IterbarBarElement extends ElementBase {
 
   constructor() {
     super();
+    this.#composer.evidence.setEnabled(this.#evidence);
     this.#root = this.attachShadow({ mode: "open" });
     applyBarStyles(this.#root);
     registerBarFonts();
@@ -650,7 +651,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /**
-   * Whether the bar records the page's console, error, network and WebSocket evidence and attaches it to comments; on
+   * Whether the bar records the page's console, error, network and WebSocket evidence and attaches it to comments; off
    * by default. Turned off, it starts no collectors (stopping them unless another bar uses them), and no comment is
    * posted with evidence from then on: drafts already in the tray lose theirs, and a send or Send all still collecting
    * stops and posts without.

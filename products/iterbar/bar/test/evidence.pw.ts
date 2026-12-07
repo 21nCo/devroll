@@ -372,8 +372,8 @@ test("the collectors run only while a bar that uses evidence is in the page, and
   }));
   expect(await patched()).toEqual({ fetch: false, console: false });
 
-  // Off: no collectors, and the composer offers no evidence.
-  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, evidence: false });
+  // By default: no collectors, and the composer offers no evidence.
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token });
   expect(await patched()).toEqual({ fetch: false, console: false });
   await inBar(page, "[data-role=comment]").click();
   await page.locator("main").click({ position: { x: 5, y: 5 } });
@@ -394,9 +394,10 @@ test("the collectors run only while a bar that uses evidence is in the page, and
     (document.querySelector("iterbar-bar") as unknown as { evidence: boolean }).evidence = true;
   });
   expect(await patched()).toEqual({ fetch: true, console: true });
-  await page.evaluate(() => document.querySelector("iterbar-bar")!.remove());
+  const mounted = await page.locator("iterbar-bar").elementHandle();
+  await mounted.evaluate((bar) => bar.remove());
   expect(await patched()).toEqual({ fetch: false, console: false });
-  await page.evaluate(() => document.body.append(document.createElement("iterbar-bar")));
+  await mounted.evaluate((bar) => document.body.append(bar));
   expect(await patched()).toEqual({ fetch: true, console: true });
 });
 
