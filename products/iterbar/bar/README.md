@@ -276,7 +276,7 @@ stored comment appears, before sending it again. Sends are never retried automat
 
 ## Evidence
 
-While a bar is in the page it runs [catchfn](https://www.npmjs.com/package/catchfn)'s
+With evidence enabled, a connected bar runs [catchfn](https://www.npmjs.com/package/catchfn)'s
 console, error, network and WebSocket collectors (one set for the page, kept
 until the last bar leaves it, which restores what they patched). Each comment
 carries an evidence attachment: the events from 30 s before the comment is
@@ -357,8 +357,9 @@ draft that fails keeps its evidence, and the next Send all opens a new window.
   (epoch ms), "omittedEvents", "events": [...] }`. The item's
   `evidence.window` has the same window as ISO timestamps and the number of
   events attached.
-- Set the bar's `evidence` property (or `mountIterbarBar({ evidence: false })`)
-  to `false` to run no collectors and attach no evidence. From then on no
+- Evidence capture is off by default. Opt in with `iterbar({ evidence: true })`
+  in Vite, `mountIterbarBar({ evidence: true })`, or the bar's `evidence` property.
+  Set the property to `false` to stop collection and discard pending evidence. From then on no
   comment is posted with evidence: drafts in the tray lose theirs, and a Send
   or Send all still collecting stops and posts without.
 

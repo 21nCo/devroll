@@ -16,7 +16,7 @@ import { iterbarPaths } from "@iterbar/core/node";
 import { validateEvidenceEvent } from "catchfn";
 import { APPS, projectRoot, startVite } from "./support/apps.js";
 
-// The bar in each example app's vite dev attaches the console, error, network and WebSocket evidence of the 30 s before
+// Once opted in, the bar in each app's vite dev attaches console, error, network and WebSocket evidence of the 30 s before
 // and 5 s after a comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence
 // event v1 format, with Authorization and Cookie values redacted and no bodies; console arguments and error messages,
 // names, values and scripts masked whole, keeping only numeric locations; a draft whose evidence the user removed is
@@ -154,6 +154,16 @@ for (const app of APPS) {
         await page.goto(`${dev.origin}/`);
         await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
         info = await daemonInfo(root);
+        const mountedBar = page.locator("iterbar-bar");
+        // SvelteKit wraps fetch itself. The bar's browser test checks fetch in an otherwise unmodified page.
+        const initialEvidence = await mountedBar.evaluate((element) => ({
+          enabled: (element as HTMLElement & { evidence: boolean }).evidence,
+          nativeConsole: Function.prototype.toString.call(console.error).includes("[native code]"),
+        }));
+        expect(initialEvidence).toEqual({ enabled: false, nativeConsole: true });
+        await mountedBar.evaluate((element) => {
+          (element as HTMLElement & { evidence: boolean }).evidence = true;
+        });
 
         // Before the window: 40 s before the comment.
         await mark(page, "too-early");

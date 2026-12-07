@@ -77,7 +77,8 @@ async function capturePage(page, preview, stage, signal) {
 
   await commentButton.click();
   await page.locator("#hero").click();
-  await bar.locator("[data-role=composer-evidence]").uncheck();
+  const evidence = bar.locator("[data-role=composer-evidence]");
+  if (await evidence.isVisible()) await evidence.uncheck();
   await bar.locator("[data-role=composer-text]").fill(comment);
   await shot(mediaNames[0]);
   await wait(900, undefined, { signal });

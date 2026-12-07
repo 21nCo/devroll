@@ -19,6 +19,8 @@ export type { IterbarAbout, PackageUpdate, UpdatesResponse } from "./about.js";
 export interface IterbarPluginOptions {
   /** The bare letter that toggles comment mode (defaults to `c`); an empty string disables this shortcut. */
   readonly commentShortcut?: string;
+  /** Enable console, error, network and WebSocket evidence collection in the bar. Defaults to off. */
+  readonly evidence?: boolean;
   /**
    * The project whose `.iterbar/` store the daemon serves; relative to Vite's root. Defaults to Vite's root. Use the
    * directory your coding agent runs `iterbar mcp` in, so both reach the same daemon.
@@ -60,8 +62,11 @@ function withBase(base: string, path: string): string {
  * The client module: mounts the bar once the dev server has answered with the daemon's URL and token. `project` is the
  * project's root folder: the bar keeps its place per project and fills it into "Use with your agent".
  */
-function clientModule(configUrl: string, updatesUrl: string, project: string, commentShortcut?: string): string {
+function clientModule(
+  configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
+): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
+  const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence},`;
   return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
 
 async function readConfig() {
@@ -94,7 +99,7 @@ function devServer(about) {
 if (typeof document !== "undefined") {
   // Not awaited at the top level, so an app that imports this module never waits on it to start.
   void readConfig().then(({ daemonUrl, token, about }) =>
-    mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption} devServer: devServer(about) }));
+    mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption}${evidenceOption} devServer: devServer(about) }));
 }
 `;
 }
@@ -130,10 +135,13 @@ interface ServerState {
  * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
-  const { commentShortcut } = options;
+  const { commentShortcut, evidence } = options;
   if (commentShortcut !== undefined
     && (typeof commentShortcut !== "string" || (commentShortcut !== "" && !/^\p{L}$/u.test(commentShortcut)))) {
     throw new TypeError("Iterbar: commentShortcut must be a single letter or an empty string.");
+  }
+  if (evidence !== undefined && typeof evidence !== "boolean") {
+    throw new TypeError("Iterbar: evidence must be a boolean.");
   }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
   /**
@@ -259,7 +267,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
             withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
-            resolve(config.root, options.projectRoot ?? "."), commentShortcut,
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence,
           );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {
