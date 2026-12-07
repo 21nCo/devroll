@@ -1292,7 +1292,7 @@ export class IterbarBarElement extends ElementBase {
     const problem = this.#sendProblem(this.#drafts[0]!.pick);
     if (!connection || problem) {
       this.#batchError = problem;
-      this.#renderDrafts();
+      this.#renderDrafts(true);
       return;
     }
     const tray = [...this.#drafts];
@@ -1305,7 +1305,7 @@ export class IterbarBarElement extends ElementBase {
       : null;
     const batchEvidence = evidence ? { capture: evidence, drafts: new Set(tray) } : null;
     this.#batchEvidence = batchEvidence;
-    this.#renderDrafts();
+    this.#renderDrafts(true);
     let plan;
     try {
       plan = await planBatch(this.#batches, tray, (id) => connection.batchFeedback(id), () => localId("batch"));
@@ -1315,7 +1315,7 @@ export class IterbarBarElement extends ElementBase {
       if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
       if (!(error instanceof BatchCheckError)) throw error;
       this.#batchError = `Could not check which comments of this batch the daemon already has (${error.message}). Nothing was sent; Send all checks again.`;
-      this.#renderDrafts();
+      this.#renderDrafts(true);
       this.#announce(this.#batchError);
       return;
     }
@@ -1342,7 +1342,7 @@ export class IterbarBarElement extends ElementBase {
       }
       draft.state = "sending";
       draft.error = null;
-      this.#renderDrafts();
+      this.#renderDrafts(true);
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
         // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
@@ -1450,16 +1450,20 @@ export class IterbarBarElement extends ElementBase {
       : "";
     this.#batchError = [notSent, old].filter(Boolean).join(" ") || null;
     this.#picker.mark(null);
-    this.#renderDrafts();
+    this.#renderDrafts(true);
     if (this.#batchError) {
       this.#announce(this.#batchError);
     } else {
       // A full batch sends the rest in a new one, apart from the comments the store already had.
       this.#announce(`Sent ${sent} ${sent === 1 ? "comment" : "comments"}${split ? "" : " as one batch"}.`);
-      // Focus moves with the switch only if it was in the panel; a user who went on to write a comment keeps it.
+      // Focus moves into the inbox only if it was still in the panel (the tray's re-render keeps it there); a user who
+      // went on to write a comment or back to the page keeps it.
       const focused = this.#root.activeElement;
       const inPanel = focused !== null && this.#panel.contains(focused);
-      if (this.#state.panel === "drafts" && this.#drafts.length === 0) this.#openPanel("inbox", inPanel);
+      if (this.#state.panel === "drafts" && this.#drafts.length === 0) {
+        this.#openPanel("inbox", false);
+        if (inPanel && !this.#panel.hidden) this.#threads.focusFirst();
+      }
     }
   }
 
@@ -1512,12 +1516,26 @@ export class IterbarBarElement extends ElementBase {
     this.#tray.refreshEvidence(this.#draftViews());
   }
 
-  #renderDrafts(): void {
+  /**
+   * Renders the tray. With `keepFocus` (Send all's renders), focus that was in the panel stays there: Send all is
+   * disabled while a batch is sent and hidden once the tray empties, and a sent draft's row goes, so focus on any of
+   * them moves to the panel's Close button. Other callers place focus themselves.
+   */
+  #renderDrafts(keepFocus = false): void {
+    const focused = this.#root.activeElement;
+    const inPanel = keepFocus && focused !== null && this.#panel.contains(focused);
     this.#tray.render(this.#draftViews(), this.#sendingBatch, this.#batchError);
+    if (inPanel && !this.#panel.hidden && !this.#usableInPanel(this.#root.activeElement)) this.#panelClose.focus();
     this.#pins.updateDrafts(this.#drafts.map((draft) => ({ id: draft.id, element: draft.pick.element })));
     this.#renderCounts();
     // The settings' Clear drafts follows the drafts and whether a batch is being sent.
     if (this.#state.panel === "settings") this.#renderSettings(false);
+  }
+
+  /** Whether `element` is a control in the open panel that can still take keys: in it, rendered and not disabled. */
+  #usableInPanel(element: Element | null): boolean {
+    if (element === null || !this.#panel.contains(element) || !isRendered(element)) return false;
+    return !(element as Element & { disabled?: boolean }).disabled;
   }
 
   /** Updates the toolbar's open-feedback count from the inbox. */
