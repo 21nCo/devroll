@@ -1,0 +1,27 @@
+products/iterbar/bar/src/element.ts
+  s_0b595a75d37fef::t_673d65ded78aa3 1295,1308,1318,1345,1453,1519-1524,1526
+  s_0b595a75d37fef::t_2addc0617f77a7 1459-1460,1463-1466,1525,1528,1535-1538
+  s_0b595a75d37fef::t_29db08ff2df7ca 1539-1540
+products/iterbar/bar/test/drafts.pw.ts
+  s_0b595a75d37fef::t_2d8708f44f5c5f 882-931
+products/iterbar/bar/src/threads.ts
+  s_0b595a75d37fef::t_2addc0617f77a7 300-304
+products/iterbar/bar/README.md
+  s_0b595a75d37fef::t_bb5c2890eee3eb 396-399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04d0b6e56f9fe66b087bd3d70cf309c8f7acc7b6",
+  "prompts": {},
+  "sessions": {
+    "s_0b595a75d37fef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e857ee10-cfd4-4235-bc33-70734da0cee7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

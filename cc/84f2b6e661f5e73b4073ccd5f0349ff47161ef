@@ -1,0 +1,21 @@
+products/iterbar/bar/README.md
+  s_0b595a75d37fef::t_47641b2c51a30f 397-400
+products/iterbar/bar/test/drafts.pw.ts
+  s_0b595a75d37fef::t_47641b2c51a30f 883-887,889,899-908,922
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cc84f2b6e661f5e73b4073ccd5f0349ff47161ef",
+  "prompts": {},
+  "sessions": {
+    "s_0b595a75d37fef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e857ee10-cfd4-4235-bc33-70734da0cee7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
