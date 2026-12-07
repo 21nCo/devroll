@@ -2,9 +2,9 @@
 
 Iterbar is a dev-mode bar for iterating on a web UI with a local coding agent. In your running dev page you switch
 between design variants of a section and point at an element to leave a comment (on the variant you prefer, say); the
-feedback includes the element, its source location, a screenshot, and the active variants. A coding agent such as
-Claude Code, Codex or Cursor receives it through an MCP server. The agent changes the code and answers in the same
-thread, and you see its replies and statuses live in the bar.
+feedback includes the element, the active variants, a screenshot when available, and source locations for stamped
+React and Svelte elements. A coding agent such as Claude Code, Codex or Cursor receives it through an MCP server.
+The agent changes the code and answers in the same thread, and you see its replies and statuses live in the bar.
 
 ```bash
 npx iterbar init --agent claude
@@ -16,8 +16,8 @@ Requires Node.js 22.13 or newer.
 
 ## Quick start: leave feedback in your dev page
 
-In a new folder with Node.js 22.13 or newer, initialize a small Vite app and set up Iterbar for
-[Claude Code](https://code.claude.com/docs/en/setup). The
+Start in an empty folder outside any Git repository, with Node.js 22.13 or newer and
+[Claude Code](https://code.claude.com/docs/en/setup) installed and signed in. The
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md)
 also covers Codex and Cursor.
 
@@ -54,9 +54,9 @@ also covers Codex and Cursor.
    when the bar loads. In the bar, choose **Comment**, click the heading, type “Please make this heading
    friendlier”, and press **Send**.
 
-4. In a second terminal in the same folder, start `claude` and approve the project’s Iterbar MCP server when
-   prompted. Paste the prompt printed by `init` so the agent can read the feedback and reply. Open **Inbox**
-   in the bar to see the reply on the page.
+4. In a second terminal in the same folder, run `claude --mcp-config .mcp.json --strict-mcp-config` so the demo uses
+   this project's Iterbar MCP server. Approve it if prompted. Paste the prompt printed by `init` so the agent can read
+   the feedback and reply. Open **Inbox** in the bar to see the reply on the page.
 
 Stop Vite with Ctrl+C when you finish.
 
