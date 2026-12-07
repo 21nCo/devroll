@@ -1,0 +1,23 @@
+products/iterbar/examples/e2e/media/frames.mjs
+  s_89dbcbe948583a::t_e2e40be3886443 3-24
+products/iterbar/examples/e2e/media/frames.test.mjs
+  s_89dbcbe948583a::t_8bd25cd6442a8a 4,45-46,48-52,56-58,60-66
+products/iterbar/examples/e2e/media/record.mjs
+  s_89dbcbe948583a::t_c8dd2a274b8232 8,54,70-72,112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a3925759d118e9cf133d81c08b170d26df5f19a5",
+  "prompts": {},
+  "sessions": {
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
