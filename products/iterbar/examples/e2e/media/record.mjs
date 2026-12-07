@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { bearerAuthorization, feedbackListResponseSchema, feedbackSchema, SCHEMA_VERSION } from "@iterbar/core";
 import { chromium, expect } from "@playwright/test";
+import { daemonAgent } from "./agent.mjs";
 import { checkEncoder, encodeVideo, videoFps } from "./encode.mjs";
 import { finishScreencast, frameRecorder } from "./frames.mjs";
 import { mediaNames } from "./runner.mjs";
@@ -49,8 +50,9 @@ async function waitForFirstFrame(ready, signal) {
   if (!ready.aborted) throw new Error("Chromium did not start delivering screencast frames");
 }
 
-async function capturePage(page, preview, stage, signal) {
+async function capturePage(page, preview, stage, signal, answerer) {
   const { daemon, send } = await connect(preview, signal);
+  const agent = answerer ?? daemonAgent(send);
   const recorder = frameRecorder();
   const shot = (name) => page.screenshot({ path: join(stage, name), quality: 92, animations: "disabled", caret: "hide" });
   const bar = page.locator("iterbar-bar");
@@ -100,12 +102,11 @@ async function capturePage(page, preview, stage, signal) {
   const badge = thread.locator(".badge");
   await expect(badge).toHaveText("Open");
   await wait(500, undefined, { signal });
-  const path = `/feedback/${encodeURIComponent(created.id)}`;
-  await send(`${path}/status`, { status: "working" });
+  await agent.setStatus(created.id, "working", "open");
   await expect(badge).toHaveText("In progress");
   await wait(500, undefined, { signal });
-  await send(`${path}/replies`, { author: { kind: "agent", name: "Iterbar media script" }, text: reply });
-  await send(`${path}/status`, { status: "done" });
+  await agent.reply(created.id, reply);
+  await agent.setStatus(created.id, "done", "working");
   await expect(badge).toHaveText("Done");
   const message = thread.locator(".reply-text");
   await expect(message).toHaveText(reply);
@@ -113,7 +114,10 @@ async function capturePage(page, preview, stage, signal) {
   return finishScreencast(page, recorder.frames, join(stage, mediaNames[1]), recorder.now());
 }
 
-export async function record(preview, stage, signal) {
+// Records the capture against the preview. The agent's reply and status changes
+// go through `agent` when given (see agent.mjs), otherwise straight to the
+// preview's daemon.
+export async function record(preview, stage, signal, agent) {
   signal.throwIfAborted();
   await checkEncoder(signal);
   const browser = await chromium.launch({
@@ -135,7 +139,7 @@ export async function record(preview, stage, signal) {
     });
     context.setDefaultTimeout(10_000);
     const page = await context.newPage();
-    sequence = await capturePage(page, preview, stage, signal);
+    sequence = await capturePage(page, preview, stage, signal, agent);
   } finally {
     signal.removeEventListener("abort", onAbort);
     await close();

@@ -7,18 +7,28 @@ pnpm --filter '@iterbar/example-vite-react^...' build
 pnpm --filter @iterbar/examples-e2e exec playwright install chromium
 ```
 
-Start the React example's Vite dev server in one terminal. The example's daemon uses the store under `products/iterbar/examples/vite-react/.iterbar/`. Use a disposable checkout for each take so the store starts empty.
+Pass an output directory that does not exist yet; its parent directory must exist.
+
+```sh
+pnpm --filter @iterbar/examples-e2e capture:media /absolute/path/to/new-media-directory
+```
+
+The command starts a disposable preview of the React example, captures against it and stops it. The preview serves a copy of the example's sources from a new folder in the system's temporary directory, with a fresh Iterbar store, on a free port of 127.0.0.1. The capture answers the comment as a coding agent would, through `iterbar mcp`: it replies and marks the thread Done. Once the capture ends, whether it succeeded, failed or was interrupted with Ctrl+C or SIGTERM, the command waits for the preview's Vite to exit, then removes the copy and its store. It runs one capture of the example at a time and refuses a second while one runs. A capture killed outright (SIGKILL) leaves its lock file in the temporary directory; the next capture names the file to remove. A preview you already run from the example's own folder is left alone: the copy has its own store, port and Vite cache.
+
+The capture uses a fresh Chromium context at 1200 × 750 with the bar's bundled typeface and fixed pauses between steps. It records the React example as it posts a scripted comment, replies and marks the thread Done. The destination receives `composer.jpg`, `comment-to-done.jpg` and `comment-to-done.webm` together after encoding succeeds.
+
+## Capture against a preview you run
+
+To capture against a preview you start yourself, start the React example's Vite dev server in one terminal. The example's daemon uses the store under `products/iterbar/examples/vite-react/.iterbar/`. Use a disposable checkout for each take so the store starts empty.
 
 ```sh
 pnpm --filter @iterbar/example-vite-react dev --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-From another terminal at the checkout root, pass that URL and an output directory that does not exist yet. Its parent directory must exist.
+From another terminal at the checkout root, pass that URL before the output directory.
 
 ```sh
 pnpm --filter @iterbar/examples-e2e capture:media http://127.0.0.1:5173/ /absolute/path/to/new-media-directory
 ```
 
-The capture uses a fresh Chromium context at 1200 × 750 with the bar's bundled typeface and fixed pauses between steps. It records the React example as it posts a scripted comment, replies through the preview's Iterbar daemon and marks the thread Done. The destination receives `composer.jpg`, `comment-to-done.jpg` and `comment-to-done.webm` together after encoding succeeds.
-
-Stop Vite in the first terminal when you're finished. The preview's store contains the captured thread. Run one capture at a time against the disposable preview.
+This capture replies and marks the thread Done straight through the preview's Iterbar daemon. Stop Vite in the first terminal when you're finished. The preview's store contains the captured thread. Run one capture at a time against the preview.

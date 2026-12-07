@@ -14,9 +14,10 @@
   },
   "devDependencies": {
     "@iterbar/cli": "workspace:*",
+    "@iterbar/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "1.64.1",
     "@types/node": "^22.15.30",
-    "@iterbar/core": "workspace:*",
     "catchfn": "0.1.1",
     "typescript": "^5.8.3"
   }
