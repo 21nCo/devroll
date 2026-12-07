@@ -45,8 +45,8 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 - `dev` starts the daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and
   writes its address and token to `<root>/.iterbar/daemon.json`.
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
-  `wait_for_feedback`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the project's daemon
-  (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
+  `wait_for_feedback`, `get_slot_picks`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the
+  project's daemon (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
 - `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (`iterbar()` in
   its Vite config analyses the `Variants` usages; a build whose output shows no Iterbar package or import can pass
   without it), and

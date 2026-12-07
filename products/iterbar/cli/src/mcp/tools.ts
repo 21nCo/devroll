@@ -5,6 +5,7 @@ import {
   feedbackKindSchema,
   feedbackStatusSchema,
   idSchema,
+  pageUrlSchema,
   timestampSchema,
   type AttachmentRef,
   type Feedback,
@@ -16,6 +17,7 @@ import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent
 import type { DaemonClient } from "./daemon-client.js";
 import { IterbarToolError } from "./errors.js";
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, waitForFeedback } from "./wait.js";
+import { reconcileSlot } from "./winner-picks.js";
 
 /**
  * Most attachment bytes one `get_batch` returns inline; the rest are referenced by their file paths, so a large batch
@@ -105,7 +107,8 @@ export const SESSION_RULE =
   "item it returns, whatever its status, resolved and done ones included, using the replies each item carries: " +
   "handle open and working items, and answer any user reply that no later agent reply answers, judged by what the " +
   "replies say, not by who wrote last. Such a reply on a resolved or done thread reopens it: set_status working and " +
-  "handle it like new feedback. For that check, call get_feedback only when you need an item's detail, with " +
+  "handle it like new feedback, except on a winner pick (a choose_variant item, or a comment get_slot_picks lists " +
+  "as a pick), which a reply never reopens: answer it through get_slot_picks and the skill's collapse steps. For that check, call get_feedback only when you need an item's detail, with " +
   "includeAttachments: false unless you need its screenshot or evidence. Right before you reply and set a thread " +
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
   "call list_feedback without filters and with your latest cursor once more, and handle what it returns.";
@@ -141,7 +144,7 @@ async function readAttachments(
   return { attachments, blocks };
 }
 
-/** Registers the seven Iterbar tools on `context.server`; each one is a client of the project's daemon. */
+/** Registers the eight Iterbar tools on `context.server`; each one is a client of the project's daemon. */
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
 
@@ -311,6 +314,49 @@ export function registerTools(context: ToolContext): void {
   }, (input) => run(context, async () => {
     const feedback = await client.setStatus(input.feedbackId, input.status, input.expectedStatus);
     return success({ feedback });
+  }));
+
+  server.registerTool("get_slot_picks", {
+    title: "Read a slot's winner picks",
+    description:
+      "Read every winner pick for one Variants slot, oldest first (by when it was made, then id), and what to do next. " +
+      "A pick is a choose_variant item for the slot, a comment you name in commentPicks after reading it as choosing " +
+      "exactly one variant of this slot, or a comment one of your record lines names for this slot. Your replies on a " +
+      "pick record what you did by a first line naming its variant and slot: \"Rendering variant `<variant>` of slot " +
+      "`<slot>`.\" before a render edit, \"Applied variant …\" once it is recorded done, \"Not applying variant …\" " +
+      "when you close it unapplied, \"Asking about variant …\" when you set it needs-info, \"Put back the render " +
+      "before variant …\" when you undo your render edit, \"Clean up the other variants?\" to ask before deleting the " +
+      "discarded code, and \"Cleaned up.\" after deleting it on the user's yes (for a " +
+      "comment a reply made a pick, end each line that names a variant and slot with \" from reply `<replyId>`.\"). A reply that answers user replies has " +
+      "the line \"Read up to reply `<replyId>`.\": a user reply no such line covers is unread whoever wrote last, sends " +
+      "the pick to review, and makes a later Applied line not count. A pick is applied once a counted Applied line " +
+      "follows its done; otherwise done or resolved means closed without being applied, archived means withdrawn, " +
+      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
+      "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
+      "cleanup says where its clean-up stands: ask, await the user's answer, answered (delete only on an explicit " +
+      "yes, and only while cleanupReply, the newest user reply after the question, is still that yes, appliedBy is unchanged and the action is still none or close), or null. unrecorded lists picks whose render edit was never " +
+      "recorded applied or put back. action says what to do: read the unread comments first, apply next, review " +
+      "next's unread user reply first, clarify (change no code while next waits for the user), close the superseded " +
+      "picks, or none. fallback lists older picks that stay eligible behind next. Call it again right before every " +
+      "code change: act only while it still names the same next.",
+    inputSchema: {
+      slot: z.string().min(1).max(200).describe("The slot name (choice.slot)."),
+      pageUrls: z.array(pageUrlSchema).min(1).max(20).describe(
+        "The slot's page URL, and any other URL you found renders the same Variants element."),
+      commentPicks: z.array(z.object({
+        feedbackId: idSchema,
+        variant: z.string().min(1).max(200),
+        replyId: idSchema.optional().describe("The user reply that made the comment a pick, when its own text did not."),
+      })).max(100).optional()
+        .describe("Comments you read as picking exactly one variant of this slot, with that variant."),
+      readComments: z.array(idSchema).max(1000).optional()
+        .describe("Comments on the slot's pages you read and found are not picks for this slot."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, (input) => run(context, async () => {
+    const picks = reconcileSlot(
+      await client.listFeedback(), input.slot, input.pageUrls, input.commentPicks ?? [], input.readComments ?? []);
+    return success({ ...picks });
   }));
 
   server.registerTool("list_slots", {

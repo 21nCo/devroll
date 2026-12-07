@@ -61,7 +61,9 @@ returns, whatever its status, resolved and done ones included, using the replies
 `working` items, and answer any user reply that no later agent reply answers, judged by what the replies say, not by
 who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
 unanswered; a user reply leaves the status as it was, so a resolved thread can hold one). Such a reply on a resolved or
-done thread reopens it: `set_status` `working` and handle it like new feedback. For that check, call `get_feedback` only
+done thread reopens it: `set_status` `working` and handle it like new feedback, except on a winner pick (a
+`choose_variant` item, or a comment `get_slot_picks` lists as a pick), which a reply never reopens: answer it through
+`get_slot_picks` and the skill's collapse steps. For that check, call `get_feedback` only
 when you need an item's detail, with `includeAttachments: false` unless you need its screenshot or evidence. Right
 before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply covers every user
 reply in it. Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle
@@ -140,6 +142,58 @@ status you last read; the change is made only while the item still has it, check
 
 Result: `{ feedback }`. Setting the current status again changes nothing. With `expectedStatus`, an item whose status
 changed since you read it fails with `status_changed` and is left as it is.
+
+## `get_slot_picks`
+
+Reads one slot's winner picks as one ordered history and says what to do next. Read-only.
+
+Inputs:
+
+- `slot`: the slot name (`choice.slot`).
+- `pageUrls`: the slot's page URL, and any other URL you found renders the same `Variants` element (1 to 20).
+- `commentPicks` (optional): comments you read as picking exactly one variant of this slot, as
+  `{ feedbackId, variant, replyId? }`; `replyId` names the user reply that made the comment a pick, when its own text
+  did not, and the pick is ordered by that reply. Pass them on every call for the slot.
+- `readComments` (optional): ids of comments on those pages you read and found are not picks for this slot. Pass
+  them on every call for the slot.
+
+The agent's replies on a pick record what it did, by a first line that names the pick's variant and slot:
+``Rendering variant `<variant>` of slot `<slot>`.`` before a render edit (with a `Before:` line naming what rendered
+and the replaced code quoted exactly, with its file and line),
+``Applied variant `<variant>` of slot `<slot>`.`` once it is recorded `done`, ``Not applying variant …`` when it closes
+the pick without applying it, ``Asking about variant …`` when it sets the pick `needs-info`, and ``Put back the render
+before variant …`` when it puts back its render edit; `Clean up the other variants?` asks before deleting the
+discarded code, and `Cleaned up.` follows the clean-up, which happens only on the user's yes. For a comment a later user
+reply made a pick, these lines end `` from reply `<replyId>`.`` instead of `.`, and the pick is ordered by that reply.
+A comment with any of these lines for the slot counts as a pick even when it is not in `commentPicks`. A reply that
+answers user replies has the line ``Read up to reply `<replyId>`.``: a user reply that line does not cover (by naming
+it or a later one) is unread, whoever wrote last, and an `Applied` line after an unread user reply does not count.
+
+Result:
+
+- `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
+  (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
+  record: `rendering`, `applied`, `not-applying`, `asking`, `put-back`, `cleaned-up` or `null`) and
+  `userReplyPending` (a user reply no `Read up to reply` line covers). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (done, resolved or
+  archived, with a counted `Applied` line as the agent's newest decision), `closed` (done or resolved without being applied:
+  declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
+  `replaced` (an earlier copy in the same batch place, with `replacedBy`).
+- `applied`: the variant of the newest applied pick, which the slot should render, or `null`; `appliedBy`: that
+  pick's id, or `null`; `cleanup`: where its clean-up stands: `ask` (post the question), `await` (no answer yet), `answered` (read the
+  user's reply after the question; delete only on an explicit yes) or `null`; `cleanupReply`: when `answered`, the
+  newest user reply after the question, which must still be that yes before each deletion.
+- `next`: the newest eligible or waiting pick after the newest applied one, or `null`.
+- `fallback`: older picks that stay eligible behind `next`, oldest first.
+- `superseded`: picks to close as `resolved` without applying them.
+- `unrecorded`: picks, newest first, whose newest `Rendering` line has no counted `Applied` line and no `Put back`
+  line after it, whatever their status.
+- `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
+  and ones of any status (not picks, and not recorded for another slot) whose newest reply is the user's, read before
+  or not.
+- `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
+  (change no code), `close` (only `superseded` is left) or `none`.
+
+The same items always give the same answer, however often an event is delivered.
 
 ## `list_slots`
 
