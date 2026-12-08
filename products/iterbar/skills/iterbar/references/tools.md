@@ -87,8 +87,9 @@ keeps its `level` and exactly one `"[Masked]"` per argument; an error event keep
 `unhandledrejection`), `lineno` and `colno`, with its `message`, `name`, `value` and `filename` as `"[Masked]"` and its
 `stack` reduced to one `[Masked]:<line>:<column>` per frame (or `"[Masked]"`). A Chromium (V8) stack is always
 `"[Masked]"`, for uncaught errors and rejections alike; there, `lineno` and `colno` locate an uncaught error. A Firefox or
-Safari (`<function>@<source>:<line>:<column>`) stack keeps its frames' locations for both sources; a URL frame and every
-other line are left out. When the bar cannot recognize the engine's own stack style (an empty or unknown probe stack,
+Safari (`<function>@<source>:<line>:<column>`) stack keeps the location of each line the bar recognizes as a frame (at most 50),
+for both sources, as `[Masked]:<line>:<column>`; a frame whose source is a URL is no exception (it keeps its location, never
+the URL), and every line not recognized as a frame is left out. When the bar cannot recognize the engine's own stack style (an empty or unknown probe stack,
 or a `prepareStackTrace` formatter installed), every stack is `"[Masked]"`. The numbers are the browser's own unless the page wrote frame-shaped text into a stack or
 dispatched the error event itself. Recording an error reads none of the thrown or rejected value (no getter, conversion,
 proxy trap or diagnostic accessor of it or its prototype chain runs): an error gets a masked `name` and `stack`, any other
