@@ -382,8 +382,8 @@ Removing the element closes the stream and cancels every timer.
 - **Ctrl/Cmd+.** expands or collapses the toolbar from anywhere on the page;
   expanding moves focus to the Comment button, collapsing moves focus that was
   in the toolbar to the logo (Alt+Shift+I does the same). **C** toggles comment mode by default. Neither shortcut applies while focus is
-  in a text field, an editable element, a custom element whose shadow root
-  the bar cannot read, or a built-in element that can host a shadow root (a
+  in a text field, a `select`, an editable element, a custom element whose
+  shadow root the bar cannot read (or that has none), or a built-in element that can host a shadow root (a
   `div` or `section`, for example) with no `tabindex` and no open shadow root:
   the bar cannot tell whether it hosts a closed root that holds a field. That
   includes a scroll container the browser lets the keyboard focus on its own.
