@@ -31,6 +31,8 @@ jobs:
         run: pnpm -r rebuild esbuild better-sqlite3
       - name: Lint, typecheck, test, build and verify packed packages
         env:
-          # Iterbar CLI tests rebuild output used by other workspace tests.
-          TURBO_CONCURRENCY: "1"
+          # Two Turbo tasks at a time on the runner's 4 CPUs: each package's tests start their own workers and
+          # subprocesses, and more at once slow them past their timeouts. No task rebuilds another package while
+          # others run (scripts/workspace-test-scripts.test.mjs), so any number is safe from build races.
+          TURBO_CONCURRENCY: "2"
         run: pnpm validate
