@@ -1,0 +1,21 @@
+products/iterbar/bar/README.md
+  s_85fec07dc32af0::t_fdffbe3882e55a 385-386
+products/iterbar/skills/iterbar/references/tools.md
+  s_85fec07dc32af0::t_94d1c61704fa7f 90-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e2e9e69f2dd44ade37961b46c5ebe9c3da3f016",
+  "prompts": {},
+  "sessions": {
+    "s_85fec07dc32af0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4039546d-bd29-497d-9b77-9ee990562fd7",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
