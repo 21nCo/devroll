@@ -1,0 +1,19 @@
+.github/workflows/verify.yml
+  s_59ad4ea6c78049::t_36f09fe2de811f 33-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "110de406cc94994a59cf5a2737588176c0d9c253",
+  "prompts": {},
+  "sessions": {
+    "s_59ad4ea6c78049": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_59ad4ea6c78049",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
