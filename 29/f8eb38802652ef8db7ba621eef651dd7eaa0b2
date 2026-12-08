@@ -1,0 +1,21 @@
+products/iterbar/examples/e2e/media/preview.mjs
+  s_834b8d3f63c667::t_fa57b3dbbe3476 7-8,40-42,45-46,48,52-53,55-57,113-114,119-121
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_834b8d3f63c667::t_0fd1024e47b6ad 152-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29f8eb38802652ef8db7ba621eef651dd7eaa0b2",
+  "prompts": {},
+  "sessions": {
+    "s_834b8d3f63c667": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9571c47-d1ea-4f82-9663-51d264490361",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
