@@ -1,0 +1,19 @@
+packages/front-door-launcher/src/index.test.ts
+  s_87e12db0c2e582::t_07117801a383fc 133-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f1d81acf685c0b85f0c2c5579867e0f5c9a6ca1a",
+  "prompts": {},
+  "sessions": {
+    "s_87e12db0c2e582": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bdb7eb4-5d70-4c6a-96b6-c9c8baa76d19",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
