@@ -1,0 +1,23 @@
+products/iterbar/bar/README.md
+  s_d9c4115d03ba92::t_b11bb3c7a621b8 385-394
+products/iterbar/bar/test/keyboard.pw.ts
+  s_d9c4115d03ba92::t_d1373101bb3ded 215-233
+products/iterbar/skills/iterbar/references/tools.md
+  s_d9c4115d03ba92::t_3b7eebe5e80516 90-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9574305fa3c1311609be08a7a12419bfc71abbaa",
+  "prompts": {},
+  "sessions": {
+    "s_d9c4115d03ba92": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f1b336e1-997e-4ce6-8329-d14086da585a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
