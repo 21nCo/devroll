@@ -43,20 +43,32 @@ export function lockPath(example) {
 async function lock(example) {
   const path = lockPath(example);
   const pending = `${path}.${process.pid}.${randomUUID()}`;
-  await writeFile(pending, String(process.pid), { flag: "wx" });
   try {
-    await link(pending, path);
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const pid = Number.parseInt(await readFile(path, "utf8").catch(() => ""), 10);
-    if (pid > 0 && isRunning(pid)) {
-      throw new Error(`Another media capture of ${example} is running (process ${pid}); wait for it to finish`);
+    await writeFile(pending, String(process.pid), { flag: "wx" });
+    for (;;) {
+      try {
+        await link(pending, path);
+        return () => rm(path, { force: true });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      let text;
+      try {
+        text = await readFile(path, "utf8");
+      } catch (error) {
+        // Released meanwhile: try again.
+        if (error.code === "ENOENT") continue;
+        throw new Error(`Could not read the media capture lock ${path}: ${error.message}`);
+      }
+      const pid = Number.parseInt(text, 10);
+      if (pid > 0 && isRunning(pid)) {
+        throw new Error(`Another media capture of ${example} is running (process ${pid}); wait for it to finish`);
+      }
+      throw new Error(`A media capture of ${example}${pid > 0 ? ` (process ${pid})` : ""} stopped without cleaning up. Remove ${path} and try again`);
     }
-    throw new Error(`A media capture of ${example}${pid > 0 ? ` (process ${pid})` : ""} stopped without cleaning up. Remove ${path} and try again`);
   } finally {
     await rm(pending, { force: true });
   }
-  return () => rm(path, { force: true });
 }
 
 function freePort() {
