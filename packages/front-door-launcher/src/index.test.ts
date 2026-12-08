@@ -130,7 +130,11 @@ async function fakeNpm(mode: "run" | "fail" | "hang" = "run"): Promise<{ env: No
  * node_modules (where workspace packages are linked), so only what a test installs is found.
  */
 function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const result = { ...process.env, ...env };
+  // Windows ignores the case of names and a child gets the first in sorted order, so a parent's NPM_COMMAND would win
+  // over the test's npm_command: drop every inherited name an override names in any case.
+  const overrides = new Set(Object.keys(env).map((name) => name.toUpperCase()));
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !overrides.has(name.toUpperCase())));
+  const result = { ...inherited, ...env };
   delete result.NODE_PATH;
   return result;
 }
