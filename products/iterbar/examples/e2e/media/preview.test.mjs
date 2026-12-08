@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -139,8 +139,10 @@ for (const name of ["SIGINT", "SIGTERM", "SIGKILL"]) {
     if (outright) {
       // No cleanup ran, but the preview's Vite sees its stdin close and stops.
       assert.equal(signal, "SIGKILL");
-      for (let tries = 0; isRunning(pid) && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-      assert.equal(isRunning(pid), false, `the preview's process ${pid} must have exited`);
+      // Its process may linger as a zombie until something reaps it, which still means it exited.
+      const exited = () => !isRunning(pid) || spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().startsWith("Z");
+      for (let tries = 0; !exited() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(exited(), true, `the preview's process ${pid} must have exited`);
       return;
     }
     assert.equal(code, 3, errors);
