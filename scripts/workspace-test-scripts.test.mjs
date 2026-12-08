@@ -26,16 +26,92 @@ function plannedTasks() {
   return plan.tasks;
 }
 
-/** A shell command that starts a build: a package manager or Turbo running a build script or task, or a build tool. */
-export function startsBuild(script) {
-  return script.split(/&&|\|\||[;|&\n]/).some((part) => {
-    const words = part.trim().split(/\s+/).filter(Boolean);
-    const runner = words.findIndex((word) => /^(?:pnpm|npm|yarn|bun|turbo|nx|lerna)$/.test(word));
-    if (runner !== -1 && words.slice(runner + 1).some((word) => /^(?:[^\s#]*#)?build(?::\S*)?$/.test(word))) return true;
-    return words.some((word) => /^(?:tsup|esbuild|rollup|webpack|svelte-package)$/.test(word)) ||
-      (words.includes("vite") && words.includes("build")) ||
-      (words.includes("tsc") && (words.includes("-b") || words.includes("--build")));
-  });
+/** A script's commands, each as its shell words: split at unquoted `&&`, `||`, `;`, `|`, `&` and newlines, quotes removed. */
+export function shellCommands(script) {
+  const commands = [];
+  let words = [];
+  let word = null;
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+  for (let index = 0; index < script.length; index += 1) {
+    const char = script[index];
+    if (char === "'" || char === '"') {
+      const close = script.indexOf(char, index + 1);
+      const end = close === -1 ? script.length : close;
+      word = (word ?? "") + script.slice(index + 1, end).replace(char === '"' ? /\\(["\\$`])/g : /$^/, "$1");
+      index = end;
+    } else if (char === "\\" && index + 1 < script.length) {
+      word = (word ?? "") + script[++index];
+    } else if (/[\s]/.test(char) && char !== "\n") {
+      endWord();
+    } else if (/[;&|\n]/.test(char)) {
+      endCommand();
+    } else {
+      word = (word ?? "") + char;
+    }
+  }
+  endCommand();
+  return commands;
+}
+
+const BUILD_NAME = /^(?:[^#]*#)?build(?::\S*)?$/;
+const BUILD_TOOLS = new Set(["tsup", "esbuild", "rollup", "webpack", "svelte-package"]);
+const PACKAGE_MANAGERS = new Set(["pnpm", "npm", "yarn", "bun"]);
+/** Package manager and Turbo options that take the next word as their value. */
+const VALUE_OPTIONS = new Set(["--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--concurrency", "--cache-dir"]);
+
+/** The words after the options at `from`: skips `--x`, `-x` and the value of an option in VALUE_OPTIONS. */
+function operands(words, from) {
+  const result = [];
+  for (let index = from; index < words.length; index += 1) {
+    if (words[index] === "--") return [...result, ...words.slice(index + 1)];
+    if (!words[index].startsWith("-")) result.push(words[index]);
+    else if (VALUE_OPTIONS.has(words[index])) index += 1;
+  }
+  return result;
+}
+
+/**
+ * Whether a package script starts a build: a build tool, a package manager or Turbo running a build script or task, or
+ * a package manager running another script of the same package (`scripts`) that does. `seen` stops a cycle.
+ */
+export function startsBuild(script, scripts = {}, seen = new Set()) {
+  return shellCommands(script).some((words) => commandBuilds(words, scripts, seen));
+}
+
+function commandBuilds(words, scripts, seen) {
+  let start = 0;
+  if (words[start] === "env") start += 1;
+  while (start < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start])) start += 1;
+  const [command, ...rest] = words.slice(start);
+  if (command === undefined) return false;
+  const tool = command.split("/").at(-1);
+  if (BUILD_TOOLS.has(tool)) return true;
+  if (tool === "vite") return operands(rest, 0)[0] === "build";
+  if (tool === "tsc") return rest.includes("-b") || rest.includes("--build");
+  if (tool === "npx") return commandBuilds(operands(rest, 0), scripts, seen);
+  if (tool === "turbo" || tool === "nx" || tool === "lerna") return operands(rest, 0).slice(1).some((task) => BUILD_NAME.test(task));
+  if (!PACKAGE_MANAGERS.has(tool)) return false;
+  const [subcommand, ...args] = operands(rest, 0);
+  if (subcommand === undefined) return false;
+  // `pnpm exec <command>` and the like run their own command, whose arguments are its own (`vitest run -t build`).
+  if (["exec", "dlx", "x"].includes(subcommand)) {
+    const index = rest.indexOf(subcommand);
+    return commandBuilds(rest.slice(index + 1).filter((word, at, all) => at > 0 || word !== "--"), scripts, seen);
+  }
+  const name = subcommand === "run" || subcommand === "run-script" ? args[0] : subcommand;
+  if (name === undefined) return false;
+  if (BUILD_NAME.test(name)) return true;
+  if (typeof scripts[name] !== "string" || seen.has(name)) return false;
+  seen.add(name);
+  return [`pre${name}`, name, `post${name}`].some((hook) => typeof scripts[hook] === "string" && startsBuild(scripts[hook], scripts, seen));
 }
 
 test("no script Turbo runs for `test` starts a build", () => {
@@ -47,7 +123,7 @@ test("no script Turbo runs for `test` starts a build", () => {
     for (const name of [`pre${task.task}`, task.task, `post${task.task}`]) {
       if (typeof scripts[name] !== "string") continue;
       checked += 1;
-      if (startsBuild(scripts[name])) offenders.push(`${task.package}#${name}: ${scripts[name]}`);
+      if (startsBuild(scripts[name], scripts, new Set([name]))) offenders.push(`${task.package}#${name}: ${scripts[name]}`);
     }
   }
   assert.ok(checked > 0, "No test scripts were found in Turbo's plan");
@@ -71,7 +147,12 @@ test("the build check recognises the scripts that used to race", () => {
     "tsup src/index.ts --clean && vitest run",
     "vite build && node --test",
     "tsc -b && vitest run",
-  ]) assert.ok(startsBuild(script), script);
+    'pnpm --filter "@iterbar/cli..." "build" && vitest run',
+    "pnpm --filter '@iterbar/cli...' run 'build' && vitest run",
+    "CI=1 npx tsup src/index.ts",
+    "pnpm exec turbo run build",
+    "pnpm run test:browser",
+  ]) assert.ok(startsBuild(script, { "test:browser": "pnpm --filter @iterbar/bar... build && playwright test" }), script);
   for (const script of [
     "vitest run",
     "vitest run --passWithNoTests",
@@ -79,5 +160,9 @@ test("the build check recognises the scripts that used to race", () => {
     "node --test --test-concurrency=1 --test-timeout=10000 media/*.test.mjs",
     "pnpm exec vitest run --project build-output",
     "tsc --noEmit",
-  ]) assert.ok(!startsBuild(script), script);
+    "pnpm exec vitest run -t build",
+    "pnpm vitest run --project build",
+    'node scripts/print.mjs "a && pnpm build"',
+    "pnpm run loop",
+  ]) assert.ok(!startsBuild(script, { loop: "pnpm run loop && vitest run" }), script);
 });
