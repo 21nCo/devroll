@@ -36,7 +36,8 @@ const ALLOWED_COMMANDS = [
   /^vitest run(?: --passWithNoTests)?$/,
   // Writes the bar's src/brand-mark.ts (git-ignored), atomically; the bar's build runs it too.
   /^node scripts\/brand-mark\.mjs$/,
-  /^node --test(?: --test-[a-z-]+=\d+)* [\w./*-]+$/,
+  // The media capture's unit tests in @iterbar/examples-e2e; exactly this command, since node --test runs any file it names.
+  /^node --test --test-concurrency=1 --test-timeout=\d+ media\/\*\.test\.mjs$/,
 ];
 
 /** The parts of `script` that are not an allowed command; empty when the script may run in parallel with other tests. */
@@ -86,6 +87,9 @@ test("the check refuses the scripts that used to race and anything it cannot rea
     "vitest run\npnpm build",
     "node scripts/other.mjs && vitest run",
     "CI=1 vitest run",
+    "node --test esbuild.mjs",
+    "node --test --watch media/*.test.mjs",
+    "node --test --test-timeout=10000 esbuild.mjs",
   ]) assert.notDeepEqual(disallowedCommands(script), [], script);
   for (const script of [
     "vitest run",
