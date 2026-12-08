@@ -1,0 +1,19 @@
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_7ff4269a46d0f0::t_5b18bea517280a 143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "59fffec7d1522b4b73578204b8744d499836296b",
+  "prompts": {},
+  "sessions": {
+    "s_7ff4269a46d0f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99ebd08a-fbf9-4270-9579-8fca583f100d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
