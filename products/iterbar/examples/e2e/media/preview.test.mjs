@@ -105,7 +105,9 @@ test("refuses a second capture of the same app while one runs, and leaves the fi
 test("leaves a preview already running from the app's own directory untouched", posix, async (t) => {
   const { example, options } = await fixture(t);
   const vite = join(example, "node_modules", "vite", "bin", "vite.js");
-  const own = spawn(process.execPath, [vite, "--host", "127.0.0.1", "--port", "0", "--clearScreen", "false"], { cwd: example, stdio: ["ignore", "pipe", "inherit"] });
+  const own = spawn(process.execPath, [vite, "--host", "127.0.0.1", "--port", "0", "--clearScreen", "false"], {
+    cwd: example, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
   t.after(() => own.kill("SIGKILL"));
   const lines = createInterface({ input: own.stdout });
   let origin;

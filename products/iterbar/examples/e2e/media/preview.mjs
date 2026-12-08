@@ -59,7 +59,7 @@ async function lock(example) {
       } catch (error) {
         // Released meanwhile: try again.
         if (error.code === "ENOENT") continue;
-        throw new Error(`Could not read the media capture lock ${path}: ${error.message}`);
+        throw new Error(`Could not read the media capture lock ${path}: ${error.message}`, { cause: error });
       }
       const pid = Number.parseInt(text, 10);
       if (pid > 0 && isRunning(pid)) {
