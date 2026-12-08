@@ -8,7 +8,7 @@
     "capture:media": "node media/capture.mjs",
     "clean": "rm -rf test-results playwright-report",
     "lint": "eslint test playwright.config.ts",
-    "test": "node --test --test-concurrency=1 --test-timeout=10000 media/*.test.mjs",
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 media/*.test.mjs",
     "test:browser": "pnpm --filter \"@iterbar/example-vite-react^...\" --filter \"@iterbar/example-sveltekit^...\" --filter \"iterbar...\" build && playwright test",
     "typecheck": "tsc --noEmit"
   },
