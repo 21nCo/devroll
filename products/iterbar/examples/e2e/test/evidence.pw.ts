@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, readdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
@@ -14,7 +14,7 @@ import {
 } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
 import { validateEvidenceEvent } from "catchfn";
-import { APPS, projectRoot, startVite } from "./support/apps.js";
+import { APPS, projectRoot, startVite, type ExampleApp, type ViteProcess } from "./support/apps.js";
 
 // Once opted in, the bar in each app's vite dev attaches console, error, network and WebSocket evidence of the 30 s before
 // and 5 s after a comment is sent (Send, or Send all for drafts) to the item the real daemon stores, in catchfn's evidence
@@ -93,47 +93,81 @@ async function pickAndWrite(page: Page, selector: string, text: string): Promise
   await bar(page, "[data-role=composer-text]").fill(text);
 }
 
+const run = promisify(execFile);
+const captureScript = fileURLToPath(new URL("../media/capture.mjs", import.meta.url));
+
+/** Checks the three files a capture writes: two JPEGs and a WebM whose 50 fps frames are not all the same. */
+async function expectMedia(output: string): Promise<void> {
+  expect((await readdir(output)).sort()).toEqual(["comment-to-done.jpg", "comment-to-done.webm", "composer.jpg"]);
+  for (const name of ["composer.jpg", "comment-to-done.jpg"]) {
+    expect((await readFile(join(output, name))).subarray(0, 3).toString("hex")).toBe("ffd8ff");
+  }
+  expect((await readFile(join(output, "comment-to-done.webm"))).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
+  const { stdout } = await run("ffmpeg", [
+    "-nostdin", "-v", "error", "-i", join(output, "comment-to-done.webm"), "-f", "framemd5", "-",
+  ], { timeout: 15_000, killSignal: "SIGKILL" });
+  expect(stdout).toMatch(/^#tb 0: 1\/50$/m);
+  const frameHashes = stdout.split("\n").filter((line) => line && !line.startsWith("#"))
+    .map((line) => line.split(",").at(-1)?.trim());
+  expect(new Set(frameHashes).size).toBeGreaterThan(1);
+}
+
+/** Starts the app's daemon in its vite dev (the plugin starts it when a page first asks for its config) and reads its empty store. */
+async function appFeedback(app: ExampleApp, dev: ViteProcess): Promise<{ info: DaemonInfo; list: () => Promise<Feedback[]> }> {
+  const config = await fetch(`${dev.origin}/__iterbar/config`, { signal: AbortSignal.timeout(10_000) });
+  expect(config.ok).toBe(true);
+  await config.body?.cancel();
+  const info = await daemonInfo(await projectRoot(app));
+  expect(info.pid).toBe(dev.pid);
+  const list = async () => {
+    const response = await daemonFetch(info, "/feedback");
+    return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items;
+  };
+  expect(await list()).toEqual([]);
+  return { info, list };
+}
+
 test("captures the composer, completed thread and video from a caller-started preview", async () => {
   test.setTimeout(220_000);
   const testInfo = test.info();
   const app = APPS.find(({ name }) => name === "vite-react")!;
   const parent = testInfo.outputDir;
   const output = testInfo.outputPath("media");
-  const script = fileURLToPath(new URL("../media/capture.mjs", import.meta.url));
   await mkdir(parent, { recursive: true });
   const dev = await startVite(app, "dev");
   try {
-    const config = await fetch(`${dev.origin}/__iterbar/config`, { signal: AbortSignal.timeout(10_000) });
-    expect(config.ok).toBe(true);
-    await config.body?.cancel();
-    const info = await daemonInfo(await projectRoot(app));
-    expect(info.pid).toBe(dev.pid);
-    const list = async () => {
-      const response = await daemonFetch(info, "/feedback");
-      return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items;
-    };
-    expect(await list()).toEqual([]);
+    const { info, list } = await appFeedback(app, dev);
     try {
-      const run = promisify(execFile);
-      await run(process.execPath, [script, dev.origin, output], { timeout: 120_000 });
+      await run(process.execPath, [captureScript, dev.origin, output], { timeout: 120_000 });
       expect(await readdir(parent)).toEqual(["media"]);
-      expect((await readdir(output)).sort()).toEqual(["comment-to-done.jpg", "comment-to-done.webm", "composer.jpg"]);
-      for (const name of ["composer.jpg", "comment-to-done.jpg"]) {
-        expect((await readFile(join(output, name))).subarray(0, 3).toString("hex")).toBe("ffd8ff");
-      }
-      expect((await readFile(join(output, "comment-to-done.webm"))).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
-      const { stdout } = await run("ffmpeg", [
-        "-nostdin", "-v", "error", "-i", join(output, "comment-to-done.webm"), "-f", "framemd5", "-",
-      ], { timeout: 15_000, killSignal: "SIGKILL" });
-      expect(stdout).toMatch(/^#tb 0: 1\/50$/m);
-      const frameHashes = stdout.split("\n").filter((line) => line && !line.startsWith("#"))
-        .map((line) => line.split(",").at(-1)?.trim());
-      expect(new Set(frameHashes).size).toBeGreaterThan(1);
+      await expectMedia(output);
       expect(await list()).toMatchObject([{ status: "done", replies: [{ author: { kind: "agent" } }] }]);
     } finally {
       const item = (await list()).find(({ text, pageUrl }) => text === "Could we make this heading friendlier?" && pageUrl === `${dev.origin}/`);
       if (item) await daemonFetch(info, `/feedback/${item.id}`, "DELETE");
     }
+  } finally {
+    await dev.stop();
+  }
+});
+
+test("captures from a disposable preview it starts and stops, leaving a running preview of the app untouched", async () => {
+  test.setTimeout(220_000);
+  const app = APPS.find(({ name }) => name === "vite-react")!;
+  const output = test.info().outputPath("media");
+  await mkdir(test.info().outputDir, { recursive: true });
+  const dev = await startVite(app, "dev");
+  try {
+    const { list } = await appFeedback(app, dev);
+    const { stderr } = await run(process.execPath, [captureScript, output], { timeout: 180_000 });
+    await expectMedia(output);
+    const [, pid, root] = /Started a disposable preview at http:\/\/127\.0\.0\.1:\d+\/ \(process (\d+)\) in (.+)$/m.exec(stderr) ?? [];
+    expect(root).toBeTruthy();
+    expect(() => process.kill(Number(pid), 0)).toThrow();
+    await expect(access(dirname(root!))).rejects.toThrow();
+    // The app's own preview still runs, and the capture's thread went to the disposable store, not its store.
+    expect((await fetch(`${dev.origin}/`)).ok).toBe(true);
+    expect(await list()).toEqual([]);
   } finally {
     await dev.stop();
   }
