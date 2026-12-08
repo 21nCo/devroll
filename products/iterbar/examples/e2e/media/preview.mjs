@@ -4,7 +4,6 @@
 // app; a preview that is already running from the app's own directory is never
 // touched, since the copy has its own store, port and Vite cache.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { access, cp, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -30,10 +29,11 @@ function isRunning(pid) {
   }
 }
 
-// The app's capture lock: a file in the temporary directory, named for the
-// app's real path, that holds the id of the process capturing it.
+// The app's capture lock: a file among the app's installed packages (so every
+// capture of this checkout finds it, whatever its temporary directory), that
+// holds the id of the process capturing it.
 export function lockPath(example) {
-  return join(tmpdir(), `iterbar-media-${createHash("sha256").update(example).digest("hex").slice(0, 16)}.lock`);
+  return join(example, "node_modules", ".iterbar-media-capture.lock");
 }
 
 // Takes the app's capture lock. A second capture of the same app is refused
@@ -52,9 +52,14 @@ async function lock(example) {
     throw new Error(`Another media capture of ${example} is running${pid > 0 ? ` (process ${pid})` : ""}; wait for it to finish`);
   }
   try {
-    await file.writeFile(String(process.pid));
-  } finally {
-    await file.close();
+    try {
+      await file.writeFile(String(process.pid));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await rm(path, { force: true });
+    throw error;
   }
   return () => rm(path, { force: true });
 }
@@ -113,7 +118,11 @@ async function startVite(example, app, config, signal) {
   const collect = (chunk) => { output = (output + chunk).slice(-20_000); };
   child.stdout.on("data", collect);
   child.stderr.on("data", collect);
-  const exited = new Promise((resolve) => child.once("close", (code, name) => resolve(code ?? name)));
+  // A child that could not start reports an error and may never close.
+  const exited = new Promise((resolve) => {
+    child.once("close", (code, name) => resolve(code ?? name));
+    child.once("error", (error) => resolve(`an error (${error.message})`));
+  });
   let exit;
   void exited.then((code) => { exit = code; });
   const stop = async () => {
@@ -133,12 +142,16 @@ async function startVite(example, app, config, signal) {
       signal.throwIfAborted();
       if (exit !== undefined) throw new Error(`The preview's Vite exited with ${exit} before serving ${url.href}:\n${output.trim()}`);
       if (deadline.aborted) throw new Error(`The preview did not serve ${url.href} within ${startupTimeout / 1000} seconds:\n${output.trim()}`);
-      try {
-        const response = await fetch(url, { signal: AbortSignal.any([deadline, AbortSignal.timeout(5_000)]) });
-        await response.body?.cancel();
-        if (response.ok) break;
-      } catch {
-        // Not listening yet.
+      // Vite prints its URL once it listens on the port, so no other server
+      // that took the port meanwhile can answer for it.
+      if (output.includes(url.href)) {
+        try {
+          const response = await fetch(url, { signal: AbortSignal.any([deadline, AbortSignal.timeout(5_000)]) });
+          await response.body?.cancel();
+          if (response.ok) break;
+        } catch {
+          // Not serving yet.
+        }
       }
       await Promise.race([exited, wait(200)]);
     }

@@ -21,8 +21,9 @@ function isRunning(pid) {
   }
 }
 
-// A minimal app for the React example's Vite: its sources, its installed
-// packages (linked) and a config, which `config` can make throw.
+// A minimal app for the React example's Vite: its sources, its own packages
+// folder (for its lock) with the example's Vite linked into it, and a config,
+// which `config` can make throw.
 async function fixture(t, config = "export default {};") {
   const root = await mkdtemp(join(tmpdir(), "iterbar-preview-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -33,7 +34,8 @@ async function fixture(t, config = "export default {};") {
   await writeFile(join(example, "index.html"), page);
   await writeFile(join(example, "vite.config.ts"), config);
   await writeFile(join(example, "package.json"), '{ "type": "module" }\n');
-  await symlink(join(reactExample, "node_modules"), join(example, "node_modules"), "dir");
+  await mkdir(join(example, "node_modules"));
+  await symlink(await realpath(join(reactExample, "node_modules", "vite")), join(example, "node_modules", "vite"), "dir");
   return { example, scratch, options: { example, scratch, log: () => {} } };
 }
 
@@ -87,7 +89,7 @@ test("refuses a second capture of the same app while one runs, and leaves the fi
 
 test("leaves a preview already running from the app's own directory untouched", posix, async (t) => {
   const { example, options } = await fixture(t);
-  const vite = join(reactExample, "node_modules", "vite", "bin", "vite.js");
+  const vite = join(example, "node_modules", "vite", "bin", "vite.js");
   const own = spawn(process.execPath, [vite, "--host", "127.0.0.1", "--port", "0", "--clearScreen", "false"], { cwd: example, stdio: ["ignore", "pipe", "inherit"] });
   t.after(() => own.kill("SIGKILL"));
   const lines = createInterface({ input: own.stdout });
@@ -108,6 +110,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     const { scratch, options } = await fixture(t);
     // A capture that holds its preview until it is interrupted, as capture.mjs does.
     const script = `
+      import { setTimeout as wait } from "node:timers/promises";
       import { withPreview } from ${JSON.stringify(preview)};
             const interruption = new AbortController();
       for (const name of ["SIGINT", "SIGTERM"]) process.on(name, () => interruption.abort(new Error(name)));
@@ -126,7 +129,9 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     capture.stderr.on("data", (chunk) => { errors += chunk; });
     const [line] = await once(createInterface({ input: capture.stdout }), "line");
     const pid = Number(line);
+    // The capture is still running: its preview and its copy are there.
     assert.equal(isRunning(pid), true);
+    assert.equal((await readdir(scratch)).length, 1);
     capture.kill(name);
     const [code] = await once(capture, "exit");
     assert.equal(code, 3, errors);
