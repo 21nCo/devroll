@@ -1,0 +1,19 @@
+scripts/workspace-test-scripts.test.mjs
+  s_e02c67b3d94495::t_38ceb519e70ea1 4-5,30-33,35-40,42-46,49,58,62,71,76-78,80-89,95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b5e34eb1ed6ef7c39be195b405c902e462b6553a",
+  "prompts": {},
+  "sessions": {
+    "s_e02c67b3d94495": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25198-a921-7e02-b8a2-2de7697489f5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
