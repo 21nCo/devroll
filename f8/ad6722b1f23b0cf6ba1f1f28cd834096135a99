@@ -1,0 +1,23 @@
+products/iterbar/examples/e2e/media/README.md
+  s_7ff4269a46d0f0::t_c0d48b529c0320 16
+products/iterbar/examples/e2e/media/preview.mjs
+  s_7ff4269a46d0f0::t_fd6fad9bed6d07 32-34,36,55-62,121-125,145-154
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_7ff4269a46d0f0::t_456e9f7860b024 24-26,37-38,92,113,132,134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f8ad6722b1f23b0cf6ba1f1f28cd834096135a99",
+  "prompts": {},
+  "sessions": {
+    "s_7ff4269a46d0f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99ebd08a-fbf9-4270-9579-8fca583f100d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
