@@ -5,7 +5,7 @@
 // A front door depends on none of the CLI's packages, so importing it never
 // installs them. Each front door bundles this file into its own dist, so only node: modules here.
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -85,7 +85,10 @@ export function installedCli(config: LauncherConfig, version: string, from: stri
     return undefined;
   }
   const manifest = readManifest(manifestFile, readFile);
-  return isCli(config, manifest, version) ? binFile(config, path.dirname(manifestFile), manifest) : undefined;
+  if (!isCli(config, manifest, version)) return undefined;
+  const file = binFile(config, path.dirname(manifestFile), manifest);
+  // A copy whose command file is missing (a broken install) is left to npm, as if it were not installed.
+  return file && statSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
 }
 
 /**
@@ -130,57 +133,92 @@ export function npmResolveArgs(config: LauncherConfig, version: string): string[
   const shell = windows ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh";
   // Ask the shell itself for the environment, so npm's Node preloads only run with the actual CLI.
   const command = windows
-    ? `""${shell}" /d /u /s /c "echo DEVROLL_NPM_ENV_BEGIN&set PATH&set NODE_OPTIONS 2>nul&cd&echo DEVROLL_NPM_ENV_END&exit /b 0""`
-    // pwd prints the folder last, outside a command substitution (which would drop a folder name's trailing newlines).
-    : `printf 'DEVROLL_NPM_ENV_BEGIN\\000%s\\000%s\\000' "$PATH" "$NODE_OPTIONS" && pwd -P`;
+    ? `""${shell}" /d /u /s /c "echo DEVROLL_NPM_ENV_BEGIN&set PATH&set NODE_OPTIONS 2>nul&set npm_config_local_prefix 2>nul&cd&echo DEVROLL_NPM_ENV_END&exit /b 0""`
+    // pwd prints the folder outside a command substitution (which would drop a folder name's trailing newlines); the end
+    // marker frames it, so anything written after the report (a preload's output at exit, say) is not read as part of it.
+    : `printf 'DEVROLL_NPM_ENV_BEGIN\\000%s\\000%s\\000%s\\000' "$PATH" "$NODE_OPTIONS" "$npm_config_local_prefix" && pwd -P && printf '\\000DEVROLL_NPM_ENV_END'`;
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
     `--script-shell=${shell}`, "--call", command];
 }
 
-function readNpmEnvironment(output: Buffer): { npmPath: string; nodeOptions: string | undefined; npmCwd: string } {
+interface NpmEnvironment {
+  /** The PATH npm prepared for the command (with the fetched or local packages' bin folders). */
+  readonly npmPath: string;
+  readonly nodeOptions: string | undefined;
+  /** The project root npm worked from (npm_config_local_prefix), when it reported one. */
+  readonly projectRoot: string | undefined;
+  /** The folder npm started the command in. */
+  readonly npmCwd: string;
+}
+
+function readNpmEnvironment(output: Buffer): NpmEnvironment {
   let npmPath: string | undefined;
   let nodeOptions: string | undefined;
+  let projectRoot: string | undefined;
   let npmCwd: string | undefined;
   if (process.platform === "win32") {
     // cmd /u writes UTF-16LE. Isolate its report before decoding any surrounding npm output.
     const start = Buffer.from("DEVROLL_NPM_ENV_BEGIN\r\n", "utf16le");
-    const end = Buffer.from("DEVROLL_NPM_ENV_END\r\n", "utf16le");
+    const end = Buffer.from("\r\nDEVROLL_NPM_ENV_END\r\n", "utf16le");
     const begin = output.lastIndexOf(start);
     const finish = output.indexOf(end, begin + start.length);
     if (begin >= 0 && finish >= 0) {
-      const lines = output.subarray(begin + start.length, finish).toString("utf16le").trimEnd().split(/\r?\n/u);
+      // Each line ends with exactly CRLF; nothing else is trimmed, so a folder keeps trailing spaces.
+      const lines = output.subarray(begin + start.length, finish).toString("utf16le").split("\r\n");
       npmCwd = lines.pop();
       npmPath = lines.find((line) => /^path=/iu.test(line))?.slice("path=".length);
       nodeOptions = lines.find((line) => /^node_options=/iu.test(line))?.slice("node_options=".length);
+      projectRoot = lines.find((line) => /^npm_config_local_prefix=/iu.test(line))?.slice("npm_config_local_prefix=".length);
     }
   } else {
-    const start = "DEVROLL_NPM_ENV_BEGIN\0";
     const text = output.toString("utf8");
-    const begin = text.lastIndexOf(start);
-    if (begin >= 0) {
-      const fields = text.slice(begin + start.length).split("\0");
-      if (fields.length === 3 && fields[2]!.endsWith("\n")) [npmPath, nodeOptions, npmCwd] = [fields[0], fields[1], fields[2]!.slice(0, -1)];
+    const begin = text.lastIndexOf("DEVROLL_NPM_ENV_BEGIN\0");
+    const finish = text.indexOf("\0DEVROLL_NPM_ENV_END", begin);
+    if (begin >= 0 && finish >= 0) {
+      const fields = text.slice(begin + "DEVROLL_NPM_ENV_BEGIN\0".length, finish).split("\0");
+      // pwd ends the folder with one newline; only that one is removed.
+      if (fields.length === 4 && fields[3]!.endsWith("\n")) {
+        [npmPath, nodeOptions, projectRoot] = fields;
+        npmCwd = fields[3]!.slice(0, -1);
+      }
     }
   }
   if (npmPath === undefined || !npmCwd || !path.isAbsolute(npmCwd)) {
     throw new LauncherError("could not read the environment prepared by npm");
   }
-  return { npmPath, nodeOptions: nodeOptions || undefined, npmCwd };
+  return {
+    npmPath,
+    nodeOptions: nodeOptions || undefined,
+    projectRoot: projectRoot && path.isAbsolute(projectRoot) ? projectRoot : undefined,
+    npmCwd,
+  };
 }
 
 /**
  * The folder the command was run from. `npx <name>` (or `npm exec`) run in a folder inside an npm workspace package
  * starts the command in that package's own folder, and npm records the folder it was run from in INIT_CWD. npm sets
  * INIT_CWD on every run, so an outer `npm run` (whose scripts run in the package's folder on purpose) shows as
- * npm_command `run-script` instead; and only a folder inside the one npm started the command in is taken, so a value
- * inherited from elsewhere is ignored.
+ * npm_command `run-script` instead. A value only inherited (a command npx started, which starts this one elsewhere) is
+ * ignored: npm must have started this process itself, in the package folder its npm_package_json names, and the
+ * folder taken must lie inside it.
  */
 export function callerFolder(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
   const init = env.INIT_CWD;
   if (env.npm_command !== "exec" || env.npm_lifecycle_event !== "npx" || !init || !path.isAbsolute(init)) return cwd;
+  const manifest = env.npm_package_json;
+  if (!manifest || !path.isAbsolute(manifest) || realFolder(path.dirname(manifest)) !== realFolder(cwd)) return cwd;
   const relative = path.relative(cwd, init);
   if (relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
   return statSync(init, { throwIfNoEntry: false })?.isDirectory() ? init : cwd;
+}
+
+/** The real path of a folder, or undefined when it cannot be read. */
+function realFolder(folder: string): string | undefined {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -196,10 +234,16 @@ interface ChildEnd {
   readonly stoppedBy?: NodeJS.Signals;
 }
 
-async function waitForChild(child: ChildProcess, command: string): Promise<ChildEnd> {
+/**
+ * Waits for `child` to end, passing stop signals on to it. With `onlySigterm`, only SIGTERM is passed on: Ctrl+C and a
+ * terminal hangup already reach the whole process group, child included, and a second one would make a CLI that stops
+ * gracefully on the first quit at once.
+ */
+async function waitForChild(child: ChildProcess, command: string, onlySigterm = false): Promise<ChildEnd> {
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
+    if (onlySigterm && signal !== "SIGTERM") return;
     // Windows console events reach the child too. Forwarding them with kill would terminate it abruptly.
     if (process.platform === "win32" && signal !== "SIGTERM") return;
     // npm and the CLIs handle SIGTERM as a request to stop, including when the terminal hangs up.
@@ -255,10 +299,10 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   const spec = `${config.cliPackage}@${version}`;
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   const env = { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: caller };
-  const npmOutput = async (argv: string[]) => {
+  const npmOutput = async (argv: string[], cwd = process.cwd()) => {
     const child = npmCli
-      ? spawn(process.execPath, [npmCli, ...argv], { stdio: ["inherit", "pipe", "inherit"], env })
-      : spawn("npm", argv, { stdio: ["inherit", "pipe", "inherit"], env });
+      ? spawn(process.execPath, [npmCli, ...argv], { cwd, stdio: ["inherit", "pipe", "inherit"], env })
+      : spawn("npm", argv, { cwd, stdio: ["inherit", "pipe", "inherit"], env });
     const chunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => { chunks.push(chunk); });
     const end = await waitForChild(child, "npm");
@@ -266,7 +310,7 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   };
   const probe = await npmOutput(npmResolveArgs(config, version));
   if (probe.end.code !== 0 || probe.end.stoppedBy) return probe.end;
-  const { npmPath, nodeOptions, npmCwd } = readNpmEnvironment(probe.output);
+  const { npmPath, nodeOptions, projectRoot, npmCwd } = readNpmEnvironment(probe.output);
 
   let file: string | undefined;
   for (const binDir of npmPath.split(path.delimiter)) {
@@ -276,9 +320,12 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     }
   }
   if (!file) {
-    // npm exec can use a nested or aliased package without exposing its canonical path.
-    const listing = await npmOutput(["ls", "--all", "--json", "--long", "--no-parseable", "--no-link",
-      "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"]);
+    // npm exec can use a nested or aliased package without exposing its canonical path. It looks through the whole
+    // project, so the listing runs from the project root (not a workspace's folder, which would limit it to that
+    // workspace) and at any depth (a depth setting in .npmrc would otherwise cut it short).
+    const listing = await npmOutput(["ls", "--all", "--depth=Infinity", "--json", "--long", "--no-parseable", "--no-link",
+      "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
+    projectRoot);
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
     file = listedPackageBin(config, version, listing.output.toString("utf8"));
   }
@@ -287,7 +334,7 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   const cli = spawn(process.execPath, [file, ...args], {
     cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions },
   });
-  return waitForChild(cli, config.cliBin);
+  return waitForChild(cli, config.cliBin, true);
 }
 
 /**

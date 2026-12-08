@@ -98,10 +98,12 @@ if (mode === "fail") {
   process.stdout.write(process.env.FAKE_NPM_LISTING ?? "{}");
 } else {
   if (process.platform === "win32") {
-    const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + process.env.FAKE_NPM_PATH, process.cwd(), "DEVROLL_NPM_ENV_END", ""];
+    const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + process.env.FAKE_NPM_PATH, "npm_config_local_prefix=" + (process.env.FAKE_NPM_PREFIX ?? ""), process.cwd(), "DEVROLL_NPM_ENV_END", ""];
     process.stdout.write(Buffer.from(lines.join("\\r\\n"), "utf16le"));
   } else {
-    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.cwd() + "\\n"].join("\\0"));
+    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.env.FAKE_NPM_PREFIX ?? "", process.cwd() + "\\n", "DEVROLL_NPM_ENV_END"].join("\\0"));
+    // Output after the report (a preload's, say) is not part of it.
+    process.stdout.write("written later\\n");
   }
 }
 `;
@@ -184,6 +186,12 @@ describe("installedCli", () => {
     expect(installedCli("9.9.9", from)).toBeUndefined();
   });
 
+  it("ignores an installed copy whose command file is missing", async () => {
+    const file = await fakeCli(temporary, version);
+    await rm(file);
+    expect(installedCli(version, pathToFileURL(join(temporary, "node_modules", "sample", "package.json")))).toBeUndefined();
+  });
+
   it("returns undefined when no CLI is installed", () => {
     // In a child process without NODE_PATH (see testEnv), so the workspace's own CLI is not found.
     const script = `const { installedCli } = await import(${JSON.stringify(launcherUrl)});`
@@ -195,12 +203,12 @@ describe("installedCli", () => {
 });
 
 describe("callerFolder", () => {
-  const npx = { npm_command: "exec", npm_lifecycle_event: "npx" };
+  const npx = () => ({ npm_command: "exec", npm_lifecycle_event: "npx", npm_package_json: join(temporary, "package.json") });
 
   it("takes INIT_CWD when npx started the command in a folder above it", async () => {
     const subfolder = join(temporary, "reviews");
     await mkdir(subfolder);
-    expect(callerFolder({ ...npx, INIT_CWD: subfolder }, temporary)).toBe(subfolder);
+    expect(callerFolder({ ...npx(), INIT_CWD: subfolder }, temporary)).toBe(subfolder);
   });
 
   it("keeps the folder npm started the command in otherwise", async () => {
@@ -211,12 +219,15 @@ describe("callerFolder", () => {
       { INIT_CWD: subfolder },
       { npm_command: "run-script", npm_lifecycle_event: "review", INIT_CWD: subfolder },
       { npm_command: "exec", npm_lifecycle_event: "review", INIT_CWD: subfolder },
-      { ...npx },
-      { ...npx, INIT_CWD: "reviews" },
-      { ...npx, INIT_CWD: temporary },
-      { ...npx, INIT_CWD: dirname(temporary) },
-      { ...npx, INIT_CWD: sibling },
-      { ...npx, INIT_CWD: join(temporary, "missing") },
+      { ...npx() },
+      { ...npx(), INIT_CWD: "reviews" },
+      { ...npx(), INIT_CWD: temporary },
+      { ...npx(), INIT_CWD: dirname(temporary) },
+      { ...npx(), INIT_CWD: sibling },
+      { ...npx(), INIT_CWD: join(temporary, "missing") },
+      // Inherited from an npx that started another command, which started this one in a folder above.
+      { ...npx(), npm_package_json: join(subfolder, "package.json"), INIT_CWD: subfolder },
+      { ...npx(), npm_package_json: undefined, INIT_CWD: subfolder },
     ]) expect(callerFolder(env, temporary), JSON.stringify(env)).toBe(temporary);
   });
 });
@@ -288,18 +299,23 @@ describe("the front door's command", () => {
     const dependency = join(temporary, "node_modules", "holder");
     const file = await fakeCli(dependency, version);
     const { env, log } = await fakeNpm();
+    // Run in a workspace's folder: npm lists the whole project from its root.
+    const workspace = join(temporary, "packages", "app");
+    await mkdir(workspace, { recursive: true });
     const result = runBin(bin, ["validate", "review.json"], {
       ...env,
+      FAKE_NPM_PREFIX: temporary,
       FAKE_NPM_PATH: join(temporary, "node_modules", ".bin"),
       FAKE_NPM_LISTING: JSON.stringify({ dependencies: { holder: { dependencies: {
         "@sample/cli": { version, path: dirname(dirname(file)) },
       } } } }),
-    });
+    }, workspace);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ file, args: ["validate", "review.json"] });
+    expect((await npmCalls(log)).map(({ cwd }) => cwd)).toEqual([workspace, temporary]);
     expect((await npmCalls(log)).map(({ args }) => args)).toEqual([
-      npmResolveArgs(config, version), ["ls", "--all", "--json", "--long", "--no-parseable", "--no-link",
+      npmResolveArgs(config, version), ["ls", "--all", "--depth=Infinity", "--json", "--long", "--no-parseable", "--no-link",
         "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
     ]);
   });
@@ -414,6 +430,22 @@ setTimeout(() => appendFileSync(ready, "\\nfinished"), 2500);
     const [pid, outcome] = (await readFile(ready, "utf8")).split("\n");
     expect(outcome).toBe("SIGTERM");
     expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/u);
+  });
+
+  it.skipIf(process.platform === "win32")("does not pass SIGINT on to the CLI, which a terminal's Ctrl+C reaches itself", async () => {
+    const bin = await installCopy(temporary);
+    const { env } = await fakeNpm();
+    const ready = join(temporary, "cli-ready");
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, `
+import { appendFileSync, writeFileSync } from "node:fs";
+const ready = ${JSON.stringify(ready)};
+process.on("SIGINT", () => appendFileSync(ready, "\\nSIGINT"));
+writeFileSync(ready, String(process.pid));
+setTimeout(() => appendFileSync(ready, "\\nfinished"), 500);
+`);
+    // The launcher waits for the CLI, then ends by the signal it got.
+    await stopLauncher(bin, env, ready, "SIGINT");
+    expect((await readFile(ready, "utf8")).split("\n").slice(1)).toEqual(["finished"]);
   });
 });
 
