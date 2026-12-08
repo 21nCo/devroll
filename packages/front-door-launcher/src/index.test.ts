@@ -215,7 +215,10 @@ describe("callerFolder", () => {
   it("takes INIT_CWD when npx started the command in a folder above it", async () => {
     const subfolder = join(temporary, "reviews");
     await mkdir(subfolder);
-    expect(callerFolder("sample", { ...npx(), INIT_CWD: subfolder }, temporary)).toBe(subfolder);
+    // npm quotes the command bare, in double quotes or in single quotes (npm 11.19 on Linux), by version.
+    for (const script of ["sample", '"sample"', "'sample'"]) {
+      expect(callerFolder("sample", { ...npx(), npm_lifecycle_script: script, INIT_CWD: subfolder }, temporary), script).toBe(subfolder);
+    }
   });
 
   it("keeps the folder npm started the command in otherwise", async () => {

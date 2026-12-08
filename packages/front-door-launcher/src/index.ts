@@ -206,7 +206,8 @@ function readNpmEnvironment(output: Buffer): NpmEnvironment {
 export function callerFolder(bin: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
   const init = env.INIT_CWD;
   if (env.npm_command !== "exec" || env.npm_lifecycle_event !== "npx" || !init || !path.isAbsolute(init)) return cwd;
-  if (env.npm_lifecycle_script !== bin && env.npm_lifecycle_script !== `"${bin}"`) return cwd;
+  // npm quotes the command it runs: in double quotes in some versions, single in others (npm 11.19 on Linux).
+  if (![bin, `"${bin}"`, `'${bin}'`].includes(env.npm_lifecycle_script ?? "")) return cwd;
   const manifest = env.npm_package_json;
   if (!manifest || !path.isAbsolute(manifest) || realFolder(path.dirname(manifest)) !== realFolder(cwd)) return cwd;
   const relative = path.relative(cwd, init);
@@ -259,6 +260,11 @@ async function waitForChild(child: ChildProcess, command: string, onlySigterm = 
           if (current !== child) return;
           // Not found: start `fallback` in its place (once), with the same signal handlers.
           if (fallback && error.code === "ENOENT" && current.pid === undefined) {
+            // A stop signal that came before this one failed to start: end by it rather than start the fallback.
+            if (stoppedBy) {
+              resolve({ code: null, signal: null, stoppedBy });
+              return;
+            }
             child = fallback();
             fallback = undefined;
             watch(child);
