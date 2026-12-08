@@ -140,7 +140,7 @@ for (const name of ["SIGINT", "SIGTERM", "SIGKILL"]) {
       // No cleanup ran, but the preview's Vite sees its stdin close and stops.
       assert.equal(signal, "SIGKILL");
       // Its process may linger as a zombie until something reaps it, which still means it exited.
-      const exited = () => !isRunning(pid) || spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().startsWith("Z");
+      const exited = () => !isRunning(pid) || spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout?.trim().startsWith("Z");
       for (let tries = 0; !exited() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
       assert.equal(exited(), true, `the preview's process ${pid} must have exited`);
       return;
