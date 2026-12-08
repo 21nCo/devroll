@@ -1,0 +1,19 @@
+products/iterbar/bar/README.md
+  s_eacf7b8e815f3f::t_489c27cb6311f1 390-392
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d879a46eaf9dfb3544ca828116081c8233aac038",
+  "prompts": {},
+  "sessions": {
+    "s_eacf7b8e815f3f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_eacf7b8e815f3f",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
