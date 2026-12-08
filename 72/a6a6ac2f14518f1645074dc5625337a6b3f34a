@@ -1,0 +1,25 @@
+products/iterbar/examples/e2e/media/README.md
+  s_c5bd4567b9b647::t_fe6253afeb3016 16
+products/iterbar/examples/e2e/media/preview.mjs
+  s_c5bd4567b9b647::t_041f46b14a516e 18,124,126,128
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_c5bd4567b9b647::t_199bb9f2be7ffb 11-12,109-111,138-145
+products/iterbar/examples/e2e/media/vite-guard.mjs
+  s_c5bd4567b9b647::t_6fd429c236a19d 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "72a6a6ac2f14518f1645074dc5625337a6b3f34a",
+  "prompts": {},
+  "sessions": {
+    "s_c5bd4567b9b647": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "35bdbdcc-7d36-4d8c-bb7b-1f54232766b4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
