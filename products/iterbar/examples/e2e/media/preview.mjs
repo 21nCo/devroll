@@ -67,7 +67,9 @@ async function lock(example) {
       throw new Error(`A media capture of ${example}${pid > 0 ? ` (process ${pid})` : ""} stopped without cleaning up. Remove ${path} and try again`);
     }
   } finally {
-    await rm(pending, { force: true });
+    // A pending file left behind holds no lock, so failing to remove it does
+    // not undo the lock taken above.
+    await rm(pending, { force: true }).catch(() => {});
   }
 }
 
