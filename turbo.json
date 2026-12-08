@@ -20,7 +20,8 @@
     },
     "test": {
       "dependsOn": [
-        "build"
+        "build",
+        "^build"
       ],
       "outputs": [],
       "cache": false
