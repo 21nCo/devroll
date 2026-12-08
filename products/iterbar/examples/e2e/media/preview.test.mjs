@@ -140,6 +140,13 @@ for (const name of ["SIGINT", "SIGTERM"]) {
   });
 }
 
+test("asks for the app's dependencies when they are not installed", posix, async (t) => {
+  const { example, scratch, options } = await fixture(t);
+  await rm(join(example, "node_modules"), { recursive: true });
+  await assert.rejects(withPreview(AbortSignal.timeout(50_000), async () => {}, options), /has no node_modules: install the workspace's dependencies first/);
+  assert.deepEqual(await readdir(scratch), []);
+});
+
 test("names a capture that stopped without cleaning up", posix, async (t) => {
   const { example, scratch, options } = await fixture(t);
   // A capture killed outright leaves its lock behind; a finished process's id stands in for it.

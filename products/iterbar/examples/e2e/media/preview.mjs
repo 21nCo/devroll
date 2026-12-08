@@ -178,6 +178,10 @@ async function startVite(example, app, config, signal) {
 export async function withPreview(signal, run, { example = reactExample, scratch = tmpdir(), log = (line) => console.error(line) } = {}) {
   signal.throwIfAborted();
   const source = await realpath(example);
+  // The copy runs the app's installed Vite, and the lock is kept beside it.
+  await access(join(source, "node_modules")).catch(() => {
+    throw new Error(`${source} has no node_modules: install the workspace's dependencies first`);
+  });
   const unlock = await lock(source);
   try {
     const directory = await realpath(await mkdtemp(join(scratch, "iterbar-media-preview-")));
