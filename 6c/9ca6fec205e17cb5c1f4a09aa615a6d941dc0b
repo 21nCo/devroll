@@ -1,0 +1,19 @@
+products/iterbar/examples/e2e/package.json
+  s_acd3aed45b2337::t_a8460cc2f8a026 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c9ca6fec205e17cb5c1f4a09aa615a6d941dc0b",
+  "prompts": {},
+  "sessions": {
+    "s_acd3aed45b2337": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_acd3aed45b2337",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
