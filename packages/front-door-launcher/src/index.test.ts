@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { binFile as binFileOf, callerFolder, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
+import { binFile as binFileOf, callerFolder, findNpmCli, nodeOnPath, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** A front door's command, set up as each front door sets up its own (whose tests check their constants). */
@@ -232,6 +232,17 @@ describe("callerFolder", () => {
       { ...npx(), npm_lifecycle_script: "node workspace-check.mjs", INIT_CWD: subfolder },
       { ...npx(), npm_lifecycle_script: "cd .. && sample check", INIT_CWD: subfolder },
     ]) expect(callerFolder("sample", env, temporary), JSON.stringify(env)).toBe(temporary);
+  });
+});
+
+describe("nodeOnPath", () => {
+  it("takes the first node on npm's PATH, as the CLI's shebang would, else this process's", () => {
+    const present = new Set(["/project/node_modules/.bin/node", "/usr/bin/node", "C:\\tools\\node.exe"]);
+    const isFile = (file: string) => present.has(file);
+    expect(nodeOnPath("/cache/.bin:/project/node_modules/.bin:/usr/bin", "linux", isFile)).toBe("/project/node_modules/.bin/node");
+    expect(nodeOnPath("relative:/usr/bin", "linux", isFile)).toBe("/usr/bin/node");
+    expect(nodeOnPath("C:\\other;C:\\tools", "win32", isFile)).toBe("C:\\tools\\node.exe");
+    expect(nodeOnPath("/nowhere", "linux", isFile)).toBe(process.execPath);
   });
 });
 

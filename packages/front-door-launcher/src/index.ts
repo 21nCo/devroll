@@ -334,13 +334,26 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   }
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
   // Node resolves relative preloads from npm's selected directory. The CLI then restores the caller's folder.
-  const cli = spawn(process.execPath, [file, ...args], {
+  const cli = spawn(nodeOnPath(npmPath), [file, ...args], {
     cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions },
   });
   // Without a terminal no Ctrl+C or hangup reaches the CLI by itself (a supervisor signals this process alone), so
   // every stop signal is passed on then.
   const terminal = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
   return waitForChild(cli, config.cliBin, terminal);
+}
+
+/**
+ * The Node.js that npm's prepared PATH selects, as the CLI bin's `#!/usr/bin/env node` line would (a project may
+ * supply its own in node_modules/.bin), else the one running this launcher.
+ */
+export function nodeOnPath(searchPath: string, platform: NodeJS.Platform = process.platform, isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true): string {
+  const paths = platform === "win32" ? path.win32 : path.posix;
+  const name = platform === "win32" ? "node.exe" : "node";
+  for (const folder of searchPath.split(platform === "win32" ? ";" : ":")) {
+    if (folder && paths.isAbsolute(folder) && isFile(paths.join(folder, name))) return paths.join(folder, name);
+  }
+  return process.execPath;
 }
 
 /**
