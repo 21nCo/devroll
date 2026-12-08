@@ -387,9 +387,9 @@ Removing the element closes the stream and cancels every timer.
   `div` or `section`, for example) with no `tabindex` and no open shadow root:
   the bar cannot tell whether it hosts a closed root that holds a field. That
   includes a scroll container the browser lets the keyboard focus on its own.
-  The toolbar's buttons still work. A built-in element that is not editable
-  and has a `tabindex`, such as a scroll container given one so the keyboard
-  can scroll it, keeps both
+  The toolbar's buttons still work. A built-in element of that kind (a `div`,
+  `section` and so on) that is not editable and has a `tabindex`, such as a
+  scroll container given one so the keyboard can scroll it, keeps both
   shortcuts even if it hosts a closed shadow root. Focus on a field inside
   such a root shows only as its host, so there C toggles comment mode and its
   default action is prevented (the letter is not typed, though the field's own
