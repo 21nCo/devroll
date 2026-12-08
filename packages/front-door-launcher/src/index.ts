@@ -23,7 +23,7 @@ export interface LauncherConfig {
    */
   readonly launchedEnv: string;
   /**
-   * Set to the caller's folder for a CLI resolved through npm.
+   * Set to the caller's folder (see callerFolder) for a CLI resolved through npm, which npm starts in its own folder.
    */
   readonly cwdEnv: string;
 }
@@ -131,7 +131,8 @@ export function npmResolveArgs(config: LauncherConfig, version: string): string[
   // Ask the shell itself for the environment, so npm's Node preloads only run with the actual CLI.
   const command = windows
     ? `""${shell}" /d /u /s /c "echo DEVROLL_NPM_ENV_BEGIN&set PATH&set NODE_OPTIONS 2>nul&cd&echo DEVROLL_NPM_ENV_END&exit /b 0""`
-    : `printf 'DEVROLL_NPM_ENV_BEGIN\\000%s\\000%s\\000%s\\000' "$PATH" "$NODE_OPTIONS" "$(pwd -P)"`;
+    // pwd prints the folder last, outside a command substitution (which would drop a folder name's trailing newlines).
+    : `printf 'DEVROLL_NPM_ENV_BEGIN\\000%s\\000%s\\000' "$PATH" "$NODE_OPTIONS" && pwd -P`;
   return ["exec", "--yes", "--prefer-online", "--no-prefer-offline", `--package=${config.cliPackage}@${version}`,
     `--script-shell=${shell}`, "--call", command];
 }
@@ -156,12 +157,30 @@ function readNpmEnvironment(output: Buffer): { npmPath: string; nodeOptions: str
     const start = "DEVROLL_NPM_ENV_BEGIN\0";
     const text = output.toString("utf8");
     const begin = text.lastIndexOf(start);
-    if (begin >= 0) [npmPath, nodeOptions, npmCwd] = text.slice(begin + start.length).split("\0");
+    if (begin >= 0) {
+      const fields = text.slice(begin + start.length).split("\0");
+      if (fields.length === 3 && fields[2]!.endsWith("\n")) [npmPath, nodeOptions, npmCwd] = [fields[0], fields[1], fields[2]!.slice(0, -1)];
+    }
   }
   if (npmPath === undefined || !npmCwd || !path.isAbsolute(npmCwd)) {
     throw new LauncherError("could not read the environment prepared by npm");
   }
   return { npmPath, nodeOptions: nodeOptions || undefined, npmCwd };
+}
+
+/**
+ * The folder the command was run from. `npx <name>` (or `npm exec`) run in a folder inside an npm workspace package
+ * starts the command in that package's own folder, and npm records the folder it was run from in INIT_CWD. npm sets
+ * INIT_CWD on every run, so an outer `npm run` (whose scripts run in the package's folder on purpose) shows as
+ * npm_command `run-script` instead; and only a folder inside the one npm started the command in is taken, so a value
+ * inherited from elsewhere is ignored.
+ */
+export function callerFolder(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+  const init = env.INIT_CWD;
+  if (env.npm_command !== "exec" || env.npm_lifecycle_event !== "npx" || !init || !path.isAbsolute(init)) return cwd;
+  const relative = path.relative(cwd, init);
+  if (relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return cwd;
+  return statSync(init, { throwIfNoEntry: false })?.isDirectory() ? init : cwd;
 }
 
 /** Thrown with the message the command prints before it exits with status 1. */
@@ -293,12 +312,14 @@ export async function run(config: LauncherConfig, manifestUrl: URL): Promise<voi
   const args = process.argv.slice(2);
   try {
     const version = ownVersion(config, manifestUrl);
-    const caller = process.cwd();
+    const caller = callerFolder();
     // The copy installed next to the front door, else one the caller's project has (the front door may be installed
     // globally), else npm's.
     const file = installedCli(config, version, manifestUrl)
       ?? installedCli(config, version, pathToFileURL(path.join(caller, "package.json")));
     if (file !== undefined) {
+      // Back to the folder the command was run from, as the CLI does itself with cwdEnv when npm starts it.
+      process.chdir(caller);
       process.argv = [process.argv[0] ?? process.execPath, file, ...args];
       await import(pathToFileURL(file).href);
       return;

@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { binFile as binFileOf, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
+import { binFile as binFileOf, callerFolder, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** A front door's command, set up as each front door sets up its own (whose tests check their constants). */
@@ -101,7 +101,7 @@ if (mode === "fail") {
     const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + process.env.FAKE_NPM_PATH, process.cwd(), "DEVROLL_NPM_ENV_END", ""];
     process.stdout.write(Buffer.from(lines.join("\\r\\n"), "utf16le"));
   } else {
-    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.cwd(), ""].join("\\0"));
+    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.cwd() + "\\n"].join("\\0"));
   }
 }
 `;
@@ -191,6 +191,33 @@ describe("installedCli", () => {
     const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], { encoding: "utf8", env: testEnv({}) });
     expect(result.stderr).toBe("");
     expect(result.stdout).toBe("undefined");
+  });
+});
+
+describe("callerFolder", () => {
+  const npx = { npm_command: "exec", npm_lifecycle_event: "npx" };
+
+  it("takes INIT_CWD when npx started the command in a folder above it", async () => {
+    const subfolder = join(temporary, "reviews");
+    await mkdir(subfolder);
+    expect(callerFolder({ ...npx, INIT_CWD: subfolder }, temporary)).toBe(subfolder);
+  });
+
+  it("keeps the folder npm started the command in otherwise", async () => {
+    const subfolder = join(temporary, "reviews");
+    await mkdir(subfolder);
+    const sibling = join(dirname(temporary), "elsewhere");
+    for (const env of [
+      { INIT_CWD: subfolder },
+      { npm_command: "run-script", npm_lifecycle_event: "review", INIT_CWD: subfolder },
+      { npm_command: "exec", npm_lifecycle_event: "review", INIT_CWD: subfolder },
+      { ...npx },
+      { ...npx, INIT_CWD: "reviews" },
+      { ...npx, INIT_CWD: temporary },
+      { ...npx, INIT_CWD: dirname(temporary) },
+      { ...npx, INIT_CWD: sibling },
+      { ...npx, INIT_CWD: join(temporary, "missing") },
+    ]) expect(callerFolder(env, temporary), JSON.stringify(env)).toBe(temporary);
   });
 });
 
@@ -292,9 +319,15 @@ describe("the front door's command", () => {
     expect(JSON.parse(result.stdout)).toEqual({ file: join(alias, "dist", "cli.js"), args: ["mcp"] });
   });
 
-  it.each(["exec", "run-script"])("preserves the workspace npm selected for %s", async (command) => {
+  it.each([
+    // npx in a folder inside a workspace package: npm starts the command in the package's folder; the CLI goes back.
+    ["exec", "subfolder"],
+    // A script of an outer `npm run` runs in the package's folder on purpose, wherever npm run was typed.
+    ["run-script", "workspace"],
+  ] as const)("runs the CLI for %s in the %s folder", async (command, expected) => {
     const workspace = join(temporary, "packages", "app");
     const subfolder = join(workspace, "reviews");
+    const folder = expected === "subfolder" ? subfolder : workspace;
     await mkdir(subfolder, { recursive: true });
     const bin = await installCopy(temporary);
     const env = {
@@ -306,12 +339,26 @@ describe("the front door's command", () => {
     await fakeCli(join(temporary, "npm-cache with spaces"), version, script);
     const fetched = runBin(bin, ["validate", "review.json"], { ...npmEnv, ...env }, workspace);
     expect(fetched.status).toBe(0);
-    expect(JSON.parse(fetched.stdout)).toEqual({ cwd: workspace, original: workspace });
+    // Started where npm selected (its preloads and config apply there), told the folder to go back to.
+    expect(JSON.parse(fetched.stdout)).toEqual({ cwd: workspace, original: folder });
     expect((await npmCalls(log))[0]?.cwd).toBe(workspace);
     await fakeCli(temporary, version, script);
     const installed = runBin(bin, ["validate", "review.json"], env, workspace);
     expect(installed.status).toBe(0);
-    expect(JSON.parse(installed.stdout)).toEqual({ cwd: workspace, original: null });
+    expect(JSON.parse(installed.stdout)).toEqual({ cwd: folder, original: null });
+  });
+
+  it.skipIf(process.platform === "win32")("keeps a folder name that ends in a newline", async () => {
+    const folder = join(temporary, "ends in a newline\n");
+    await mkdir(folder);
+    const bin = await installCopy(temporary);
+    const { env: npmEnv, log } = await fakeNpm();
+    await fakeCli(join(temporary, "npm-cache with spaces"), version, "console.log(JSON.stringify(process.cwd()));\n");
+    const result = runBin(bin, ["mcp"], npmEnv, folder);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toBe(folder);
+    expect((await npmCalls(log))[0]?.cwd).toBe(folder);
   });
 
   it("exits with the resolved CLI's exit status", async () => {
