@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lockPath, reactExample, withPreview } from "./preview.mjs";
 
-const posix = { skip: !["darwin", "linux"].includes(process.platform), timeout: 60_000 };
+// Above the preview's own budgets: 60 s to start and 10 s to stop.
+const posix = { skip: !["darwin", "linux"].includes(process.platform), timeout: 120_000 };
 const preview = new URL("./preview.mjs", import.meta.url).href;
 const page = "<!doctype html><title>example</title><p id=marker>from the copy</p>";
 
@@ -105,8 +106,9 @@ test("leaves a preview already running from the app's own directory untouched", 
   await once(own, "exit");
 });
 
-for (const name of ["SIGINT", "SIGTERM"]) {
-  test(`on ${name} stops the preview and removes the copy`, posix, async (t) => {
+for (const name of ["SIGINT", "SIGTERM", "SIGKILL"]) {
+  const outright = name === "SIGKILL";
+  test(outright ? "a capture killed outright still stops its preview" : `on ${name} stops the preview and removes the copy`, posix, async (t) => {
     const { scratch, options } = await fixture(t);
     // A capture that holds its preview until it is interrupted, as capture.mjs does.
     const script = `
@@ -133,7 +135,14 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     assert.equal(isRunning(pid), true);
     assert.equal((await readdir(scratch)).length, 1);
     capture.kill(name);
-    const [code] = await once(capture, "exit");
+    const [code, signal] = await once(capture, "exit");
+    if (outright) {
+      // No cleanup ran, but the preview's Vite sees its stdin close and stops.
+      assert.equal(signal, "SIGKILL");
+      for (let tries = 0; isRunning(pid) && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(isRunning(pid), false, `the preview's process ${pid} must have exited`);
+      return;
+    }
     assert.equal(code, 3, errors);
     assert.match(errors, new RegExp(name));
     await assertStopped(pid, scratch);

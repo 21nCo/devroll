@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 export const reactExample = fileURLToPath(new URL("../../vite-react", import.meta.url));
 
+const guard = fileURLToPath(new URL("./vite-guard.mjs", import.meta.url));
 const startupTimeout = 60_000;
 const stopTimeout = 10_000;
 // What the copy leaves out: installed packages (linked instead), build output,
@@ -120,10 +121,11 @@ async function startVite(example, app, config, signal) {
   const port = await freePort();
   const url = new URL(`http://127.0.0.1:${port}/`);
   let output = "";
+  // Vite runs under a guard that stops it once its stdin, held open here, closes.
   const child = spawn(process.execPath, [
-    viteBin(example), "--config", config, "--configLoader", "runner",
+    guard, viteBin(example), "--config", config, "--configLoader", "runner",
     "--host", "127.0.0.1", "--port", String(port), "--strictPort", "--clearScreen", "false",
-  ], { cwd: app, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+  ], { cwd: app, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["pipe", "pipe", "pipe"] });
   // A child that could not start reports an error, may never close and may
   // have no output streams.
   const exited = new Promise((resolve) => {
