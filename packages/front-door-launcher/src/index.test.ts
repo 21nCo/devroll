@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { binFile as binFileOf, callerFolder, findNpmCli, nodeOnPath, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
+import { binFile as binFileOf, callerFolder, findNpmCli, installedCli as installedCliOf, npmResolveArgs, type LauncherConfig, type Manifest } from "./index.js";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** A front door's command, set up as each front door sets up its own (whose tests check their constants). */
@@ -76,6 +76,8 @@ async function installCopy(folder: string): Promise<string> {
  */
 const FAKE_NPM = `const fs = require("node:fs");
 const log = process.env.FAKE_NPM_LOG;
+// npm's PATH for a command ends with the folder of the Node.js npm runs on.
+const npmPath = process.env.FAKE_NPM_PATH + require("node:path").delimiter + require("node:path").dirname(process.execPath);
 const mode = process.env.FAKE_NPM_MODE;
 if (mode === "hang") {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -98,10 +100,10 @@ if (mode === "fail") {
   process.stdout.write(process.env.FAKE_NPM_LISTING ?? "{}");
 } else {
   if (process.platform === "win32") {
-    const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + process.env.FAKE_NPM_PATH, "npm_config_local_prefix=" + (process.env.FAKE_NPM_PREFIX ?? ""), process.cwd(), "DEVROLL_NPM_ENV_END", ""];
+    const lines = ["DEVROLL_NPM_ENV_BEGIN", "PATH=" + npmPath, "npm_config_local_prefix=" + (process.env.FAKE_NPM_PREFIX ?? ""), process.cwd(), "DEVROLL_NPM_ENV_END", ""];
     process.stdout.write(Buffer.from(lines.join("\\r\\n"), "utf16le"));
   } else {
-    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", process.env.FAKE_NPM_PATH, "", process.env.FAKE_NPM_PREFIX ?? "", process.cwd() + "\\n", "DEVROLL_NPM_ENV_END"].join("\\0"));
+    process.stdout.write(["DEVROLL_NPM_ENV_BEGIN", npmPath, "", process.env.FAKE_NPM_PREFIX ?? "", process.cwd() + "\\n", "DEVROLL_NPM_ENV_END"].join("\\0"));
     // Output after the report (a preload's, say) is not part of it.
     process.stdout.write("written later\\n");
   }
@@ -232,17 +234,6 @@ describe("callerFolder", () => {
       { ...npx(), npm_lifecycle_script: "node workspace-check.mjs", INIT_CWD: subfolder },
       { ...npx(), npm_lifecycle_script: "cd .. && sample check", INIT_CWD: subfolder },
     ]) expect(callerFolder("sample", env, temporary), JSON.stringify(env)).toBe(temporary);
-  });
-});
-
-describe("nodeOnPath", () => {
-  it("takes the first node on npm's PATH, as the CLI's shebang would, else this process's", () => {
-    const present = new Set(["/project/node_modules/.bin/node", "/usr/bin/node", "C:\\tools\\node.exe"]);
-    const isFile = (file: string) => present.has(file);
-    expect(nodeOnPath("/cache/.bin:/project/node_modules/.bin:/usr/bin", "linux", isFile)).toBe("/project/node_modules/.bin/node");
-    expect(nodeOnPath("relative:/usr/bin", "linux", isFile)).toBe("/usr/bin/node");
-    expect(nodeOnPath("C:\\other;C:\\tools", "win32", isFile)).toBe("C:\\tools\\node.exe");
-    expect(nodeOnPath("/nowhere", "linux", isFile)).toBe(process.execPath);
   });
 });
 
@@ -389,6 +380,20 @@ describe("the front door's command", () => {
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toBe(folder);
     expect((await npmCalls(log))[0]?.cwd).toBe(folder);
+  });
+
+  it.skipIf(process.platform === "win32")("starts the CLI with the node npm's PATH finds first, as its shebang would", async () => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv } = await fakeNpm();
+    const cache = join(temporary, "npm-cache with spaces");
+    await fakeCli(cache, version, "console.log(JSON.stringify(process.env.PROJECT_NODE ?? null));\n");
+    // A project's own Node.js in node_modules/.bin, ahead of npm's.
+    const projectNode = join(cache, "node_modules", ".bin", "node");
+    await mkdir(dirname(projectNode), { recursive: true });
+    await writeFile(projectNode, `#!/bin/sh\nPROJECT_NODE=1 exec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
+    const result = runBin(bin, ["mcp"], npmEnv);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toBe("1");
   });
 
   it("exits with the resolved CLI's exit status", async () => {
