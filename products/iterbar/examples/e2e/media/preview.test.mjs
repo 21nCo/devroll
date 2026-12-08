@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,19 @@ function isRunning(pid) {
   } catch {
     return false;
   }
+}
+
+// A process's state letter: from /proc on Linux, from ps elsewhere ("Z" is a
+// process that exited but was not reaped yet).
+function processState(pid) {
+  if (process.platform === "linux") {
+    try {
+      return /\) (\S)/.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))?.[1];
+    } catch {
+      return undefined;
+    }
+  }
+  return spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout?.trim()[0];
 }
 
 // A minimal app for the React example's Vite: its sources, its own packages
@@ -140,7 +154,7 @@ for (const name of ["SIGINT", "SIGTERM", "SIGKILL"]) {
       // No cleanup ran, but the preview's Vite sees its stdin close and stops.
       assert.equal(signal, "SIGKILL");
       // Its process may linger as a zombie until something reaps it, which still means it exited.
-      const exited = () => !isRunning(pid) || spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout?.trim().startsWith("Z");
+      const exited = () => !isRunning(pid) || processState(pid) === "Z";
       for (let tries = 0; !exited() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
       assert.equal(exited(), true, `the preview's process ${pid} must have exited`);
       return;
