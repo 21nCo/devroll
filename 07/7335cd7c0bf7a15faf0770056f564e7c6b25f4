@@ -1,0 +1,21 @@
+packages/front-door-launcher/src/index.test.ts
+  s_f26288b20f9b9f::t_59b34bc9f24743 11,104,197-223,322-327,330,342-343,348-361
+packages/front-door-launcher/src/index.ts
+  s_f26288b20f9b9f::t_84445e1f7f6163 26,134-135,160-163,171-185,315,321-322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "077335cd7c0bf7a15faf0770056f564e7c6b25f4",
+  "prompts": {},
+  "sessions": {
+    "s_f26288b20f9b9f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2bcbb5e9-b9da-4c02-b0d8-e8cfca67d031",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
