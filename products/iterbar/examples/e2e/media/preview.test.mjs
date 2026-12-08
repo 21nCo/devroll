@@ -149,5 +149,8 @@ test("names a capture that stopped without cleaning up", posix, async (t) => {
   await writeFile(lock, String(gone.pid));
   t.after(() => rm(lock, { force: true }));
   await assert.rejects(withPreview(AbortSignal.timeout(50_000), async () => {}, options), new RegExp(`stopped without cleaning up\\. Remove ${lock.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  // A lock without a process id (from before this capture wrote its own) is named too.
+  await writeFile(lock, "");
+  await assert.rejects(withPreview(AbortSignal.timeout(50_000), async () => {}, options), /stopped without cleaning up\. Remove /);
   assert.deepEqual(await readdir(scratch), []);
 });

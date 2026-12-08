@@ -4,7 +4,8 @@
 // app; a preview that is already running from the app's own directory is never
 // touched, since the copy has its own store, port and Vite cache.
 import { spawn } from "node:child_process";
-import { access, cp, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, cp, link, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -36,30 +37,24 @@ export function lockPath(example) {
   return join(example, "node_modules", ".iterbar-media-capture.lock");
 }
 
-// Takes the app's capture lock. A second capture of the same app is refused
-// while the lock exists.
+// Takes the app's capture lock. The lock appears with its process id already
+// in it (written to a file of its own, then linked into place), and a second
+// capture of the same app is refused while it exists.
 async function lock(example) {
   const path = lockPath(example);
-  let file;
+  const pending = `${path}.${process.pid}.${randomUUID()}`;
+  await writeFile(pending, String(process.pid), { flag: "wx" });
   try {
-    file = await open(path, "wx");
+    await link(pending, path);
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
     const pid = Number.parseInt(await readFile(path, "utf8").catch(() => ""), 10);
-    if (pid > 0 && !isRunning(pid)) {
-      throw new Error(`A media capture of ${example} (process ${pid}) stopped without cleaning up. Remove ${path} and try again`);
+    if (pid > 0 && isRunning(pid)) {
+      throw new Error(`Another media capture of ${example} is running (process ${pid}); wait for it to finish`);
     }
-    throw new Error(`Another media capture of ${example} is running${pid > 0 ? ` (process ${pid})` : ""}; wait for it to finish`);
-  }
-  try {
-    try {
-      await file.writeFile(String(process.pid));
-    } finally {
-      await file.close();
-    }
-  } catch (error) {
-    await rm(path, { force: true });
-    throw error;
+    throw new Error(`A media capture of ${example}${pid > 0 ? ` (process ${pid})` : ""} stopped without cleaning up. Remove ${path} and try again`);
+  } finally {
+    await rm(pending, { force: true });
   }
   return () => rm(path, { force: true });
 }
@@ -115,14 +110,15 @@ async function startVite(example, app, config, signal) {
     viteBin(example), "--config", config, "--configLoader", "runner",
     "--host", "127.0.0.1", "--port", String(port), "--strictPort", "--clearScreen", "false",
   ], { cwd: app, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "pipe"] });
-  const collect = (chunk) => { output = (output + chunk).slice(-20_000); };
-  child.stdout.on("data", collect);
-  child.stderr.on("data", collect);
-  // A child that could not start reports an error and may never close.
+  // A child that could not start reports an error, may never close and may
+  // have no output streams.
   const exited = new Promise((resolve) => {
     child.once("close", (code, name) => resolve(code ?? name));
     child.once("error", (error) => resolve(`an error (${error.message})`));
   });
+  const collect = (chunk) => { output = (output + chunk).slice(-20_000); };
+  child.stdout?.on("data", collect);
+  child.stderr?.on("data", collect);
   let exit;
   void exited.then((code) => { exit = code; });
   const stop = async () => {
