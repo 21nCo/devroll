@@ -77,7 +77,8 @@ async function installCopy(folder: string): Promise<string> {
 const FAKE_NPM = `const fs = require("node:fs");
 const log = process.env.FAKE_NPM_LOG;
 // npm's PATH for a command ends with the folder of the Node.js npm runs on.
-const npmPath = process.env.FAKE_NPM_PATH + require("node:path").delimiter + require("node:path").dirname(process.execPath);
+const npmPath = process.env.FAKE_NPM_NO_NODE ? process.env.FAKE_NPM_PATH
+  : process.env.FAKE_NPM_PATH + require("node:path").delimiter + require("node:path").dirname(process.execPath);
 const mode = process.env.FAKE_NPM_MODE;
 if (mode === "hang") {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -394,6 +395,15 @@ describe("the front door's command", () => {
     const result = runBin(bin, ["mcp"], npmEnv);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toBe("1");
+  });
+
+  it("starts the CLI on this Node.js when npm's PATH has none", async () => {
+    const bin = await installCopy(temporary);
+    const { env: npmEnv } = await fakeNpm();
+    const file = await fakeCli(join(temporary, "npm-cache with spaces"), version);
+    const result = runBin(bin, ["mcp"], { ...npmEnv, FAKE_NPM_NO_NODE: "1" });
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({ file, args: ["mcp"] });
   });
 
   it("exits with the resolved CLI's exit status", async () => {

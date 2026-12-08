@@ -241,7 +241,7 @@ interface ChildEnd {
  * Ctrl+C and a hangup already reach the whole process group, child included, and a second one would make a CLI that
  * stops gracefully on the first quit at once.
  */
-async function waitForChild(child: ChildProcess, command: string, onlySigterm = false): Promise<ChildEnd> {
+async function waitForChild(child: ChildProcess, command: string, onlySigterm = false, fallback?: () => ChildProcess): Promise<ChildEnd> {
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
@@ -254,8 +254,23 @@ async function waitForChild(child: ChildProcess, command: string, onlySigterm = 
   for (const signal of STOP_SIGNALS) process.on(signal, pass);
   try {
     return await new Promise((resolve, reject) => {
-      child.once("error", (error) => reject(new LauncherError(`could not start ${command}: ${error.message}`)));
-      child.once("close", (code, signal) => resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) }));
+      const watch = (current: ChildProcess) => {
+        current.once("error", (error: NodeJS.ErrnoException) => {
+          if (current !== child) return;
+          // Not found: start `fallback` in its place (once), with the same signal handlers.
+          if (fallback && error.code === "ENOENT" && current.pid === undefined) {
+            child = fallback();
+            fallback = undefined;
+            watch(child);
+          } else {
+            reject(new LauncherError(`could not start ${command}: ${error.message}`));
+          }
+        });
+        current.once("close", (code, signal) => {
+          if (current === child) resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) });
+        });
+      };
+      watch(child);
     });
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, pass);
@@ -335,14 +350,15 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   if (!file) throw new LauncherError(`could not find the command for ${spec}. Install it in the project with: npm install --save-dev ${spec}`);
   // Node resolves relative preloads from npm's selected directory. The CLI then restores the caller's folder.
   // `node` by name, found on npm's PATH by the system as the bin's `#!/usr/bin/env node` line would (a project may supply
-  // its own Node.js in node_modules/.bin); npm puts the Node.js it runs on that PATH too.
-  const cli = spawn("node", [file, ...args], {
-    cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions },
-  });
+  // its own Node.js in node_modules/.bin). Only if that PATH holds none (npm started by an absolute path to Node.js,
+  // say) does the CLI run on the Node.js running this launcher.
+  const argv = [file, ...args];
+  const options = { cwd: npmCwd, stdio: "inherit" as const, env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions } };
+  const cli = spawn("node", argv, options);
   // Without a terminal no Ctrl+C or hangup reaches the CLI by itself (a supervisor signals this process alone), so
   // every stop signal is passed on then.
   const terminal = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
-  return waitForChild(cli, config.cliBin, terminal);
+  return waitForChild(cli, config.cliBin, terminal, () => spawn(process.execPath, argv, options));
 }
 
 /**
