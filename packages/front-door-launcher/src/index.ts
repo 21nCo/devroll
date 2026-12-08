@@ -199,12 +199,14 @@ function readNpmEnvironment(output: Buffer): NpmEnvironment {
  * starts the command in that package's own folder, and npm records the folder it was run from in INIT_CWD. npm sets
  * INIT_CWD on every run, so an outer `npm run` (whose scripts run in the package's folder on purpose) shows as
  * npm_command `run-script` instead. A value only inherited (a command npx started, which starts this one elsewhere) is
- * ignored: npm must have started this process itself, in the package folder its npm_package_json names, and the
- * folder taken must lie inside it.
+ * ignored: npm must have run this command itself (npm_lifecycle_script is just `bin`, as npx and `npm exec -- <bin>`
+ * set it, not a `-c` command or a wrapper), in the package folder its npm_package_json names, and the folder taken must
+ * lie inside it.
  */
-export function callerFolder(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+export function callerFolder(bin: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
   const init = env.INIT_CWD;
   if (env.npm_command !== "exec" || env.npm_lifecycle_event !== "npx" || !init || !path.isAbsolute(init)) return cwd;
+  if (env.npm_lifecycle_script !== bin && env.npm_lifecycle_script !== `"${bin}"`) return cwd;
   const manifest = env.npm_package_json;
   if (!manifest || !path.isAbsolute(manifest) || realFolder(path.dirname(manifest)) !== realFolder(cwd)) return cwd;
   const relative = path.relative(cwd, init);
@@ -235,9 +237,9 @@ interface ChildEnd {
 }
 
 /**
- * Waits for `child` to end, passing stop signals on to it. With `onlySigterm`, only SIGTERM is passed on: Ctrl+C and a
- * terminal hangup already reach the whole process group, child included, and a second one would make a CLI that stops
- * gracefully on the first quit at once.
+ * Waits for `child` to end, passing stop signals on to it. With `onlySigterm`, only SIGTERM is passed on: in a terminal,
+ * Ctrl+C and a hangup already reach the whole process group, child included, and a second one would make a CLI that
+ * stops gracefully on the first quit at once.
  */
 async function waitForChild(child: ChildProcess, command: string, onlySigterm = false): Promise<ChildEnd> {
   let stoppedBy: NodeJS.Signals | undefined;
@@ -299,10 +301,10 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   const spec = `${config.cliPackage}@${version}`;
   if (npmCli === undefined && process.platform === "win32") throw new LauncherError(`could not find npm. Run npx ${spec} instead.`);
   const env = { ...process.env, [config.launchedEnv]: version, [config.cwdEnv]: caller };
-  const npmOutput = async (argv: string[], cwd = process.cwd()) => {
+  const npmOutput = async (argv: string[], cwd = process.cwd(), npmEnv: NodeJS.ProcessEnv = env) => {
     const child = npmCli
-      ? spawn(process.execPath, [npmCli, ...argv], { cwd, stdio: ["inherit", "pipe", "inherit"], env })
-      : spawn("npm", argv, { cwd, stdio: ["inherit", "pipe", "inherit"], env });
+      ? spawn(process.execPath, [npmCli, ...argv], { cwd, stdio: ["inherit", "pipe", "inherit"], env: npmEnv })
+      : spawn("npm", argv, { cwd, stdio: ["inherit", "pipe", "inherit"], env: npmEnv });
     const chunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => { chunks.push(chunk); });
     const end = await waitForChild(child, "npm");
@@ -325,7 +327,8 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
     // workspace) and at any depth (a depth setting in .npmrc would otherwise cut it short).
     const listing = await npmOutput(["ls", "--all", "--depth=Infinity", "--json", "--long", "--no-parseable", "--no-link",
       "--no-package-lock-only", "--include-workspace-root", "--include=prod", "--include=dev", "--include=optional", "--include=peer"],
-    projectRoot);
+    // Without the caller's NODE_OPTIONS: a preload could write into the JSON, or be relative to another folder.
+    projectRoot, { ...env, NODE_OPTIONS: undefined });
     if (listing.end.signal || listing.end.stoppedBy) return listing.end;
     file = listedPackageBin(config, version, listing.output.toString("utf8"));
   }
@@ -334,7 +337,10 @@ async function runWithNpm(config: LauncherConfig, version: string, args: readonl
   const cli = spawn(process.execPath, [file, ...args], {
     cwd: npmCwd, stdio: "inherit", env: { ...env, PATH: npmPath, NODE_OPTIONS: nodeOptions },
   });
-  return waitForChild(cli, config.cliBin, true);
+  // Without a terminal no Ctrl+C or hangup reaches the CLI by itself (a supervisor signals this process alone), so
+  // every stop signal is passed on then.
+  const terminal = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+  return waitForChild(cli, config.cliBin, terminal);
 }
 
 /**
@@ -359,7 +365,7 @@ export async function run(config: LauncherConfig, manifestUrl: URL): Promise<voi
   const args = process.argv.slice(2);
   try {
     const version = ownVersion(config, manifestUrl);
-    const caller = callerFolder();
+    const caller = callerFolder(config.cliBin);
     // The copy installed next to the front door, else one the caller's project has (the front door may be installed
     // globally), else npm's.
     const file = installedCli(config, version, manifestUrl)

@@ -203,12 +203,12 @@ describe("installedCli", () => {
 });
 
 describe("callerFolder", () => {
-  const npx = () => ({ npm_command: "exec", npm_lifecycle_event: "npx", npm_package_json: join(temporary, "package.json") });
+  const npx = () => ({ npm_command: "exec", npm_lifecycle_event: "npx", npm_lifecycle_script: '"sample"', npm_package_json: join(temporary, "package.json") });
 
   it("takes INIT_CWD when npx started the command in a folder above it", async () => {
     const subfolder = join(temporary, "reviews");
     await mkdir(subfolder);
-    expect(callerFolder({ ...npx(), INIT_CWD: subfolder }, temporary)).toBe(subfolder);
+    expect(callerFolder("sample", { ...npx(), INIT_CWD: subfolder }, temporary)).toBe(subfolder);
   });
 
   it("keeps the folder npm started the command in otherwise", async () => {
@@ -228,7 +228,10 @@ describe("callerFolder", () => {
       // Inherited from an npx that started another command, which started this one in a folder above.
       { ...npx(), npm_package_json: join(subfolder, "package.json"), INIT_CWD: subfolder },
       { ...npx(), npm_package_json: undefined, INIT_CWD: subfolder },
-    ]) expect(callerFolder(env, temporary), JSON.stringify(env)).toBe(temporary);
+      // npm ran another command (npx -c, or a wrapper that starts this one).
+      { ...npx(), npm_lifecycle_script: "node workspace-check.mjs", INIT_CWD: subfolder },
+      { ...npx(), npm_lifecycle_script: "cd .. && sample check", INIT_CWD: subfolder },
+    ]) expect(callerFolder("sample", env, temporary), JSON.stringify(env)).toBe(temporary);
   });
 });
 
@@ -432,20 +435,23 @@ setTimeout(() => appendFileSync(ready, "\\nfinished"), 2500);
     expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/u);
   });
 
-  it.skipIf(process.platform === "win32")("does not pass SIGINT on to the CLI, which a terminal's Ctrl+C reaches itself", async () => {
+  it.skipIf(process.platform === "win32")("passes SIGINT on to the CLI when no terminal could have sent it to the CLI too", async () => {
     const bin = await installCopy(temporary);
     const { env } = await fakeNpm();
     const ready = join(temporary, "cli-ready");
     await fakeCli(join(temporary, "npm-cache with spaces"), version, `
 import { appendFileSync, writeFileSync } from "node:fs";
 const ready = ${JSON.stringify(ready)};
-process.on("SIGINT", () => appendFileSync(ready, "\\nSIGINT"));
+process.on("SIGINT", () => {
+  appendFileSync(ready, "\\nSIGINT");
+  process.exit(0);
+});
 writeFileSync(ready, String(process.pid));
-setTimeout(() => appendFileSync(ready, "\\nfinished"), 500);
+setTimeout(() => appendFileSync(ready, "\\nfinished"), 2500);
 `);
-    // The launcher waits for the CLI, then ends by the signal it got.
+    // As a supervisor with no terminal stops it (an MCP client, say): the signal goes to the launcher alone.
     await stopLauncher(bin, env, ready, "SIGINT");
-    expect((await readFile(ready, "utf8")).split("\n").slice(1)).toEqual(["finished"]);
+    expect((await readFile(ready, "utf8")).split("\n").slice(1)).toEqual(["SIGINT"]);
   });
 });
 
