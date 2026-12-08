@@ -1,0 +1,19 @@
+products/iterbar/examples/e2e/media/preview.mjs
+  s_834b8d3f63c667::t_819f3298422824 47-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d088763ea10a59af627cf558e0067640899beb70",
+  "prompts": {},
+  "sessions": {
+    "s_834b8d3f63c667": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9571c47-d1ea-4f82-9663-51d264490361",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
