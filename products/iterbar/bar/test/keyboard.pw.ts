@@ -212,6 +212,25 @@ test("the shortcuts ignore other modifier combinations and text entry", async ({
   await page.locator("#closed-div").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("c");
   await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "false");
+  // A built-in element with a tabindex, such as a scroll container the keyboard focused, keeps both shortcuts even when
+  // it hosts a closed shadow root (the documented trade-off in the README).
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.id = "closed-scroller";
+    host.tabIndex = 0;
+    host.attachShadow({ mode: "closed" }).innerHTML = "<p>Scrolled content</p>";
+    document.querySelector("main")!.append(host);
+  });
+  await page.locator("#closed-scroller").focus();
+  await page.keyboard.press("c");
+  await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("c");
+  await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Control+Period");
+  await expect(expanded).toHaveAttribute("aria-expanded", "false");
+  await page.locator("#closed-scroller").focus();
+  await page.keyboard.press("Control+Period");
+  await expect(expanded).toHaveAttribute("aria-expanded", "true");
   // A modal dialog that took focus itself takes no text: C applies there.
   await page.evaluate(() => {
     const dialog = document.createElement("dialog");

@@ -382,8 +382,16 @@ Removing the element closes the stream and cancels every timer.
 - **Ctrl/Cmd+.** expands or collapses the toolbar from anywhere on the page;
   expanding moves focus to the Comment button, collapsing moves focus that was
   in the toolbar to the logo (Alt+Shift+I does the same). **C** toggles comment mode by default. Neither shortcut applies while focus is
-  in a text field, an editable element or a custom element whose shadow root
-  the bar cannot read (it may hold a field); the toolbar's buttons still work. **Escape** leaves comment mode, cancels a draft being edited,
+  in a text field, an editable element, a custom element whose shadow root
+  the bar cannot read, or a built-in element without a `tabindex` (a `div` or
+  `section`, for example) whose shadow root it cannot read: each may hold a
+  field. The toolbar's buttons still work. A built-in element with a
+  `tabindex`, such as a scroll container focused to scroll it with the
+  keyboard, keeps both shortcuts even if it hosts a closed shadow root. Focus
+  on a field inside such a root shows only as its host, so there C toggles
+  comment mode instead of reaching the field; a host whose closed shadow root
+  holds a field should have no `tabindex` (the field takes focus itself) or be
+  a custom element. **Escape** leaves comment mode, cancels a draft being edited,
   clears an inbox selection, or closes the open panel and returns focus to its
   button.
 - Set the `commentShortcut` mount option or element property, or the
