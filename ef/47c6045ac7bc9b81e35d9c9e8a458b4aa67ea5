@@ -1,0 +1,21 @@
+products/iterbar/examples/e2e/media/preview.mjs
+  s_91378f37dfb105::t_fe6dc4f17e775f 62
+products/iterbar/examples/e2e/media/preview.test.mjs
+  s_91378f37dfb105::t_192376507d1db2 108-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef47c6045ac7bc9b81e35d9c9e8a458b4aa67ea5",
+  "prompts": {},
+  "sessions": {
+    "s_91378f37dfb105": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a787385e-ad19-4c47-bafe-2c73c9fcde08",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
