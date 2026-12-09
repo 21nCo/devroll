@@ -73,15 +73,7 @@
 
 {#snippet graphStyle()}
   <div class="vslot">
-    <Variants
-      slot="graph-style"
-      variants={{ lanes: { snippet: lanes }, flow: { snippet: flowGraph } }}
-      default="lanes"
-      descriptions={{
-        lanes: "Release swimlanes: every move sits in its release row; accept turns it solid, keep-where-it-is drops it to the bottom lane",
-        flow: "Dependency flow: only moves with Linear blocking links, blockers left and unblocked work right",
-      }}
-    />
+    {@render lanes()}
   </div>
 {/snippet}
 {#snippet lanes()}<RoadmapGraph {review} mode="lanes" onpick={pick} />{/snippet}
@@ -139,15 +131,7 @@
 
 {#snippet layoutSlot()}
   <div class="vslot fill">
-    <Variants
-      slot="layout"
-      variants={{ split: { snippet: splitLayout }, stack: { snippet: stackLayout } }}
-      default="split"
-      descriptions={{
-        split: "List with side detail: items grouped on the left with decision marks, the selected item and its buttons on the right",
-        stack: "Single column of cards: every item open in place with its buttons; the selected card also shows its evidence",
-      }}
-    />
+    {@render splitLayout()}
   </div>
 {/snippet}
 
@@ -185,15 +169,7 @@
   {#if review.submitted}<SubmittedPanel {review} onjson={() => (json = true)} />{/if}
   {#if hasVisuals}
     <div class="vslot fill col">
-      <Variants
-        slot="roadmap-visuals"
-        variants={{ band: { snippet: visualsBandFirst }, views: { snippet: visualsAsViews } }}
-        default="band"
-        descriptions={{
-          band: "Graph and timeline in a collapsible band above the list; picking a node selects its item below",
-          views: "List, Graph and Timeline as separate full-width views; picking a node opens the item in a side drawer",
-        }}
-      />
+      {@render visualsBandFirst()}
     </div>
   {:else}
     {@render layoutSlot()}
