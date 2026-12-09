@@ -32,13 +32,14 @@
     {@const its = itemsIn(r.id)}
     {@const acc = its.filter((i) => kindOf(i.id) === "accept").reduce((s, i) => s + i.move!.issues, 0)}
     {@const tot = its.reduce((s, i) => s + i.move!.issues, 0)}
+    {@const fx = xOf(Date.parse(r.forecast!))}
     <div class="lane">
       <div class="labels"><strong class="sm">{r.title}</strong><span class="xs muted">{fmt(Date.parse(r.forecast!))} · {acc}/{tot} issues accepted</span></div>
       <div class="track" style="width:{AXIS_W}px">
         <span class="todayline" style="left:{xOf(today)}px"></span>
         <span class="span" style="left:{xOf(today)}px; width:{xOf(Date.parse(r.forecast!)) - xOf(today)}px"></span>
         <span class="diamond" style="left:{xOf(Date.parse(r.forecast!))}px" title="Forecast: {r.forecastSource}"></span>
-        <div class="chips" style="left:{Math.min(xOf(Date.parse(r.forecast!)) + 12, AXIS_W - 260)}px">
+        <div class="chips" class:before={fx > AXIS_W - 270} style={fx > AXIS_W - 270 ? `right:${AXIS_W - fx + 14}px` : `left:${fx + 14}px`}>
           {#each its as it (it.id)}
             <button class="chip k-{kindOf(it.id)}" class:sel={review.selected === it.id} onclick={() => onpick?.(it.id)} title={it.title}>{label(it)}</button>
           {/each}
@@ -82,6 +83,7 @@
   .span { position: absolute; top: 26px; height: 4px; border-radius: 2px; background: var(--dp-accent-soft); }
   .diamond { position: absolute; top: 21px; width: 13px; height: 13px; margin-left: -6px; transform: rotate(45deg); background: var(--dp-accent); border-radius: 2px; }
   .chips { position: absolute; top: 6px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 260px; }
+  .chips.before { justify-content: flex-end; }
   .unsched { display: flex; flex-wrap: wrap; gap: 4px; align-content: center; padding: 6px 12px; border-left: 1px solid var(--dp-border); }
   .chip { border: 1px solid var(--k); background: var(--k-soft); color: var(--k-text); cursor: pointer; }
   .chip.k-open { border-style: dashed; color: var(--dp-fg); }

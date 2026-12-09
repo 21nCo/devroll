@@ -66,7 +66,7 @@
   }
   .act:hover:not(:disabled) { border-color: var(--k); background: var(--k-soft); }
   .act.rec { border-color: var(--k); }
-  .act.chosen { background: var(--k); border-color: var(--k); color: #fff; }
+  .act.chosen, .act.chosen:hover:not(:disabled) { background: var(--k); border-color: var(--k); color: #fff; }
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
