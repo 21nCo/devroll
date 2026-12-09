@@ -1,0 +1,4139 @@
+{
+ "schema": "diffpanel.review/1",
+ "reviewId": "roadmap-2026-12-07-r3",
+ "revision": 3,
+ "title": "December roadmap: homes for the remaining 81 issues",
+ "ask": "Third version of the plan for the 81 Linear issues with no project yet (from Super functions t1, Nucleum SF migration and Nucleum architecture improv). Projects count only real top-level outcomes. Nothing is applied in Linear until you submit. The release lanes are a draft: Orca 0's fourth version places every move in a release.",
+ "requestedBy": {
+  "agent": "Orca 0",
+  "orcaItem": {
+   "id": 610,
+   "title": "Roadmap review, December: priorities, what comes next, and which projects to end or rename"
+  }
+ },
+ "createdAt": "2026-12-09T06:50:00Z",
+ "context": [
+  {
+   "label": "Source",
+   "text": "Orca 0's third version (roadmap-r3-proposal.md, Dec 9 12:20), batch roadmap-2026-12-07."
+  },
+  {
+   "label": "Release lanes",
+   "text": "Draft placement from your Dec 9 answers (releases follow product lines; Devroll r1 is shared; Nucleum r10 follows tidy-9; non-urgent functions go to Superfunctions r2 or r3). Forecasts come from the Dec 7 roadmap. Orca 0's fourth version replaces this placement."
+  },
+  {
+   "label": "Freshness",
+   "text": "All 125 issues read from Linear at 13:05 on Dec 9: none changed since the proposal was written."
+  }
+ ],
+ "groups": [
+  {
+   "id": "new",
+   "title": "New backlog projects",
+   "summary": "45 issues into 5 projects, each with 3 or more top-level outcomes."
+  },
+  {
+   "id": "existing",
+   "title": "Into existing projects",
+   "summary": "10 issues into 8 projects, mostly releases next to the work that needs them."
+  },
+  {
+   "id": "queue",
+   "title": "No project: team queues",
+   "summary": "25 issues stay with their feature in the team queue."
+  },
+  {
+   "id": "close",
+   "title": "Closure",
+   "summary": "1 issue."
+  },
+  {
+   "id": "rules",
+   "title": "Roadmap rules",
+   "summary": "2 rules for 21n/backlog-disposition."
+  }
+ ],
+ "items": [
+  {
+   "id": "docsfn",
+   "group": "new",
+   "kind": "project",
+   "title": "Create DocsFn standalone publishing t1",
+   "summary": "Get a docs site from setup to a safe publish, with searchable pages for agents. The 21n site is a real consumer of the compiled-content cache and waits for the package release.",
+   "move": {
+    "issues": 18,
+    "topLevel": 9,
+    "to": "DocsFn standalone publishing t1",
+    "toKind": "new project",
+    "release": "sf-r2",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "milestones": [
+    "Shared runtime, providers and complete site builds",
+    "Public and private content checks before publishing",
+    "Clean-install acceptance and the 21n site cache adoption"
+   ],
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "18 issues move",
+     "issues": [
+      {
+       "key": "DOC-1",
+       "title": "Make DocsFn a complete publishing toolchain for standalone and embedded documentation",
+       "state": "Todo",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-08T06:23:23.203Z",
+       "url": "https://linear.app/21n/issue/DOC-1"
+      },
+      {
+       "key": "DOC-2",
+       "title": "Compose DocsFn content providers through the canonical provider contract",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.252Z",
+       "url": "https://linear.app/21n/issue/DOC-2"
+      },
+      {
+       "key": "DOC-3",
+       "title": "Qualify DocsFn publishing with clean installs, browsers and an actual MCP client",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.311Z",
+       "url": "https://linear.app/21n/issue/DOC-3"
+      },
+      {
+       "key": "DOC-4",
+       "title": "Package complete DocsFn site routes for Next.js and SvelteKit",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.362Z",
+       "url": "https://linear.app/21n/issue/DOC-4"
+      },
+      {
+       "key": "DOC-5",
+       "title": "Initialize and run standalone DocsFn sites through the CLI",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.404Z",
+       "url": "https://linear.app/21n/issue/DOC-5"
+      },
+      {
+       "key": "DOC-6",
+       "title": "Qualify the merged DocsFn engine baseline on dev for publishing consumers",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.451Z",
+       "url": "https://linear.app/21n/issue/DOC-6"
+      },
+      {
+       "key": "DOC-7",
+       "title": "Extract a shared DocsFn site runtime with consistent build snapshots",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-11-29T13:13:46.379Z",
+       "url": "https://linear.app/21n/issue/DOC-7"
+      },
+      {
+       "key": "DOC-8",
+       "title": "Generate public LLM and per-page Markdown artifacts during DocsFn site builds",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.557Z",
+       "url": "https://linear.app/21n/issue/DOC-8"
+      },
+      {
+       "key": "DOC-9",
+       "title": "Expose DocsFn reader search and page access through McpFn",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.607Z",
+       "url": "https://linear.app/21n/issue/DOC-9"
+      },
+      {
+       "key": "DOC-10",
+       "title": "Add a revision-pinned remote repository content provider for DocsFn",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": "DOC-1",
+       "updatedAt": "2026-10-08T09:40:05.661Z",
+       "url": "https://linear.app/21n/issue/DOC-10"
+      },
+      {
+       "key": "DOC-11",
+       "title": "DocsFn: contained fixes from the Nov 25 production and security audit",
+       "state": "Inbox",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-02T06:25:18.904Z",
+       "url": "https://linear.app/21n/issue/DOC-11"
+      },
+      {
+       "key": "DOC-13",
+       "title": "Apply a safe HTML and link policy to DocsFn tables and callouts",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:49.707Z",
+       "url": "https://linear.app/21n/issue/DOC-13"
+      },
+      {
+       "key": "DOC-14",
+       "title": "Enforce DocsFn private-content policy across routes and exports",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:36.690Z",
+       "url": "https://linear.app/21n/issue/DOC-14"
+      },
+      {
+       "key": "DOC-15",
+       "title": "Bound DocsFn YAML parsing and upgrade affected parser resolutions",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:28.544Z",
+       "url": "https://linear.app/21n/issue/DOC-15"
+      },
+      {
+       "key": "DOC-16",
+       "title": "DocsFn: design decisions from the Nov 25 production and security audit",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-02T06:25:18.904Z",
+       "url": "https://linear.app/21n/issue/DOC-16"
+      },
+      {
+       "key": "DOC-17",
+       "title": "docsfn core: createCompiledContentCache for pages and posts keyed by id, framework and compat preset",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:10:08.295Z",
+       "url": "https://linear.app/21n/issue/DOC-17"
+      },
+      {
+       "key": "DOC-18",
+       "title": "Owner release: publish @docsfn/core with createCompiledContentCache",
+       "state": "Backlog",
+       "team": "DOC",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:10:02.888Z",
+       "url": "https://linear.app/21n/issue/DOC-18"
+      },
+      {
+       "key": "21N-12",
+       "title": "Use @docsfn/core createCompiledContentCache in 21n",
+       "state": "Backlog",
+       "team": "21N",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:54.460Z",
+       "url": "https://linear.app/21n/issue/21N-12"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "9 top-level outcomes, so it meets the proposed rule 1.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "DOC-1",
+     "updatedAt": "2026-12-08T06:23:23.203Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-2",
+     "updatedAt": "2026-10-08T09:40:05.252Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-3",
+     "updatedAt": "2026-10-08T09:40:05.311Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-4",
+     "updatedAt": "2026-10-08T09:40:05.362Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-5",
+     "updatedAt": "2026-10-08T09:40:05.404Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-6",
+     "updatedAt": "2026-10-08T09:40:05.451Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-7",
+     "updatedAt": "2026-11-29T13:13:46.379Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-8",
+     "updatedAt": "2026-10-08T09:40:05.557Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-9",
+     "updatedAt": "2026-10-08T09:40:05.607Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-10",
+     "updatedAt": "2026-10-08T09:40:05.661Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-11",
+     "updatedAt": "2026-12-02T06:25:18.904Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-13",
+     "updatedAt": "2026-11-30T13:16:49.707Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-14",
+     "updatedAt": "2026-11-30T13:16:36.690Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-15",
+     "updatedAt": "2026-11-30T13:16:28.544Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-16",
+     "updatedAt": "2026-12-02T06:25:18.904Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-17",
+     "updatedAt": "2026-11-30T13:10:08.295Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "DOC-18",
+     "updatedAt": "2026-11-30T13:10:02.888Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "21N-12",
+     "updatedAt": "2026-11-30T13:09:54.460Z"
+    }
+   ]
+  },
+  {
+   "id": "plugfn",
+   "group": "new",
+   "kind": "project",
+   "title": "Create PlugFn production integrations t1",
+   "summary": "Prove a production-ready integration for consumers such as Fellotron. Keep provider and webhook safety, reliable delivery and a reference Worker together. Keep the current work and dependencies on the CLI trust and Cloudflare credential issues.",
+   "move": {
+    "issues": 9,
+    "topLevel": 7,
+    "to": "PlugFn production integrations t1",
+    "toKind": "new project",
+    "release": "sf-r2",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "milestones": [
+    "Provider and webhook safety",
+    "Reliable delivery and retry behavior",
+    "Published packages and a working Worker integration"
+   ],
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "9 issues move",
+     "issues": [
+      {
+       "key": "PLUG-1",
+       "title": "Make PlugFn production-ready for Fellotron-class consumers",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-03T02:15:20.097Z",
+       "url": "https://linear.app/21n/issue/PLUG-1"
+      },
+      {
+       "key": "PLUG-2",
+       "title": "PlugFn: contained fixes from the Nov 25 production and security audit",
+       "state": "Inbox",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-02T06:25:18.904Z",
+       "url": "https://linear.app/21n/issue/PLUG-2"
+      },
+      {
+       "key": "PLUG-4",
+       "title": "Constrain authenticated PlugFn provider paths to their declared actions",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:53.742Z",
+       "url": "https://linear.app/21n/issue/PLUG-4"
+      },
+      {
+       "key": "PLUG-5",
+       "title": "Verify and deduplicate Python PlugFn webhook deliveries",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:41.277Z",
+       "url": "https://linear.app/21n/issue/PLUG-5"
+      },
+      {
+       "key": "PLUG-6",
+       "title": "Enforce destination and credential policy for PlugFn IMAP actions",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:16:32.820Z",
+       "url": "https://linear.app/21n/issue/PLUG-6"
+      },
+      {
+       "key": "PLUG-7",
+       "title": "PlugFn: design decisions from the Nov 25 production and security audit",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-02T06:25:18.904Z",
+       "url": "https://linear.app/21n/issue/PLUG-7"
+      },
+      {
+       "key": "PLUG-8",
+       "title": "PlugFn: leased receipt and retry model for webhook deliveries",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:14:45.635Z",
+       "url": "https://linear.app/21n/issue/PLUG-8"
+      },
+      {
+       "key": "PLUG-9",
+       "title": "Require explicit trust for PlugFn workspace configuration",
+       "state": "In Progress",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": "CLI-25",
+       "updatedAt": "2026-11-29T23:30:57.628Z",
+       "url": "https://linear.app/21n/issue/PLUG-9"
+      },
+      {
+       "key": "PLUG-12",
+       "title": "Support keyed idempotency for the PlugFn Cloudflare child-token minter",
+       "state": "Backlog",
+       "team": "PLUG",
+       "project": "Super functions t1",
+       "parent": "SFNS-106",
+       "updatedAt": "2026-11-30T00:31:31.687Z",
+       "url": "https://linear.app/21n/issue/PLUG-12"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Related work (not moved)",
+     "issues": [
+      {
+       "key": "CLI-25",
+       "title": "Gate executable workspace config in CliFn and PlugFn commands",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-09T02:12:10.233Z",
+       "url": "https://linear.app/21n/issue/CLI-25",
+       "role": "related"
+      },
+      {
+       "key": "SFNS-106",
+       "title": "Short-lived credential primitives for agent trust layers",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-11-30T12:14:02.236Z",
+       "url": "https://linear.app/21n/issue/SFNS-106",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "7 top-level outcomes, so it meets the proposed rule 1.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "PLUG-1",
+     "updatedAt": "2026-12-03T02:15:20.097Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-2",
+     "updatedAt": "2026-12-02T06:25:18.904Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-4",
+     "updatedAt": "2026-11-30T13:16:53.742Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-5",
+     "updatedAt": "2026-11-30T13:16:41.277Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-6",
+     "updatedAt": "2026-11-30T13:16:32.820Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-7",
+     "updatedAt": "2026-12-02T06:25:18.904Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-8",
+     "updatedAt": "2026-11-30T13:14:45.635Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-9",
+     "updatedAt": "2026-11-29T23:30:57.628Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "PLUG-12",
+     "updatedAt": "2026-11-30T00:31:31.687Z"
+    }
+   ]
+  },
+  {
+   "id": "hostfn-routes",
+   "group": "new",
+   "kind": "project",
+   "title": "Create HostFn route sync t1",
+   "summary": "Build and release HostFn route sync, prove it on a disposable route, then use the released command on the 21n site instead of the site's own route loop. The deploy setup and owner trial (SFNS-253, SFNS-256) now stay with the HostFn deploy feature they accept.",
+   "move": {
+    "issues": 5,
+    "topLevel": 5,
+    "to": "HostFn route sync t1",
+    "toKind": "new project",
+    "release": "sf-r2",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "milestones": [
+    "Release and prove route sync",
+    "Use the released route command on the 21n site"
+   ],
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "5 issues move",
+     "issues": [
+      {
+       "key": "HOST-1",
+       "title": "hostfn: Cloudflare Workers zone route sync (@hostfn/cloudflare and `hostfn routes sync`)",
+       "state": "Backlog",
+       "team": "HOST",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:50.220Z",
+       "url": "https://linear.app/21n/issue/HOST-1"
+      },
+      {
+       "key": "HOST-2",
+       "title": "Owner release: publish @hostfn/cloudflare and the hostfn CLI with routes sync",
+       "state": "Backlog",
+       "team": "HOST",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:44.927Z",
+       "url": "https://linear.app/21n/issue/HOST-2"
+      },
+      {
+       "key": "HOST-3",
+       "title": "hostfn routes sync live acceptance: disposable route on 21n-dev",
+       "state": "Backlog",
+       "team": "HOST",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:40.246Z",
+       "url": "https://linear.app/21n/issue/HOST-3"
+      },
+      {
+       "key": "HOST-4",
+       "title": "hostfn routes sync hardening follow-up",
+       "state": "Backlog",
+       "team": "HOST",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:35.755Z",
+       "url": "https://linear.app/21n/issue/HOST-4"
+      },
+      {
+       "key": "21N-13",
+       "title": "Use hostfn route sync in 21n instead of its own route loop",
+       "state": "Backlog",
+       "team": "21N",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:09:25.749Z",
+       "url": "https://linear.app/21n/issue/21N-13"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Related work (not moved)",
+     "issues": [
+      {
+       "key": "SFNS-239",
+       "title": "hostFn: one command to deploy a Superfunctions app to your own VPS or Cloudflare and keep it running",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:30:28.982Z",
+       "url": "https://linear.app/21n/issue/SFNS-239",
+       "role": "related"
+      },
+      {
+       "key": "SFNS-253",
+       "title": "hostFn deploy: owner provisioning (throwaway VPS, 21n-dev Cloudflare token and DNS, disposable Postgres)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-239",
+       "updatedAt": "2026-11-13T04:04:06.371Z",
+       "url": "https://linear.app/21n/issue/SFNS-253",
+       "role": "related"
+      },
+      {
+       "key": "SFNS-255",
+       "title": "hostFn deploy live acceptance: Cloudflare Workers on 21n-dev (deploy, secrets, migrations, rollback)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": "SFNS-239",
+       "updatedAt": "2026-12-07T13:30:37.455Z",
+       "url": "https://linear.app/21n/issue/SFNS-255",
+       "role": "related"
+      },
+      {
+       "key": "SFNS-256",
+       "title": "hostFn deploy owner trial: deploy a real Superfunctions app with hostfn 0.3.0",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-239",
+       "updatedAt": "2026-11-13T04:05:31.549Z",
+       "url": "https://linear.app/21n/issue/SFNS-256",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "5 top-level outcomes, so it meets the proposed rule 1.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "HOST-1",
+     "updatedAt": "2026-11-30T13:09:50.220Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "HOST-2",
+     "updatedAt": "2026-11-30T13:09:44.927Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "HOST-3",
+     "updatedAt": "2026-11-30T13:09:40.246Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "HOST-4",
+     "updatedAt": "2026-11-30T13:09:35.755Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "21N-13",
+     "updatedAt": "2026-11-30T13:09:25.749Z"
+    }
+   ]
+  },
+  {
+   "id": "sf-next",
+   "group": "new",
+   "kind": "project",
+   "title": "Create Superfunctions Next integration and releases t1",
+   "summary": "Finish the remaining Next readiness PRs and the dev-to-Next sync. Give shared packages one release owner and prove that both repos can use the same release-tag tool. The CMS workspace move is already part of the first sync.",
+   "move": {
+    "issues": 6,
+    "topLevel": 3,
+    "to": "Superfunctions Next integration and releases t1",
+    "toKind": "new project",
+    "release": "sf-r2",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "milestones": [
+    "Land the remaining readiness PRs and triage their follow-ups",
+    "Sync dev into Next with clear package ownership",
+    "Publish and verify the shared release-tag tool"
+   ],
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "6 issues move",
+     "issues": [
+      {
+       "key": "SFN-37",
+       "title": "Land open next readiness PRs",
+       "state": "In Progress",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-01T02:24:48.801Z",
+       "url": "https://linear.app/21n/issue/SFN-37"
+      },
+      {
+       "key": "SFN-38",
+       "title": "Land open next readiness PRs review follow-ups",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-37",
+       "updatedAt": "2026-11-05T14:12:53.090Z",
+       "url": "https://linear.app/21n/issue/SFN-38"
+      },
+      {
+       "key": "SFN-39",
+       "title": "Land open next readiness PRs hardening follow-up",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-37",
+       "updatedAt": "2026-11-21T19:36:05.651Z",
+       "url": "https://linear.app/21n/issue/SFN-39"
+      },
+      {
+       "key": "SFNS-121",
+       "title": "Repo sync: one owner per path and package, automatic dev → next sync",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-01T02:23:46.257Z",
+       "url": "https://linear.app/21n/issue/SFNS-121"
+      },
+      {
+       "key": "SFN-240",
+       "title": "cmsFn: move cmsFn and contentFn packages into shape-glob workspace paths (owner, inside SFN-108)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-130",
+       "updatedAt": "2026-11-13T04:23:40.352Z",
+       "url": "https://linear.app/21n/issue/SFN-240"
+      },
+      {
+       "key": "SFN-288",
+       "title": "Owner release: publish @cifn/release and @cifn/cli with the release-tag resolver",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:10:53.957Z",
+       "url": "https://linear.app/21n/issue/SFN-288"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Related work (not moved)",
+     "issues": [
+      {
+       "key": "SFN-50",
+       "title": "RecFn: own persistent schemas, deliver webhooks through validated transport and report consent failures accurately",
+       "state": "In Review",
+       "team": "SFN",
+       "project": null,
+       "parent": "SFN-37",
+       "updatedAt": "2026-12-07T13:30:50.674Z",
+       "url": "https://linear.app/21n/issue/SFN-50",
+       "role": "related"
+      },
+      {
+       "key": "SFN-53",
+       "title": "CatchFn: deliver canonical reports to WatchFn and harden capture services",
+       "state": "In Progress",
+       "team": "SFN",
+       "project": null,
+       "parent": "SFN-37",
+       "updatedAt": "2026-12-07T13:30:50.879Z",
+       "url": "https://linear.app/21n/issue/SFN-53",
+       "role": "related"
+      },
+      {
+       "key": "SFN-54",
+       "title": "UserFn: authenticated feedback delivery, boards and voting",
+       "state": "In Progress",
+       "team": "SFN",
+       "project": null,
+       "parent": "SFN-37",
+       "updatedAt": "2026-12-07T13:30:51.174Z",
+       "url": "https://linear.app/21n/issue/SFN-54",
+       "role": "related"
+      },
+      {
+       "key": "SFN-108",
+       "title": "Repo sync: first sync of dev into next",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": "SFNS-121",
+       "updatedAt": "2026-12-07T13:30:52.213Z",
+       "url": "https://linear.app/21n/issue/SFN-108",
+       "role": "related"
+      },
+      {
+       "key": "SFN-287",
+       "title": "cifn: release-tag resolver (@cifn/release) with a configurable release-packages manifest",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-08T02:23:53.065Z",
+       "url": "https://linear.app/21n/issue/SFN-287",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "3 top-level outcomes, so it meets the proposed rule 1.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-37",
+     "updatedAt": "2026-12-01T02:24:48.801Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-38",
+     "updatedAt": "2026-11-05T14:12:53.090Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-39",
+     "updatedAt": "2026-11-21T19:36:05.651Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFNS-121",
+     "updatedAt": "2026-12-01T02:23:46.257Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-240",
+     "updatedAt": "2026-11-13T04:23:40.352Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-288",
+     "updatedAt": "2026-11-30T13:10:53.957Z"
+    }
+   ]
+  },
+  {
+   "id": "nucleum-migration",
+   "group": "new",
+   "kind": "project",
+   "title": "Create Nucleum legacy production migration t1",
+   "summary": "Keep the production data move together. Use the still-open persistence and sync checklist to check that clients can read and sync against the new stack. Keep its linked account settings, search and telemetry work with their existing owners. The Cloudflare hosting issue joins here: what it has left is moving Nucleum's pre and live apps and docs, which is part of the same production move and needs the same cutover approval.",
+   "move": {
+    "issues": 7,
+    "topLevel": 3,
+    "to": "Nucleum legacy production migration t1",
+    "toKind": "new project",
+    "release": "nucleum-r10",
+    "from": [
+     "Nucleum SF migration",
+     "Nucleum architecture improv"
+    ]
+   },
+   "milestones": [
+    "Map accounts and rehearse the data transfer",
+    "Prove client reads and sync and handle installed clients",
+    "Get approval for the cutover, rollback and final retirement"
+   ],
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "7 issues move",
+     "issues": [
+      {
+       "key": "TIDY-554",
+       "title": "Production cutover: move legacy production data and clients to the Superfunctions stack",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum SF migration",
+       "parent": null,
+       "updatedAt": "2026-12-01T12:38:10.739Z",
+       "url": "https://linear.app/21n/issue/TIDY-554"
+      },
+      {
+       "key": "TIDY-555",
+       "title": "Cutover: legacy user to AuthFn actor mapping table",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum SF migration",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-11-12T19:14:07.349Z",
+       "url": "https://linear.app/21n/issue/TIDY-555"
+      },
+      {
+       "key": "TIDY-556",
+       "title": "Cutover: legacy data to DataFn per region",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum SF migration",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-11-26T09:34:27.354Z",
+       "url": "https://linear.app/21n/issue/TIDY-556"
+      },
+      {
+       "key": "TIDY-559",
+       "title": "Cutover: installed clients still calling legacy APIs",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum SF migration",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-11-27T23:58:27.677Z",
+       "url": "https://linear.app/21n/issue/TIDY-559"
+      },
+      {
+       "key": "TIDY-560",
+       "title": "Cutover: rehearsal, runbook, rollback and teardown",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum SF migration",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-11-12T19:16:40.640Z",
+       "url": "https://linear.app/21n/issue/TIDY-560"
+      },
+      {
+       "key": "TIDY-291",
+       "title": "Backend, local & remote persistence and sync changes - Q4 2025",
+       "state": "In Progress",
+       "team": "TIDY",
+       "project": "Nucleum architecture improv",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:41:07.785Z",
+       "url": "https://linear.app/21n/issue/TIDY-291"
+      },
+      {
+       "key": "NPX-58",
+       "title": "Cloudflare deployment migration",
+       "state": "In Progress",
+       "team": "NPX",
+       "project": "Nucleum architecture improv",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:37:59.617Z",
+       "url": "https://linear.app/21n/issue/NPX-58"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Related work (not moved)",
+     "issues": [
+      {
+       "key": "TIDY-455",
+       "title": "Filefn in Nucleum",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": "Nucleum files on FileFn t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:37:47.167Z",
+       "url": "https://linear.app/21n/issue/TIDY-455",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-462",
+       "title": "Billfn in Nucleum",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": "Nucleum billing on BillFn t1",
+       "parent": null,
+       "updatedAt": "2026-12-03T02:15:24.291Z",
+       "url": "https://linear.app/21n/issue/TIDY-462",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-475",
+       "title": "Adopt a canonical auth gateway with direct regional DataFn sync",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:32:43.317Z",
+       "url": "https://linear.app/21n/issue/TIDY-475",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-557",
+       "title": "Cutover: existing files from S3 to R2 and FileFn",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum files on FileFn t1",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-12-07T13:32:38.768Z",
+       "url": "https://linear.app/21n/issue/TIDY-557",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-558",
+       "title": "Cutover: legacy billing to BillFn",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum billing on BillFn t1",
+       "parent": "TIDY-554",
+       "updatedAt": "2026-12-07T13:32:38.738Z",
+       "url": "https://linear.app/21n/issue/TIDY-558",
+       "role": "related"
+      },
+      {
+       "key": "NPX-59",
+       "title": "Dev Nucleum on CF",
+       "state": "Done",
+       "team": "NPX",
+       "project": "Nucleum architecture improv",
+       "parent": "NPX-58",
+       "updatedAt": "2026-06-22T06:33:36.458Z",
+       "url": "https://linear.app/21n/issue/NPX-59",
+       "role": "related"
+      },
+      {
+       "key": "NPX-60",
+       "title": "SF published functions - landing, docs on CF",
+       "state": "Done",
+       "team": "NPX",
+       "project": "Nucleum architecture improv",
+       "parent": "NPX-58",
+       "updatedAt": "2026-06-22T06:33:36.400Z",
+       "url": "https://linear.app/21n/issue/NPX-60",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "3 top-level outcomes, so it meets the proposed rule 1.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "TIDY-554",
+     "updatedAt": "2026-12-01T12:38:10.739Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-555",
+     "updatedAt": "2026-11-12T19:14:07.349Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-556",
+     "updatedAt": "2026-11-26T09:34:27.354Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-559",
+     "updatedAt": "2026-11-27T23:58:27.677Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-560",
+     "updatedAt": "2026-11-12T19:16:40.640Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-291",
+     "updatedAt": "2026-11-30T12:41:07.785Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "NPX-58",
+     "updatedAt": "2026-11-30T12:37:59.617Z"
+    }
+   ]
+  },
+  {
+   "id": "ui-foundation",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move SFNS-369 into 21n UI foundation t1",
+   "summary": "Track the shared lint release under enforcement, where it gates the UIfn lint release. Keep its existing On Hold state and separate approval.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "21n UI foundation t1",
+    "toKind": "existing project",
+    "release": "sf-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "SFNS-369",
+       "title": "Owner release: first publish of @superfunctions/project and @superfunctions/lint, with @superfunctions/cli and superfunctions",
+       "state": "On Hold",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-351",
+       "updatedAt": "2026-11-29T12:35:05.676Z",
+       "url": "https://linear.app/21n/issue/SFNS-369"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "UIF-69",
+       "title": "Owner release: publish @uifn/lint and the uifn lint CLI",
+       "state": "Backlog",
+       "team": "UIF",
+       "project": "21n UI foundation t1",
+       "parent": "UIF-56",
+       "updatedAt": "2026-12-01T06:24:15.231Z",
+       "url": "https://linear.app/21n/issue/UIF-69",
+       "role": "related"
+      },
+      {
+       "key": "NPX-86",
+       "title": "Loop gate: non-blocking superfunctions-lint local gate in each product project (thyaravind/automations)",
+       "state": "Backlog",
+       "team": "NPX",
+       "project": null,
+       "parent": "SFNS-351",
+       "updatedAt": "2026-11-29T12:33:11.423Z",
+       "url": "https://linear.app/21n/issue/NPX-86",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-369",
+     "updatedAt": "2026-11-29T12:35:05.676Z"
+    }
+   ]
+  },
+  {
+   "id": "bookmarks",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move SFNS-36 and SFNS-37 into Subset Bookmarks v0",
+   "summary": "Track the package releases that unblock the Bookmarks link-details queue and sign-in on its supported hosts.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Subset Bookmarks v0",
+    "toKind": "existing project",
+    "release": "subset-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "2 issues move",
+     "issues": [
+      {
+       "key": "SFNS-36",
+       "title": "Owner release: publish @superfunctions/queue 0.2.0",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-03T02:11:42.490Z",
+       "url": "https://linear.app/21n/issue/SFNS-36"
+      },
+      {
+       "key": "SFNS-37",
+       "title": "Owner release: publish @searchfn/adapter-sqlite and the datafn/authfn SQLite and D1 fixes",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-03T02:11:37.450Z",
+       "url": "https://linear.app/21n/issue/SFNS-37"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "SET-175",
+       "title": "Bookmarks: durable link-details job runner with favicon storage and retries",
+       "state": "Backlog",
+       "team": "SET",
+       "project": "Subset Bookmarks v0",
+       "parent": "SET-170",
+       "updatedAt": "2026-10-26T14:12:25.868Z",
+       "url": "https://linear.app/21n/issue/SET-175",
+       "role": "related"
+      },
+      {
+       "key": "SET-177",
+       "title": "Bookmarks: owner sign-in, sessions and API tokens with authfn",
+       "state": "Backlog",
+       "team": "SET",
+       "project": "Subset Bookmarks v0",
+       "parent": "SET-170",
+       "updatedAt": "2026-11-29T17:08:38.252Z",
+       "url": "https://linear.app/21n/issue/SET-177",
+       "role": "related"
+      },
+      {
+       "key": "SET-178",
+       "title": "Bookmarks: Cloudflare Workers host with D1, R2 and Cron, plus a deploy template",
+       "state": "Backlog",
+       "team": "SET",
+       "project": "Subset Bookmarks v0",
+       "parent": "SET-170",
+       "updatedAt": "2026-11-29T17:08:48.544Z",
+       "url": "https://linear.app/21n/issue/SET-178",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-36",
+     "updatedAt": "2026-12-03T02:11:42.490Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFNS-37",
+     "updatedAt": "2026-12-03T02:11:37.450Z"
+    }
+   ]
+  },
+  {
+   "id": "subset-v0",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move SFNS-301 and CLI-50 into Subset v0",
+   "summary": "Track the SearchFn release alongside Subset M Graph, which needs the published adapter. Keep the dependency to Outright's search work. Also track the CliFn core release, which Subset needs before it can drop its own copy of the npm-finding helper (SET-331).",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Subset v0",
+    "toKind": "existing project",
+    "release": "subset-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "2 issues move",
+     "issues": [
+      {
+       "key": "SFNS-301",
+       "title": "Publish @searchfn/adapter-lancedb 0.1.0 to npm",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-01T02:18:09.042Z",
+       "url": "https://linear.app/21n/issue/SFNS-301"
+      },
+      {
+       "key": "CLI-50",
+       "title": "Owner release: publish @clifn/core with findNpmCli",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:10:22.696Z",
+       "url": "https://linear.app/21n/issue/CLI-50"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "SET-256",
+       "title": "M Graph semantic recall: LanceDB sidecar for passage and claim embeddings in queryMemory",
+       "state": "Backlog",
+       "team": "SET",
+       "project": "Subset v0",
+       "parent": "SET-3",
+       "updatedAt": "2026-11-16T14:54:01.336Z",
+       "url": "https://linear.app/21n/issue/SET-256",
+       "role": "related"
+      },
+      {
+       "key": "OUT-160",
+       "title": "Opt-in semantic conversation search in the Cmd/Ctrl K palette (LanceDB via SearchFn)",
+       "state": "Backlog",
+       "team": "OUT",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-01T02:18:00.741Z",
+       "url": "https://linear.app/21n/issue/OUT-160",
+       "role": "related"
+      },
+      {
+       "key": "SET-331",
+       "title": "Use @clifn/core findNpmCli in subset instead of its own copy",
+       "state": "Backlog",
+       "team": "SET",
+       "project": "Subset v0",
+       "parent": null,
+       "updatedAt": "2026-11-30T13:10:12.707Z",
+       "url": "https://linear.app/21n/issue/SET-331",
+       "role": "related"
+      },
+      {
+       "key": "CLI-49",
+       "title": "clifn core: findNpmCli to run npm as node npm-cli.js without a shell on every platform",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-08T02:23:01.995Z",
+       "url": "https://linear.app/21n/issue/CLI-49",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-301",
+     "updatedAt": "2026-12-01T02:18:09.042Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "CLI-50",
+     "updatedAt": "2026-11-30T13:10:22.696Z"
+    }
+   ]
+  },
+  {
+   "id": "iterbar-v1",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move SFNS-396 into Iterbar v1",
+   "summary": "Track the CatchFn release with the Iterbar follow-up it unblocks. The follow-up is already in v1.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Iterbar v1",
+    "toKind": "existing project",
+    "release": "devroll-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "SFNS-396",
+       "title": "Release CatchFn with bounded window eviction evidence",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-04T02:09:43.780Z",
+       "url": "https://linear.app/21n/issue/SFNS-396"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "ROLL-54",
+       "title": "ROLL-15 minor review follow-ups",
+       "state": "Backlog",
+       "team": "ROLL",
+       "project": "Iterbar v1",
+       "parent": null,
+       "updatedAt": "2026-12-09T02:11:20.498Z",
+       "url": "https://linear.app/21n/issue/ROLL-54",
+       "role": "related"
+      },
+      {
+       "key": "SFNS-395",
+       "title": "CatchFn: report bounded in-window FIFO evictions",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:32:23.409Z",
+       "url": "https://linear.app/21n/issue/SFNS-395",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-396",
+     "updatedAt": "2026-12-04T02:09:43.780Z"
+    }
+   ]
+  },
+  {
+   "id": "security-fixes",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move SFNS-400 into Nov 2026 security audit fixes",
+   "summary": "Track the database package release with the audit's DataFn account-erasure work that needs it.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Nov 2026 security audit fixes",
+    "toKind": "existing project",
+    "release": "sf-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "SFNS-400",
+       "title": "Owner release: publish @superfunctions/db SQLite inspection for DATA-98",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-06T02:10:32.951Z",
+       "url": "https://linear.app/21n/issue/SFNS-400"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "DATA-98",
+       "title": "Erase all DataFn data of one namespace on request",
+       "state": "In Review",
+       "team": "DATA",
+       "project": "Nov 2026 security audit fixes",
+       "parent": null,
+       "updatedAt": "2026-12-06T02:13:40.951Z",
+       "url": "https://linear.app/21n/issue/DATA-98",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-400",
+     "updatedAt": "2026-12-06T02:10:32.951Z"
+    }
+   ]
+  },
+  {
+   "id": "skillplane-t2",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move FLOW-6 into Skillplane on Superfunctions t2",
+   "summary": "Track the FlowFn release with the Skillplane background jobs that depend on it. Keep the Stateplane dependency.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Skillplane on Superfunctions t2",
+    "toKind": "existing project",
+    "release": "sf-r1",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "FLOW-6",
+       "title": "Release @flowfn/core 0.0.5 with the merged durable runtimes",
+       "state": "Backlog",
+       "team": "FLOW",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-12-04T02:10:29.989Z",
+       "url": "https://linear.app/21n/issue/FLOW-6"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "SKI-159",
+       "title": "Run Skillplane background jobs on FlowFn's Postgres queue instead of the SKI-56 drainer",
+       "state": "Backlog",
+       "team": "SKI",
+       "project": "Skillplane on Superfunctions t2",
+       "parent": "SKI-148",
+       "updatedAt": "2026-11-30T12:17:16.931Z",
+       "url": "https://linear.app/21n/issue/SKI-159",
+       "role": "related"
+      },
+      {
+       "key": "STA-87",
+       "title": "Move Stateplane's PostgresOutbox onto FlowFn's transactional Postgres queue",
+       "state": "Backlog",
+       "team": "STA",
+       "project": null,
+       "parent": "STA-80",
+       "updatedAt": "2026-11-29T17:04:35.556Z",
+       "url": "https://linear.app/21n/issue/STA-87",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "FLOW-6",
+     "updatedAt": "2026-12-04T02:10:29.989Z"
+    }
+   ]
+  },
+  {
+   "id": "nucleum-files",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move FILE-11 into Nucleum files on FileFn t1",
+   "summary": "Track the setup needed to run the upstream FileFn acceptance check on 21n-dev.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Nucleum files on FileFn t1",
+    "toKind": "existing project",
+    "release": "nucleum-r10",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "FILE-11",
+       "title": "Owner provisioning for FileFn live acceptance",
+       "state": "Backlog",
+       "team": "FILE",
+       "project": "Super functions t1",
+       "parent": "FILE-1",
+       "updatedAt": "2026-11-12T19:13:18.025Z",
+       "url": "https://linear.app/21n/issue/FILE-11"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "FILE-12",
+       "title": "FileFn live Cloudflare acceptance on 21n-dev",
+       "state": "Backlog",
+       "team": "FILE",
+       "project": null,
+       "parent": "FILE-1",
+       "updatedAt": "2026-12-08T08:20:15.727Z",
+       "url": "https://linear.app/21n/issue/FILE-12",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-455",
+       "title": "Filefn in Nucleum",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": "Nucleum files on FileFn t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:37:47.167Z",
+       "url": "https://linear.app/21n/issue/TIDY-455",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "FILE-11",
+     "updatedAt": "2026-11-12T19:13:18.025Z"
+    }
+   ]
+  },
+  {
+   "id": "nucleum-billing",
+   "group": "existing",
+   "kind": "move",
+   "title": "Move BILL-13 into Nucleum billing on BillFn t1",
+   "summary": "Track the setup needed for the upstream Dodo and Apple sandbox acceptance checks.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Nucleum billing on BillFn t1",
+    "toKind": "existing project",
+    "release": "nucleum-r10",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "1 issue move",
+     "issues": [
+      {
+       "key": "BILL-13",
+       "title": "Owner provisioning for BillFn live acceptance",
+       "state": "Backlog",
+       "team": "BILL",
+       "project": "Super functions t1",
+       "parent": "BILL-1",
+       "updatedAt": "2026-11-12T19:41:47.857Z",
+       "url": "https://linear.app/21n/issue/BILL-13"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Work it unblocks or relates to",
+     "issues": [
+      {
+       "key": "BILL-14",
+       "title": "BillFn live Dodo test-mode acceptance across two regions",
+       "state": "Backlog",
+       "team": "BILL",
+       "project": null,
+       "parent": "BILL-1",
+       "updatedAt": "2026-12-09T03:02:27.058Z",
+       "url": "https://linear.app/21n/issue/BILL-14",
+       "role": "related"
+      },
+      {
+       "key": "BILL-15",
+       "title": "BillFn Apple sandbox acceptance (StoreKit 2 and notifications)",
+       "state": "Backlog",
+       "team": "BILL",
+       "project": null,
+       "parent": "BILL-1",
+       "updatedAt": "2026-12-09T03:02:27.058Z",
+       "url": "https://linear.app/21n/issue/BILL-15",
+       "role": "related"
+      },
+      {
+       "key": "TIDY-462",
+       "title": "Billfn in Nucleum",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": "Nucleum billing on BillFn t1",
+       "parent": null,
+       "updatedAt": "2026-12-03T02:15:24.291Z",
+       "url": "https://linear.app/21n/issue/TIDY-462",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Placed next to the work that needs it.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "BILL-13",
+     "updatedAt": "2026-11-12T19:41:47.857Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-cachefn-llm-and-api-caching",
+   "group": "queue",
+   "kind": "queue",
+   "title": "CacheFn LLM and API caching: leave SFN-124 and SFN-129 in the team queue, with SFN-110",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-124",
+       "title": "CacheFn LLM and API caching: owner provisioning (Railway, Upstash, provider keys)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-110",
+       "updatedAt": "2026-11-12T19:30:27.538Z",
+       "url": "https://linear.app/21n/issue/SFN-124"
+      },
+      {
+       "key": "SFN-129",
+       "title": "CacheFn owner trial: LLM and API caching in a sample app",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-110",
+       "updatedAt": "2026-11-12T19:31:43.855Z",
+       "url": "https://linear.app/21n/issue/SFN-129"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-110",
+       "title": "CacheFn: LLM and API response caching (self-hosted response cache with savings analytics)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:00.531Z",
+       "url": "https://linear.app/21n/issue/SFN-110",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-124",
+     "updatedAt": "2026-11-12T19:30:27.538Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-129",
+     "updatedAt": "2026-11-12T19:31:43.855Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-testfn-fixtures-and-agent-evals",
+   "group": "queue",
+   "kind": "queue",
+   "title": "TestFn fixtures and agent evals: leave SFN-149 and SFN-155 in the team queue, with SFN-132",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-149",
+       "title": "TestFn fixtures and evals: owner provisioning (model keys, sample repo, authFn, billFn and mailFn sandboxes)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-132",
+       "updatedAt": "2026-11-12T20:12:00.275Z",
+       "url": "https://linear.app/21n/issue/SFN-149"
+      },
+      {
+       "key": "SFN-155",
+       "title": "TestFn owner trial: fixtures and agent evals in a sample app",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-132",
+       "updatedAt": "2026-11-12T20:13:42.554Z",
+       "url": "https://linear.app/21n/issue/SFN-155"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-132",
+       "title": "TestFn: suite fixtures for authFn, billFn and mailFn, and agent evals with recorded model calls",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:46.207Z",
+       "url": "https://linear.app/21n/issue/SFN-132",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-149",
+     "updatedAt": "2026-11-12T20:12:00.275Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-155",
+     "updatedAt": "2026-11-12T20:13:42.554Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-cifn-agent-job-runner",
+   "group": "queue",
+   "kind": "queue",
+   "title": "CiFn agent job runner: leave SFN-174 and SFN-182 in the team queue, with SFN-156",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-174",
+       "title": "cifn agent job runner: owner provisioning (Docker host, agent API keys, secFn, fileFn, sandbox repository)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-156",
+       "updatedAt": "2026-11-12T20:23:24.762Z",
+       "url": "https://linear.app/21n/issue/SFN-174"
+      },
+      {
+       "key": "SFN-182",
+       "title": "cifn agent job runner: integrated owner acceptance on 21n-dev (scheduled coding agent opens an approved PR)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-156",
+       "updatedAt": "2026-11-12T20:25:18.238Z",
+       "url": "https://linear.app/21n/issue/SFN-182"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-156",
+       "title": "cifn agent job runner: background coding agents and eval runs, on demand or on flowFn schedules, isolated, budgeted and approved",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:08.165Z",
+       "url": "https://linear.app/21n/issue/SFN-156",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-174",
+     "updatedAt": "2026-11-12T20:23:24.762Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-182",
+     "updatedAt": "2026-11-12T20:25:18.238Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-watchfn-logs",
+   "group": "queue",
+   "kind": "queue",
+   "title": "WatchFn logs: leave SFNS-202 in the team queue, with SFNS-188",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFNS-202",
+       "title": "watchFn Logs: owner provisioning (Railway, Cloudflare 21n-dev, Super Console operator, browser)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-188",
+       "updatedAt": "2026-11-12T20:06:31.228Z",
+       "url": "https://linear.app/21n/issue/SFNS-202"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFNS-188",
+       "title": "watchFn Logs: logs from logFn are ingested, retained, searchable, redacted and correlated with traces in Super Console",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:32:23.622Z",
+       "url": "https://linear.app/21n/issue/SFNS-188",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-202",
+     "updatedAt": "2026-11-12T20:06:31.228Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-botfn-chat-front-door",
+   "group": "queue",
+   "kind": "queue",
+   "title": "BotFn chat front door: leave SFNS-276 and SFNS-289 in the team queue, with SFNS-257",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFNS-276",
+       "title": "botFn: owner provisioning (Discord test server, Slack sandbox, Linear and GitHub sandboxes, hosting, embeddings key)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-257",
+       "updatedAt": "2026-11-13T04:08:01.817Z",
+       "url": "https://linear.app/21n/issue/SFNS-276"
+      },
+      {
+       "key": "SFNS-289",
+       "title": "botFn owner trial: put an agent into Slack and Discord from the docs",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-257",
+       "updatedAt": "2026-11-13T04:09:29.105Z",
+       "url": "https://linear.app/21n/issue/SFNS-289"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFNS-257",
+       "title": "botFn: your app or agent in Discord, Slack, Linear and GitHub, on botFn-owned adapters with linking, tools, approvals, memory and audit",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:29:26.192Z",
+       "url": "https://linear.app/21n/issue/SFNS-257",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-276",
+     "updatedAt": "2026-11-13T04:08:01.817Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFNS-289",
+     "updatedAt": "2026-11-13T04:09:29.105Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-chartfn-one-chart-spec",
+   "group": "queue",
+   "kind": "queue",
+   "title": "ChartFn one chart spec: leave SFN-214 and SFN-219 in the team queue, with SFN-200",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-214",
+       "title": "ChartFn: owner provisioning (Cloudflare 21n-dev, Windows host, model key, npm package)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-200",
+       "updatedAt": "2026-11-13T03:53:42.496Z",
+       "url": "https://linear.app/21n/issue/SFN-214"
+      },
+      {
+       "key": "SFN-219",
+       "title": "ChartFn owner trial: one spec in a sample app, on the server and with uiFn",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-200",
+       "updatedAt": "2026-11-13T03:54:56.781Z",
+       "url": "https://linear.app/21n/issue/SFN-219"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-200",
+       "title": "ChartFn: one chart spec for React, Svelte, Vue and plain JS, with server rendering and uiFn themes",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:01.123Z",
+       "url": "https://linear.app/21n/issue/SFN-200",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-214",
+     "updatedAt": "2026-11-13T03:53:42.496Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-219",
+     "updatedAt": "2026-11-13T03:54:56.781Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-drawfn-whiteboard",
+   "group": "queue",
+   "kind": "queue",
+   "title": "DrawFn whiteboard: leave SFN-235 and SFN-239 in the team queue, with SFN-220",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-235",
+       "title": "DrawFn whiteboard: owner provisioning (Railway, model key, npm name)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-220",
+       "updatedAt": "2026-11-13T03:58:10.963Z",
+       "url": "https://linear.app/21n/issue/SFN-235"
+      },
+      {
+       "key": "SFN-239",
+       "title": "DrawFn owner trial: an embedded collaborative whiteboard in a sample app",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-220",
+       "updatedAt": "2026-11-13T03:59:11.587Z",
+       "url": "https://linear.app/21n/issue/SFN-239"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-220",
+       "title": "DrawFn: MIT embeddable whiteboard with dataFn collaboration, exports and a programmatic API",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:35.742Z",
+       "url": "https://linear.app/21n/issue/SFN-220",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-235",
+     "updatedAt": "2026-11-13T03:58:10.963Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-239",
+     "updatedAt": "2026-11-13T03:59:11.587Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-cmsfn-with-agent-review",
+   "group": "queue",
+   "kind": "queue",
+   "title": "CmsFn with agent review: leave SFN-257 and SFN-260 in the team queue, with SFN-130",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFN-257",
+       "title": "cmsFn agent review loop: owner provisioning (Cloudflare 21n-dev, Railway Postgres, MCP host)",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-130",
+       "updatedAt": "2026-11-13T04:02:33.429Z",
+       "url": "https://linear.app/21n/issue/SFN-257"
+      },
+      {
+       "key": "SFN-260",
+       "title": "cmsFn owner trial: agent review loop and release",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": "Super functions t1",
+       "parent": "SFN-130",
+       "updatedAt": "2026-11-13T04:03:35.187Z",
+       "url": "https://linear.app/21n/issue/SFN-260"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFN-130",
+       "title": "cmsFn: one brand with contentFn as its content API; agent edits arrive as approval-gated change sets",
+       "state": "Backlog",
+       "team": "SFN",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:31:24.073Z",
+       "url": "https://linear.app/21n/issue/SFN-130",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFN-257",
+     "updatedAt": "2026-11-13T04:02:33.429Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFN-260",
+     "updatedAt": "2026-11-13T04:03:35.187Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-hostfn-deploy",
+   "group": "queue",
+   "kind": "queue",
+   "title": "HostFn deploy: leave SFNS-253 and SFNS-256 in the team queue, with SFNS-239",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFNS-253",
+       "title": "hostFn deploy: owner provisioning (throwaway VPS, 21n-dev Cloudflare token and DNS, disposable Postgres)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-239",
+       "updatedAt": "2026-11-13T04:04:06.371Z",
+       "url": "https://linear.app/21n/issue/SFNS-253"
+      },
+      {
+       "key": "SFNS-256",
+       "title": "hostFn deploy owner trial: deploy a real Superfunctions app with hostfn 0.3.0",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-239",
+       "updatedAt": "2026-11-13T04:05:31.549Z",
+       "url": "https://linear.app/21n/issue/SFNS-256"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFNS-239",
+       "title": "hostFn: one command to deploy a Superfunctions app to your own VPS or Cloudflare and keep it running",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:30:28.982Z",
+       "url": "https://linear.app/21n/issue/SFNS-239",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-253",
+     "updatedAt": "2026-11-13T04:04:06.371Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFNS-256",
+     "updatedAt": "2026-11-13T04:05:31.549Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-apifn-contract-toolchain",
+   "group": "queue",
+   "kind": "queue",
+   "title": "ApiFn contract toolchain: leave API-1 and API-9 in the team queue",
+   "summary": "Stays in its team's queue with no project until it is planned. Its old project is being ended.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "API-1",
+       "title": "ApiFn: code-first API contract toolchain (router to versioned spec, SDK, docs, mock and MCP server, with a CI breaking-change gate)",
+       "state": "Backlog",
+       "team": "API",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:12:19.359Z",
+       "url": "https://linear.app/21n/issue/API-1"
+      },
+      {
+       "key": "API-9",
+       "title": "ApiFn owner trial: code-first contract toolchain in a sample project",
+       "state": "Backlog",
+       "team": "API",
+       "project": "Super functions t1",
+       "parent": "API-1",
+       "updatedAt": "2026-11-13T04:48:42.338Z",
+       "url": "https://linear.app/21n/issue/API-9"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "One outcome only, so no project (rule 1).",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "API-1",
+     "updatedAt": "2026-11-30T12:12:19.359Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "API-9",
+     "updatedAt": "2026-11-13T04:48:42.338Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-clifn-toolkit",
+   "group": "queue",
+   "kind": "queue",
+   "title": "CliFn toolkit: leave CLI-2 and CLI-9 in the team queue, with CLI-1",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "CLI-2",
+       "title": "cliFn toolkit: owner provisioning (npm name for @clifn/create, Windows and macOS test machines, docs hosting)",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": "Super functions t1",
+       "parent": "CLI-1",
+       "updatedAt": "2026-11-13T04:34:46.208Z",
+       "url": "https://linear.app/21n/issue/CLI-2"
+      },
+      {
+       "key": "CLI-9",
+       "title": "cliFn owner trial: build a small CLI from the released starter",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": "Super functions t1",
+       "parent": "CLI-1",
+       "updatedAt": "2026-11-13T04:49:59.378Z",
+       "url": "https://linear.app/21n/issue/CLI-9"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "CLI-1",
+       "title": "cliFn: a toolkit for anyone building a production Node CLI (starter, JSON mode, update checks, completion, docs)",
+       "state": "Backlog",
+       "team": "CLI",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:29:31.398Z",
+       "url": "https://linear.app/21n/issue/CLI-1",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "CLI-2",
+     "updatedAt": "2026-11-13T04:34:46.208Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "CLI-9",
+     "updatedAt": "2026-11-13T04:49:59.378Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-extfn-bridges-for-memotron",
+   "group": "queue",
+   "kind": "queue",
+   "title": "ExtFn bridges for Memotron: leave SFNS-222 and SFNS-226 in the team queue, with SFNS-207",
+   "summary": "Setup and owner-trial issues stay with the feature they check, in the team queue, until that feature is planned. Their old project is being ended, so this takes the project off them.",
+   "move": {
+    "issues": 2,
+    "topLevel": 2,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFNS-222",
+       "title": "extFn bridges: owner provisioning (store accounts, AMO API key, 21n-dev backend hosting, test browsers)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-207",
+       "updatedAt": "2026-11-12T20:16:56.774Z",
+       "url": "https://linear.app/21n/issue/SFNS-222"
+      },
+      {
+       "key": "SFNS-226",
+       "title": "extFn bridges owner trial: Memotron builds on the released bridges and extfn 0.2.0",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": "Super functions t1",
+       "parent": "SFNS-207",
+       "updatedAt": "2026-11-12T20:17:45.957Z",
+       "url": "https://linear.app/21n/issue/SFNS-226"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Stays with feature",
+     "issues": [
+      {
+       "key": "SFNS-207",
+       "title": "extFn: authFn and dataFn bridges for browser extensions (sign-in and offline sync on extfn and WXT)",
+       "state": "Backlog",
+       "team": "SFNS",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:30:04.984Z",
+       "url": "https://linear.app/21n/issue/SFNS-207",
+       "role": "feature"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Rule 2: acceptance work stays with the feature it checks.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFNS-222",
+     "updatedAt": "2026-11-12T20:16:56.774Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "SFNS-226",
+     "updatedAt": "2026-11-12T20:17:45.957Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-extfn-0-2-0-release",
+   "group": "queue",
+   "kind": "queue",
+   "title": "ExtFn 0.2.0 release: leave SFO-44 in the team queue",
+   "summary": "Stays in its team's queue with no project until it is planned. Its old project is being ended.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "sf-r3",
+    "from": [
+     "Super functions t1"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "SFO-44",
+       "title": "extfn v0.2.0",
+       "state": "Todo",
+       "team": "SFO",
+       "project": "Super functions t1",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:36:40.285Z",
+       "url": "https://linear.app/21n/issue/SFO-44"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "One outcome only, so no project (rule 1).",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "SFO-44",
+     "updatedAt": "2026-11-30T12:36:40.285Z"
+    }
+   ]
+  },
+  {
+   "id": "queue-m-graph",
+   "group": "queue",
+   "kind": "queue",
+   "title": "M graph: leave TIDY-481 in the team queue",
+   "summary": "Stays in its team's queue with no project until it is planned. Its old project is being ended.",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Team queue",
+    "toKind": "no project",
+    "release": "queue",
+    "from": [
+     "Nucleum architecture improv"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Issues",
+     "issues": [
+      {
+       "key": "TIDY-481",
+       "title": "m graph",
+       "state": "Backlog",
+       "team": "TIDY",
+       "project": "Nucleum architecture improv",
+       "parent": null,
+       "updatedAt": "2026-11-30T12:33:10.617Z",
+       "url": "https://linear.app/21n/issue/TIDY-481"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Accept",
+     "outcome": "Orca 0 applies the move in Linear and reads each issue back."
+    },
+    {
+     "id": "release",
+     "kind": "custom",
+     "label": "Other release",
+     "outcome": "Orca 0 places it where your comment says, then asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep where it is",
+     "outcome": "The issues stay in their old project, which then stays open."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "One outcome only, so no project (rule 1).",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "release"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "TIDY-481",
+     "updatedAt": "2026-11-30T12:33:10.617Z"
+    }
+   ]
+  },
+  {
+   "id": "close-tidy-417",
+   "group": "close",
+   "kind": "close",
+   "title": "Close TIDY-417 as superseded by TIDY-469",
+   "summary": "The old issue has only a title, with no description, children or comments. Before closing, record a check that signed-in extension changes sync both ways through DataFn, and carry it to TIDY-469 (Memotron extension to use extfn and other super functions).",
+   "move": {
+    "issues": 1,
+    "topLevel": 1,
+    "to": "Closed",
+    "toKind": "closure",
+    "release": "queue",
+    "from": [
+     "Nucleum architecture improv"
+    ]
+   },
+   "evidence": [
+    {
+     "type": "issues",
+     "label": "Closes",
+     "issues": [
+      {
+       "key": "TIDY-417",
+       "title": "Extension - changes propagation, auth and sync server changes",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": "Nucleum architecture improv",
+       "parent": "TIDY-291",
+       "updatedAt": "2026-06-22T06:06:00.748Z",
+       "url": "https://linear.app/21n/issue/TIDY-417"
+      }
+     ]
+    },
+    {
+     "type": "issues",
+     "label": "Carries its check to",
+     "issues": [
+      {
+       "key": "TIDY-469",
+       "title": "Memotron extension to use extfn and other super functions",
+       "state": "Todo",
+       "team": "TIDY",
+       "project": null,
+       "parent": null,
+       "updatedAt": "2026-12-07T13:32:38.899Z",
+       "url": "https://linear.app/21n/issue/TIDY-469",
+       "role": "related"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Close",
+     "outcome": "Closed as superseded, after its remaining check is carried to the issue it names."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Keep open",
+     "outcome": "Stays open in its old project."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Held for the fourth version."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "Title only; TIDY-469 is the specific issue.",
+   "comment": {
+    "prompt": "Note for Orca 0"
+   },
+   "basis": [
+    {
+     "kind": "linear",
+     "issue": "TIDY-417",
+     "updatedAt": "2026-06-22T06:06:00.748Z"
+    },
+    {
+     "kind": "linear",
+     "issue": "TIDY-469",
+     "updatedAt": "2026-12-07T13:32:38.899Z"
+    }
+   ]
+  },
+  {
+   "id": "rule-1",
+   "group": "rules",
+   "kind": "rule",
+   "title": "Rule 1: A project needs more than one top-level outcome",
+   "summary": "Count top-level issues, not sub-issues: one feature issue with its sub-issues is one outcome and does not make a project. Don't propose a new project for a single outcome. Put it in an existing project whose outcome clearly needs it, or leave it, with its sub-issues, in its team's queue with no project until it is planned.",
+   "evidence": [],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Adopt rule",
+     "outcome": "Written into 21n/backlog-disposition and an Agent Knowledge Decision row."
+    },
+    {
+     "id": "reword",
+     "kind": "custom",
+     "label": "Reword",
+     "outcome": "Orca 0 rewrites the rule from your comment and asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Don't adopt",
+     "outcome": "Not written anywhere; proposals keep following the current rules."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "You asked for it on Dec 9 after the second version.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "reword"
+    ]
+   },
+   "basis": []
+  },
+  {
+   "id": "rule-2",
+   "group": "rules",
+   "kind": "rule",
+   "title": "Rule 2: Acceptance work belongs to what it accepts",
+   "summary": "Owner setup (provisioning), live acceptance checks and owner trials stay with the feature they check: in that feature's project, as its last milestone (Acceptance), or in the team queue with the feature when it has no project. They are never a project of their own, never grouped across features, and never placed in a project the feature is not in.",
+   "evidence": [],
+   "actions": [
+    {
+     "id": "accept",
+     "kind": "accept",
+     "label": "Adopt rule",
+     "outcome": "Written into 21n/backlog-disposition and an Agent Knowledge Decision row."
+    },
+    {
+     "id": "reword",
+     "kind": "custom",
+     "label": "Reword",
+     "outcome": "Orca 0 rewrites the rule from your comment and asks again."
+    },
+    {
+     "id": "reject",
+     "kind": "reject",
+     "label": "Don't adopt",
+     "outcome": "Not written anywhere; proposals keep following the current rules."
+    }
+   ],
+   "recommended": "accept",
+   "recommendationReason": "You asked for it on Dec 9 after the second version.",
+   "comment": {
+    "prompt": "Note for Orca 0",
+    "requiredFor": [
+     "reword"
+    ]
+   },
+   "basis": []
+  }
+ ],
+ "releases": [
+  {
+   "id": "sf-r1",
+   "title": "Superfunctions r1",
+   "done": "The stable core that Nucleum r10 and Rhombus r1 build on.",
+   "forecast": "2026-12-21",
+   "forecastSource": "Nov 2026 security audit fixes forecast (roadmap, Dec 7)"
+  },
+  {
+   "id": "devroll-r1",
+   "title": "Devroll r1",
+   "done": "Iterbar, Diffpanel and the other Devroll products ship together.",
+   "forecast": "2027-01-05",
+   "forecastSource": "Iterbar v0 launch forecast (roadmap, Dec 7)"
+  },
+  {
+   "id": "nucleum-r10",
+   "title": "Nucleum r10",
+   "done": "Nucleum's next release after tidy-9: files and billing on Superfunctions.",
+   "forecast": "2027-01-25",
+   "forecastSource": "Nucleum files on FileFn t1 forecast (roadmap, Dec 7)"
+  },
+  {
+   "id": "subset-r1",
+   "title": "Subset r1",
+   "done": "Subset's next release: Bookmarks and M Graph on published packages.",
+   "forecast": null,
+   "forecastSource": "No forecast yet"
+  },
+  {
+   "id": "sf-r2",
+   "title": "Superfunctions r2",
+   "done": "Functions after the core: publishing, integrations, route sync.",
+   "forecast": null,
+   "forecastSource": "No forecast yet"
+  },
+  {
+   "id": "sf-r3",
+   "title": "Superfunctions r3",
+   "done": "Non-urgent functions, each with its setup and owner trial.",
+   "forecast": null,
+   "forecastSource": "No forecast yet"
+  },
+  {
+   "id": "queue",
+   "title": "Team queue, no release",
+   "done": "Waits in its team's queue until planned.",
+   "forecast": null,
+   "forecastSource": ""
+  }
+ ],
+ "visuals": [
+  {
+   "id": "graph",
+   "type": "graph",
+   "title": "Moves by release, with Linear blocking links",
+   "lanes": [
+    "sf-r1",
+    "devroll-r1",
+    "nucleum-r10",
+    "subset-r1",
+    "sf-r2",
+    "sf-r3",
+    "queue",
+    "old"
+   ],
+   "externals": [
+    {
+     "id": "ext-SFNS-255",
+     "label": "SFNS-255",
+     "title": "hostFn deploy live acceptance: Cloudflare Workers on 21n-dev (deploy, secrets, migrations, rollback)",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFNS-255"
+    },
+    {
+     "id": "ext-SFN-54",
+     "label": "SFN-54",
+     "title": "UserFn: authenticated feedback delivery, boards and voting",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFN-54"
+    },
+    {
+     "id": "ext-SFN-53",
+     "label": "SFN-53",
+     "title": "CatchFn: deliver canonical reports to WatchFn and harden capture services",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFN-53"
+    },
+    {
+     "id": "ext-SFN-50",
+     "label": "SFN-50",
+     "title": "RecFn: own persistent schemas, deliver webhooks through validated transport and report consent failures accurately",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFN-50"
+    },
+    {
+     "id": "ext-SFN-287",
+     "label": "SFN-287",
+     "title": "cifn: release-tag resolver (@cifn/release) with a configurable release-packages manifest",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFN-287"
+    },
+    {
+     "id": "ext-TIDY-558",
+     "label": "TIDY-558",
+     "title": "Cutover: legacy billing to BillFn",
+     "project": "Nucleum billing on BillFn t1",
+     "url": "https://linear.app/21n/issue/TIDY-558"
+    },
+    {
+     "id": "ext-TIDY-557",
+     "label": "TIDY-557",
+     "title": "Cutover: existing files from S3 to R2 and FileFn",
+     "project": "Nucleum files on FileFn t1",
+     "url": "https://linear.app/21n/issue/TIDY-557"
+    },
+    {
+     "id": "ext-UIF-69",
+     "label": "UIF-69",
+     "title": "Owner release: publish @uifn/lint and the uifn lint CLI",
+     "project": "21n UI foundation t1",
+     "url": "https://linear.app/21n/issue/UIF-69"
+    },
+    {
+     "id": "ext-NPX-86",
+     "label": "NPX-86",
+     "title": "Loop gate: non-blocking superfunctions-lint local gate in each product project (thyaravind/automations)",
+     "project": null,
+     "url": "https://linear.app/21n/issue/NPX-86"
+    },
+    {
+     "id": "ext-SET-175",
+     "label": "SET-175",
+     "title": "Bookmarks: durable link-details job runner with favicon storage and retries",
+     "project": "Subset Bookmarks v0",
+     "url": "https://linear.app/21n/issue/SET-175"
+    },
+    {
+     "id": "ext-SET-177",
+     "label": "SET-177",
+     "title": "Bookmarks: owner sign-in, sessions and API tokens with authfn",
+     "project": "Subset Bookmarks v0",
+     "url": "https://linear.app/21n/issue/SET-177"
+    },
+    {
+     "id": "ext-SET-178",
+     "label": "SET-178",
+     "title": "Bookmarks: Cloudflare Workers host with D1, R2 and Cron, plus a deploy template",
+     "project": "Subset Bookmarks v0",
+     "url": "https://linear.app/21n/issue/SET-178"
+    },
+    {
+     "id": "ext-SET-256",
+     "label": "SET-256",
+     "title": "M Graph semantic recall: LanceDB sidecar for passage and claim embeddings in queryMemory",
+     "project": "Subset v0",
+     "url": "https://linear.app/21n/issue/SET-256"
+    },
+    {
+     "id": "ext-OUT-160",
+     "label": "OUT-160",
+     "title": "Opt-in semantic conversation search in the Cmd/Ctrl K palette (LanceDB via SearchFn)",
+     "project": null,
+     "url": "https://linear.app/21n/issue/OUT-160"
+    },
+    {
+     "id": "ext-SET-331",
+     "label": "SET-331",
+     "title": "Use @clifn/core findNpmCli in subset instead of its own copy",
+     "project": "Subset v0",
+     "url": "https://linear.app/21n/issue/SET-331"
+    },
+    {
+     "id": "ext-CLI-49",
+     "label": "CLI-49",
+     "title": "clifn core: findNpmCli to run npm as node npm-cli.js without a shell on every platform",
+     "project": null,
+     "url": "https://linear.app/21n/issue/CLI-49"
+    },
+    {
+     "id": "ext-SFNS-395",
+     "label": "SFNS-395",
+     "title": "CatchFn: report bounded in-window FIFO evictions",
+     "project": null,
+     "url": "https://linear.app/21n/issue/SFNS-395"
+    },
+    {
+     "id": "ext-DATA-98",
+     "label": "DATA-98",
+     "title": "Erase all DataFn data of one namespace on request",
+     "project": "Nov 2026 security audit fixes",
+     "url": "https://linear.app/21n/issue/DATA-98"
+    },
+    {
+     "id": "ext-STA-87",
+     "label": "STA-87",
+     "title": "Move Stateplane's PostgresOutbox onto FlowFn's transactional Postgres queue",
+     "project": null,
+     "url": "https://linear.app/21n/issue/STA-87"
+    },
+    {
+     "id": "ext-SKI-159",
+     "label": "SKI-159",
+     "title": "Run Skillplane background jobs on FlowFn's Postgres queue instead of the SKI-56 drainer",
+     "project": "Skillplane on Superfunctions t2",
+     "url": "https://linear.app/21n/issue/SKI-159"
+    },
+    {
+     "id": "ext-FILE-12",
+     "label": "FILE-12",
+     "title": "FileFn live Cloudflare acceptance on 21n-dev",
+     "project": null,
+     "url": "https://linear.app/21n/issue/FILE-12"
+    },
+    {
+     "id": "ext-BILL-15",
+     "label": "BILL-15",
+     "title": "BillFn Apple sandbox acceptance (StoreKit 2 and notifications)",
+     "project": null,
+     "url": "https://linear.app/21n/issue/BILL-15"
+    },
+    {
+     "id": "ext-BILL-14",
+     "label": "BILL-14",
+     "title": "BillFn live Dodo test-mode acceptance across two regions",
+     "project": null,
+     "url": "https://linear.app/21n/issue/BILL-14"
+    },
+    {
+     "id": "ext-TIDY-469",
+     "label": "TIDY-469",
+     "title": "Memotron extension to use extfn and other super functions",
+     "project": null,
+     "url": "https://linear.app/21n/issue/TIDY-469"
+    }
+   ],
+   "edges": [
+    {
+     "from": "queue-hostfn-deploy",
+     "to": "ext-SFNS-255",
+     "via": "SFNS-253 blocks SFNS-255"
+    },
+    {
+     "from": "ext-SFNS-255",
+     "to": "queue-hostfn-deploy",
+     "via": "SFNS-255 blocks SFNS-256"
+    },
+    {
+     "from": "ext-SFN-54",
+     "to": "sf-next",
+     "via": "SFN-54 blocks SFN-38"
+    },
+    {
+     "from": "ext-SFN-53",
+     "to": "sf-next",
+     "via": "SFN-53 blocks SFN-38"
+    },
+    {
+     "from": "ext-SFN-50",
+     "to": "sf-next",
+     "via": "SFN-50 blocks SFN-38"
+    },
+    {
+     "from": "ext-SFN-287",
+     "to": "sf-next",
+     "via": "SFN-287 blocks SFN-288"
+    },
+    {
+     "from": "nucleum-migration",
+     "to": "ext-TIDY-558",
+     "via": "TIDY-555 blocks TIDY-558"
+    },
+    {
+     "from": "nucleum-migration",
+     "to": "ext-TIDY-557",
+     "via": "TIDY-555 blocks TIDY-557"
+    },
+    {
+     "from": "ext-TIDY-558",
+     "to": "nucleum-migration",
+     "via": "TIDY-558 blocks TIDY-560"
+    },
+    {
+     "from": "ext-TIDY-557",
+     "to": "nucleum-migration",
+     "via": "TIDY-557 blocks TIDY-560"
+    },
+    {
+     "from": "ui-foundation",
+     "to": "ext-UIF-69",
+     "via": "SFNS-369 blocks UIF-69"
+    },
+    {
+     "from": "ui-foundation",
+     "to": "ext-NPX-86",
+     "via": "SFNS-369 blocks NPX-86"
+    },
+    {
+     "from": "bookmarks",
+     "to": "ext-SET-175",
+     "via": "SFNS-36 blocks SET-175"
+    },
+    {
+     "from": "bookmarks",
+     "to": "ext-SET-177",
+     "via": "SFNS-37 blocks SET-177"
+    },
+    {
+     "from": "bookmarks",
+     "to": "ext-SET-178",
+     "via": "SFNS-37 blocks SET-178"
+    },
+    {
+     "from": "subset-v0",
+     "to": "ext-SET-256",
+     "via": "SFNS-301 blocks SET-256"
+    },
+    {
+     "from": "subset-v0",
+     "to": "ext-OUT-160",
+     "via": "SFNS-301 blocks OUT-160"
+    },
+    {
+     "from": "subset-v0",
+     "to": "ext-SET-331",
+     "via": "CLI-50 blocks SET-331"
+    },
+    {
+     "from": "ext-CLI-49",
+     "to": "subset-v0",
+     "via": "CLI-49 blocks CLI-50"
+    },
+    {
+     "from": "ext-SFNS-395",
+     "to": "iterbar-v1",
+     "via": "SFNS-395 blocks SFNS-396"
+    },
+    {
+     "from": "security-fixes",
+     "to": "ext-DATA-98",
+     "via": "SFNS-400 blocks DATA-98"
+    },
+    {
+     "from": "skillplane-t2",
+     "to": "ext-STA-87",
+     "via": "FLOW-6 blocks STA-87"
+    },
+    {
+     "from": "skillplane-t2",
+     "to": "ext-SKI-159",
+     "via": "FLOW-6 blocks SKI-159"
+    },
+    {
+     "from": "nucleum-files",
+     "to": "ext-FILE-12",
+     "via": "FILE-11 blocks FILE-12"
+    },
+    {
+     "from": "nucleum-billing",
+     "to": "ext-BILL-15",
+     "via": "BILL-13 blocks BILL-15"
+    },
+    {
+     "from": "nucleum-billing",
+     "to": "ext-BILL-14",
+     "via": "BILL-13 blocks BILL-14"
+    },
+    {
+     "from": "queue-extfn-0-2-0-release",
+     "to": "ext-TIDY-469",
+     "via": "SFO-44 blocks TIDY-469"
+    }
+   ]
+  },
+  {
+   "id": "timeline",
+   "type": "timeline",
+   "title": "Releases by forecast"
+  }
+ ]
+}

@@ -1,0 +1,2870 @@
+{
+ "schema": "diffpanel.review/1",
+ "reviewId": "audit-v6-2026-12-08",
+ "revision": 6,
+ "title": "15 proposed fixes from the product audits",
+ "ask": "The 15 shortlisted audit fixes (bugs, security gaps and weak tests in Superfunctions, Skillplane and Subset) were re-checked against today's code. All 15 are still open; 6 have updated evidence because the code around them moved. Decide which to file. Filing into Linear is a separate step after you submit.",
+ "requestedBy": {
+  "agent": "Orca",
+  "orcaItem": {
+   "id": 377,
+   "title": "Review 15 proposed fixes from the product audits"
+  }
+ },
+ "createdAt": "2026-12-08T15:38:00Z",
+ "context": [
+  {
+   "label": "Scope",
+   "text": "Source review on 8 December 2026. Checked 1,523 issues updated since Dec 3 in the 21n Linear workspace, including archived issues, plus targeted searches and issue scopes."
+  },
+  {
+   "label": "Counts",
+   "text": "9 still open (unchanged) · 6 still open (evidence updated) · 0 partly fixed · 0 fixed since dec 3 · 0 already filed"
+  },
+  {
+   "label": "Branches",
+   "text": "21nCo/superfunctions dev at 6c33b3024af8d5c166395540a0960f8807b13906 · 21nCo/skillplane dev at f74bfa2d8ffb7484ce52c8711949d29f64c967a5 · 21nCo/subset dev at 394313088035ec13a97a7c0456744dbc3a849a0b · 21nCo/nucleum dev at 71753238989af215c967bdda505df0f6e1c06c9e"
+  }
+ ],
+ "groups": [
+  {
+   "id": "superfunctions",
+   "title": "Superfunctions"
+  },
+  {
+   "id": "skillplane",
+   "title": "Skillplane"
+  },
+  {
+   "id": "subset",
+   "title": "Subset"
+  }
+ ],
+ "items": [
+  {
+   "id": "draft-01",
+   "group": "superfunctions",
+   "title": "Preserve the row namespace in Prisma upserts",
+   "summary": "Prisma converts an upsert to a selector using only the first condition. The row-level wrapper supplies namespace predicates and a scoped conflict target, so this conversion can bypass tenant isolation.",
+   "proposal": "Carry the full scope into Prisma’s unique selector. Reject unsupported shapes before writing. Cover namespaced single-field and compound keys with synthetic rows.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SFNS",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/db/src/adapters/prisma/index.ts:235-240",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/packages/db/src/adapters/prisma/index.ts#L235-L240",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "packages/db/src/adapters/prisma/index.ts",
+     "startLine": 233,
+     "focus": [
+      235,
+      240
+     ],
+     "lines": [
+      "      },",
+      "",
+      "      async upsert<T = any>({ model, where, create, update, select }: UpsertParams): Promise<T> {",
+      "        const m = resolveModel(model);",
+      "        // Prisma upsert requires unique where; use first clause",
+      "        const prismaWhere = where.length > 0 ? { [where[0].field]: where[0].value } : {};",
+      "        const prismaSelect = buildPrismaSelect(select);",
+      "        return await m.upsert({ where: prismaWhere, create, update, select: prismaSelect });",
+      "      },",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/db/src/adapter/row-level-namespace.ts:267-282",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/packages/db/src/adapter/row-level-namespace.ts#L267-L282",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "packages/db/src/adapter/row-level-namespace.ts",
+     "startLine": 265,
+     "focus": [
+      267,
+      282
+     ],
+     "lines": [
+      "    },",
+      "",
+      "    async upsert(params) {",
+      "      const namespace = resolveNamespace(params.namespace, mandatory);",
+      "      const create = stampData(removeColumnFromData(params.create, col), col, namespace);",
+      "      const update = removeColumnFromData(params.update, col);",
+      "      const conflictTarget = sanitizeConflictTarget(",
+      "        params.conflictTarget,",
+      "        col,",
+      "        namespace,",
+      "      );",
+      "      const result = await adapter.upsert({",
+      "        ...params,",
+      "        where: buildScopedWhere(params.where, col, namespace),",
+      "        create,",
+      "        update,",
+      "        conflictTarget,",
+      "      });",
+      "      return stripColumn(result, col);",
+      "    },"
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SFNS-390",
+     "url": "https://linear.app/21n/issue/SFNS-390/docs-superfunctionsdb-readme-findone-returns-null-mit-licence"
+    }
+   ],
+   "relatedNote": "SFNS-390 covers documentation and leaves adapter behavior outside its scope.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SFNS as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-02",
+   "group": "superfunctions",
+   "title": "Keep DataFn write acknowledgments separate from pull progress",
+   "summary": "The client advances resource cursors from a push acknowledgment and can also advance the global cursor after comparing the pre-push snapshot. Pull reads above the stored sequence, so another replica’s unseen committed change can be skipped.",
+   "proposal": "Acknowledge accepted writes independently. Advance pull checkpoints only after consuming changes. Verify convergence with concurrent writes from two replicas.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "DATA",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "diagram",
+     "label": "How a pushed acknowledgment can skip another replica's change",
+     "diagram": {
+      "kind": "sequence",
+      "title": "How a pushed acknowledgment can skip another replica's change",
+      "note": "Written by the agent from the finding and the three code locations. Check it against the evidence.",
+      "participants": [
+       {
+        "id": "a",
+        "label": "Replica A (client)"
+       },
+       {
+        "id": "srv",
+        "label": "DataFn server"
+       },
+       {
+        "id": "b",
+        "label": "Replica B (client)"
+       }
+      ],
+      "messages": [
+       {
+        "from": "b",
+        "to": "srv",
+        "text": "push: write committed at seq 41",
+        "tone": "neutral"
+       },
+       {
+        "from": "a",
+        "to": "srv",
+        "text": "push: local write",
+        "tone": "neutral"
+       },
+       {
+        "from": "srv",
+        "to": "a",
+        "text": "ack: accepted at seq 42 (with resource cursors)",
+        "tone": "neutral",
+        "ref": "datafn/server/src/execution/sync/push.ts:330-338"
+       },
+       {
+        "from": "a",
+        "to": "a",
+        "text": "advance resource cursor to 42 from the ack",
+        "tone": "danger",
+        "ref": "datafn/client/src/sync/engine.ts:2021-2055"
+       },
+       {
+        "from": "a",
+        "to": "srv",
+        "text": "pull: changes above seq 42",
+        "tone": "neutral"
+       },
+       {
+        "from": "srv",
+        "to": "a",
+        "text": "nothing above 42; B's seq 41 is never read",
+        "tone": "danger",
+        "ref": "datafn/server/src/execution/sync/change-tracking.ts:709-722"
+       }
+      ]
+     }
+    },
+    {
+     "type": "code",
+     "label": "datafn/client/src/sync/engine.ts:2021-2055",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/src/sync/engine.ts#L2021-L2055",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/src/sync/engine.ts",
+     "startLine": 2019,
+     "focus": [
+      2021,
+      2055
+     ],
+     "lines": [
+      "        }",
+      "",
+      "        // 3. Ack applied entries and terminal non-retryable failures",
+      "        await this.storage.changelogAck({ throughSeq });",
+      "",
+      "        // 3a. Advance per-table cursors from push response (FIX-B)",
+      "        // This prevents the client from re-fetching its own changes on the next pull.",
+      "        if (pushResult.cursors) {",
+      "          for (const [resource, cursor] of Object.entries(pushResult.cursors)) {",
+      "            await setCursorMonotonically(this.storage, resource, cursor);",
+      "          }",
+      "        }",
+      "",
+      "        // Trigger pull if foreign changes exist since last sync (SYNC-PULL-002)",
+      "        if (pushResult.cursor) {",
+      "          const stored =",
+      "            (await this.storage.getCursor(GLOBAL_CURSOR_KEY)) || \"0\";",
+      "          const storedSeq = parseInt(stored, 10);",
+      "",
+      "          if (pushResult.cursorBefore !== undefined) {",
+      "            // cursorBefore = global seq before this push allocated any sequences.",
+      "            // If cursorBefore == storedSeq, no other client wrote changes since our last",
+      "            // pull — advance the global cursor locally and skip the redundant pull.",
+      "            // If cursorBefore != storedSeq, foreign changes exist — pull to fetch them.",
+      "            const beforeSeq = parseInt(pushResult.cursorBefore, 10);",
+      "            if (beforeSeq === storedSeq) {",
+      "              // No foreign changes — advance cursor locally (global) and skip pull",
+      "              await setCursorMonotonically(this.storage, GLOBAL_CURSOR_KEY, pushResult.cursor);",
+      "            } else {",
+      "              // Foreign changes exist — pull to fetch them",
+      "              setTimeout(() => this.pullNow(), 0);",
+      "            }",
+      "          } else {",
+      "            // Server did not return cursorBefore; use cursor comparison.",
+      "            const serverSeq = parseInt(pushResult.cursor, 10);",
+      "            if (serverSeq > storedSeq) {",
+      "              setTimeout(() => this.pullNow(), 0);",
+      "            }",
+      "          }"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/server/src/execution/sync/push.ts:330-338",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/server/src/execution/sync/push.ts#L330-L338",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/server/src/execution/sync/push.ts",
+     "startLine": 328,
+     "focus": [
+      330,
+      338
+     ],
+     "lines": [
+      "  }> = [];",
+      "",
+      "  // Create change tracking service with user/tenant namespace and optional sequence store",
+      "  const changeTracking = new ChangeTrackingService(db, namespace, sequenceStore, onChange);",
+      "  changeTracking.useRevisionsOf(schema);",
+      "  // Capture the global sequence counter BEFORE any mutations are processed so the client",
+      "  // can determine whether foreign changes exist (cursorBefore == localCursor → no foreign changes)",
+      "  const cursorBeforeSeq = await changeTracking.getCurrentServerSeq();",
+      "  let latestSeq = 0;",
+      "  // Track per-resource max serverSeq so the client can advance per-table cursors (FIX-B)",
+      "  const resourceSeqs: Record<string, number> = {};",
+      "  // DATA-41: set once a write outside a transaction sends its change rows.",
+      "  let recordingAttempted = false;"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/server/src/execution/sync/change-tracking.ts:709-722",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/server/src/execution/sync/change-tracking.ts#L709-L722",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/server/src/execution/sync/change-tracking.ts",
+     "startLine": 707,
+     "focus": [
+      709,
+      722
+     ],
+     "lines": [
+      "    }",
+      "",
+      "    try {",
+      "      const opts: { orderBy: string; limit?: number } = { orderBy: \"server_seq\" };",
+      "      if (params.limit != null && params.limit > 0) {",
+      "        opts.limit = params.limit;",
+      "      }",
+      "",
+      "      const changes = await this.db.internal.findMany(",
+      "        \"__datafn_changes\",",
+      "        [",
+      "          { field: \"namespace\", op: \"eq\", value: this.namespace },",
+      "          { field: \"resource\", op: \"eq\", value: params.resource },",
+      "          { field: \"server_seq\", op: \"gt\", value: params.sinceSeq },",
+      "        ],",
+      "        opts,",
+      "      );",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "PGR-16",
+     "url": "https://linear.app/21n/issue/PGR-16/datafn-sync-commit-ordered-cursors-so-concurrent-writers-never-skip-a"
+    },
+    {
+     "label": "DATA-27",
+     "url": "https://linear.app/21n/issue/DATA-27/global-cursor-pull-is-unclamped-reconcile-and-capped-clones-read-whole"
+    },
+    {
+     "label": "DATA-41",
+     "url": "https://linear.app/21n/issue/DATA-41/server-managed-per-record-revision-that-survives-deletes-returned-on"
+    }
+   ],
+   "relatedNote": "PGR-16 records the matching concurrency symptom and per-resource cursor overlap in Pager, whose reviewed PR used vendored DataFn. Confirm upstream ownership with Pager before filing. DATA-27 concerns pull limits and DATA-41 concerns per-record revisions.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in DATA as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "edits",
+   "recommendationReason": "Confirm upstream ownership with Pager before filing: PGR-16 records the matching symptom.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-03",
+   "group": "skillplane",
+   "title": "Require cutover proof before pruning populated role tables",
+   "summary": "The standalone migrator passes the selected database role without a pruning safeguard. A role-specific run reaches physical ownership pruning, which drops out-of-role tables without checking whether they contain data.",
+   "proposal": "Refuse to prune populated tables through the standalone entry point. Require cutover proof under the migration lock in the explicit finalizer. Check fresh role provisioning.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/db/src/migrate-cli.ts:16-22",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/src/migrate-cli.ts#L16-L22",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/src/migrate-cli.ts",
+     "startLine": 14,
+     "focus": [
+      16,
+      22
+     ],
+     "lines": [
+      "    ? parseWorkspaceRegions(process.env.SKILLPLANE_WORKSPACE_REGIONS)",
+      "    : undefined;",
+      "const result = await migrateDatabase(databaseUrl, {",
+      "  role: role as \"combined\" | \"control\" | \"regional\",",
+      "  ...(process.env.SKILLPLANE_INITIAL_WORKSPACE_REGION",
+      "    ? { initialWorkspaceRegion: process.env.SKILLPLANE_INITIAL_WORKSPACE_REGION }",
+      "    : {}),",
+      "  ...(workspaceRegions ? { workspaceRegions } : {}),",
+      "});",
+      "process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\\n`);",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/db/src/migrate.ts:377-380",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/src/migrate.ts#L377-L380",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/src/migrate.ts",
+     "startLine": 375,
+     "focus": [
+      377,
+      380
+     ],
+     "lines": [
+      "        }",
+      "      }",
+      "      if (role !== \"combined\" && options.finalizePhysicalOwnership !== false) {",
+      "        await enforcePhysicalOwnership(client, role);",
+      "      }",
+      "      await client.query(\"COMMIT\");",
+      "    } catch (error) {",
+      "      await client.query(\"ROLLBACK\");"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/db/src/migrate.ts:128-143",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/src/migrate.ts#L128-L143",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/src/migrate.ts",
+     "startLine": 126,
+     "focus": [
+      128,
+      143
+     ],
+     "lines": [
+      "}",
+      "",
+      "async function enforcePhysicalOwnership(",
+      "  client: PoolClient,",
+      "  role: Exclude<MigrationRole, \"combined\">,",
+      "): Promise<void> {",
+      "  const plan = physicalOwnershipPlan(role, await listDatafnTables(client));",
+      "  if (role === \"regional\") {",
+      "    await client.query(",
+      "      \"DROP TRIGGER IF EXISTS audit_events_public_stats_counter_insert ON audit_events\",",
+      "    );",
+      "    await client.query(",
+      "      \"DROP FUNCTION IF EXISTS skillplane_increment_public_agent_skill_uses()\",",
+      "    );",
+      "  }",
+      "  for (const table of plan.unowned) {",
+      "    await client.query(`DROP TABLE IF EXISTS ${quoteIdentifier(table)} CASCADE`);",
+      "  }",
+      "  const expected = new Set<string>(plan.expected);",
+      "  const actual = await client.query<{ table_name: string }>("
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-163",
+     "url": "https://linear.app/21n/issue/SKI-163/migrate-production-to-the-multi-cell-topology-through-the-first-tags"
+    }
+   ],
+   "relatedNote": "SKI-163 is the operator cutover and already calls for backups and proof. The separate standalone migration remains exposed.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-04",
+   "group": "subset",
+   "title": "Keep annotations when the quick menu saves an existing link",
+   "summary": "The quick context menu calls save with empty edits. The local target recognizes an existing URL but writes a replacement without the saved notes or tags and cleans up the original.",
+   "proposal": "Make quick save idempotent inside the capture lock. Preserve explicit editing and cover both actions against the same annotated record.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SET",
+    "subset/dev",
+    "394313088"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/link-capture/extension/src/local-target.ts:111-125",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/packages/link-capture/extension/src/local-target.ts#L111-L125",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "packages/link-capture/extension/src/local-target.ts",
+     "startLine": 109,
+     "focus": [
+      111,
+      125
+     ],
+     "lines": [
+      "      return { ok: false, error: message(error) };",
+      "    }",
+      "    const existing = all.some((entry) => entry.value.capture.canonicalUrl === capture.canonicalUrl);",
+      "    const newest = all.length ? parseInt(all[0].key.slice(PREFIX.length), 36) || 0 : 0;",
+      "    const time = Math.max(Math.floor((performance.timeOrigin + performance.now()) * 1000), newest + 1);",
+      "    const key = `${PREFIX}${time.toString(36).padStart(12, '0')}:${crypto.randomUUID()}`;",
+      "    const { stale } = sorted([{ key, value }, ...all]);",
+      "    try {",
+      "      await browser.call('storage.local.set', { [key]: value });",
+      "    } catch (error) {",
+      "      // A failed set wrote nothing. Storage full is a refusal too: no entry still kept (the one this save replaces",
+      "      // included) is removed to make room, because a removal before the new entry is written could not be undone.",
+      "      return { ok: false, error: isQuotaError(error) ? NO_ROOM : message(error) };",
+      "    }",
+      "    // Saved. A failed clean-up leaves only replaced entries, which the next save or status() removes again.",
+      "    if (stale.length) await browser.call('storage.local.remove', stale).catch(() => undefined);",
+      "    return { ok: true, existing };",
+      "  }",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/link-capture/extension/src/local-target.ts:141-144",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/packages/link-capture/extension/src/local-target.ts#L141-L144",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "packages/link-capture/extension/src/local-target.ts",
+     "startLine": 139,
+     "focus": [
+      141,
+      144
+     ],
+     "lines": [
+      "      });",
+      "    },",
+      "    async save(capture, edits) {",
+      "      if (!locks) return { ok: false, error: NO_LOCKS };",
+      "      return locks.request(LOCK, () => saveLocked(capture, { capture, ...edits }));",
+      "    },",
+      "    async suggestTags(prefix) {",
+      "      const key = prefix.toLowerCase();"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/link-capture/src/context-menu.ts:88-98",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/packages/link-capture/src/context-menu.ts#L88-L98",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "packages/link-capture/src/context-menu.ts",
+     "startLine": 86,
+     "focus": [
+      88,
+      98
+     ],
+     "lines": [
+      "}",
+      "",
+      "async function saveOutcome(target: SaveTarget, capture: LinkCapture): Promise<LinkMenuOutcome> {",
+      "  let result: unknown;",
+      "  try {",
+      "    result = await target.save(capture, {});",
+      "  } catch (error) {",
+      "    const reason = error instanceof Error && error.message ? `: ${error.message}` : '.';",
+      "    return { state: 'unknown', message: `The link may not have been saved to ${target.label}${reason}` };",
+      "  }",
+      "  const { ok, existing, error } = (typeof result === 'object' && result !== null ? result : {}) as Record<string, unknown>;",
+      "  if (ok === true) {",
+      "    return { state: 'saved', existing: existing === true, message: `${existing === true ? 'Already in' : 'Saved to'} ${target.label}.` };",
+      "  }",
+      "  return { state: 'not-saved', message: typeof error === 'string' && error ? error : 'The link was not saved.' };"
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SET-170",
+     "url": "https://linear.app/21n/issue/SET-170/deliver-bookmarks-a-self-hostable-link-manager-with-reusable-link"
+    }
+   ],
+   "relatedNote": "SET-170 is the Bookmarks delivery umbrella. Its scope does not specify the create-only invariant for the existing local capture target.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SET as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/subset",
+     "ref": "dev",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-05",
+   "group": "subset",
+   "title": "Finalize the active Screenshot recording on normal quit",
+   "summary": "The menu quits immediately. The app delegate’s termination hook stops shortcut monitoring, while the ordinary Stop path finalizes the writer and saves history asynchronously. A quit can interrupt recording and history persistence.",
+   "proposal": "Defer normal termination until one finalization and history save complete. Check relaunch and make writer failures visible.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SET",
+    "subset/dev",
+    "394313088"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "native/screenshot/MacApp/AppDelegate.swift:64-66",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/MacApp/AppDelegate.swift#L64-L66",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/MacApp/AppDelegate.swift",
+     "startLine": 62,
+     "focus": [
+      64,
+      66
+     ],
+     "lines": [
+      "    }",
+      "",
+      "    func applicationWillTerminate(_ notification: Notification) {",
+      "        GlobalShortcutMonitor.shared.stop()",
+      "    }",
+      "",
+      "    func application(_ application: NSApplication, open urls: [URL]) {"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "native/screenshot/Sources/Views/StatusMenuController.swift:50",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/Sources/Views/StatusMenuController.swift#L50",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/Sources/Views/StatusMenuController.swift",
+     "startLine": 48,
+     "focus": [
+      50,
+      50
+     ],
+     "lines": [
+      "        menu.addItem(.separator())",
+      "        menu.addItem(action(\"Settings…\", symbol: \"gearshape\", key: \",\") { [weak self] in self?.appState.showSettings() })",
+      "        menu.addItem(action(\"Quit Screenshot\", symbol: \"power\", key: \"q\") { NSApp.terminate(nil) })",
+      "    }",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "native/screenshot/Sources/Services/AppState.swift:216-238",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/Sources/Services/AppState.swift#L216-L238",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/Sources/Services/AppState.swift",
+     "startLine": 214,
+     "focus": [
+      216,
+      238
+     ],
+     "lines": [
+      "    }",
+      "",
+      "    func stopRecording() {",
+      "        guard !isStoppingRecording else { return }",
+      "        isStoppingRecording = true",
+      "        // Read before awaiting: a new recording may start before this one is saved. The area",
+      "        // belongs to the recording being stopped, so a later stop can't reuse it.",
+      "        let area = recordingArea",
+      "        recordingArea = nil",
+      "        Task {",
+      "            defer { isStoppingRecording = false }",
+      "            do {",
+      "                let result = try await recordingService.stop()",
+      "                tearDownRecordingUI()",
+      "                guard let result else { return }",
+      "                let record = try history.saveRecording(at: result.url, kind: result.format == .gif ? .gif : .recording, pixelSize: result.pixelSize)",
+      "                quickAccessController?.show(record: record, image: result.thumbnail, near: area)",
+      "                if preferences.openVideoEditor, result.format == .mp4 {",
+      "                    videoEditorController?.show(url: result.url)",
+      "                }",
+      "                reportHistoryPersistenceError()",
+      "            } catch {",
+      "                tearDownRecordingUI()",
+      "                showError(error.localizedDescription)",
+      "            }",
+      "        }",
+      "    }"
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SET-312",
+     "url": "https://linear.app/21n/issue/SET-312/minutes-keep-the-package-private-until-live-acceptance-and-post-a"
+    }
+   ],
+   "relatedNote": "The nearby SET-312 recorder acceptance is for Minutes. Subset still owns the Screenshot code.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SET as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/subset",
+     "ref": "dev",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-06",
+   "group": "skillplane",
+   "title": "Use the published field allowlist for public version reads",
+   "summary": "Public version list and by-ID detail use the member-oriented serializer. A public skill’s published version can include internal amendment, policy and provenance fields.",
+   "proposal": "Apply the existing published field allowlist to anonymous list and detail responses. Keep the member representation and verify both views with an amended published fixture.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/api/src/routes/skill-versions.ts:72-80",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/api/src/routes/skill-versions.ts#L72-L80",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/api/src/routes/skill-versions.ts",
+     "startLine": 70,
+     "focus": [
+      72,
+      80
+     ],
+     "lines": [
+      "    }",
+      "    const limit = parseLimit(context.req.query(\"limit\"));",
+      "    const versions = await services.skillVersionService.list({",
+      "      skillId: context.req.param(\"skillId\"),",
+      "      principal: context.get(\"principal\"),",
+      "      ...(limit !== undefined ? { limit } : {}),",
+      "    });",
+      "    context.header(\"Cache-Control\", \"private, no-store\");",
+      "    return context.json(",
+      "      success(context, { versions: versions.map(publicSkillVersion) }),",
+      "    );",
+      "  });",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/api/src/routes/skill-versions.ts:150-157",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/api/src/routes/skill-versions.ts#L150-L157",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/api/src/routes/skill-versions.ts",
+     "startLine": 148,
+     "focus": [
+      150,
+      157
+     ],
+     "lines": [
+      "      );",
+      "    }",
+      "    const version = await services.skillVersionService.get({",
+      "      skillId: context.req.param(\"skillId\"),",
+      "      versionId: context.req.param(\"versionId\"),",
+      "      principal: context.get(\"principal\"),",
+      "      allowArchived: Boolean(context.get(\"principal\")),",
+      "    });",
+      "    context.header(\"Cache-Control\", \"private, no-store\");",
+      "    return context.json(success(context, { version: publicSkillVersion(version) }));",
+      "  });",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/api/src/routes/shared.ts:205-253",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/api/src/routes/shared.ts#L205-L253",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/api/src/routes/shared.ts",
+     "startLine": 203,
+     "focus": [
+      205,
+      253
+     ],
+     "lines": [
+      "}",
+      "",
+      "export function publicSkillVersion(",
+      "  version: SkillVersionRecord,",
+      "): Omit<SkillVersionRecord, \"objectKey\"> {",
+      "  return {",
+      "    id: version.id,",
+      "    workspaceId: version.workspaceId,",
+      "    skillId: version.skillId,",
+      "    revision: version.revision,",
+      "    semanticVersion: version.semanticVersion,",
+      "    status: version.status,",
+      "    baseVersionId: version.baseVersionId,",
+      "    proposedBump: version.proposedBump,",
+      "    source: version.source,",
+      "    digest: version.digest,",
+      "    byteSize: version.byteSize,",
+      "    manifest: version.manifest,",
+      "    learningMetadata: version.learningMetadata,",
+      "    amendmentOperations: version.amendmentOperations,",
+      "    callerDeclaration: version.callerDeclaration,",
+      "    policyDecision: version.policyDecision,",
+      "    changeSummary: version.changeSummary,",
+      "    createdByActorType: version.createdByActorType,",
+      "    createdByActorId: version.createdByActorId,",
+      "    createdByAgent: version.createdByAgent,",
+      "    createdByModel: version.createdByModel,",
+      "    createdForUserId: version.createdForUserId,",
+      "    publishedAt: version.publishedAt,",
+      "    createdAt: version.createdAt,",
+      "  };",
+      "}",
+      "",
+      "export function publicPublishedSkillVersion(version: SkillVersionRecord) {",
+      "  return {",
+      "    id: version.id,",
+      "    workspaceId: version.workspaceId,",
+      "    skillId: version.skillId,",
+      "    revision: version.revision,",
+      "    semanticVersion: version.semanticVersion,",
+      "    status: version.status,",
+      "    baseVersionId: version.baseVersionId,",
+      "    proposedBump: version.proposedBump,",
+      "    source: version.source,",
+      "    digest: version.digest,",
+      "    byteSize: version.byteSize,",
+      "    manifest: version.manifest,",
+      "    changeSummary: version.changeSummary,",
+      "    publishedAt: version.publishedAt,",
+      "    createdAt: version.createdAt,",
+      "  };",
+      "}",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-160",
+     "url": "https://linear.app/21n/issue/SKI-160/one-signed-cursor-codec-for-mcp-pagination-public-projections-and"
+    }
+   ],
+   "relatedNote": "SKI-160 consolidates signed cursors across selected Skillplane paths. Its acceptance does not change version response serialization.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-07",
+   "group": "superfunctions",
+   "title": "Isolate IndexedDB databases by exact namespace and preserve legacy queues",
+   "summary": "The adapter’s database-name conversion maps distinct namespaces to the same name. The default extension authority reaches this factory, so local records and queued writes can share a store across namespaces.",
+   "proposal": "Use a collision-free database identity shared by open and presence checks. Retain legacy records and pending writes until ownership is established. Coordinate migration fixtures with draft 10.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "DATA",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "datafn/client/src/adapters/indexedDbStorage.ts:126-145",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/src/adapters/indexedDbStorage.ts#L126-L145",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/src/adapters/indexedDbStorage.ts",
+     "startLine": 124,
+     "focus": [
+      126,
+      145
+     ],
+     "lines": [
+      "",
+      "  /**",
+      "   * Create a storage adapter with a namespace-derived database name.",
+      "   * The namespace string has `:` replaced with `_` for the IDB database name.",
+      "   *",
+      "   * @example",
+      "   * ```typescript",
+      "   * const storage = IndexedDbStorageAdapter.createForNamespace(\"my-app\", \"org:user-1\");",
+      "   * // IDB database name: \"my-app_org_user-1\"",
+      "   * ```",
+      "   */",
+      "  static createForNamespace(",
+      "    baseDbName: string,",
+      "    namespace: string,",
+      "    resources?: string[],",
+      "    schema?: DatafnSchema,",
+      "  ): IndexedDbStorageAdapter {",
+      "    const sanitized = namespace.replace(/:/g, \"_\");",
+      "    const dbName = `${baseDbName}_${sanitized}`;",
+      "",
+      "    let finalResources = resources;",
+      "    if (!finalResources && schema) {",
+      "      finalResources = schema.resources",
+      "        .filter((r) => !r.isRemoteOnly)"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/client/src/client.ts:733-740",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/src/client.ts#L733-L740",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/src/client.ts",
+     "startLine": 731,
+     "focus": [
+      733,
+      740
+     ],
+     "lines": [
+      "  }",
+      "",
+      "  // Resolve storage adapter (may be a factory function requiring namespace)",
+      "  let resolvedStorage: DatafnStorageAdapter | undefined;",
+      "  let resolvedNamespace: string | undefined = config.namespace;",
+      "  if (config.storage) {",
+      "    if (typeof config.storage === \"function\") {",
+      "      // Storage is a factory function — requires namespace",
+      "      if (config.namespace) {",
+      "        resolvedStorage = config.storage(config.namespace);",
+      "      } else {",
+      "        throw createClientError("
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/extfn/src/authority.ts:357-364",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/extfn/src/authority.ts#L357-L364",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/extfn/src/authority.ts",
+     "startLine": 355,
+     "focus": [
+      357,
+      364
+     ],
+     "lines": [
+      "  }",
+      "",
+      "  const namespace = options.namespace ?? options.clientId;",
+      "  if (typeof indexedDB !== \"undefined\") {",
+      "    return IndexedDbStorageAdapter.createForNamespace(",
+      "      \"datafn_extfn\",",
+      "      namespace,",
+      "      undefined,",
+      "      options.schema,",
+      "    );",
+      "  }",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "DATA-66",
+     "url": "https://linear.app/21n/issue/DATA-66/probe-datafn-client-storage-presence-without-creating-a-database"
+    },
+    {
+     "label": "DATA-14",
+     "url": "https://linear.app/21n/issue/DATA-14/client-storage-create-indexes-added-after-first-open-and-write-imports"
+    }
+   ],
+   "relatedNote": "DATA-66 owns the presence probe and legacy readability. The compatibility fixture should be shared, with ownership and collision handling tracked here.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in DATA as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ],
+   "links": [
+    {
+     "item": "draft-10",
+     "label": "Coordinate fixtures"
+    }
+   ]
+  },
+  {
+   "id": "draft-08",
+   "group": "superfunctions",
+   "title": "Make regional signup ownership govern writes and compensation",
+   "summary": "Direct signup compensates a failed claim by deleting the lookup by identifier, which can remove the other region’s winning mapping. The registration path can also proceed to local profile writes when a non-inserted claim has no readable winner.",
+   "proposal": "Make ownership govern both decisions. Compensate only the losing attempt’s own changes and fail closed before profile writes when ownership cannot be verified. Cover both cases in one stateful adapter contract.",
+   "badges": [
+    {
+     "label": "P1",
+     "tone": "danger"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "AUTH",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "diagram",
+     "label": "Direct signup compensation across two regions",
+     "diagram": {
+      "kind": "sequence",
+      "title": "Direct signup compensation across two regions",
+      "note": "Written by the agent from the finding and the three code locations. Check it against the evidence.",
+      "participants": [
+       {
+        "id": "eu",
+        "label": "Signup in region 1"
+       },
+       {
+        "id": "lookup",
+        "label": "Global lookup"
+       },
+       {
+        "id": "us",
+        "label": "Signup in region 2"
+       }
+      ],
+      "messages": [
+       {
+        "from": "us",
+        "to": "lookup",
+        "text": "claim identifier: inserted (region 2 wins)",
+        "tone": "neutral"
+       },
+       {
+        "from": "eu",
+        "to": "lookup",
+        "text": "claim identifier: not inserted",
+        "tone": "neutral",
+        "ref": "authfn/core/src/core/regions.ts:436-488"
+       },
+       {
+        "from": "eu",
+        "to": "eu",
+        "text": "claim failed: compensate",
+        "tone": "neutral"
+       },
+       {
+        "from": "eu",
+        "to": "lookup",
+        "text": "delete lookup by identifier (removes region 2's mapping)",
+        "tone": "danger",
+        "ref": "authfn/core/src/core/passwords.ts:687-698"
+       },
+       {
+        "from": "eu",
+        "to": "eu",
+        "text": "no readable winner: continues to local profile writes",
+        "tone": "danger",
+        "ref": "authfn/core/src/core/regions.ts:614-624"
+       }
+      ]
+     }
+    },
+    {
+     "type": "code",
+     "label": "authfn/core/src/core/passwords.ts:687-698",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/authfn/core/src/core/passwords.ts#L687-L698",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "authfn/core/src/core/passwords.ts",
+     "startLine": 685,
+     "focus": [
+      687,
+      698
+     ],
+     "lines": [
+      "}",
+      "",
+      "async function rollbackPasswordSignUp(",
+      "  config: Pick<AuthFnRuntimeConfig, 'stores' | 'database' | 'namespace' | 'observability' | 'plugins' | 'pluginRuntime'>,",
+      "  userId: string,",
+      "  primaryEmail?: string | null,",
+      "  credentialId?: string",
+      "): Promise<void> {",
+      "  const failures: string[] = [];",
+      "  const multiRegion = getMultiRegionPluginConfig(config);",
+      "  if (primaryEmail && multiRegion) {",
+      "    await unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)",
+      "      .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));",
+      "  }",
+      "",
+      "  if (credentialId) {"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "authfn/core/src/core/regions.ts:436-488",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/authfn/core/src/core/regions.ts#L436-L488",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "authfn/core/src/core/regions.ts",
+     "startLine": 434,
+     "focus": [
+      436,
+      488
+     ],
+     "lines": [
+      "    };",
+      "",
+      "    if (pluginConfig.lookupStore && pluginConfig.routing?.mode !== 'gateway') {",
+      "      const migratedRecord = await readLookupStoreRecord(pluginConfig.lookupStore, identifier);",
+      "      const result = migratedRecord",
+      "        ? { inserted: false, existing: serializeLookupRecord(migratedRecord) }",
+      "        : await pluginConfig.lookupStore.setIfAbsent({",
+      "            key: regionLookupStoreKey(identifier),",
+      "            value: serializeLookupRecord(lookupRecord)",
+      "          });",
+      "      const existingRecord = parseLookupRecord(result.existing);",
+      "      insertedLookup = result.inserted;",
+      "      if (!result.inserted && existingRecord && !recordsReferToSameRegionUser(existingRecord, lookupRecord)) {",
+      "        const existing = lookupFromRecord(existingRecord);",
+      "        await setCachedJson(getAuthFnCacheStore(config), {",
+      "          key: cacheKey,",
+      "          value: {",
+      "            found: true,",
+      "            lookup: existing",
+      "          } satisfies CachedRegionLookup,",
+      "          ttlSeconds: AUTHFN_CACHE_TTL_SECONDS.regionHit",
+      "        });",
+      "        await emitAuthEvent(config, {",
+      "          type: 'authfn.region.lookup.conflict',",
+      "          requestId: eventRequestId(input.request),",
+      "          actorId: userId,",
+      "          userId,",
+      "          regionId: existing.regionId,",
+      "          outcome: 'conflict',",
+      "          metadata: {",
+      "            identifier,",
+      "            attemptedRegionId: record.regionId,",
+      "            attemptedAuthority: record.authority,",
+      "            authority: existing.authority",
+      "          }",
+      "        });",
+      "        throw new AuthFnRegionMismatchError('Identifier is already registered in another region authority', {",
+      "          identifier,",
+      "          userId: existing.userId,",
+      "          regionId: existing.regionId,",
+      "          authority: existing.authority,",
+      "          redirectTo: existing.authority,",
+      "          continueLocally: false",
+      "        });",
+      "      }",
+      "      if (!result.inserted && existingRecord && shouldRefreshExistingLookup(existingRecord, lookupRecord)) {",
+      "        await pluginConfig.lookupStore.set({",
+      "          key: regionLookupStoreKey(identifier),",
+      "          value: serializeLookupRecord(lookupRecord)",
+      "        });",
+      "      }",
+      "    }",
+      "  }",
+      "",
+      "  try {",
+      "    if (existing) {",
+      "      await config.database.update<AuthFnRegionProfileRecord>({"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "authfn/core/src/core/regions.ts:614-624",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/authfn/core/src/core/regions.ts#L614-L624",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "authfn/core/src/core/regions.ts",
+     "startLine": 612,
+     "focus": [
+      614,
+      624
+     ],
+     "lines": [
+      "}",
+      "",
+      "export async function unregisterRegionLookupForIdentifier(",
+      "  config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'>,",
+      "  pluginConfig: MultiRegionPluginRuntimeConfig,",
+      "  identifier: string",
+      "): Promise<void> {",
+      "  const normalized = normalizeIdentifier(identifier);",
+      "  await pluginConfig.lookupStore?.delete(regionLookupStoreKey(normalized));",
+      "  // Keep the legacy bare-key namespace from resurrecting a lookup after the",
+      "  // prefixed record is removed during a rolling migration.",
+      "  await pluginConfig.lookupStore?.delete(normalized);",
+      "  await getAuthFnCacheStore(config)?.delete(createAuthFnCacheKey(config, 'region', normalized));",
+      "}",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "AUTH-1",
+     "url": "https://linear.app/21n/issue/AUTH-1/support-canonical-gateway-routing-in-authfn-multi-region"
+    },
+    {
+     "label": "AUTH-37",
+     "url": "https://linear.app/21n/issue/AUTH-37/authfn-design-decisions-from-the-nov-25-production-and-security-audit"
+    }
+   ],
+   "relatedNote": "AUTH-1 is Done and includes atomic placement and rollback acceptance. The current direct path still falls short of that acceptance. Link the follow-up to AUTH-1.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in AUTH as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-09",
+   "group": "subset",
+   "title": "Prevent export of original pixels when pixelation fails",
+   "summary": "The canvas draws the source before annotations. If the pixelation helper returns no image, it draws no replacement. Copy and Export share that renderer, so the original pixels can remain in the output.",
+   "proposal": "Use an opaque fallback or stop Copy and Export with a visible error. Check both outputs using a generated image.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SET",
+    "subset/dev",
+    "394313088"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "native/screenshot/Sources/Editor/EditorCanvas.swift:15-23",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/Sources/Editor/EditorCanvas.swift#L15-L23",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/Sources/Editor/EditorCanvas.swift",
+     "startLine": 13,
+     "focus": [
+      15,
+      23
+     ],
+     "lines": [
+      "        GeometryReader { proxy in",
+      "            let canvas = proxy.size",
+      "            Canvas { context, size in",
+      "                drawBackground(context: &context, size: size)",
+      "                let imageRect = fittedImageRect(canvasSize: size)",
+      "                context.draw(Image(nsImage: session.image), in: imageRect)",
+      "                // Annotations belong to the image: a crop can leave parts of them outside it.",
+      "                context.drawLayer { layer in",
+      "                    layer.clip(to: Path(imageRect))",
+      "                    for item in session.annotations { draw(item, context: &layer, imageRect: imageRect) }",
+      "                }",
+      "                if showsSelection, let selected = session.annotations.first(where: { $0.id == session.selectedAnnotationID }) {",
+      "                    let rect = denormalize(selected.rect.cgRect, in: imageRect)"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "native/screenshot/Sources/Editor/EditorCanvas.swift:135-141",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/Sources/Editor/EditorCanvas.swift#L135-L141",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/Sources/Editor/EditorCanvas.swift",
+     "startLine": 133,
+     "focus": [
+      135,
+      141
+     ],
+     "lines": [
+      "        case .text:",
+      "            context.draw(Text(item.text).font(.system(size: max(14, item.lineWidth * 6), weight: .semibold)).foregroundStyle(color), at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)",
+      "        case .pixelate:",
+      "            if let filtered = session.pixelatedImage(scale: max(7, item.lineWidth * 3)) {",
+      "                context.drawLayer { layer in",
+      "                    layer.clip(to: Path(rect))",
+      "                    layer.draw(Image(nsImage: filtered), in: imageRect)",
+      "                }",
+      "            }",
+      "        case .blur:",
+      "            context.drawLayer { layer in"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "native/screenshot/Sources/Editor/EditorView.swift:100-125",
+     "url": "https://github.com/21nCo/subset/blob/394313088035ec13a97a7c0456744dbc3a849a0b/native/screenshot/Sources/Editor/EditorView.swift#L100-L125",
+     "repo": "21nCo/subset",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "path": "native/screenshot/Sources/Editor/EditorView.swift",
+     "startLine": 98,
+     "focus": [
+      100,
+      125
+     ],
+     "lines": [
+      "",
+      "    @MainActor",
+      "    private func renderedImage() -> NSImage? {",
+      "        // Render at the capture's own size (plus the canvas padding EditorCanvas applies) and at",
+      "        // the image's pixel density, so Copy and Export keep every source pixel.",
+      "        let base = session.image.size",
+      "        let padding = session.background.style == .transparent ? 24 : max(24, session.background.padding)",
+      "        let target = CGSize(width: base.width + padding * 2, height: base.height + padding * 2)",
+      "        let renderer = ImageRenderer(content: EditorCanvas(session: session, showsSelection: false).frame(width: target.width, height: target.height))",
+      "        renderer.scale = max(1, session.image.pixelSize.width / max(1, base.width))",
+      "        return renderer.nsImage",
+      "    }",
+      "",
+      "    private func exportRendered() {",
+      "        guard let image = renderedImage() else { return }",
+      "        let panel = NSSavePanel()",
+      "        panel.allowedContentTypes = [.png, .jpeg]",
+      "        panel.nameFieldStringValue = appState.preferences.formattedFileName() + \".png\"",
+      "        panel.directoryURL = appState.preferences.exportDirectory",
+      "        guard panel.runModal() == .OK, let url = panel.url else { return }",
+      "        let format = url.pathExtension.lowercased().hasPrefix(\"jp\") ? \"jpg\" : \"png\"",
+      "        if let data = try? image.encodedData(format: format, quality: appState.preferences.jpegQuality) { try? data.write(to: url, options: .atomic) }",
+      "    }",
+      "",
+      "    private func copyRendered() {",
+      "        guard let image = renderedImage() else { return }",
+      "        NSPasteboard.general.clearContents()",
+      "        NSPasteboard.general.writeObjects([image])",
+      "    }",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SET-300",
+     "url": "https://linear.app/21n/issue/SET-300/annotate-read-pdfs-coordinated-and-mapped-off-the-main-actor-export-to"
+    }
+   ],
+   "relatedNote": "SET-300 is PDF export memory work in Annotate. Screenshot’s pixelation fallback remains in scope here.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SET as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/subset",
+     "ref": "dev",
+     "commit": "394313088035ec13a97a7c0456744dbc3a849a0b",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-10",
+   "group": "superfunctions",
+   "title": "Migrate IndexedDB v1 records and relationships before opening the new stores",
+   "summary": "The v1 upgrade writes an in-progress marker and opens the new stores. The health check can detect the marker, and the existing migration test opens the new schema directly. Old records and relationships can remain outside the application view.",
+   "proposal": "Copy real v1 records and edges before serving through the new stores. Keep the originals recoverable on interruption and test a retry from a real v1 fixture.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "DATA",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "datafn/client/src/adapters/indexedDbStorage.ts:244-284",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/src/adapters/indexedDbStorage.ts#L244-L284",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/src/adapters/indexedDbStorage.ts",
+     "startLine": 242,
+     "focus": [
+      244,
+      284
+     ],
+     "lines": [
+      "      };",
+      "",
+      "      request.onupgradeneeded = (event) => {",
+      "        const db = request.result;",
+      "        const txn = request.transaction!;",
+      "",
+      "        // --- Migration from v1 (IDB-001: Two-phase migration approach) ---",
+      "        // Phase 1: Detect and log old version for migration tracking",
+      "        if (event.oldVersion < 2 && event.oldVersion > 0) {",
+      "          console.log(`IndexedDB migration: Detected v${event.oldVersion}, upgrading to v${version}`);",
+      "          ",
+      "          // Store migration metadata in __datafn_meta for tracking",
+      "          if (!db.objectStoreNames.contains(\"__datafn_meta\")) {",
+      "            db.createObjectStore(\"__datafn_meta\", { keyPath: \"key\" });",
+      "          }",
+      "          ",
+      "          // Mark migration as in-progress (for potential recovery detection)",
+      "          const metaStore = txn.objectStore(\"__datafn_meta\");",
+      "          metaStore.put({",
+      "            key: \"migration_v1_to_v2\",",
+      "            status: \"in_progress\",",
+      "            startedAt: new Date().toISOString(),",
+      "            oldVersion: event.oldVersion,",
+      "          });",
+      "",
+      "          // Log but don't fail on migration issues - preserve old data",
+      "          // Actual async migration will happen after DB opens (Phase 2)",
+      "          try {",
+      "            // For v1 -> v2: We're changing from monolithic stores to per-resource stores",
+      "            // Synchronous schema changes only - data migration happens post-open",
+      "            console.log(\"IndexedDB migration: Schema changes applied. Data migration deferred to post-open phase.\");",
+      "          } catch (migrationError) {",
+      "            console.error(\"IndexedDB migration warning:\", migrationError);",
+      "            // Don't throw - allow schema to be created, old data preserved",
+      "          }",
+      "        }",
+      "",
+      "        // --- Create/Update Stores based on Schema ---",
+      "        if (this.schema) {",
+      "          // 1. Resource Stores",
+      "          for (const resource of this.schema.resources) {",
+      "            if (!db.objectStoreNames.contains(resource.name)) {",
+      "              const store = db.createObjectStore(resource.name, {",
+      "                keyPath: \"id\",",
+      "              });"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/client/src/adapters/indexedDbStorage.ts:1016-1028",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/src/adapters/indexedDbStorage.ts#L1016-L1028",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/src/adapters/indexedDbStorage.ts",
+     "startLine": 1014,
+     "focus": [
+      1016,
+      1028
+     ],
+     "lines": [
+      "      }",
+      "",
+      "      // IDB-001: Check for stuck migrations",
+      "      if (storeNames.includes(\"__datafn_meta\")) {",
+      "        try {",
+      "          const metaStore = await this.getStore(\"__datafn_meta\", \"readonly\");",
+      "          const migrationStatus = await new Promise<any>((resolve, reject) => {",
+      "            const request = metaStore.get(\"migration_v1_to_v2\");",
+      "            request.onsuccess = () => resolve(request.result);",
+      "            request.onerror = () => reject(request.error);",
+      "          });",
+      "",
+      "          if (migrationStatus && migrationStatus.status === \"in_progress\") {",
+      "            issues.push(`Migration stuck: v${migrationStatus.oldVersion} to v${DB_VERSION} started at ${migrationStatus.startedAt}`);",
+      "          }",
+      "        } catch (err) {",
+      "          // Migration metadata read failed - not critical"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/client/__tests__/idb-migration.test.ts:28-46",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/client/__tests__/idb-migration.test.ts#L28-L46",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/client/__tests__/idb-migration.test.ts",
+     "startLine": 26,
+     "focus": [
+      28,
+      46
+     ],
+     "lines": [
+      "  it(\"TV-IDB-001: V1 to V2 migration preserves data\", async () => {",
+      "    // This test simulates the migration scenario",
+      "    // In a real migration, we would:",
+      "    // 1. Create v1 database with old schema",
+      "    // 2. Close and reopen with v2 schema",
+      "    // 3. Verify data is preserved",
+      "",
+      "    const dbName = \"test_migration_\" + Math.random();",
+      "    const storage = new IndexedDbStorageAdapter(dbName, [\"task\"], testSchema);",
+      "",
+      "    // Insert test data (this will use v2 schema directly)",
+      "    await storage.upsertRecord(\"task\", { id: \"task:1\", title: \"Test Task 1\" });",
+      "    await storage.upsertRecord(\"task\", { id: \"task:2\", title: \"Test Task 2\" });",
+      "",
+      "    // Close and reopen to simulate migration check",
+      "    await storage.close();",
+      "",
+      "    const storage2 = new IndexedDbStorageAdapter(dbName, [\"task\"], testSchema);",
+      "",
+      "    // Verify data is accessible",
+      "    const records = await storage2.listRecords(\"task\");",
+      "    expect(records).toHaveLength(2);",
+      "    expect(records.find((r) => r.id === \"task:1\")).toMatchObject({"
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "DATA-14",
+     "url": "https://linear.app/21n/issue/DATA-14/client-storage-create-indexes-added-after-first-open-and-write-imports"
+    },
+    {
+     "label": "DATA-41",
+     "url": "https://linear.app/21n/issue/DATA-41/server-managed-per-record-revision-that-survives-deletes-returned-on"
+    }
+   ],
+   "relatedNote": "DATA-14 covers missing indexes and bulk writes. DATA-41 covers revisions. Coordinate this data copy with draft 7’s database identity change.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in DATA as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ],
+   "links": [
+    {
+     "item": "draft-07",
+     "label": "Coordinate fixtures"
+    }
+   ]
+  },
+  {
+   "id": "draft-11",
+   "group": "skillplane",
+   "title": "Keep audit detail until the matching rollup succeeds",
+   "summary": "An explicitly requested workspace/day rollup can return with zero processed workspaces when fenced. Retention ignores that result and can later delete the day’s detail once the fence clears.",
+   "proposal": "Require successful rollup evidence for the matching workspace and day before deleting detail. Keep fenced targets pending and let other workspaces advance.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/observability/src/retention.ts:78-85",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/observability/src/retention.ts#L78-L85",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/observability/src/retention.ts",
+     "startLine": 76,
+     "focus": [
+      78,
+      85
+     ],
+     "lines": [
+      "    };",
+      "  }",
+      "  for (const workspace of eligible.rows) {",
+      "    for (const day of daysBetween(workspace.earliest_at, workspace.latest_at)) {",
+      "      await rollupUtcDay(pool, {",
+      "        day,",
+      "        workspaceId: workspace.workspace_id,",
+      "        preserveFullerSnapshot: true,",
+      "      });",
+      "    }",
+      "  }",
+      "  let deleted = 0;"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/observability/src/retention.ts:97-120",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/observability/src/retention.ts#L97-L120",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/observability/src/retention.ts",
+     "startLine": 95,
+     "focus": [
+      97,
+      120
+     ],
+     "lines": [
+      "      try {",
+      "        await client.query(\"BEGIN\");",
+      "        await setCurrentWorkspaceRoutingEpoch(client, workspace.workspace_id);",
+      "        await client.query(\"SELECT pg_advisory_xact_lock(hashtext($1))\", [",
+      "          \"skillplane-audit-retention-v1\",",
+      "        ]);",
+      "        await client.query(",
+      "          \"SELECT set_config('skillplane.audit_retention_job', 'enabled', true)\",",
+      "        );",
+      "        const batch = await client.query<{ id: string }>(",
+      "          `WITH candidates AS (",
+      "             SELECT id",
+      "               FROM audit_events",
+      "              WHERE workspace_id = $3",
+      "                AND retention_class = 'detailed_read_90d'",
+      "                AND occurred_at < $1",
+      "              ORDER BY occurred_at, id",
+      "              LIMIT $2",
+      "              FOR UPDATE SKIP LOCKED",
+      "           )",
+      "           DELETE FROM audit_events event",
+      "            USING candidates",
+      "            WHERE event.id = candidates.id",
+      "           RETURNING event.id`,",
+      "          [cutoff, batchSize, workspace.workspace_id],",
+      "        );",
+      "        count = batch.rowCount ?? 0;",
+      "        await client.query(\"COMMIT\");"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/observability/src/rollups.ts:357-372",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/observability/src/rollups.ts#L357-L372",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/observability/src/rollups.ts",
+     "startLine": 355,
+     "focus": [
+      357,
+      372
+     ],
+     "lines": [
+      "        )",
+      "      ).rows;",
+      "  let sourceEvents = 0;",
+      "  let processedWorkspaces = 0;",
+      "  for (const row of workspaces) {",
+      "    try {",
+      "      sourceEvents += await rollupWorkspace(",
+      "        pool,",
+      "        row.workspace_id,",
+      "        day,",
+      "        options.preserveFullerSnapshot ?? false,",
+      "      );",
+      "      processedWorkspaces += 1;",
+      "    } catch (error) {",
+      "      if (!(error instanceof WorkspaceMaintenanceFencedError)) throw error;",
+      "    }",
+      "  }",
+      "  return { day, workspaces: processedWorkspaces, sourceEvents };",
+      "}",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-125",
+     "url": "https://linear.app/21n/issue/SKI-125/ski-123-slice-12-storage-migration-and-retention"
+    }
+   ],
+   "relatedNote": "SKI-125 shipped storage and retention plumbing. The per-workspace/day success requirement remains open.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-12",
+   "group": "superfunctions",
+   "title": "Keep MCP pagination within the adapter's read projection",
+   "summary": "MCP validates the record projection and separately allows sort fields. DataFn builds its continuation from sort fields before projection, and the MCP tool returns the query result with an unconstrained result schema.",
+   "proposal": "Apply the adapter’s read boundary to continuation fields while keeping pagination usable. Test with synthetic records and a broader upstream DataFn policy.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "MCP",
+    "superfunctions/dev",
+    "6c33b3024"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "mcpfn/datafn/src/adapter.ts:387-397",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/mcpfn/datafn/src/adapter.ts#L387-L397",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "mcpfn/datafn/src/adapter.ts",
+     "startLine": 385,
+     "focus": [
+      387,
+      397
+     ],
+     "lines": [
+      "    const list = operationOptions<DatafnListToolOptions>(exposure.list, true);",
+      "    const get = operationOptions<DatafnReadToolOptions>(exposure.get, true);",
+      "    validateFieldList(`DataFn resource ${resourceName} projection`, exposure.fields);",
+      "    if (list || get) validateReadFields(schema, resource, exposure.fields);",
+      "    const maps = fieldMaps(schema, resource);",
+      "    const scopes = resourceScopes.get(resourceName);",
+      "",
+      "    if (list) {",
+      "      const filterFields = list.filterFields ?? exposure.fields;",
+      "      const sortFields = list.sortFields ?? [\"id\"];",
+      "      validateFieldList(`DataFn resource ${resourceName} filterFields`, filterFields);",
+      "      validateFieldList(`DataFn resource ${resourceName} sortFields`, sortFields);",
+      "      validateReadFields(schema, resource, [...filterFields, ...sortFields]);",
+      "      // Filters take scalar values only: DataFn reads an object as an",
+      "      // operator expression, which the model should not choose."
+     ]
+    },
+    {
+     "type": "code",
+     "label": "mcpfn/datafn/src/adapter.ts:460-472",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/mcpfn/datafn/src/adapter.ts#L460-L472",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "mcpfn/datafn/src/adapter.ts",
+     "startLine": 458,
+     "focus": [
+      460,
+      472
+     ],
+     "lines": [
+      "              ]",
+      "            : undefined;",
+      "          const result = await options.executor.query(",
+      "            {",
+      "              resource: resourceName,",
+      "              version: String(resource.version),",
+      "              select: exposure.fields,",
+      "              ...(args.filters ? { filters: args.filters } : {}),",
+      "              ...(querySort ? { sort: querySort } : {}),",
+      "              ...(args.cursor ? { cursor: args.cursor } : {}),",
+      "              limit: Math.min(Number(args.limit ?? defaultLimit), maxLimit),",
+      "            },",
+      "            await options.context(context),",
+      "          );",
+      "          return structuredResult({ resource: resourceName, operation: \"list\", result });",
+      "        },",
+      "      };"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "datafn/server/src/execution/query/pagination.ts:43-51",
+     "url": "https://github.com/21nCo/superfunctions/blob/6c33b3024af8d5c166395540a0960f8807b13906/datafn/server/src/execution/query/pagination.ts#L43-L51",
+     "repo": "21nCo/superfunctions",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "path": "datafn/server/src/execution/query/pagination.ts",
+     "startLine": 41,
+     "focus": [
+      43,
+      51
+     ],
+     "lines": [
+      "  // We check length.",
+      "",
+      "  if (results.length > limit) {",
+      "    // More pages exist.",
+      "    // The cursor is the sort values of the LAST item of the *page* (item at index limit - 1).",
+      "    const lastItem = results[limit - 1];",
+      "    const cursor: Record<string, unknown> = {};",
+      "    for (const term of sortTerms) {",
+      "      cursor[term.field] = lastItem[term.field];",
+      "    }",
+      "    return cursor;",
+      "  }",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "DATA-45",
+     "url": "https://linear.app/21n/issue/DATA-45/dfn-03-enforce-resource-and-field-read-policy-in-search"
+    },
+    {
+     "label": "DATA-56",
+     "url": "https://linear.app/21n/issue/DATA-56/bind-bounded-datafn-cursor-tokens-to-normalized-query-context"
+    },
+    {
+     "label": "SKI-160",
+     "url": "https://linear.app/21n/issue/SKI-160/one-signed-cursor-codec-for-mcp-pagination-public-projections-and"
+    }
+   ],
+   "relatedNote": "DATA-45 covers DataFn search policy, DATA-56 covers token binding and SKI-160 applies to Skillplane’s own cursor codec. The MCP adapter’s continuation projection is a separate boundary.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in MCP as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/superfunctions",
+     "ref": "dev",
+     "commit": "6c33b3024af8d5c166395540a0960f8807b13906",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-13",
+   "group": "skillplane",
+   "title": "Preserve effective production settings during secret initialization",
+   "summary": "The initializer matches literal assignment lines and appends a generated assignment when it sees no match. Node’s env-file parser accepts additional whitespace and quoting, so an effective setting can be duplicated or misread.",
+   "proposal": "Match the runtime’s assignment semantics and reject ambiguity before writing. Verify quoted and spaced values with synthetic inputs.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (unchanged)",
+     "tone": "neutral"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "scripts/init-production-secrets.mjs:19-21",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/scripts/init-production-secrets.mjs#L19-L21",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "scripts/init-production-secrets.mjs",
+     "startLine": 17,
+     "focus": [
+      19,
+      21
+     ],
+     "lines": [
+      "]);",
+      "",
+      "function assignments(source, name) {",
+      "  const expression = new RegExp(`^(?:export\\\\s+)?${name}=(.*)$`, \"gmu\");",
+      "  return [...source.matchAll(expression)].map((match) => match[1]);",
+      "}",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "scripts/init-production-secrets.mjs:46-59",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/scripts/init-production-secrets.mjs#L46-L59",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "scripts/init-production-secrets.mjs",
+     "startLine": 44,
+     "focus": [
+      46,
+      59
+     ],
+     "lines": [
+      "  const retained = [];",
+      "  const values = [];",
+      "  for (const name of secretNames) {",
+      "    const matches = assignments(source, name);",
+      "    if (matches.length > 1) {",
+      "      throw new Error(`${name} is assigned more than once`);",
+      "    }",
+      "    if (matches.length === 1) {",
+      "      validateExistingSecret(name, matches[0]);",
+      "      retained.push(name);",
+      "      values.push(matches[0]);",
+      "      continue;",
+      "    }",
+      "    const value = randomBytes(48).toString(\"base64url\");",
+      "    source = `${source.trimEnd()}${source.trim() ? \"\\n\" : \"\"}${name}=${value}\\n`;",
+      "    generated.push(name);",
+      "    values.push(value);",
+      "  }"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "docs/operations/deployment.md:201",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/docs/operations/deployment.md#L201",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "docs/operations/deployment.md",
+     "startLine": 199,
+     "focus": [
+      201,
+      201
+     ],
+     "lines": [
+      "export PUBLIC_POSTHOG_HOST=https://user.skillplane.dev",
+      "export POSTHOG_HOST=https://us.i.posthog.com",
+      "node --env-file-if-exists=.env.production.local --input-type=module -e \\",
+      "  'import { requirePostHogProjectToken } from \"./scripts/lib/production-deployment.mjs\"; requirePostHogProjectToken();' &&",
+      "  pnpm deploy:check &&"
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-162",
+     "url": "https://linear.app/21n/issue/SKI-162/configure-the-production-release-pipeline-and-cut-the-first-skillplane"
+    },
+    {
+     "label": "SKI-178",
+     "url": "https://linear.app/21n/issue/SKI-178/dev-deploys-fail-since-nov-20-skillplane-production-database"
+    }
+   ],
+   "relatedNote": "SKI-162 concerns release credentials, and SKI-178 concerns dev database identities. Both are separate from initializer parsing.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-14",
+   "group": "skillplane",
+   "title": "Require a disposable target for destructive database integration suites",
+   "summary": "The test URL resolver accepts any well-formed configured Postgres target. The package’s control audit retention suite runs migrations and real cleanup on that target. The signup attribution migration test added in #93 uses connection-local temporary tables, leaving the retention path unguarded.",
+   "proposal": "Validate isolation before opening destructive suite connections. Use per-run targets for maintenance cases and exercise refusal of a shared target.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "diff",
+     "label": "skillplane #93 added signup-from-migration.integration.test.ts (+70)",
+     "url": "https://github.com/21nCo/skillplane/pull/93",
+     "path": "packages/db/tests/integration/signup-from-migration.integration.test.ts",
+     "note": "Merged Dec 3 (SKI-168). Its migration test uses connection-local temporary tables, so the retention suite above stays unguarded.",
+     "patch": "@@ -0,0 +1,70 @@\n+import { readFile } from \"node:fs/promises\";\n+import { Client } from \"pg\";\n+import { expect, it } from \"vitest\";\n+import { resolveTestDatabaseUrl } from \"../../src/database-url.js\";\n+\n+it(\"applies and rolls back signup attribution without changing existing rows\", async () => {\n+  const [forward, rollback] = await Promise.all([\n+    readFile(\n+      new URL(\"../../migrations/0058_control_signup_from.sql\", import.meta.url),\n+      \"utf8\",\n+    ),\n+    readFile(\n+      new URL(\n+        \"../../migrations/rollback/0058_control_signup_from.sql\",\n+        import.meta.url,\n+      ),\n+      \"utf8\",\n+    ),\n+  ]);\n+  const client = new Client({ connectionString: await resolveTestDatabaseUrl() });\n+  await client.connect();\n+  try {\n+    // The temporary table shadows the regular table only for this connection.\n+    await client.query(\"CREATE TEMP TABLE workspaces (id integer, kind text NOT NULL)\");\n+    await client.query(\n+      \"CREATE TEMP TABLE skillplane_schema_migrations (id text PRIMARY KEY)\",\n+    );\n+    await client.query(\n+      \"INSERT INTO workspaces VALUES (1, 'personal'), (2, 'organization')\",\n+    );\n+    await client.query(forward);\n+    await client.query(\"INSERT INTO skillplane_schema_migrations VALUES ($1), ($2)\", [\n+      \"0058_control_signup_from.sql\",\n+      \"test-prior-migration.sql\",\n+    ]);\n+    const afterMigration = await client.query(\"SELECT * FROM workspaces ORDER BY id\");\n+    expect(afterMigration.rows).toEqual([\n+      { id: 1, kind: \"personal\", signup_from: null },\n+      { id: 2, kind: \"organization\", signup_from: null },\n+    ]);\n+    await client.query(\"UPDATE workspaces SET signup_from = $1 WHERE id = 1\", [\n+      \"hero-b\",\n+    ]);\n+    for (const [id, invalid] of [\n+      [1, \"hero--b\"],\n+      [1, \"a\".repeat(41)],\n+      [2, \"hero-b\"],\n+    ]) {\n+      await expect(\n+        client.query(\"UPDATE workspaces SET signup_from = $1 WHERE id = $2\", [\n+          invalid,\n+          id,\n+        ]),\n+      ).rejects.toMatchObject({\n+        code: \"23514\",\n+        constraint: \"workspaces_signup_from_check\",\n+      });\n+    }\n+    await client.query(rollback);\n+    const afterRollback = await client.query(\"SELECT * FROM workspaces ORDER BY id\");\n+    expect(afterRollback.rows).toEqual([\n+      { id: 1, kind: \"personal\" },\n+      { id: 2, kind: \"organization\" },\n+    ]);\n+    const ledger = await client.query(\"SELECT id FROM skillplane_schema_migrations\");\n+    expect(ledger.rows).toEqual([{ id: \"test-prior-migration.sql\" }]);\n+  } finally {\n+    await client.end();\n+  }\n+});\n"
+    },
+    {
+     "type": "code",
+     "label": "packages/db/src/database-url.ts:45-68",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/src/database-url.ts#L45-L68",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/src/database-url.ts",
+     "startLine": 43,
+     "focus": [
+      45,
+      68
+     ],
+     "lines": [
+      "}",
+      "",
+      "export async function resolveTestDatabaseUrl(): Promise<string> {",
+      "  if (process.env.TEST_DATABASE_URL) {",
+      "    return requirePostgresUrl(process.env.TEST_DATABASE_URL, \"TEST_DATABASE_URL\");",
+      "  }",
+      "  const runtime = await readLocalRuntime();",
+      "  if (runtime.testDatabaseUrl) {",
+      "    return requirePostgresUrl(runtime.testDatabaseUrl, \".data/local-runtime.json\");",
+      "  }",
+      "  const source = new URL(",
+      "    requirePostgresUrl(runtime.databaseUrl, \".data/local-runtime.json\"),",
+      "  );",
+      "  source.pathname = \"/skillplane_test\";",
+      "  return source.toString();",
+      "}",
+      "",
+      "export function assertDisposableDatabaseUrl(databaseUrl: string): void {",
+      "  const parsed = new URL(databaseUrl);",
+      "  const databaseName = parsed.pathname.slice(1);",
+      "  const localHost = [\"127.0.0.1\", \"localhost\", \"::1\"].includes(parsed.hostname);",
+      "  if (!localHost || !databaseName.endsWith(\"_test\")) {",
+      "    throw new Error(",
+      "      `Refusing destructive reset for non-local/non-test database \"${parsed.hostname}/${databaseName}\"`,",
+      "    );",
+      "  }",
+      "}",
+      ""
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/db/tests/integration/control-audit-retention.integration.test.ts:6-28",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/tests/integration/control-audit-retention.integration.test.ts#L6-L28",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/tests/integration/control-audit-retention.integration.test.ts",
+     "startLine": 4,
+     "focus": [
+      6,
+      28
+     ],
+     "lines": [
+      "import { migrateDatabase, resolveTestDatabaseUrl } from \"../../src/index.js\";",
+      "",
+      "it(\"expires only old detailed control reads and preserves permanent and recent evidence\", async () => {",
+      "  const url = await resolveTestDatabaseUrl();",
+      "  await migrateDatabase(url);",
+      "  const pool = new Pool({ connectionString: url });",
+      "  const prefix = crypto.randomUUID();",
+      "  try {",
+      "    for (const [kind, retentionClass, age] of [",
+      "      [\"old-read\", \"detailed_read_90d\", 91],",
+      "      [\"recent-read\", \"detailed_read_90d\", 89],",
+      "      [\"permanent\", \"permanent\", 100],",
+      "    ] as const) {",
+      "      await pool.query(",
+      "        `INSERT INTO control_plane_audit_events",
+      "        (id, event_type, action, outcome, actor_type, actor_id, request_id, channel, retention_class)",
+      "        VALUES ($1, 'mcp.workspaces_list.success', 'workspaces_list', 'success', 'user', 'user:test', $2, 'mcp', $3)`,",
+      "        [`${prefix}-${kind}`, prefix, retentionClass],",
+      "      );",
+      "      await pool.query(",
+      "        \"UPDATE control_plane_audit_events SET occurred_at = now() - ($2::integer * interval '1 day') WHERE id = $1\",",
+      "        [`${prefix}-${kind}`, age],",
+      "      );",
+      "    }",
+      "    await cleanupControlPlaneAuditReads({ database: pool });",
+      "    const result = await pool.query(",
+      "      \"SELECT id FROM control_plane_audit_events WHERE request_id = $1 ORDER BY id\","
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/db/tests/integration/signup-from-migration.integration.test.ts:20-27",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/db/tests/integration/signup-from-migration.integration.test.ts#L20-L27",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/db/tests/integration/signup-from-migration.integration.test.ts",
+     "startLine": 18,
+     "focus": [
+      20,
+      27
+     ],
+     "lines": [
+      "    ),",
+      "  ]);",
+      "  const client = new Client({ connectionString: await resolveTestDatabaseUrl() });",
+      "  await client.connect();",
+      "  try {",
+      "    // The temporary table shadows the regular table only for this connection.",
+      "    await client.query(\"CREATE TEMP TABLE workspaces (id integer, kind text NOT NULL)\");",
+      "    await client.query(",
+      "      \"CREATE TEMP TABLE skillplane_schema_migrations (id text PRIMARY KEY)\",",
+      "    );",
+      "    await client.query(",
+      "      \"INSERT INTO workspaces VALUES (1, 'personal'), (2, 'organization')\","
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-168",
+     "url": "https://linear.app/21n/issue/SKI-168/record-the-landings-from-attribution-on-new-skillplane-accounts-and"
+    },
+    {
+     "label": "SKI-178",
+     "url": "https://linear.app/21n/issue/SKI-178/dev-deploys-fail-since-nov-20-skillplane-production-database"
+    }
+   ],
+   "relatedNote": "SKI-168 added an isolated signup fixture. SKI-178 concerns dev deployment configuration. Neither delivers a shared integration-test isolation guard.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  },
+  {
+   "id": "draft-15",
+   "group": "skillplane",
+   "title": "Bind rollback certification to observed probes and the restored generation",
+   "summary": "The drill checks the restored directory placement and records the restored epoch with a Boolean. The journal already matches retained proof to an epoch. It can still certify recovery without observing restored-source reads and writes and stale-generation refusal.",
+   "proposal": "Require successful restored-source read and write probes and stale-generation rejection. Bind those observations to the restored generation and rerun the gate after a generation change.",
+   "badges": [
+    {
+     "label": "P2",
+     "tone": "warn"
+    },
+    {
+     "label": "Still open (evidence updated)",
+     "tone": "warn"
+    }
+   ],
+   "meta": [
+    "SKI",
+    "skillplane/dev",
+    "f74bfa2d8"
+   ],
+   "evidence": [
+    {
+     "type": "code",
+     "label": "packages/control-plane/src/migration.ts:111-143",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/control-plane/src/migration.ts#L111-L143",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/control-plane/src/migration.ts",
+     "startLine": 109,
+     "focus": [
+      111,
+      143
+     ],
+     "lines": [
+      "  constructor(private readonly database: PlacementSqlClient) {}",
+      "",
+      "  async hasCompletedRollbackDrill(input: RollbackDrillEvidence): Promise<boolean> {",
+      "    const result = await this.database.query(",
+      "      `SELECT id FROM workspace_migration_runs WHERE workspace_id = $1",
+      "       AND source_region_id = $2 AND target_region_id = $3 AND final_epoch = $4",
+      "       AND status = 'rolled_back' AND phase = 'rollback-drill'",
+      "       AND evidence->>'rollbackTested' = 'true' LIMIT 1`,",
+      "      [",
+      "        input.workspaceId,",
+      "        input.sourceRegionId,",
+      "        input.targetRegionId,",
+      "        input.sourceEpoch,",
+      "      ],",
+      "    );",
+      "    return result.rows.length === 1;",
+      "  }",
+      "",
+      "  async recordRollbackDrill(",
+      "    input: RollbackDrillEvidence & { readonly restoredEpoch: number },",
+      "  ): Promise<void> {",
+      "    await this.database.query(",
+      "      `INSERT INTO workspace_migration_runs",
+      "       (id, workspace_id, source_region_id, target_region_id, source_epoch, final_epoch,",
+      "        status, phase, recovery_fence, evidence, completed_at)",
+      "       VALUES ($1, $2, $3, $4, $5, $6, 'rolled_back', 'rollback-drill', $6,",
+      "               '{\"rollbackTested\":true}'::jsonb, now())`,",
+      "      [",
+      "        `rollback-drill:${crypto.randomUUID()}`,",
+      "        input.workspaceId,",
+      "        input.sourceRegionId,",
+      "        input.targetRegionId,",
+      "        input.sourceEpoch,",
+      "        input.restoredEpoch,",
+      "      ],",
+      "    );",
+      "  }"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/control-plane/src/migration.ts:343-354",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/control-plane/src/migration.ts#L343-L354",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/control-plane/src/migration.ts",
+     "startLine": 341,
+     "focus": [
+      343,
+      354
+     ],
+     "lines": [
+      "    throw new Error(\"WORKSPACE_MIGRATION_SOURCE_NOT_ACTIVE\");",
+      "  }",
+      "  const origin = migrationSource(source);",
+      "  const evidence = {",
+      "    workspaceId: input.workspaceId,",
+      "    sourceRegionId: origin.regionId,",
+      "    targetRegionId: input.targetRegionId,",
+      "    sourceEpoch: origin.epoch,",
+      "  };",
+      "  if (await input.journal?.hasCompletedRollbackDrill?.(evidence)) return;",
+      "  // Past activation an unproven rollback cannot safely be invented or replayed.",
+      "  if (source.migration?.phase === \"resume-target\") {",
+      "    throw new Error(\"WORKSPACE_MIGRATION_ROLLBACK_PROOF_REQUIRED\");",
+      "  }",
+      "  const operations: WorkspaceMigrationOperations = {",
+      "    prepareSource: (workspaceId) => input.operations.prepareSource(workspaceId),"
+     ]
+    },
+    {
+     "type": "code",
+     "label": "packages/control-plane/src/migration.ts:387-399",
+     "url": "https://github.com/21nCo/skillplane/blob/f74bfa2d8ffb7484ce52c8711949d29f64c967a5/packages/control-plane/src/migration.ts#L387-L399",
+     "repo": "21nCo/skillplane",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "path": "packages/control-plane/src/migration.ts",
+     "startLine": 385,
+     "focus": [
+      387,
+      399
+     ],
+     "lines": [
+      "    }",
+      "  }",
+      "  const restored = await input.directory.get(input.workspaceId);",
+      "  if (",
+      "    restored?.state !== \"active\" ||",
+      "    restored.regionId !== origin.regionId ||",
+      "    restored.epoch <= origin.epoch ||",
+      "    isWorkspaceMigrationRecoveryPending(restored)",
+      "  ) {",
+      "    throw new Error(\"WORKSPACE_MIGRATION_ROLLBACK_DRILL_FAILED\");",
+      "  }",
+      "  await input.journal?.recordRollbackDrill?.({",
+      "    ...evidence,",
+      "    restoredEpoch: restored.epoch,",
+      "  });",
+      "}",
+      ""
+     ]
+    }
+   ],
+   "related": [
+    {
+     "label": "SKI-163",
+     "url": "https://linear.app/21n/issue/SKI-163/migrate-production-to-the-multi-cell-topology-through-the-first-tags"
+    }
+   ],
+   "relatedNote": "SKI-163 calls for running a rollback drill during the production cutover. The observed-probe contract is missing from the runtime drill.",
+   "actions": [
+    {
+     "id": "file",
+     "kind": "accept",
+     "label": "Ready to file",
+     "outcome": "Filed in SKI as drafted, through the issue writer, unqueued."
+    },
+    {
+     "id": "edits",
+     "kind": "custom",
+     "label": "Needs edits",
+     "outcome": "The agent revises the draft from your comment and brings it back in the next revision."
+    },
+    {
+     "id": "skip",
+     "kind": "reject",
+     "label": "Skip",
+     "outcome": "Not filed. Recorded as skipped on the audit tracker (NPX-93)."
+    },
+    {
+     "id": "later",
+     "kind": "later",
+     "label": "Later",
+     "outcome": "Stays open and comes back in the next audit review."
+    }
+   ],
+   "recommended": "file",
+   "recommendationReason": "Still open on today's code and not covered by an existing Linear issue.",
+   "comment": {
+    "prompt": "Anything the agent should know",
+    "requiredFor": [
+     "edits"
+    ]
+   },
+   "basis": [
+    {
+     "kind": "git",
+     "repo": "21nCo/skillplane",
+     "ref": "dev",
+     "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+     "checkedAt": "2026-12-08T15:38:00Z"
+    }
+   ]
+  }
+ ],
+ "stale": {
+  "draft-14": {
+   "writtenAgainst": {
+    "kind": "git",
+    "repo": "21nCo/skillplane",
+    "ref": "dev",
+    "commit": "fc4ccdd9981b71d03003fe5f8c56a990be3cd5ae",
+    "checkedAt": "2026-12-03T04:30:00Z"
+   },
+   "now": {
+    "commit": "f74bfa2d8ffb7484ce52c8711949d29f64c967a5",
+    "seenAt": "2026-12-08T15:38:00Z"
+   },
+   "changes": [
+    {
+     "path": "packages/db/tests/integration/signup-from-migration.integration.test.ts",
+     "status": "added",
+     "additions": 70,
+     "deletions": 0,
+     "by": "#93 Record landing attribution on new personal workspaces (SKI-168)"
+    },
+    {
+     "path": "packages/db/src/migrate.test.ts",
+     "status": "modified",
+     "additions": 5,
+     "deletions": 0,
+     "by": "#93"
+    }
+   ],
+   "summary": "skillplane dev moved 4 commits since this draft was written. #93 added a migration integration test next to the suite this draft is about."
+  }
+ }
+}

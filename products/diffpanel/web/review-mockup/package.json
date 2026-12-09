@@ -1,0 +1,25 @@
+{
+  "name": "@diffpanel/review-mockup",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Design mockup (Dx item 725): Diffpanel's web surface as a review tool for complex decisions. Local Iterbar review only; not a workspace package.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@21n/fonts": "1.0.1",
+    "@iterbar/svelte": "0.3.0"
+  },
+  "devDependencies": {
+    "@iterbar/cli": "0.3.0",
+    "@iterbar/vite": "0.3.0",
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "svelte": "5.60.2",
+    "svelte-check": "4.7.9",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

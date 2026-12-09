@@ -1,0 +1,201 @@
+<script lang="ts">
+  import { Variants } from "@iterbar/svelte";
+  import { tick } from "svelte";
+  import type { Review } from "../lib/review.svelte";
+  import ReviewHeader from "./ReviewHeader.svelte";
+  import ItemList from "./ItemList.svelte";
+  import ItemDetail from "./ItemDetail.svelte";
+  import JsonDrawer from "./JsonDrawer.svelte";
+  import SubmitSheet from "./SubmitSheet.svelte";
+  import SubmittedPanel from "./SubmittedPanel.svelte";
+  import RoadmapGraph from "./RoadmapGraph.svelte";
+  import Timeline from "./Timeline.svelte";
+  import Icon from "./Icon.svelte";
+  let { review }: { review: Review } = $props();
+
+  let json = $state(false);
+  let bandTab = $state<"graph" | "timeline">("graph");
+  let bandOpen = $state(true);
+  let view = $state<"list" | "graph" | "timeline">("list");
+  let drawerOpen = $state(false);
+  const hasVisuals = $derived(!!review.request.visuals?.length);
+
+  async function pick(id: string) {
+    review.selected = id;
+    drawerOpen = true;
+    await tick();
+    document.getElementById(`card-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function onkey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    if (t.closest("textarea, input, [contenteditable]") || e.metaKey || e.ctrlKey || e.altKey) return;
+    const ids = review.items.map((i) => i.id);
+    const at = ids.indexOf(review.selected);
+    if (e.key === "j") review.selected = ids[Math.min(ids.length - 1, at + 1)]!;
+    else if (e.key === "k") review.selected = ids[Math.max(0, at - 1)]!;
+    else if (e.key === "a" && !review.submitted) {
+      review.decide(review.selected, review.current.recommended);
+      const n = review.next();
+      if (n) review.selected = n;
+    } else return;
+    e.preventDefault();
+  }
+</script>
+
+<svelte:window onkeydown={onkey} />
+
+{#snippet graphStyle()}
+  <div class="vslot">
+    <Variants
+      slot="graph-style"
+      variants={{ lanes: { snippet: lanes }, flow: { snippet: flowGraph } }}
+      default="lanes"
+      descriptions={{
+        lanes: "Release swimlanes: every move sits in its release row; accept turns it solid, keep-where-it-is drops it to the bottom lane",
+        flow: "Dependency flow: only moves with Linear blocking links, blockers left and unblocked work right",
+      }}
+    />
+  </div>
+{/snippet}
+{#snippet lanes()}<RoadmapGraph {review} mode="lanes" onpick={pick} />{/snippet}
+{#snippet flowGraph()}<RoadmapGraph {review} mode="flow" onpick={pick} />{/snippet}
+
+{#snippet visualBand()}
+  <section class="band" class:closed={!bandOpen}>
+    <div class="bandhead">
+      <div class="seg" role="tablist">
+        <button role="tab" aria-selected={bandTab === "graph"} class:on={bandTab === "graph"} onclick={() => { bandTab = "graph"; bandOpen = true; }}><Icon name="graph" size={14} /> Dependency graph</button>
+        <button role="tab" aria-selected={bandTab === "timeline"} class:on={bandTab === "timeline"} onclick={() => { bandTab = "timeline"; bandOpen = true; }}><Icon name="timeline" size={14} /> Timeline by release</button>
+      </div>
+      <span class="xs muted">Click a move to open it. Decisions colour it here.</span>
+      <span class="grow"></span>
+      <button class="btn ghost sm" onclick={() => (bandOpen = !bandOpen)}>{bandOpen ? "Collapse" : "Expand"}</button>
+    </div>
+    {#if bandOpen}
+      <div class="bandbody">
+        {#if bandTab === "graph"}{@render graphStyle()}{:else}<Timeline {review} onpick={pick} />{/if}
+      </div>
+    {/if}
+  </section>
+{/snippet}
+
+{#snippet splitLayout()}
+  <div class="split" class:withjson={json}>
+    <ItemList {review} />
+    <div class="detailpane">
+      <ItemDetail {review} item={review.current} />
+    </div>
+    {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
+  </div>
+{/snippet}
+
+{#snippet stackLayout()}
+  <div class="stack" class:withjson={json}>
+    <div class="cards">
+      {#each review.request.groups ?? [] as g (g.id)}
+        {@const its = review.items.filter((i) => i.group === g.id)}
+        <h3 class="ghead"><span>{g.title}</span><span class="xs faint">{its.filter((i) => review.decisions[i.id]).length} of {its.length} decided</span></h3>
+        {#each its as it (it.id)}
+          <div id="card-{it.id}" class="card k-{review.decisions[it.id]?.kind ?? (review.isStale(it.id) ? 'stale' : 'open')}" class:sel={review.selected === it.id} role="presentation" onclick={() => (review.selected = it.id)}>
+            {#if review.selected === it.id}
+              <ItemDetail {review} item={it} sticky={false} />
+            {:else}
+              <ItemDetail {review} item={it} sticky={false} showEvidence={false} />
+            {/if}
+          </div>
+        {/each}
+      {/each}
+    </div>
+    {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
+  </div>
+{/snippet}
+
+{#snippet layoutSlot()}
+  <div class="vslot fill">
+    <Variants
+      slot="layout"
+      variants={{ split: { snippet: splitLayout }, stack: { snippet: stackLayout } }}
+      default="split"
+      descriptions={{
+        split: "List with side detail: items grouped on the left with decision marks, the selected item and its buttons on the right",
+        stack: "Single column of cards: every item open in place with its buttons; the selected card also shows its evidence",
+      }}
+    />
+  </div>
+{/snippet}
+
+{#snippet visualsBandFirst()}
+  {@render visualBand()}
+  {@render layoutSlot()}
+{/snippet}
+
+{#snippet visualsAsViews()}
+  <div class="viewbar">
+    <div class="seg" role="tablist">
+      <button role="tab" aria-selected={view === "list"} class:on={view === "list"} onclick={() => (view = "list")}><Icon name="list" size={14} /> List</button>
+      <button role="tab" aria-selected={view === "graph"} class:on={view === "graph"} onclick={() => (view = "graph")}><Icon name="graph" size={14} /> Graph</button>
+      <button role="tab" aria-selected={view === "timeline"} class:on={view === "timeline"} onclick={() => (view = "timeline")}><Icon name="timeline" size={14} /> Timeline</button>
+    </div>
+    <span class="xs muted">{view === "list" ? "Decide item by item." : "Pick a move: it opens in the drawer on the right."}</span>
+  </div>
+  {#if view === "list"}
+    {@render layoutSlot()}
+  {:else}
+    <div class="canvas" class:drawer={drawerOpen}>
+      <div class="canvasbody">{#if view === "graph"}{@render graphStyle()}{:else}<Timeline {review} onpick={pick} />{/if}</div>
+      {#if drawerOpen}
+        <aside class="itemdrawer">
+          <div class="row"><span class="grow"></span><button class="btn ghost sm" onclick={() => (drawerOpen = false)} aria-label="Close"><Icon name="x" size={14} /></button></div>
+          <ItemDetail {review} item={review.current} />
+        </aside>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+<div class="screen">
+  <ReviewHeader {review} onjson={() => (json = !json)} />
+  {#if review.submitted}<SubmittedPanel {review} onjson={() => (json = true)} />{/if}
+  {#if hasVisuals}
+    <div class="vslot fill col">
+      <Variants
+        slot="roadmap-visuals"
+        variants={{ band: { snippet: visualsBandFirst }, views: { snippet: visualsAsViews } }}
+        default="band"
+        descriptions={{
+          band: "Graph and timeline in a collapsible band above the list; picking a node selects its item below",
+          views: "List, Graph and Timeline as separate full-width views; picking a node opens the item in a side drawer",
+        }}
+      />
+    </div>
+  {:else}
+    {@render layoutSlot()}
+  {/if}
+  {#if review.confirmSubmit}<SubmitSheet {review} />{/if}
+</div>
+
+<style>
+  .screen { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .vslot { display: contents; }
+  .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+  .split.withjson { grid-template-columns: 320px minmax(0, 1fr) 420px; }
+  .detailpane { overflow: auto; padding: 18px 24px 0; min-height: 0; }
+  .stack { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .stack.withjson { grid-template-columns: minmax(0, 1fr) 420px; }
+  .cards { overflow: auto; padding: 8px 24px 40px; display: grid; gap: 12px; align-content: start; max-width: 940px; width: 100%; margin: 0 auto; }
+  .ghead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 12px; font-size: 13px; color: var(--dp-muted); }
+  .card { padding: 16px 18px 6px; border: 1px solid var(--dp-border); border-left: 3px solid var(--k); border-radius: 10px; background: var(--dp-card); cursor: default; scroll-margin-top: 12px; }
+  .card.sel { box-shadow: 0 0 0 2px var(--dp-accent-soft), var(--dp-shadow-sm); border-color: var(--dp-border-strong); border-left-color: var(--k); }
+  .band { border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); }
+  .bandhead, .viewbar { display: flex; align-items: center; gap: 12px; padding: 6px 20px; }
+  .viewbar { border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); }
+  .bandbody { padding: 0 20px 12px; max-height: min(330px, 38vh); overflow: auto; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
+  .seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
+  .seg button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
+  .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .canvas.drawer { grid-template-columns: minmax(0, 1fr) 520px; }
+  .canvasbody { overflow: auto; padding: 16px 20px; }
+  .itemdrawer { overflow: auto; padding: 8px 20px 0; border-left: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: -8px 0 24px -16px rgb(15 20 30 / .25); }
+</style>
