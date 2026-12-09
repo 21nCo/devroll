@@ -17,8 +17,8 @@
   <div class="row">
     <span class="tick"><Icon name="check" size={16} /></span>
     <div class="grow">
-      <strong>Submitted to {review.request.requestedBy.agent}</strong>
-      <p class="xs muted">Orca item {review.request.requestedBy.orcaItem?.id} now reads: “Owner submitted in Diffpanel: {review.summaryLine()}”</p>
+      <strong>Submitted</strong>
+      <p class="xs muted">The agent has your decisions{review.request.origin ? ` and posts this to ${review.request.origin.label}` : ""}: “Owner submitted in Diffpanel: {review.summaryLine()}”</p>
     </div>
     <button class="btn sm" onclick={onjson}><Icon name="braces" size={13} /> What the agent got</button>
   </div>

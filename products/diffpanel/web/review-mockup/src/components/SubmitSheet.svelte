@@ -7,16 +7,16 @@
 
 <div class="scrim" role="presentation" onclick={() => (review.confirmSubmit = false)}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-label="Submit decisions">
-  <h2>Submit {review.decidedCount} decision{review.decidedCount > 1 ? "s" : ""} to {review.request.requestedBy.agent}</h2>
-  <p class="sm muted">{review.request.requestedBy.agent} has been receiving each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
+  <h2>Submit {review.decidedCount} decision{review.decidedCount > 1 ? "s" : ""}</h2>
+  <p class="sm muted">The agent has been receiving each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
   {#if open}
-    <p class="note sm"><Icon name="info" size={14} /> {open} item{open > 1 ? "s stay" : " stays"} open. {review.request.requestedBy.agent} brings {open > 1 ? "them" : "it"} back in the next revision.</p>
+    <p class="note sm"><Icon name="info" size={14} /> {open} item{open > 1 ? "s stay" : " stays"} open. The agent brings {open > 1 ? "them" : "it"} back in the next revision.</p>
   {/if}
   {#if review.staleIds.some((id) => review.decisions[id]?.basis === "stale")}
     <p class="note warn sm"><Icon name="warning" size={14} /> You decided a stale item anyway; its decision is marked stale.</p>
   {/if}
   <div class="orca">
-    <div class="eyebrow">Orca item {review.request.requestedBy.orcaItem?.id} gets this line</div>
+    <div class="eyebrow">{review.request.origin ? `The agent posts this line to ${review.request.origin.label}` : "Summary the agent gets"}</div>
     <p class="sm">Owner submitted in Diffpanel: {review.summaryLine()}</p>
   </div>
   <div class="row end">

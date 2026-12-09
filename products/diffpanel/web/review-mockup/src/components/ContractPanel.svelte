@@ -9,14 +9,14 @@
     kind: "sequence",
     title: "A decision review, end to end",
     participants: [
-      { id: "agent", label: "Agent (Orca, Orca 0…)" },
+      { id: "agent", label: "Agent (any harness)" },
       { id: "dp", label: "Diffpanel (local web)" },
       { id: "owner", label: "Owner" },
-      { id: "orca", label: "Orca item" },
+      { id: "orca", label: "Where the ask lives" },
     ],
     messages: [
       { from: "agent", to: "dp", text: "publish_review(request) → reviewId, url", ref: "validates diffpanel.review/1, stores the snapshot" },
-      { from: "agent", to: "orca", text: "item: “Review in Diffpanel” link; stays Needs you", ref: "the item is still where the ask waits" },
+      { from: "agent", to: "orca", text: "posts the “Review in Diffpanel” link", ref: "an Orca item, Linear issue, PR or chat: the agent's own tools" },
       { from: "agent", to: "dp", text: "wait_for_decisions(reviewId, cursor)", ref: "blocks like Iterbar's wait_for_feedback" },
       { from: "owner", to: "dp", text: "opens the link; Diffpanel re-reads every basis", ref: "git ref heads, Linear updatedAt → stale flags" },
       { from: "owner", to: "dp", text: "decides an item (button + optional comment)" },
@@ -24,7 +24,7 @@
       { from: "agent", to: "dp", text: "mark_working / mark_applied(itemId)", ref: "the owner sees progress on decided items" },
       { from: "owner", to: "dp", text: "Accept the rest as recommended, then Submit" },
       { from: "dp", to: "agent", text: "submitted event + ReviewDecisions", tone: "ok" },
-      { from: "dp", to: "orca", text: "one-line summary on the item", ref: "through Orca's CLI; the agent then resolves the ask" },
+      { from: "agent", to: "orca", text: "posts the summary line, resolves the ask", ref: "Diffpanel never writes there" },
     ],
   };
 
@@ -37,7 +37,7 @@
     ["list_reviews", "state?", "Open and submitted reviews in this Diffpanel library."],
   ];
 
-  const oi = $derived(review.request.requestedBy.orcaItem);
+  const oi = $derived(review.request.origin);
   const sampleItem = $derived(review.items.find((i) => i.evidence.some((e) => e.type === "diagram")) ?? review.items[0]);
 </script>
 
@@ -57,7 +57,8 @@
       <h2>Request: <code>diffpanel.review/1</code></h2>
       <ul class="fields sm">
         <li><code>reviewId</code>, <code>revision</code>: stable id; the agent bumps the revision when it resends.</li>
-        <li><code>title</code>, <code>ask</code>, <code>requestedBy</code> (agent, Orca item), <code>context</code> (scope, sources).</li>
+        <li><code>title</code>, <code>ask</code>, <code>requestedBy</code> (agent name), <code>context</code> (scope, sources).</li>
+        <li><code>origin</code> (optional): where the ask lives, <code>{"{"}kind, label, url{"}"}</code>: an Orca item, Linear issue, GitHub PR or any URL. Diffpanel only links to it.</li>
         <li><code>items[]</code>: <code>title</code>, <code>summary</code>, optional <code>proposal</code>, <code>badges</code>, <code>evidence[]</code> (code at a commit, diff, link, sequence diagram, Linear issues).</li>
         <li><code>actions[]</code>: 2–5 per item, each <code>{"{"}id, kind, label, outcome{"}"}</code>. <code>kind</code> is accept, reject, later or custom; <code>outcome</code> says what happens.</li>
         <li><code>recommended</code> (an action id) and <code>recommendationReason</code>.</li>
@@ -73,7 +74,7 @@
         <li><code>state</code>: open while the owner works, submitted after Submit.</li>
         <li><code>decisions[]</code>: <code>itemId</code>, <code>actionId</code>, <code>kind</code>, <code>label</code>, <code>outcome</code>, <code>comment</code>, <code>decidedAt</code>, <code>via</code> (item or accept-rest), <code>basis</code> (current or stale).</li>
         <li><code>open[]</code>, <code>stale[]</code>: item ids still undecided or stale.</li>
-        <li><code>summary</code>: the one line Orca puts on the item.</li>
+        <li><code>summary</code>: the one line the agent posts where the ask lives.</li>
       </ul>
       <p class="xs muted">Events from <code>wait_for_decisions</code>: <code>decided</code>, <code>changed</code>, <code>cleared</code>, <code>refresh_requested</code>, <code>submitted</code>, <code>reopened</code>.</p>
     </div>
@@ -97,9 +98,9 @@
       </ul>
     </div>
     <div class="card">
-      <h2>On the Orca item</h2>
+      <h2>Where the ask lives</h2>
       <div class="orca">
-        <div class="row xs"><span class="chip {review.submitted ? 'ok' : 'danger'}">{review.submitted ? "In progress" : "Needs you"}</span><span class="muted">item {oi?.id} · owner {review.request.requestedBy.agent}</span></div>
+        <div class="row xs"><span class="chip {review.submitted ? 'ok' : 'danger'}">{review.submitted ? "In progress" : "Needs you"}</span><span class="muted">{oi?.label} · from {review.request.requestedBy.agent}</span></div>
         <div class="sm strong">{oi?.title}</div>
         {#if review.submitted}
           <p class="xs">Owner submitted in Diffpanel: {review.summaryLine()}</p>
@@ -108,12 +109,12 @@
           <div class="row"><span class="btn sm primary">Review in Diffpanel</span><span class="xs faint">opens http://127.0.0.1:…/r/{review.request.reviewId}</span></div>
         {/if}
       </div>
-      <p class="xs muted" style="margin-top:8px">The item keeps the ask until the owner submits; then it gets the one line and the agent resolves the ask. Switch the review's state to Submitted to see the after view.</p>
+      <p class="xs muted" style="margin-top:8px">Diffpanel is harness-agnostic: <code>origin</code> is optional, and Diffpanel only links to it. Whatever runs the agent (Orca, Claude Code, Codex, an editor) posts the link and, after Submit, the one line, with its own tools. Here the origin is an Orca item; switch the review to Submitted to see the after view.</p>
     </div>
     <div class="card">
       <h2>Surface and privacy</h2>
       <ul class="fields sm">
-        <li>Diffpanel's web surface runs locally (<code>diffpanel serve</code>) on the same library the extension reads. Orca items carry a “Review in Diffpanel” link.</li>
+        <li>Diffpanel's web surface runs locally (<code>diffpanel serve</code>) on the same library the extension reads. Agents reach it over MCP from any harness.</li>
         <li>Reviews carry private data: they stay in the local library; a hosted version comes later. Nothing Serro goes in.</li>
       </ul>
     </div>

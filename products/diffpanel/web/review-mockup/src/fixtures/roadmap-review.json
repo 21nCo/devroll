@@ -5,11 +5,12 @@
  "title": "December roadmap: homes for the remaining 81 issues",
  "ask": "Third version of the plan for the 81 Linear issues with no project yet (from Super functions t1, Nucleum SF migration and Nucleum architecture improv). Projects count only real top-level outcomes. Nothing is applied in Linear until you submit. The release lanes are a draft: Orca 0's fourth version places every move in a release.",
  "requestedBy": {
-  "agent": "Orca 0",
-  "orcaItem": {
-   "id": 610,
-   "title": "Roadmap review, December: priorities, what comes next, and which projects to end or rename"
-  }
+  "agent": "Orca 0"
+ },
+ "origin": {
+  "kind": "orca-item",
+  "label": "Orca item 610",
+  "title": "Roadmap review, December: priorities, what comes next, and which projects to end or rename"
  },
  "createdAt": "2026-12-09T06:50:00Z",
  "context": [

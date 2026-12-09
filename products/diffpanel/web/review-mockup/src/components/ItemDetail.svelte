@@ -59,7 +59,7 @@
     <p>{item.summary}</p>
     {#if item.recommendationReason}
       {@const rec = item.actions.find((a) => a.id === item.recommended)}
-      <p class="rec sm"><Icon name="robot" size={14} /> <span><b>{review.request.requestedBy.agent} recommends {rec?.label}.</b> {item.recommendationReason}</span></p>
+      <p class="rec sm"><Icon name="robot" size={14} /> <span><b>Recommended: {rec?.label}.</b> {item.recommendationReason}</span></p>
     {/if}
     {#if item.proposal}
       <div class="proposal">

@@ -22,24 +22,66 @@
   });
   const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   let askOpen = $state(false);
+  let titleEl: HTMLElement | undefined = $state();
+  let stuck = $state(false);
+  // The bar shows the title once the intro has scrolled away under it.
+  $effect(() => {
+    if (!titleEl) return;
+    const io = new IntersectionObserver(([e]) => (stuck = !e!.isIntersecting), { rootMargin: "-56px 0px 0px 0px" });
+    io.observe(titleEl);
+    return () => io.disconnect();
+  });
 </script>
 
 <header class="rh">
   <div class="top">
     <div class="title">
       <div class="row xs muted">
-        <span class="chip accent"><Icon name="robot" size={12} /> {review.request.requestedBy.agent}</span>
-        {#if review.request.requestedBy.orcaItem}
-          <a class="xs" href="#orca-{review.request.requestedBy.orcaItem.id}" title={review.request.requestedBy.orcaItem.title}>Orca item {review.request.requestedBy.orcaItem.id}</a>
+        <span class="chip" title="requestedBy.agent: any agent, in any harness or editor"><Icon name="robot" size={12} /> From {review.request.requestedBy.agent}</span>
+        {#if review.request.origin}
+          <a class="xs origin" href={review.request.origin.url ?? `#origin-${review.request.reviewId}`} title="Where the ask lives: {review.request.origin.title ?? review.request.origin.label}"><Icon name="link" size={11} /> {review.request.origin.label}</a>
         {/if}
         <span class="faint">·</span>
         <span>revision {review.request.revision}</span>
         <span class="faint">·</span>
         <span>{new Date(review.request.createdAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
       </div>
-      <h1>{review.request.title}</h1>
+      <h1 bind:this={titleEl}>{review.request.title}</h1>
     </div>
-    <div class="actions">
+  </div>
+
+  <p class="ask sm" class:clamp={!askOpen}>{review.request.ask}</p>
+  {#if review.request.context?.length}
+    <details class="ctx xs" bind:open={askOpen}>
+      <summary class="muted">Scope and sources</summary>
+      <dl>{#each review.request.context as c}<dt>{c.label}</dt><dd>{c.text}</dd>{/each}</dl>
+    </details>
+  {/if}
+</header>
+
+<div class="bar" class:stuck>
+  <div class="stucktitle trunc sm" aria-hidden={!stuck}>{review.request.title}</div>
+  <div class="progress">
+    <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax={total} aria-valuenow={review.decidedCount} aria-label="Items decided">
+      {#each ["accept", "custom", "later", "reject"] as k}
+        {#if segs[k]}<span class="seg k-{k}" style="width:{(segs[k]! / total) * 100}%"></span>{/if}
+      {/each}
+    </div>
+    <div class="row xs">
+      <strong>{review.decidedCount} of {total} decided</strong>
+      {#each Object.entries(review.counts()) as [label, n]}<span class="muted">· {n} {label.toLowerCase()}</span>{/each}
+      {#if review.staleIds.length}<span class="chip warn"><Icon name="warning" size={11} /> {review.staleIds.length} stale</span>{/if}
+      <span class="grow"></span>
+      {#if review.submitted}
+        <span class="chip ok"><Icon name="check" size={11} /> Submitted {fmtTime(review.submittedAt!)}</span>
+      {:else if review.decidedCount}
+        <span class="live xs"><span class="dot"></span>The agent gets each decision as you make it</span>
+      {:else}
+        <span class="xs faint">Nothing decided yet</span>
+      {/if}
+    </div>
+  </div>
+  <div class="actions">
       <button class="btn ghost sm" onclick={onjson} title="Request and decision JSON"><Icon name="braces" size={14} /> JSON</button>
       {#if review.submitted}
         <button class="btn sm" onclick={() => review.reopen()}><Icon name="refresh" size={13} /> Reopen</button>
@@ -74,40 +116,14 @@
         </button>
       {/if}
     </div>
-  </div>
-
-  <p class="ask sm" class:clamp={!askOpen}>{review.request.ask}</p>
-  {#if review.request.context?.length}
-    <details class="ctx xs" bind:open={askOpen}>
-      <summary class="muted">Scope and sources</summary>
-      <dl>{#each review.request.context as c}<dt>{c.label}</dt><dd>{c.text}</dd>{/each}</dl>
-    </details>
-  {/if}
-
-  <div class="progress">
-    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax={total} aria-valuenow={review.decidedCount} aria-label="Items decided">
-      {#each ["accept", "custom", "later", "reject"] as k}
-        {#if segs[k]}<span class="seg k-{k}" style="width:{(segs[k]! / total) * 100}%"></span>{/if}
-      {/each}
-    </div>
-    <div class="row xs">
-      <strong>{review.decidedCount} of {total} decided</strong>
-      {#each Object.entries(review.counts()) as [label, n]}<span class="muted">· {n} {label.toLowerCase()}</span>{/each}
-      {#if review.staleIds.length}<span class="chip warn"><Icon name="warning" size={11} /> {review.staleIds.length} stale</span>{/if}
-      <span class="grow"></span>
-      {#if review.submitted}
-        <span class="chip ok"><Icon name="check" size={11} /> Submitted {fmtTime(review.submittedAt!)}</span>
-      {:else if review.decidedCount}
-        <span class="live xs"><span class="dot"></span>{review.request.requestedBy.agent} gets each decision as you make it</span>
-      {:else}
-        <span class="xs faint">Nothing decided yet</span>
-      {/if}
-    </div>
-  </div>
-</header>
+</div>
 
 <style>
-  .rh { display: grid; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--dp-border); background: var(--dp-bg); }
+  .rh { display: grid; gap: 10px; padding: 16px 20px 10px; background: var(--dp-bg); }
+  .bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 16px; height: var(--bar-h, 56px); padding: 0 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
+  .bar.stuck { box-shadow: 0 6px 14px -12px rgb(15 20 30 / .35); }
+  .stucktitle { flex: 0 1 0; max-width: 0; opacity: 0; color: var(--dp-strong); font-weight: 500; transition: max-width .2s, opacity .2s, flex-basis .2s; }
+  .stuck .stucktitle { flex-basis: 320px; max-width: 320px; opacity: 1; }
   .top { display: flex; gap: 16px; align-items: flex-start; }
   .title { flex: 1; min-width: 0; display: grid; gap: 4px; }
   h1 { font-size: 21px; line-height: 1.25; }
@@ -127,9 +143,10 @@
   dl { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 6px 0 0; max-width: 980px; }
   dt { color: var(--dp-muted); }
   dd { margin: 0; }
-  .progress { display: grid; gap: 6px; }
-  .bar { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
+  .progress { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
   .seg { background: var(--k); transition: width .35s; }
+  .origin { display: inline-flex; align-items: center; gap: 3px; }
   .live { display: inline-flex; align-items: center; gap: 6px; color: var(--dp-ok-text); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dp-ok); box-shadow: 0 0 0 3px var(--dp-ok-soft); }
 </style>

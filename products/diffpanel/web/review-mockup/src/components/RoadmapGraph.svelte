@@ -106,7 +106,7 @@
     {#each visual.externals as x (x.id)}
       {@const p = L.pos.get(x.id)}
       {#if p}
-        <g class="ext" style="transform: translate({p.x}px, {p.y}px)" onmouseenter={() => (hovered = x.id)} onmouseleave={() => (hovered = null)}>
+        <g class="ext" role="img" aria-label="{x.label}: outside this review" style="transform: translate({p.x}px, {p.y}px)" onmouseenter={() => (hovered = x.id)} onmouseleave={() => (hovered = null)}>
           <rect width={p.w} height={p.h} rx="6" />
           <text x="7" y={p.h / 2 + 4}>{x.label}</text>
           <title>{x.label} {x.title}{x.project ? ` (${x.project})` : ""}: outside this review</title>

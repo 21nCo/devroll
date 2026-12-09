@@ -40,9 +40,16 @@ export interface LinearIssue {
   role?: "related" | "feature";
 }
 
+export interface Origin {
+  kind: "orca-item" | "linear-issue" | "github-pr" | "url";
+  label: string;
+  title?: string;
+  url?: string;
+}
+
 export type Evidence =
   | { type: "code"; label: string; url: string; repo: string; commit: string; path: string; startLine: number; focus: [number, number]; lines: string[] }
-  | { type: "diff"; label: string; url: string; path: string; note?: string; patch: string }
+  | { type: "diff"; label: string; url: string; repo?: string; path: string; note?: string; patch: string }
   | { type: "link"; label: string; url: string; note?: string }
   | { type: "diagram"; label: string; diagram: SequenceDiagram }
   | { type: "issues"; label: string; issues: LinearIssue[] };
@@ -112,7 +119,13 @@ export interface ReviewRequest {
   revision: number;
   title: string;
   ask: string;
-  requestedBy: { agent: string; orcaItem?: { id: number; title: string } };
+  /** Who sent it: any agent in any harness or editor. Shown once, in the header. */
+  requestedBy: { agent: string };
+  /**
+   * Where the ask lives, if anywhere: an Orca item, a Linear issue, a GitHub PR, any URL.
+   * Diffpanel only links to it and never writes there; the agent posts the summary itself.
+   */
+  origin?: Origin;
   createdAt: string;
   context?: { label: string; text: string }[];
   groups?: { id: string; title: string; summary?: string }[];
@@ -147,6 +160,6 @@ export interface ReviewDecisions {
   decisions: Decision[];
   open: string[];
   stale: string[];
-  /** The one line Orca puts on the item when the owner submits. */
+  /** The one line the agent posts where the ask lives (origin) once the owner submits. */
   summary: string;
 }

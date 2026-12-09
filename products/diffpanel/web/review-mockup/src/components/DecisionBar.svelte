@@ -33,7 +33,7 @@
       >
         <Icon name={icon[a.kind]} size={14} />
         {a.label}
-        {#if a.id === item.recommended}<span class="recmark" title="Recommended by {review.request.requestedBy.agent}"><Icon name="star" size={11} /> Recommended</span>{/if}
+        {#if a.id === item.recommended}<span class="recmark" title="Recommended by the agent"><Icon name="star" size={11} /> Recommended</span>{/if}
       </button>
     {/each}
   </div>

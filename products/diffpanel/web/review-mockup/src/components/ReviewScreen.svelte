@@ -20,11 +20,37 @@
   let drawerOpen = $state(false);
   const hasVisuals = $derived(!!review.request.visuals?.length);
 
+  // The whole page scrolls. The list and detail (or the canvas) pin under the bar at full height,
+  // and scroll inside only once pinned, so the wheel moves the page first.
+  let pinEl: HTMLElement | undefined = $state();
+  let pinned = $state(false);
+  const scroller = () => pinEl?.closest("main") as HTMLElement | null;
+  function measure() {
+    if (!pinEl) return;
+    pinned = pinEl.getBoundingClientRect().top <= parseFloat(getComputedStyle(pinEl).top) + 1;
+  }
+  $effect(() => {
+    const sc = scroller();
+    if (!sc) return;
+    measure();
+    sc.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    return () => { sc.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
+  });
+  function pinToTop() {
+    const sc = scroller();
+    if (!sc || !pinEl) return;
+    const gap = pinEl.getBoundingClientRect().top - parseFloat(getComputedStyle(pinEl).top);
+    if (gap > 1) sc.scrollBy({ top: gap, behavior: "smooth" });
+  }
+
   async function pick(id: string) {
     review.selected = id;
     drawerOpen = true;
     await tick();
-    document.getElementById(`card-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const card = document.getElementById(`card-${id}`);
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    else pinToTop();
   }
 
   function onkey(e: KeyboardEvent) {
@@ -81,7 +107,7 @@
 {/snippet}
 
 {#snippet splitLayout()}
-  <div class="split" class:withjson={json}>
+  <div class="split pin" class:pinned class:withjson={json} bind:this={pinEl}>
     <ItemList {review} />
     <div class="detailpane">
       <ItemDetail {review} item={review.current} />
@@ -142,7 +168,7 @@
   {#if view === "list"}
     {@render layoutSlot()}
   {:else}
-    <div class="canvas" class:drawer={drawerOpen}>
+    <div class="canvas pin" class:pinned class:drawer={drawerOpen} bind:this={pinEl}>
       <div class="canvasbody">{#if view === "graph"}{@render graphStyle()}{:else}<Timeline {review} onpick={pick} />{/if}</div>
       {#if drawerOpen}
         <aside class="itemdrawer">
@@ -154,7 +180,7 @@
   {/if}
 {/snippet}
 
-<div class="screen">
+<div class="screen" class:views={hasVisuals}>
   <ReviewHeader {review} onjson={() => (json = !json)} />
   {#if review.submitted}<SubmittedPanel {review} onjson={() => (json = true)} />{/if}
   {#if hasVisuals}
@@ -176,25 +202,29 @@
 </div>
 
 <style>
-  .screen { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .screen { --bar-h: 56px; --pin-top: var(--bar-h); display: flex; flex-direction: column; }
+  .pin { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); }
+  .pin:not(.pinned) :global(.scroll), .pin:not(.pinned) > .detailpane, .pin:not(.pinned) > :global(.drawer), .pin:not(.pinned) > .canvasbody, .pin:not(.pinned) > .itemdrawer { overflow: hidden; }
   .vslot { display: contents; }
-  .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+  .split { display: grid; grid-template-columns: 320px minmax(0, 1fr); border-top: 1px solid var(--dp-border); }
   .split.withjson { grid-template-columns: 320px minmax(0, 1fr) 420px; }
   .detailpane { overflow: auto; padding: 18px 24px 0; min-height: 0; }
-  .stack { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .stack > :global(.drawer) { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); }
   .stack.withjson { grid-template-columns: minmax(0, 1fr) 420px; }
-  .cards { overflow: auto; padding: 8px 24px 40px; display: grid; gap: 12px; align-content: start; max-width: 940px; width: 100%; margin: 0 auto; }
+  .cards { padding: 8px 24px 40px; display: grid; gap: 12px; align-content: start; max-width: 940px; width: 100%; margin: 0 auto; }
   .ghead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 12px; font-size: 13px; color: var(--dp-muted); }
-  .card { padding: 16px 18px 6px; border: 1px solid var(--dp-border); border-left: 3px solid var(--k); border-radius: 10px; background: var(--dp-card); cursor: default; scroll-margin-top: 12px; }
+  .card { scroll-margin-top: calc(var(--pin-top) + 12px); padding: 16px 18px 6px; border: 1px solid var(--dp-border); border-left: 3px solid var(--k); border-radius: 10px; background: var(--dp-card); cursor: default; }
   .card.sel { box-shadow: 0 0 0 2px var(--dp-accent-soft), var(--dp-shadow-sm); border-color: var(--dp-border-strong); border-left-color: var(--k); }
   .band { border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); }
   .bandhead, .viewbar { display: flex; align-items: center; gap: 12px; padding: 6px 20px; }
-  .viewbar { border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); }
-  .bandbody { padding: 0 20px 12px; max-height: min(330px, 38vh); overflow: auto; }
+  .viewbar { position: sticky; top: var(--bar-h); z-index: 12; height: 40px; border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); }
+  .screen.views :global(.viewbar ~ .vslot), .screen.views .viewbar ~ .canvas { --pin-top: calc(var(--bar-h) + 40px); }
+  .bandbody { padding: 0 20px 14px; overflow-x: auto; }
   .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
   .seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
   .seg button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
-  .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .canvas { display: grid; grid-template-columns: minmax(0, 1fr); }
   .canvas.drawer { grid-template-columns: minmax(0, 1fr) 520px; }
   .canvasbody { overflow: auto; padding: 16px 20px; }
   .itemdrawer { overflow: auto; padding: 8px 20px 0; border-left: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: -8px 0 24px -16px rgb(15 20 30 / .25); }
