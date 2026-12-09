@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Review } from "../lib/review.svelte";
   import type { GraphVisual, ReviewItem } from "../lib/schema";
-  let { review, mode = "lanes", onpick }: { review: Review; mode?: "lanes" | "flow"; onpick?: (id: string) => void } = $props();
+  let { review, onpick }: { review: Review; onpick?: (id: string) => void } = $props();
 
   const visual = $derived(review.request.visuals!.find((v) => v.type === "graph") as GraphVisual);
   const releases = $derived(review.request.releases ?? []);
@@ -52,21 +52,7 @@
     return { pos, lanes, height: y, width };
   });
 
-  // Flow: only items with Linear blocking links, blockers on the left, unblocked work on the right.
-  const flow = $derived.by(() => {
-    const pos = new Map<string, Pos>();
-    const linked = moveItems.filter((it) => visual.edges.some((e) => e.from === it.id || e.to === it.id));
-    const left = [...new Set(visual.edges.filter((e) => e.from.startsWith("ext-") && linked.some((l) => l.id === e.to)).map((e) => e.from))];
-    const right = [...new Set(visual.edges.filter((e) => e.to.startsWith("ext-") && linked.some((l) => l.id === e.from)).map((e) => e.to))].filter((id) => !left.includes(id));
-    const colX = [20, 260, 560];
-    left.forEach((id, i) => pos.set(id, { x: colX[0]!, y: 40 + i * 40, w: 150, h: 28 }));
-    linked.forEach((it, i) => pos.set(it.id, { x: colX[1]!, y: 40 + i * 54, w: 230, h: 44 }));
-    right.forEach((id, i) => pos.set(id, { x: colX[2]!, y: 40 + i * 34, w: 150, h: 26 }));
-    const unlinked = moveItems.filter((it) => !linked.includes(it));
-    return { pos, linked, unlinked, height: Math.max(left.length * 40, linked.length * 54, right.length * 34) + 60, width: 740 };
-  });
-
-  const L = $derived(mode === "flow" ? flow : layout);
+  const L = $derived(layout);
   const ext = (id: string) => visual.externals.find((e) => e.id === id)!;
   function path(a: Pos, b: Pos): string {
     const x1 = a.x + a.w, y1 = a.y + a.h / 2;
@@ -79,23 +65,17 @@
   const edgeOn = (e: { from: string; to: string }) => hovered && (e.from === hovered || e.to === hovered || review.selected === e.from || review.selected === e.to);
 </script>
 
-<div class="graph" data-mode={mode}>
+<div class="graph">
   <svg viewBox="0 0 {L.width} {L.height}" width={L.width} height={L.height} role="img" aria-label={visual.title}>
     <defs>
       <marker id="g-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--dp-faint)" /></marker>
       <marker id="g-arrow-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--dp-accent)" /></marker>
     </defs>
-    {#if mode === "lanes"}
-      {#each layout.lanes as lane, i (lane.id)}
-        <rect x="0" y={lane.y} width={L.width} height={lane.h} class="lane" class:alt={i % 2 === 1} class:old={lane.id === "old"} />
-        <text x="12" y={lane.y + 20} class="lt">{lane.title}</text>
-        <text x="12" y={lane.y + 35} class="ls">{lane.sub}</text>
-      {/each}
-    {:else}
-      <text x="20" y="22" class="col">Blocked by (outside this review)</text>
-      <text x="260" y="22" class="col">Moves in this review with links</text>
-      <text x="560" y="22" class="col">Work they unblock</text>
-    {/if}
+    {#each layout.lanes as lane, i (lane.id)}
+      <rect x="0" y={lane.y} width={L.width} height={lane.h} class="lane" class:alt={i % 2 === 1} class:old={lane.id === "old"} />
+      <text x="12" y={lane.y + 20} class="lt">{lane.title}</text>
+      <text x="12" y={lane.y + 35} class="ls">{lane.sub}</text>
+    {/each}
     {#each visual.edges as e}
       {@const a = L.pos.get(e.from)}
       {@const b = L.pos.get(e.to)}
@@ -132,18 +112,12 @@
           <rect width={p.w} height={p.h} rx="8" class="box" />
           <rect width="4" height={p.h} rx="2" class="bar" />
           <text x="12" y="16" class="nt">{short(it).length > 25 ? short(it).slice(0, 24) + "…" : short(it)}</text>
-          <text x="12" y="30" class="ns">{review.decisions[it.id]?.label ?? (mode === "flow" ? (releases.find((r) => r.id === it.move!.release)?.title ?? "") + " · " : "") + sub(it)}</text>
+          <text x="12" y="30" class="ns">{review.decisions[it.id]?.label ?? sub(it)}</text>
           <title>{it.title}</title>
         </g>
       {/if}
     {/each}
   </svg>
-  {#if mode === "flow" && flow.unlinked.length}
-    <div class="unlinked xs">
-      <span class="muted">No blocking links in Linear ({flow.unlinked.length}):</span>
-      {#each flow.unlinked as it}<button class="chip k-{kindOf(it.id)} pill" onclick={() => onpick?.(it.id)}>{short(it)}</button>{/each}
-    </div>
-  {/if}
   <div class="legend xs">
     <span><i class="sw k-open"></i>Proposed, undecided</span>
     <span><i class="sw k-accept"></i>Accepted</span>
@@ -162,7 +136,6 @@
   .lane.old { fill: hsl(0 60% 98%); }
   .lt { font-size: 12.5px; font-weight: 500; fill: var(--dp-strong); }
   .ls { font-size: 11px; fill: var(--dp-muted); }
-  .col { font-size: 11px; fill: var(--dp-muted); letter-spacing: .04em; text-transform: uppercase; }
   .edge { fill: none; stroke: var(--dp-border-strong); stroke-width: 1.3; }
   .edge.on { stroke: var(--dp-accent); stroke-width: 2; }
   .node { cursor: pointer; transition: transform .55s cubic-bezier(.2, .8, .2, 1); }
@@ -184,6 +157,4 @@
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .sw { display: inline-block; width: 14px; height: 10px; border-radius: 3px; background: var(--k-soft); border: 1.3px solid var(--k); }
   .sw.k-open { border-style: dashed; }
-  .unlinked { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--dp-border); align-items: center; }
-  .pill { border: 1px solid var(--k); background: var(--k-soft); color: var(--k-text); cursor: pointer; }
 </style>

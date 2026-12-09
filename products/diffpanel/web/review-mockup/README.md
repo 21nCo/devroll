@@ -28,13 +28,13 @@ All items are real; `src/fixtures/*.json` is shaped like the proposed request sc
   migration test in its evidence area (`f74bfa2d`). No roadmap issue changed after the third version was written.
 - The partly decided and submitted states preset a few owner decisions; everything else is what you click.
 
-## Variants (Iterbar slots)
+## Design choices (picked Dec 9)
 
-| Slot | Options (default first) | Where |
-| --- | --- | --- |
-| `layout` | `split`: list with side detail · `stack`: single column of cards | Both review screens, below the header |
-| `roadmap-visuals` | `band`: graph and timeline in a band above the list · `views`: List, Graph, Timeline as views with an item drawer | Roadmap screen |
-| `graph-style` | `lanes`: release swimlanes · `flow`: dependency flow of linked moves only | Roadmap graph |
+The owner picked a winner for each Iterbar slot, and the mockup now renders only the picks:
+
+- Layout: the item list with a side detail, on both review screens.
+- Roadmap visuals: the dependency graph and timeline in a collapsible band above the list.
+- Graph style: release swimlanes.
 
 ## Mobbin references
 

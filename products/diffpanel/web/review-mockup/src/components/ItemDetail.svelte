@@ -5,7 +5,7 @@
   import Evidence from "./Evidence.svelte";
   import StaleBanner from "./StaleBanner.svelte";
   import Icon from "./Icon.svelte";
-  let { review, item, sticky = true, showEvidence = true }: { review: Review; item: ReviewItem; sticky?: boolean; showEvidence?: boolean } = $props();
+  let { review, item }: { review: Review; item: ReviewItem } = $props();
 
   const group = $derived(review.request.groups?.find((g) => g.id === item.group));
   const release = $derived(review.request.releases?.find((r) => r.id === item.move?.release));
@@ -99,14 +99,14 @@
     {/if}
   </section>
 
-  {#if showEvidence && item.evidence.length}
+  {#if item.evidence.length}
     <section class="ev">
       <div class="eyebrow">Evidence</div>
       <Evidence evidence={item.evidence} />
     </section>
   {/if}
 
-  <footer class:sticky>
+  <footer>
     <DecisionBar {review} {item} />
     {#if !review.submitted}
       {@const nextId = review.next(item.id)}
@@ -139,7 +139,6 @@
   .related { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .related p { flex-basis: 100%; }
   .ev { display: grid; gap: 8px; }
-  footer { display: grid; gap: 6px; padding: 10px 0 10px; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }
-  footer.sticky { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -10px 16px -12px rgba(15, 20, 30, .12); }
+  footer { position: sticky; bottom: 0; z-index: 2; display: grid; gap: 6px; padding: 10px 0 10px; border-top: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: 0 -10px 16px -12px rgba(15, 20, 30, .12); }
   kbd { font-family: var(--dp-mono); font-size: 10.5px; padding: 0 4px; border: 1px solid var(--dp-border-strong); border-radius: 4px; background: var(--dp-card); }
 </style>
