@@ -163,3 +163,27 @@ export interface ReviewDecisions {
   /** The one line the agent posts where the ask lives (origin) once the owner submits. */
   summary: string;
 }
+
+/**
+ * What Diffpanel's local host tells the page about this machine (`diffpanel.host/1`). The host is the `diffpanel`
+ * CLI (`diffpanel serve`) or the VS Code / Cursor extension; the page never probes the machine itself. Not part of a
+ * review: it stays on this machine and never goes to the agent.
+ */
+export interface HostInfo {
+  kind: "cli" | "extension";
+  /** In the extension: the editor the page is running inside, so "Open here" needs no link. */
+  currentEditor?: EditorId;
+  /** When the host last looked for editors (on start, and on Rescan in Settings). */
+  scannedAt: string;
+  /** Editors found on this machine, in the order found. Empty when none were found. */
+  editors: DetectedEditor[];
+}
+
+export type EditorId = "vscode" | "cursor" | "windsurf" | "zed" | "sublime" | "idea";
+
+export interface DetectedEditor {
+  id: EditorId;
+  name: string;
+  /** How the host found it: its command-line tool on PATH, or its app bundle (macOS). */
+  found: { via: "cli"; command: string } | { via: "app"; bundle: string };
+}

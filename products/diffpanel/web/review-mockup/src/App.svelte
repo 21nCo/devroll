@@ -8,6 +8,7 @@
   import ReviewSidebar from "./components/ReviewSidebar.svelte";
   import SettingsSheet from "./components/SettingsSheet.svelte";
   import { settings } from "./lib/settings.svelte";
+  import { host, type HostScenario } from "./lib/host.svelte";
 
   const reviews = {
     audit: new Review(auditRequest as unknown as ReviewRequest),
@@ -16,9 +17,16 @@
   type Page = "audit" | "roadmap" | "contract";
   const SCENARIOS: [Scenario, string][] = [["undecided", "Undecided"], ["partial", "Partly decided"], ["stale", "Stale"], ["submitted", "Submitted"]];
 
-  function parse(): { page: Page; state: Scenario } {
+  const HOSTS: [HostScenario, string, string][] = [
+    ["cli", "CLI", "Diffpanel's CLI (diffpanel serve) found VS Code, Cursor and Zed"],
+    ["extension", "Extension", "The page runs inside the VS Code extension"],
+    ["none", "None found", "The host found no editors"],
+  ];
+
+  function parse(): { page: Page; state: Scenario; host: HostScenario } {
     const m = location.hash.match(/^#\/(audit|roadmap|contract)(?:\?state=(undecided|partial|stale|submitted))?/);
-    return { page: (m?.[1] as Page) ?? "audit", state: (m?.[2] as Scenario) ?? "undecided" };
+    const h = location.hash.match(/[?&]host=(cli|extension|none)\b/);
+    return { page: (m?.[1] as Page) ?? "audit", state: (m?.[2] as Scenario) ?? "undecided", host: (h?.[1] as HostScenario) ?? "cli" };
   }
   let route = $state(parse());
   let lastReview = $state<"audit" | "roadmap">("audit");
@@ -28,6 +36,7 @@
   function apply() {
     const prev = route.page;
     route = parse();
+    host.scenario = route.host;
     if (mainEl && prev !== route.page) mainEl.scrollTop = 0;
     if (route.page !== "contract") {
       lastReview = route.page;
@@ -36,8 +45,9 @@
     }
   }
   apply();
-  function go(page: Page, state: Scenario = route.state) {
-    location.hash = `#/${page}${page === "contract" ? "" : `?state=${state}`}`;
+  function go(page: Page, state: Scenario = route.state, h: HostScenario = route.host) {
+    const q = [page === "contract" ? "" : `state=${state}`, h === "cli" ? "" : `host=${h}`].filter(Boolean).join("&");
+    location.hash = `#/${page}${q ? `?${q}` : ""}`;
   }
 </script>
 
@@ -54,6 +64,12 @@
             <button class:on={active.scenario === s} onclick={() => go(route.page, s)}>{label}</button>
           {/each}
         </div>
+        <span class="xs sep">Host</span>
+        <div class="seg">
+          {#each HOSTS as [h, label, hint]}
+            <button class:on={host.scenario === h} title={hint} onclick={() => go(route.page, route.state, h)}>{label}</button>
+          {/each}
+        </div>
       </div>
     {/if}
     {#if route.page === "contract"}
@@ -64,7 +80,13 @@
   </main>
 </div>
 {#if settings.open}<SettingsSheet />{/if}
-{#if settings.toast}<div class="toast sm" role="status"><span>{settings.toast}</span><span class="xs faint">Mockup: nothing is opened</span></div>{/if}
+{#if settings.toast}
+  <div class="toast sm" role="status">
+    <span>{settings.toast.text}</span>
+    {#if settings.toast.detail}<span class="xs mono detail">{settings.toast.detail}</span>{/if}
+    <span class="xs faint">Mockup: nothing is opened</span>
+  </div>
+{/if}
 
 <style>
   .app { display: flex; height: 100vh; }
@@ -75,4 +97,6 @@
   .seg button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
   .toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 60; display: grid; gap: 2px; padding: 9px 14px; border-radius: 9px; background: var(--dp-strong); color: #fff; box-shadow: var(--dp-shadow); max-width: min(640px, 90vw); }
   .toast .faint { color: rgb(255 255 255 / .6); }
+  .toast .detail { color: rgb(255 255 255 / .85); word-break: break-all; }
+  .sep { padding-left: 8px; border-left: 1px solid var(--dp-border); }
 </style>

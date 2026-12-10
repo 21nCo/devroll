@@ -10,7 +10,9 @@ npx vite --host 127.0.0.1 --port 5185
 ```
 
 Open `http://127.0.0.1:5185/#/audit`. Routes: `#/audit`, `#/roadmap`, `#/contract`; add `?state=undecided|partial|stale|submitted`.
-The dashed "Mockup state" control in the top bar jumps between those states; it is not part of the design.
+The dashed "Mockup state" control in the top bar jumps between those states, and its "Host" half switches what
+Diffpanel's host reports: `CLI` (the `diffpanel` CLI found VS Code, Cursor and Zed), `Extension` (the page runs inside the
+VS Code extension) or `None found`. The URL form is `&host=extension|none`. The control is not part of the design.
 
 ## Content
 
@@ -50,12 +52,15 @@ The owner picked a winner for each Iterbar slot, and the mockup now renders only
 
 See `src/lib/schema.ts` and the Agent contract page. In brief:
 
-- Request `diffpanel.review/1`: `reviewId`, `revision`, `title`, `ask`, `requestedBy` (agent, Orca item), `context`,
+- Request `diffpanel.review/1`: `reviewId`, `revision`, `title`, `ask`, `requestedBy` (agent name), `origin` (where the ask lives: an Orca item, Linear issue, PR or URL), `context`,
   `items[]` (summary, proposal, badges, evidence: code at a commit, diff, link, sequence diagram, Linear issues),
   `actions[]` per item (2-5 of `{id, kind: accept|reject|later|custom, label, outcome}`), `recommended`,
   `comment.requiredFor`, `basis[]` (git ref and commit, or Linear issue and `updatedAt`), `visuals[]`, `releases[]`.
 - Decisions `diffpanel.decisions/1`: `reviewId`, `revision`, `snapshot` (sha256 of the request), `state`,
   `decisions[]` (`itemId`, `actionId`, `kind`, `label`, `outcome`, `comment`, `decidedAt`, `via`, `basis`), `open[]`,
-  `stale[]`, `summary` (the line for the Orca item).
+  `stale[]`, `summary` (the line the agent posts where the ask lives).
+- Host `diffpanel.host/1` (from the CLI or the extension, never sent to the agent): `kind` (cli or extension),
+  `currentEditor` in the extension, `scannedAt`, `editors[]` (`id`, `name`, `found`: a command on PATH or an app bundle).
+  The Open in menu and Settings list only these editors.
 - MCP: `publish_review`, `wait_for_decisions` (cursor-based, like Iterbar's `wait_for_feedback`), `get_decisions`,
   `mark_working` / `mark_applied`, `reply`, `list_reviews`.

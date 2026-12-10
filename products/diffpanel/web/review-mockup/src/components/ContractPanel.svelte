@@ -116,6 +116,7 @@
       <ul class="fields sm">
         <li>Diffpanel's web surface runs locally (<code>diffpanel serve</code>) on the same library the extension reads. Agents reach it over MCP from any harness.</li>
         <li>Reviews carry private data: they stay in the local library; a hosted version comes later. Nothing Serro goes in.</li>
+        <li>The host (the CLI or the VS Code / Cursor extension) tells the page which editors it found, as <code>diffpanel.host/1</code>: <code>kind</code>, <code>currentEditor</code> in the extension, and <code>editors[]</code> with how each was found (its command on PATH or its app). It stays on this machine and never goes to the agent.</li>
       </ul>
     </div>
   </section>
