@@ -75,6 +75,21 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(supports-color@7.2.0)(tsx@4.23.11)
 
+  packages/local-daemon:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.30
+        version: 22.20.1
+      tsup:
+        specifier: ^8.5.0
+        version: 8.5.1(postcss@8.5.26)(supports-color@7.2.0)(tsx@4.23.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(tsx@4.23.11))
+
   products/diffpanel/cli:
     dependencies:
       '@diffpanel/git':
@@ -342,6 +357,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@devroll/local-daemon':
+        specifier: workspace:*
+        version: link:../../../packages/local-daemon
       '@iterbar/core':
         specifier: workspace:*
         version: link:../core

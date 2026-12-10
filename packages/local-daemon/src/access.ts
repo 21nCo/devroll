@@ -1,15 +1,16 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
-import { DAEMON_HOST } from "@iterbar/core";
 import { DaemonHttpError, invalidRequest, unauthorized } from "./http.js";
 
-/** Most origins the allow-list holds; each `POST /origins` adds at most 32. */
+export const DAEMON_HOST = "127.0.0.1";
+
+/** Most origins the allow-list holds. */
 export const MAX_ALLOWED_ORIGINS = 256;
 
 /** How long a browser may cache an allowed preflight, in seconds. */
 const PREFLIGHT_MAX_AGE_SECONDS = 600;
 
-/** Origins whose pages may call the daemon from a browser, registered through `POST /origins`. */
+/** Origins whose pages may call the daemon from a browser. */
 export class OriginAllowList {
   readonly #origins = new Set<string>();
 
@@ -37,6 +38,7 @@ export interface AccessPolicy {
   readonly port: number;
   readonly token: string;
   readonly origins: OriginAllowList;
+  readonly forbiddenOriginMessage?: string;
 }
 
 /** The outcome of an access check, with the CORS headers that the response carries either way. */
@@ -47,8 +49,8 @@ export type AccessDecision =
 const forbiddenHost = () =>
   new DaemonHttpError(403, "forbidden_origin", `Requests must be addressed to ${DAEMON_HOST} and the daemon's port`);
 
-const forbiddenOrigin = () =>
-  new DaemonHttpError(403, "forbidden_origin", "Browser requests must come from an origin registered with POST /origins");
+const forbiddenOrigin = (policy: AccessPolicy) =>
+  new DaemonHttpError(403, "forbidden_origin", policy.forbiddenOriginMessage ?? "Browser requests must come from an allowed origin");
 
 /**
  * True when the request names this daemon's own address. Any other `Host` (a DNS-rebound name, `localhost`,
@@ -60,8 +62,7 @@ function addressedToDaemon(headers: IncomingHttpHeaders, port: number): boolean 
 
 /**
  * True for a request a browser sent. Browsers send `Origin` on every cross-origin request and WebSocket, and
- * `Sec-Fetch-Site` on every request to a loopback address. Non-browser clients (the MCP server, the CLI, Node.js
- * `fetch` and `WebSocket`) send neither, and authenticate by token alone.
+ * `Sec-Fetch-Site` on requests to a loopback address. Clients that send neither authenticate by token alone.
  */
 function isBrowserRequest(headers: IncomingHttpHeaders): boolean {
   return headers.origin !== undefined || headers["sec-fetch-site"] !== undefined;
@@ -91,7 +92,7 @@ export function authorize(headers: IncomingHttpHeaders, presentedToken: string |
   const cors = corsHeaders(headers, policy);
   if (!tokenMatches(presentedToken, policy.token)) return { allowed: false, error: unauthorized(), headers: cors };
   if (isBrowserRequest(headers) && cors["access-control-allow-origin"] === undefined) {
-    return { allowed: false, error: forbiddenOrigin(), headers: {} };
+    return { allowed: false, error: forbiddenOrigin(policy), headers: {} };
   }
   return { allowed: true, headers: cors };
 }
@@ -108,7 +109,7 @@ export function isPreflight(method: string | undefined, headers: IncomingHttpHea
 export function authorizePreflight(headers: IncomingHttpHeaders, policy: AccessPolicy): AccessDecision {
   if (!addressedToDaemon(headers, policy.port)) return { allowed: false, error: forbiddenHost(), headers: {} };
   const cors = corsHeaders(headers, policy);
-  if (cors["access-control-allow-origin"] === undefined) return { allowed: false, error: forbiddenOrigin(), headers: {} };
+  if (cors["access-control-allow-origin"] === undefined) return { allowed: false, error: forbiddenOrigin(policy), headers: {} };
   return {
     allowed: true,
     headers: {
