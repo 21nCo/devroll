@@ -1,0 +1,55 @@
+packages/local-daemon/package.json
+  s_5f4846572c3540::t_50793a7911bb36 1-31
+packages/local-daemon/src/access.ts
+  s_5f4846572c3540::t_6dbdce71ec245d 5-7,13,41,52-53,65,95,112
+packages/local-daemon/src/daemon-file.ts
+  s_5f4846572c3540::t_d398341935a92e 1-9,12-13,15-28,30-35,37,41-44,46,48,51-111
+packages/local-daemon/src/daemon.contract.test.ts
+  s_5f4846572c3540::t_80d2bd5fad34a7 1-81
+packages/local-daemon/src/daemon.ts
+  s_5f4846572c3540::t_67cb6609593655 1-255
+packages/local-daemon/src/http.ts
+  s_5f4846572c3540::t_670dce302d1a45 1-160
+packages/local-daemon/src/index.ts
+  s_5f4846572c3540::t_5dde88c559b124 1-21
+packages/local-daemon/tsconfig.json
+  s_5f4846572c3540::t_15d5cccb77c850 1-8
+pnpm-lock.yaml
+  s_5f4846572c3540::t_7f01baac5954f7 78-92,360-362
+products/iterbar/cli/package.json
+  s_5f4846572c3540::t_54b91f2a22630b 50
+products/iterbar/cli/src/daemon/daemon.ts
+  s_5f4846572c3540::t_bcf9cd9d06c3bf 1,7,12-13,15,47-48,56-59,61,64-96
+products/iterbar/cli/src/daemon/http.ts
+  s_5f4846572c3540::t_2193f5b16ca5bf 1-3
+products/iterbar/cli/src/daemon/index.ts
+  s_f2e3ca50276504::t_1aaff7d83e9b09 1-4
+products/iterbar/cli/src/daemon/routes.ts
+  s_5f4846572c3540::t_9b3770480e4a6b 1-15,42,97,133
+products/iterbar/cli/tsup.config.ts
+  s_f2e3ca50276504::t_64a70a61d69f2c 3-4,11,19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "712b4d3300361b05792729228588b00480955f1f",
+  "prompts": {},
+  "sessions": {
+    "s_5f4846572c3540": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4da52b6e-a466-4325-bba1-5747ba020514",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_f2e3ca50276504": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b66f55ce-b138-49b7-a5f2-815689e344c5",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
