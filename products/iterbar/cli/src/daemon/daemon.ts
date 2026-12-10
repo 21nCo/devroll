@@ -69,19 +69,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     mapError: toHttpError,
     onError: options.onError,
     onClose: () => store.close(),
-    fileOwner: {
-      async stage(data, mode) {
-        const path = temporaryPath(store.paths.tmpDirectory, "daemon");
-        await writeNewFile(path, data, mode);
-        return { path, cleanup: () => removeFile(path) };
-      },
-      removeFile,
-      syncDirectory,
-      tokenFromInfo(json) {
-        const current = safeParseMessage(daemonInfoSchema, json, "daemon info");
-        return current.success ? current.data.token : undefined;
-      },
-    },
     routes: {
       match: matchRoute,
       handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges }),
@@ -94,6 +81,18 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
         return true;
       },
       close: () => events.close(),
+    },
+  }, {
+    async stage(data, mode) {
+      const path = temporaryPath(store.paths.tmpDirectory, "daemon");
+      await writeNewFile(path, data, mode);
+      return { path, cleanup: () => removeFile(path) };
+    },
+    removeFile,
+    syncDirectory,
+    tokenFromInfo(json) {
+      const current = safeParseMessage(daemonInfoSchema, json, "daemon info");
+      return current.success ? current.data.token : undefined;
     },
   });
 }

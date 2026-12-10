@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { get } from "node:http";
+import { get, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { sendEmpty, startLocalDaemon, type LocalDaemonInfo, type RunningLocalDaemon } from "./index.js";
+import { sendEmpty, startLocalDaemon, type LocalDaemonInfo, type RunningLocalDaemon, type StartLocalDaemonOptions } from "./index.js";
 
 let directory: string;
 let file: string;
@@ -28,19 +28,28 @@ afterEach(async () => {
   }
 });
 
+class ContractDaemonOptions implements StartLocalDaemonOptions<"check", LocalDaemonInfo> {
+  readonly name = "contract";
+  readonly dataDirectory = directory;
+  readonly authorizationPrefix = "Bearer ";
+  readonly routes: StartLocalDaemonOptions<"check", LocalDaemonInfo>["routes"] = {
+    match: (method, pathname) => method === "GET" && pathname === "/check"
+      ? { kind: "found", name: "check", params: {} }
+      : { kind: "not_found" },
+    handle: (_route, { response, headers }) => sendEmpty(response, 204, headers),
+  };
+
+  constructor(readonly describe: (info: LocalDaemonInfo) => LocalDaemonInfo) {}
+
+  // A prototype method exercises both property lookup and its receiver.
+  readToken({ headers }: IncomingMessage): string | null {
+    const authorization = headers.authorization;
+    return authorization?.startsWith(this.authorizationPrefix) ? authorization.slice(this.authorizationPrefix.length) : null;
+  }
+}
+
 async function start(describe: (info: LocalDaemonInfo) => LocalDaemonInfo = (info) => info) {
-  const daemon = await startLocalDaemon({
-    name: "contract",
-    dataDirectory: directory,
-    describe,
-    readToken: ({ headers }) => headers.authorization?.startsWith("Bearer ") ? headers.authorization.slice("Bearer ".length) : null,
-    routes: {
-      match: (method, pathname) => method === "GET" && pathname === "/check"
-        ? { kind: "found", name: "check", params: {} }
-        : { kind: "not_found" },
-      handle: (_route, { response, headers }) => sendEmpty(response, 204, headers),
-    },
-  });
+  const daemon = await startLocalDaemon(new ContractDaemonOptions(describe));
   running.push(daemon);
   return daemon;
 }

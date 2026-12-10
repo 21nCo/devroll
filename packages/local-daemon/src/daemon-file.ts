@@ -1,4 +1,4 @@
-import { chmod, open, readFile, rename } from "node:fs/promises";
+import { chmod, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 const MODE = 0o600;
@@ -21,6 +21,20 @@ export interface DaemonFileOwner {
 
 function hasCode(error: unknown, code: string): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === code;
+}
+
+/** Creates and flushes a file exclusively, removing it if the write, flush or close fails. */
+export async function writeNewFile(path: string, data: string | Uint8Array, mode = 0o644): Promise<void> {
+  const handle = await open(path, "wx", mode);
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+    await handle.close();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await rm(path, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Flushes a directory entry change where the platform and filesystem support it. */

@@ -68,11 +68,6 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
   readonly onClose?: () => Promise<void>;
 }
 
-export interface StartOwnedLocalDaemonOptions<Route, Info extends LocalDaemonInfo> extends StartLocalDaemonOptions<Route, Info> {
-  /** Supply only while holding an exclusive owner lock through cleanup. */
-  readonly fileOwner: DaemonFileOwner;
-}
-
 const shuttingDown = () => new DaemonHttpError(503, "internal", "The daemon is shutting down", { connection: "close" });
 
 function ignoreReporterFailure(): void {
@@ -102,10 +97,11 @@ function listen(server: Server, port: number): Promise<void> {
 
 /** Starts the listener and publishes daemon.json under an exclusive lock held by the caller. */
 export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>(
-  options: StartOwnedLocalDaemonOptions<Route, Info>,
+  options: StartLocalDaemonOptions<Route, Info>,
+  fileOwner: DaemonFileOwner,
 ): Promise<RunningLocalDaemon<Info>> {
-  const { name, routes, readToken, upgrade } = options;
-  const file = daemonFile(options.dataDirectory, options.fileOwner);
+  const { name, routes, upgrade } = options;
+  const file = daemonFile(options.dataDirectory, fileOwner);
   const token = randomBytes(32).toString("hex");
   const origins = new OriginAllowList();
   const policy = { port: 0, token, origins, forbiddenOriginMessage: options.forbiddenOriginMessage };
@@ -144,7 +140,7 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
         sendEmpty(response, 204, decision.headers);
         return;
       }
-      const decision = authorize(request.headers, readToken(request), policy);
+      const decision = authorize(request.headers, options.readToken(request), policy);
       cors = decision.headers;
       if (!decision.allowed) throw decision.error;
       if (closing) throw shuttingDown();
@@ -178,7 +174,7 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
   server.on("upgrade", (request, socket, head) => {
     upgrades.add(socket);
     socket.once("close", () => upgrades.delete(socket));
-    const decision = authorize(request.headers, upgrade ? upgrade.readToken(request) : readToken(request), policy);
+    const decision = authorize(request.headers, upgrade ? upgrade.readToken(request) : options.readToken(request), policy);
     const refuse = (error: DaemonHttpError) => rejectUpgrade(socket, error.status, errorBody(error), decision.headers);
     if (!decision.allowed) return refuse(decision.error);
     if (closing) return refuse(shuttingDown());
