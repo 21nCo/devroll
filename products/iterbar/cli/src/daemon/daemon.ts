@@ -1,4 +1,4 @@
-import { startLocalDaemon } from "@devroll/local-daemon";
+import { startOwnedLocalDaemon } from "@devroll/local-daemon";
 import {
   DAEMON_FEATURES,
   daemonInfoSchema,
@@ -6,6 +6,7 @@ import {
   parseMessage,
   safeParseMessage,
   SCHEMA_VERSION,
+  tokenFromAuthorization,
   tokenFromWebSocketProtocols,
   type DaemonInfo,
 } from "@iterbar/core";
@@ -53,7 +54,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const statusChanges = new KeyedSerializer();
   const events = new EventHub();
 
-  return startLocalDaemon({
+  return startOwnedLocalDaemon({
     name: "iterbar",
     dataDirectory: store.paths.directory,
     describe: (info) => parseMessage(daemonInfoSchema, {
@@ -63,6 +64,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
       features: [...DAEMON_FEATURES],
     }, "daemon info"),
     schemaVersion: SCHEMA_VERSION,
+    readToken: (request) => tokenFromAuthorization(request.headers.authorization),
     forbiddenOriginMessage: "Browser requests must come from an origin registered with POST /origins",
     mapError: toHttpError,
     onError: options.onError,

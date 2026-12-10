@@ -17,4 +17,6 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   noExternal: [core, /^@devroll\/local-daemon$/],
+  // The CLI uses its store lock. Leave the standalone SDK import to tree shaking.
+  external: ["@devfn/ports"],
 });

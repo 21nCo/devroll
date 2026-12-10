@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, payloadTooLarge, readBody } from "@devroll/local-daemon";
-import { isIterbarContractError, parseMessageJson } from "@iterbar/core";
+import { isIterbarContractError, parseMessageJson, type DaemonErrorCode } from "@iterbar/core";
 import { isIterbarStoreError } from "../store/index.js";
 
 /**
@@ -14,8 +14,7 @@ export const MAX_JSON_BODY_BYTES = 32 * 1024 * 1024;
  * The HTTP error for a failure while handling an authorized request, or `null` for an unexpected failure.
  * Contract and store errors keep their codes; an unsafe path id is a resource that does not exist.
  */
-export function toHttpError(error: unknown): DaemonHttpError | null {
-  if (error instanceof DaemonHttpError) return error;
+export function toHttpError(error: unknown): DaemonHttpError<DaemonErrorCode> | null {
   if (isIterbarContractError(error)) {
     switch (error.code) {
       case "unsupported_schema_version":

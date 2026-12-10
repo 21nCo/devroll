@@ -1,17 +1,23 @@
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { sendEmpty, startLocalDaemon, type LocalDaemonInfo, type RunningLocalDaemon } from "./index.js";
 
 let directory: string;
 let file: string;
+let lockPath: string;
 const running: RunningLocalDaemon<LocalDaemonInfo>[] = [];
+const runChild = promisify(execFile);
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "devroll-daemon-contract-"));
   file = join(directory, "daemon.json");
+  lockPath = join(directory, "daemon.lock");
 });
 
 afterEach(async () => {
@@ -22,11 +28,12 @@ afterEach(async () => {
   }
 });
 
-async function start() {
+async function start(describe: (info: LocalDaemonInfo) => LocalDaemonInfo = (info) => info) {
   const daemon = await startLocalDaemon({
     name: "contract",
     dataDirectory: directory,
-    describe: (info) => info,
+    describe,
+    readToken: ({ headers }) => headers.authorization?.startsWith("Bearer ") ? headers.authorization.slice("Bearer ".length) : null,
     routes: {
       match: (method, pathname) => method === "GET" && pathname === "/check"
         ? { kind: "found", name: "check", params: {} }
@@ -67,6 +74,7 @@ it("publishes the running daemon, refuses a second start, and removes the file o
 
   await daemon.close();
   await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
   const restarted = await start();
   expect(restarted.info.token).not.toBe(daemon.info.token);
 });
@@ -78,4 +86,29 @@ it("publishes only one daemon when two starts race", async () => {
     expect.objectContaining({ status: "rejected", reason: expect.objectContaining({ code: "EEXIST" }) }),
   ]));
   expect(JSON.parse(await readFile(file, "utf8"))).toEqual(running[0]?.info);
+});
+
+it("recovers a dead owner's lock and replaces its discovery record", async () => {
+  await runChild(process.execPath, ["--input-type=module", "--eval", `
+    import { writeFile } from "node:fs/promises";
+    import { withFileLock } from "@devfn/ports";
+    await withFileLock(process.argv[1], async () => {
+      await writeFile(process.argv[2], JSON.stringify({ pid: process.pid, token: "test-stale-token" }));
+      // Exit without giving the lock callback a chance to release ownership.
+      process.exit(0);
+    });
+  `, lockPath, file], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    timeout: 3000,
+  });
+
+  const daemon = await start();
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual(daemon.info);
+});
+
+it("releases ownership before returning a startup failure", async () => {
+  const failure = new Error("test startup failure");
+  await expect(start(() => { throw failure; })).rejects.toBe(failure);
+  await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+  await start();
 });

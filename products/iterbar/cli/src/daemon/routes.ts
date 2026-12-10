@@ -29,6 +29,7 @@ import {
   statusRequestSchema,
   batchSizeRequestSchema,
   type DaemonEndpointName,
+  type DaemonErrorCode,
   type DaemonInfo,
   type DaemonStatus,
   type DeleteAllFeedbackResponse,
@@ -308,7 +309,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   async shutdown(context) {
     // A daemon still starting (its daemon.json just published) says so, rather than accepting a stop it can't make.
-    if (!context.ready()) throw new DaemonHttpError(503, "internal", "The daemon is still starting; try again");
+    if (!context.ready()) throw new DaemonHttpError<DaemonErrorCode>(503, "internal", "The daemon is still starting; try again");
     sendEmpty(context.response, 202, context.headers);
     // After the answer is on its way: the shutdown waits for in-flight requests, this one included.
     context.response.once("finish", () => context.shutdown());
@@ -340,7 +341,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
   events() {
-    return Promise.reject(new DaemonHttpError(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" }));
+    return Promise.reject(new DaemonHttpError<DaemonErrorCode>(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" }));
   },
 };
 

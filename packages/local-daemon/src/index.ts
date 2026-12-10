@@ -1,12 +1,15 @@
 export { DAEMON_HOST, MAX_ALLOWED_ORIGINS, OriginAllowList } from "./access.js";
+export { syncDirectory } from "./daemon-file.js";
 export {
-  startLocalDaemon,
+  startOwnedLocalDaemon,
   type LocalDaemonInfo,
   type LocalRouteContext,
   type RouteMatch,
   type RunningLocalDaemon,
   type StartLocalDaemonOptions,
+  type StartOwnedLocalDaemonOptions,
 } from "./daemon.js";
+export { startLocalDaemon } from "./standalone.js";
 export {
   DaemonHttpError,
   decodeUtf8,

@@ -10,12 +10,12 @@ const BASE_HEADERS: OutgoingHttpHeaders = Object.freeze({
 });
 
 /** A request that ends with a daemon error response. */
-export class DaemonHttpError extends Error {
+export class DaemonHttpError<Code extends string = string> extends Error {
   readonly status: number;
-  readonly code: string;
+  readonly code: Code;
   readonly headers: OutgoingHttpHeaders;
 
-  constructor(status: number, code: string, message: string, headers: OutgoingHttpHeaders = {}) {
+  constructor(status: number, code: Code, message: string, headers: OutgoingHttpHeaders = {}) {
     super(message);
     this.name = "DaemonHttpError";
     this.status = status;

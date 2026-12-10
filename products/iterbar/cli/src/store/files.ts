@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { link, lstat, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { syncDirectory } from "@devroll/local-daemon";
 import { errnoCode } from "./errors.js";
+
+export { syncDirectory };
 
 let temporaryCounter = 0;
 
@@ -9,20 +12,6 @@ let temporaryCounter = 0;
 export function temporaryPath(tmpDirectory: string, label: string): string {
   temporaryCounter += 1;
   return join(tmpDirectory, `${label}-${process.pid}-${temporaryCounter}-${randomBytes(6).toString("hex")}.tmp`);
-}
-
-/** Flushes a directory entry change (a rename, link or unlink) to disk where the platform supports it. */
-export async function syncDirectory(directory: string): Promise<void> {
-  let handle;
-  try {
-    handle = await open(directory, "r");
-    await handle.sync();
-  } catch (error) {
-    // Some platforms and file systems cannot open or fsync a directory; the rename itself is still atomic.
-    if (!["EISDIR", "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EBADF"].includes(errnoCode(error) ?? "")) throw error;
-  } finally {
-    await handle?.close();
-  }
 }
 
 /**

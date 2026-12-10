@@ -53,6 +53,8 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
     match(method: string, pathname: string): RouteMatch<Route>;
     handle(route: Route, context: LocalRouteContext<Info>): Promise<void> | void;
   };
+  /** Reads the credential using the product's HTTP authorization format. */
+  readonly readToken: (request: IncomingMessage) => string | null;
   readonly upgrade?: {
     readToken(request: IncomingMessage): string | null;
     accept(request: IncomingMessage, url: URL, socket: Duplex, head: Buffer): boolean;
@@ -62,10 +64,13 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
   readonly forbiddenOriginMessage?: string;
   readonly mapError?: (error: unknown) => DaemonHttpError | null;
   readonly onError?: (error: unknown) => void;
-  /** Supply only while holding an exclusive owner lock through onClose. */
-  readonly fileOwner?: DaemonFileOwner;
-  /** Releases caller-owned resources after the listener and daemon file have been cleaned up. */
+  /** Once startup begins under the lock, releases caller resources after server and file cleanup. */
   readonly onClose?: () => Promise<void>;
+}
+
+export interface StartOwnedLocalDaemonOptions<Route, Info extends LocalDaemonInfo> extends StartLocalDaemonOptions<Route, Info> {
+  /** Supply only while holding an exclusive owner lock through cleanup. */
+  readonly fileOwner: DaemonFileOwner;
 }
 
 const shuttingDown = () => new DaemonHttpError(503, "internal", "The daemon is shutting down", { connection: "close" });
@@ -85,10 +90,6 @@ function requestUrl(request: IncomingMessage): URL | null {
   }
 }
 
-function tokenFromRequest(request: IncomingMessage): string | null {
-  return /^Bearer ([0-9a-f]{64})$/.exec(request.headers.authorization ?? "")?.[1] ?? null;
-}
-
 function listen(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -99,15 +100,12 @@ function listen(server: Server, port: number): Promise<void> {
   });
 }
 
-/**
- * Starts an authenticated IPv4 loopback listener and publishes daemon.json. Without a caller-owned lock,
- * publication is exclusive. An existing daemon file is left in place so a restart cannot clobber another listener.
- */
-export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
-  options: StartLocalDaemonOptions<Route, Info>,
+/** Starts the listener and publishes daemon.json under an exclusive lock held by the caller. */
+export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>(
+  options: StartOwnedLocalDaemonOptions<Route, Info>,
 ): Promise<RunningLocalDaemon<Info>> {
-  const { name, routes, upgrade } = options;
-  const file = daemonFile(name, options.dataDirectory, options.fileOwner);
+  const { name, routes, readToken, upgrade } = options;
+  const file = daemonFile(options.dataDirectory, options.fileOwner);
   const token = randomBytes(32).toString("hex");
   const origins = new OriginAllowList();
   const policy = { port: 0, token, origins, forbiddenOriginMessage: options.forbiddenOriginMessage };
@@ -146,7 +144,7 @@ export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
         sendEmpty(response, 204, decision.headers);
         return;
       }
-      const decision = authorize(request.headers, tokenFromRequest(request), policy);
+      const decision = authorize(request.headers, readToken(request), policy);
       cors = decision.headers;
       if (!decision.allowed) throw decision.error;
       if (closing) throw shuttingDown();
@@ -180,7 +178,7 @@ export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
   server.on("upgrade", (request, socket, head) => {
     upgrades.add(socket);
     socket.once("close", () => upgrades.delete(socket));
-    const decision = authorize(request.headers, upgrade ? upgrade.readToken(request) : tokenFromRequest(request), policy);
+    const decision = authorize(request.headers, upgrade ? upgrade.readToken(request) : readToken(request), policy);
     const refuse = (error: DaemonHttpError) => rejectUpgrade(socket, error.status, errorBody(error), decision.headers);
     if (!decision.allowed) return refuse(decision.error);
     if (closing) return refuse(shuttingDown());
@@ -225,7 +223,6 @@ export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
 
   let publishing = false;
   try {
-    await file.checkAvailable();
     await listen(server, options.port ?? 0);
     server.on("error", onError);
     policy.port = (server.address() as AddressInfo).port;
@@ -236,12 +233,13 @@ export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
     ready = true;
     return { info, url: `http://${DAEMON_HOST}:${info.port}`, closed, close };
   } catch (error) {
-    server.close();
+    const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeAllConnections();
     try {
       try {
         await closeUpgrades();
       } finally {
+        await serverClosed;
         // Publication may fail after the file becomes visible. Remove only this start's record.
         if (publishing) await file.remove(token);
       }
