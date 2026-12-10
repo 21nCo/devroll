@@ -1,0 +1,33 @@
+packages/local-daemon/src/daemon-file.ts
+  s_6af605c3e5f034::t_0efab657aed855 1,26-39
+packages/local-daemon/src/daemon.contract.test.ts
+  s_6af605c3e5f034::t_3c49d214d6c15a 3,9,31-50,52
+packages/local-daemon/src/daemon.ts
+  s_6af605c3e5f034::t_aa2f71369b6942 100-101,103-104,143,177
+packages/local-daemon/src/index.ts
+  s_6af605c3e5f034::t_e0932470d8fb88 2
+packages/local-daemon/src/standalone.ts
+  s_6af605c3e5f034::t_1e6058c3b299e5 2,4,15-19,23,32-40,42-48
+pnpm-lock.yaml
+  s_6af605c3e5f034::t_6dc8ecd5f76c5f 16,25,34,43,46,52,58,70,76,89,95,117,126,142,148,158,164,177,183,193,199,224,230,282,319,325,344,350,378,384,397,403,440,443,446,458,483,489,532,538,554,560,581,584,594,600,622,625,634,646,652,655,2892,4803,4805,4826,4828,5118,5120,5122,5126,5138,5155,5157,5160,5162,5164,5169-5170,5207,5213-5214,5448,5451,5453-5454,5456,5464,5471,5494,5498,5500,5523,5525,5529,5552,5560,5581,5587,5589,5595,6433,6435,6465-6466,7281,7285,7819,7830,7886,7888-7889,7891-7892,7942,7948,7963,7974,7977,7979,7981,7985,8003-8004,8023,8026,8043
+products/iterbar/cli/src/daemon/daemon.ts
+  s_6af605c3e5f034::t_144952b8b9729d 85-96
+products/iterbar/cli/src/store/files.ts
+  s_6af605c3e5f034::t_d2f1744ba4ed47 2,4,7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bdfba51b12ef3a90d0f0e1c791b5eebf191265b",
+  "prompts": {},
+  "sessions": {
+    "s_6af605c3e5f034": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4cb0b68a-74a8-4254-b2d4-447fdf74e51c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
