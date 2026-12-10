@@ -1,0 +1,59 @@
+packages/local-daemon/src/daemon-file.ts
+  s_d6fd771711219e::t_0a0d160bcee2ce 1,26-28,30-31,33-36,40,46,50,55,72-74
+packages/local-daemon/src/daemon.contract.test.ts
+  s_d6fd771711219e::t_043d9ac6674c1d 1,6-7,13,15,20,31,35-36,77,90-114
+packages/local-daemon/src/daemon.ts
+  s_d6fd771711219e::t_f31a186dad7fb0 56-57,67,71-75,103-105,107-108,147,181,236,242
+packages/local-daemon/src/standalone.ts
+  s_d6fd771711219e::t_f910d4f86a67ec 1-64
+pnpm-lock.yaml
+  s_4f34e507ad5527::t_faeff3acb883d4 79-82,827-829,866-877,3004-3007,3069-3072,4602-4606,4631-4645,6788-6789,6834-6835
+products/iterbar/cli/tsup.config.ts
+  s_d6fd771711219e::t_82860a2c239eb3 20-21
+packages/local-daemon/package.json
+  s_085b2f0c2933df::t_7a3491954eac80 25-27
+packages/local-daemon/src/http.ts
+  s_085b2f0c2933df::t_1ac448bf088ffb 13,15,18
+packages/local-daemon/src/index.ts
+  s_085b2f0c2933df::t_9362bee5dd881a 2,4,10,12
+products/iterbar/cli/src/daemon/daemon.ts
+  s_085b2f0c2933df::t_5651389ba671f4 1,9,57,67
+products/iterbar/cli/src/daemon/http.ts
+  s_085b2f0c2933df::t_87b82b589d6fe8 3,17
+products/iterbar/cli/src/daemon/routes.ts
+  s_085b2f0c2933df::t_ec567d009d3409 32,312,344
+products/iterbar/cli/src/store/files.ts
+  s_085b2f0c2933df::t_ee29802e8337d0 4,7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae1594538017ea89b51c23e76df074869109aaa1",
+  "prompts": {},
+  "sessions": {
+    "s_085b2f0c2933df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26104-d005-7c20-bb4c-c0c7b89356b5",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_4f34e507ad5527": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26107-bfbf-7e10-99a9-82ca218d4790",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_d6fd771711219e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10081b67-8ccb-4411-bb43-2a39ceb54b4e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
