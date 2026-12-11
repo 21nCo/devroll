@@ -1,0 +1,23 @@
+products/diffpanel/storage/package.json
+  s_a161acd5d9ede9::t_3174285e8037ad 19-23,35
+products/diffpanel/storage/src/reviews/index.ts
+  s_a161acd5d9ede9::t_c21987b5234759 1
+products/diffpanel/storage/src/reviews/review-store.test.ts
+  s_a161acd5d9ede9::t_1ecd86ffc084d7 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fdc59de9b8b73823b003346fb6523ff44dec6b76",
+  "prompts": {},
+  "sessions": {
+    "s_a161acd5d9ede9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22e13741-d5be-40d7-85d6-7fa3b762166f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
