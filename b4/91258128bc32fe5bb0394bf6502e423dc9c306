@@ -1,0 +1,32 @@
+products/diffpanel/storage/src/reviews/schema.ts
+  s_d3a2050e69c34b::t_3cdb2c8b830dbe 1,12-22,79
+products/diffpanel/storage/src/reviews/review-store.ts
+  s_d3a2050e69c34b::t_965fee1ace3fb7 1-2,13,111,126-131,139,154,158,163,177,213,232-234,272,281,284-292,317,323,355,358,363-364,379-380,401
+  s_764e26660df8b9::t_53af4d21e27c86 208-209
+products/diffpanel/storage/src/reviews/review-store.test.ts
+  s_d3a2050e69c34b::t_e9874b7a65fc30 45-50,97,120,152,154-157,177-181,185,197-201,205,215,227-262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b491258128bc32fe5bb0394bf6502e423dc9c306",
+  "prompts": {},
+  "sessions": {
+    "s_764e26660df8b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a265ac-d1eb-72d3-8514-dfc0b9680dc4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_d3a2050e69c34b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a265e6-42a7-7410-8c12-f85bc2e746a4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
