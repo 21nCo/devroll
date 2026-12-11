@@ -1,0 +1,37 @@
+products/diffpanel/storage/src/reviews/review-store.test.ts
+  s_fe3bb107fde446::t_299535af125477 1-225
+pnpm-lock.yaml
+  s_764e26660df8b9::t_e59dd2497a56b5 209-211,218-220,684-771,1631-1654,1658-1675,2275-2277,2733-2827,3389-3392,3566-3568,3634-3636,4629-4809,5537-5569,5572-5583,6307-6308,6768-6773,7419-7420,7578-7581,7636-7637
+products/diffpanel/storage/package.json
+  s_764e26660df8b9::t_82a85023a55c2b 38,41-42
+products/diffpanel/storage/src/index.ts
+  s_764e26660df8b9::t_3e560acca2fff9 2
+products/diffpanel/storage/src/reviews/review-store.ts
+  s_764e26660df8b9::t_53af4d21e27c86 1-382
+products/diffpanel/storage/src/reviews/schema.ts
+  s_764e26660df8b9::t_95f0c7c461e725 1-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d743853022bf81c09b417e5d6d59f70f509df1d0",
+  "prompts": {},
+  "sessions": {
+    "s_764e26660df8b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a265ac-d1eb-72d3-8514-dfc0b9680dc4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_fe3bb107fde446": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f93fd335-1817-41b8-a88b-b6a3f1360ec6",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
