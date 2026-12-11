@@ -1,0 +1,260 @@
+import { z } from "zod";
+import { canonicalReviewJson, type ReviewRequest, type ReviewRequestItem } from "./request.js";
+
+const timestamp = z.iso.datetime({ offset: true });
+const snapshot = z.string().regex(/^[a-f0-9]{64}$/);
+const nonBlankText = z.string().refine((value) => value.trim().length > 0, "Expected non-blank text");
+const decisionSchema = z.strictObject({
+  itemId: nonBlankText,
+  actionId: nonBlankText,
+  kind: z.enum(["accept", "reject", "later", "custom"]),
+  label: nonBlankText,
+  outcome: nonBlankText,
+  comment: z.string().nullable(),
+  decidedAt: timestamp,
+  via: z.enum(["item", "accept-rest"]),
+  basis: z.enum(["current", "stale"]),
+});
+
+export const reviewDecisionsSchema = z.strictObject({
+  schema: z.literal("diffpanel.decisions/1"),
+  reviewId: nonBlankText,
+  revision: z.number().int().positive(),
+  snapshot,
+  state: z.enum(["open", "submitted"]),
+  submittedAt: timestamp.nullable(),
+  decisions: z.array(decisionSchema),
+  open: z.array(z.string()),
+  stale: z.array(z.string()),
+  summary: z.string(),
+}).refine(({ state, submittedAt }) => (state === "submitted") === (submittedAt !== null), {
+  path: ["submittedAt"],
+  message: "Submitted reviews require a timestamp. Open reviews require null.",
+}).superRefine(({ decisions, open }, ctx) => {
+  const decidedIds = new Set<string>();
+  for (const [index, { itemId }] of decisions.entries()) {
+    if (decidedIds.has(itemId)) {
+      ctx.addIssue({ code: "custom", path: ["decisions", index, "itemId"], message: "Duplicate decision for this item" });
+    }
+    decidedIds.add(itemId);
+  }
+  for (const [index, itemId] of open.entries()) {
+    if (decidedIds.has(itemId)) {
+      ctx.addIssue({ code: "custom", path: ["open", index], message: "A decided item cannot be open" });
+    }
+  }
+});
+
+export type ReviewDecision = z.infer<typeof decisionSchema>;
+export type ReviewDecisions = z.infer<typeof reviewDecisionsSchema>;
+
+type ItemDecision = { itemId: string; actionId: string; comment?: string; decidedAt: string };
+
+export type ReviewDecisionOperation = (
+  | ({ type: "decide" } & ItemDecision)
+  | ({ type: "change" } & ItemDecision)
+  | { type: "clear"; itemId: string }
+  | { type: "accept-rest"; decidedAt: string }
+  | { type: "submit"; submittedAt: string }
+  | { type: "reopen" }
+  | { type: "carry-over"; request: ReviewRequest; snapshot: string }
+) & {
+  /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
+  staleItemIds?: readonly string[];
+};
+
+type Rejection =
+  | "request-mismatch"
+  | "review-submitted"
+  | "review-open"
+  | "unknown-item"
+  | "already-decided"
+  | "not-decided"
+  | "unknown-action"
+  | "comment-required"
+  | "invalid-timestamp"
+  | "invalid-revision"
+  | "invalid-snapshot";
+
+export type ReviewDecisionResult =
+  | { ok: true; decisions: ReviewDecisions; clearedItemIds: string[] }
+  | { ok: false; reason: Rejection };
+
+type ReviewState = Pick<ReviewDecisions, "snapshot" | "state" | "submittedAt">;
+
+function buildDecisions(
+  request: ReviewRequest,
+  review: ReviewState,
+  byItem: ReadonlyMap<string, ReviewDecision>,
+  staleIds: ReadonlySet<string>,
+): ReviewDecisions {
+  const decisions: ReviewDecision[] = [];
+  const open: string[] = [];
+  const stale: string[] = [];
+  const counts = new Map<string, number>();
+
+  for (const { id } of request.items) {
+    if (staleIds.has(id)) stale.push(id);
+    const decision = byItem.get(id);
+    if (decision) {
+      decisions.push(decision);
+      const label = decision.label.toLowerCase();
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    } else {
+      open.push(id);
+    }
+  }
+
+  const labels = [...counts].map(([label, count]) => `${count} ${label}`).join(", ");
+  const decided = `${decisions.length} of ${request.items.length} decided`;
+  const breakdown = labels ? `: ${labels}` : "";
+  const remaining = open.length ? `; ${open.length} still open` : "";
+  return {
+    schema: "diffpanel.decisions/1",
+    reviewId: request.reviewId,
+    revision: request.revision,
+    snapshot: review.snapshot,
+    state: review.state,
+    submittedAt: review.submittedAt,
+    decisions,
+    open,
+    stale,
+    summary: `${decided}${breakdown}${remaining}.`,
+  };
+}
+
+/** Start an open review from a validated request and its published snapshot hash. */
+export function createReviewDecisions(
+  request: ReviewRequest,
+  publishedSnapshot: string,
+  staleItemIds: readonly string[] = [],
+): ReviewDecisions {
+  return buildDecisions(request, {
+    snapshot: snapshot.parse(publishedSnapshot),
+    state: "open",
+    submittedAt: null,
+  }, new Map(), new Set(staleItemIds));
+}
+
+function recordDecision(
+  itemId: string,
+  action: ReviewRequestItem["actions"][number],
+  decidedAt: string,
+  via: ReviewDecision["via"],
+  basis: ReviewDecision["basis"],
+  comment: string | null,
+): ReviewDecision {
+  return {
+    itemId,
+    actionId: action.id,
+    kind: action.kind,
+    label: action.label,
+    outcome: action.outcome,
+    comment,
+    decidedAt,
+    via,
+    basis,
+  };
+}
+
+function carryOver(
+  request: ReviewRequest,
+  decisions: ReviewDecisions,
+  operation: Extract<ReviewDecisionOperation, { type: "carry-over" }>,
+  staleIds: ReadonlySet<string>,
+): ReviewDecisionResult {
+  const next = operation.request;
+  if (next.reviewId !== request.reviewId || next.revision <= request.revision) {
+    return { ok: false, reason: "invalid-revision" };
+  }
+  if (!snapshot.safeParse(operation.snapshot).success) return { ok: false, reason: "invalid-snapshot" };
+
+  const previousItems = new Map(request.items.map((item) => [item.id, item]));
+  const nextItems = new Map(next.items.map((item) => [item.id, item]));
+  const carried = new Map<string, ReviewDecision>();
+  const clearedItemIds: string[] = [];
+  for (const decision of decisions.decisions) {
+    const previous = previousItems.get(decision.itemId);
+    const item = nextItems.get(decision.itemId);
+    if (previous && item?.actions.some(({ id }) => id === decision.actionId) &&
+        canonicalReviewJson(previous) === canonicalReviewJson(item)) {
+      carried.set(decision.itemId, decision);
+    } else {
+      clearedItemIds.push(decision.itemId);
+    }
+  }
+  return {
+    ok: true,
+    decisions: buildDecisions(next, { ...decisions, snapshot: operation.snapshot }, carried, staleIds),
+    clearedItemIds,
+  };
+}
+
+/**
+ * Apply an operation to decisions for the given validated request without mutating either input.
+ * The caller authorizes the operation and serializes writes against the current revision.
+ */
+export function reduceReviewDecisions(
+  request: ReviewRequest,
+  decisions: ReviewDecisions,
+  operation: ReviewDecisionOperation,
+): ReviewDecisionResult {
+  if (request.reviewId !== decisions.reviewId || request.revision !== decisions.revision) {
+    return { ok: false, reason: "request-mismatch" };
+  }
+  if (decisions.state === "submitted" && operation.type !== "reopen") {
+    return { ok: false, reason: "review-submitted" };
+  }
+  const staleIds = new Set(operation.staleItemIds ?? decisions.stale);
+  if (operation.type === "carry-over") return carryOver(request, decisions, operation, staleIds);
+
+  const byItem = new Map(decisions.decisions.map((decision) => [decision.itemId, decision]));
+  let review: ReviewState = decisions;
+
+  switch (operation.type) {
+    case "decide":
+    case "change":
+    case "clear": {
+      const item = request.items.find(({ id }) => id === operation.itemId);
+      if (!item) return { ok: false, reason: "unknown-item" };
+      if (operation.type === "decide") {
+        if (byItem.has(item.id)) return { ok: false, reason: "already-decided" };
+      } else if (!byItem.has(item.id)) {
+        return { ok: false, reason: "not-decided" };
+      }
+      if (operation.type === "clear") {
+        byItem.delete(item.id);
+        break;
+      }
+
+      const action = item.actions.find(({ id }) => id === operation.actionId);
+      if (!action) return { ok: false, reason: "unknown-action" };
+      const comment = operation.comment?.trim() ? operation.comment : null;
+      if (comment === null && item.comment.requiredFor.includes(action.id)) {
+        return { ok: false, reason: "comment-required" };
+      }
+      if (!timestamp.safeParse(operation.decidedAt).success) return { ok: false, reason: "invalid-timestamp" };
+      const basis = staleIds.has(item.id) ? "stale" : "current";
+      byItem.set(item.id, recordDecision(item.id, action, operation.decidedAt, "item", basis, comment));
+      break;
+    }
+    case "accept-rest":
+      if (!timestamp.safeParse(operation.decidedAt).success) return { ok: false, reason: "invalid-timestamp" };
+      for (const item of request.items) {
+        if (byItem.has(item.id) || staleIds.has(item.id) ||
+            item.comment.requiredFor.includes(item.recommended)) continue;
+        const action = item.actions.find(({ id }) => id === item.recommended);
+        if (action) byItem.set(item.id, recordDecision(item.id, action, operation.decidedAt, "accept-rest", "current", null));
+      }
+      break;
+    case "submit":
+      if (!timestamp.safeParse(operation.submittedAt).success) return { ok: false, reason: "invalid-timestamp" };
+      review = { ...review, state: "submitted", submittedAt: operation.submittedAt };
+      break;
+    case "reopen":
+      if (decisions.state === "open") return { ok: false, reason: "review-open" };
+      review = { ...review, state: "open", submittedAt: null };
+      break;
+  }
+  return { ok: true, decisions: buildDecisions(request, review, byItem, staleIds), clearedItemIds: [] };
+}
