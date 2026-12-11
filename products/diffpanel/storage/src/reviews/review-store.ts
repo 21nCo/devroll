@@ -1,0 +1,382 @@
+import { mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
+import Database from "better-sqlite3";
+import {
+  canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, validateReviewRequest,
+  type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
+  type ReviewDecisions, type ReviewRequest,
+} from "diffpanel";
+import { defaultDiffpanelHome } from "../paths.js";
+import { initializeReviewSchema, reviewTables } from "./schema.js";
+
+export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
+export type ReviewProgressStatus = "working" | "applied";
+
+export interface ReviewProgress {
+  itemId: string;
+  status: ReviewProgressStatus;
+  note: string | null;
+}
+
+export interface ReviewReply {
+  id: number;
+  itemId: string;
+  text: string;
+  createdAt: string;
+}
+
+type ReviewEventDetail =
+  | { kind: "decided" | "changed"; itemId: string; decision: ReviewDecision }
+  | { kind: "cleared"; itemId: string }
+  | { kind: "refresh_requested"; itemId: string | null }
+  | { kind: "submitted" | "reopened"; itemId: null }
+  | ({ kind: "progress" } & ReviewProgress)
+  | ({ kind: "reply" } & ReviewReply);
+
+export type ReviewEvent = ReviewEventDetail & {
+  sequence: number;
+  reviewId: string;
+  revision: number;
+  createdAt: string;
+};
+
+export interface ReviewPublication {
+  reviewId: string;
+  revision: number;
+  snapshot: string;
+}
+
+export interface StoredDecisionReview {
+  request: ReviewRequest;
+  decisions: ReviewDecisions;
+  progress: ReviewProgress[];
+  replies: ReviewReply[];
+  /** The last event observed for this review, or zero before its first event. */
+  cursor: number;
+}
+
+export interface StoredReviewSummary {
+  reviewId: string;
+  revision: number;
+  title: string;
+  state: ReviewDecisions["state"];
+  createdAt: string;
+  submittedAt: string | null;
+}
+
+type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
+  "review-submitted" | "unknown-item" | "stale-decision";
+
+export class ReviewStoreError extends Error {
+  constructor(readonly code: ReviewStoreErrorCode, message: string = code) {
+    super(message);
+    this.name = "ReviewStoreError";
+  }
+}
+
+interface ReviewRow {
+  review_id: string;
+  revision: number;
+  title: string;
+  state: ReviewDecisions["state"];
+  created_at: string;
+  submitted_at: string | null;
+}
+
+interface RevisionRow {
+  request_json: string;
+  snapshot: string;
+}
+
+interface ProgressRow {
+  item_id: string;
+  status: ReviewProgressStatus;
+  note: string | null;
+}
+
+interface ReplyRow {
+  id: number;
+  item_id: string;
+  text: string;
+  created_at: string;
+}
+
+interface EventRow {
+  sequence: number;
+  review_id: string;
+  revision: number;
+  detail_json: string;
+  created_at: string;
+}
+
+const decisionOperations = new Set(["decide", "change", "clear", "accept-rest", "submit", "reopen"]);
+const newestEvent = [{ field: "sequence", direction: "desc" }] as const;
+
+function eq(field: string, value: string | number): WhereClause {
+  return { field, operator: "eq", value };
+}
+
+function revisionWhere(reviewId: string, revision: number): WhereClause[] {
+  return [eq("review_id", reviewId), eq("revision", revision)];
+}
+
+function toReply(row: ReplyRow): ReviewReply {
+  return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
+}
+
+async function appendEvent(tx: TransactionAdapter, reviewId: string, revision: number, detail: ReviewEventDetail) {
+  await tx.create({ model: "events", data: {
+    review_id: reviewId, revision, kind: detail.kind, item_id: detail.itemId,
+    detail_json: JSON.stringify(detail), created_at: detail.kind === "reply" ? detail.createdAt : new Date().toISOString(),
+  } });
+}
+
+async function eventCursor(tx: TransactionAdapter, where: WhereClause[]): Promise<number> {
+  const [latest] = await tx.findMany<{ sequence: number }>({
+    model: "events", where, select: ["sequence"], orderBy: [...newestEvent], limit: 1,
+  });
+  return latest?.sequence ?? 0;
+}
+
+async function readRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
+  const where = revisionWhere(reviewId, revision);
+  const revisionRow = await tx.findOne<RevisionRow>({ model: "revisions", where });
+  if (!revisionRow) return null;
+  const row = await tx.findOne<{ decisions_json: string }>({ model: "decisions", where });
+  if (!row) throw new Error(`Missing decisions for review ${reviewId} revision ${revision}`);
+  return {
+    request: JSON.parse(revisionRow.request_json) as ReviewRequest,
+    decisions: JSON.parse(row.decisions_json) as ReviewDecisions,
+  };
+}
+
+async function currentRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
+  const review = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", reviewId)] });
+  if (!review) throw new ReviewStoreError("review-not-found");
+  if (review.revision !== revision) throw new ReviewStoreError("invalid-revision");
+  return requireRevision(tx, reviewId, revision);
+}
+
+async function requireRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
+  const current = await readRevision(tx, reviewId, revision);
+  if (!current) throw new Error(`Missing current revision for review ${reviewId}`);
+  return current;
+}
+
+function requireItem(request: ReviewRequest, itemId: string): void {
+  if (!request.items.some((item) => item.id === itemId)) throw new ReviewStoreError("unknown-item");
+}
+
+function decisionEvents(
+  before: ReviewDecisions, after: ReviewDecisions, operation: StoredDecisionOperation,
+): ReviewEventDetail[] {
+  switch (operation.type) {
+    case "decide":
+    case "change": {
+      const decision = after.decisions.find(({ itemId }) => itemId === operation.itemId)!;
+      return [{ kind: operation.type === "decide" ? "decided" : "changed", itemId: decision.itemId, decision }];
+    }
+    case "clear": return [{ kind: "cleared", itemId: operation.itemId }];
+    case "accept-rest": {
+      const open = new Set(before.open);
+      return after.decisions.filter(({ itemId }) => open.has(itemId))
+        .map((decision) => ({ kind: "decided", itemId: decision.itemId, decision }));
+    }
+    case "submit": return [{ kind: "submitted", itemId: null }];
+    case "reopen": return [{ kind: "reopened", itemId: null }];
+  }
+}
+
+/** Local review library. The daemon owns writes and drains pending operations before closing it. */
+export class ReviewStore {
+  private constructor(readonly databasePath: string, private readonly db: Adapter) {}
+
+  static async open(home = defaultDiffpanelHome()): Promise<ReviewStore> {
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    const databasePath = join(await realpath(home), "reviews.sqlite");
+    const [{ kyselyAdapter }, { Kysely, SqliteDialect }] = await Promise.all([
+      import("@superfunctions/db/adapters"), import("kysely"),
+    ]);
+    const database = new Database(databasePath);
+    const kysely = new Kysely({ dialect: new SqliteDialect({ database }) });
+    const db = kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables });
+    try {
+      await initializeReviewSchema(db);
+      return new ReviewStore(databasePath, db);
+    } catch (error) {
+      await db.close();
+      throw error;
+    }
+  }
+
+  close(): Promise<void> {
+    return this.db.close();
+  }
+
+  async publish(input: unknown, staleItemIds?: readonly string[]): Promise<ReviewPublication> {
+    const parsed = validateReviewRequest(input);
+    if (!parsed.valid) throw new ReviewStoreError("invalid-input", parsed.errors.join("\n"));
+    const { request } = parsed;
+    const { reviewId, revision } = request;
+    const snapshot = await hashReviewSnapshot(request);
+    const receipt = { reviewId, revision, snapshot };
+    return this.db.transaction(async (tx) => {
+      const where = revisionWhere(reviewId, revision);
+      const existing = await tx.findOne<RevisionRow>({ model: "revisions", where });
+      if (existing) {
+        if (existing.snapshot !== snapshot) throw new ReviewStoreError("revision-conflict");
+        return receipt;
+      }
+
+      const reviewWhere = [eq("review_id", reviewId)];
+      const review = await tx.findOne<ReviewRow>({ model: "reviews", where: reviewWhere });
+      const latest = { revision, title: request.title };
+      let decisions: ReviewDecisions;
+      let cleared: string[] = [];
+      if (review) {
+        const prior = await requireRevision(tx, reviewId, review.revision);
+        const result = reduceReviewDecisions(prior.request, prior.decisions, {
+          type: "carry-over", request, snapshot, staleItemIds,
+        });
+        if (!result.ok) {
+          if (result.reason === "invalid-revision" || result.reason === "review-submitted") {
+            throw new ReviewStoreError(result.reason);
+          }
+          throw new Error(`Could not carry over decisions: ${result.reason}`);
+        }
+        ({ decisions, clearedItemIds: cleared } = result);
+        await tx.update({ model: "reviews", where: reviewWhere, data: latest });
+      } else {
+        decisions = createReviewDecisions(request, snapshot, staleItemIds);
+        await tx.create({ model: "reviews", data: {
+          review_id: reviewId, ...latest, state: decisions.state, created_at: request.createdAt,
+        } });
+      }
+
+      const key = { review_id: reviewId, revision };
+      await tx.create({ model: "revisions", data: { ...key, request_json: canonicalReviewJson(request), snapshot } });
+      await tx.create({ model: "decisions", data: { ...key, decisions_json: JSON.stringify(decisions) } });
+      for (const itemId of cleared) await appendEvent(tx, reviewId, revision, { kind: "cleared", itemId });
+      return receipt;
+    });
+  }
+
+  async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
+    const rows = await this.db.findMany<ReviewRow>({
+      model: "reviews", where: state ? [eq("state", state)] : [],
+      orderBy: [{ field: "created_at", direction: "desc" }, { field: "review_id", direction: "asc" }],
+    });
+    return rows.map((row) => ({
+      reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
+      createdAt: row.created_at, submittedAt: row.submitted_at,
+    }));
+  }
+
+  getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {
+    return this.db.transaction(async (tx) => {
+      const reviewWhere = [eq("review_id", reviewId)];
+      const selected = revision ?? (await tx.findOne<ReviewRow>({ model: "reviews", where: reviewWhere }))?.revision;
+      if (selected === undefined) return null;
+      const stored = await readRevision(tx, reviewId, selected);
+      if (!stored) return null;
+      const where = revisionWhere(reviewId, selected);
+      const progress = await tx.findMany<ProgressRow>({ model: "progress", where, orderBy: [{ field: "item_id", direction: "asc" }] });
+      const replies = await tx.findMany<ReplyRow>({ model: "replies", where, orderBy: [{ field: "id", direction: "asc" }] });
+      return {
+        ...stored,
+        progress: progress.map(({ item_id: itemId, status, note }) => ({ itemId, status, note })),
+        replies: replies.map(toReply),
+        cursor: await eventCursor(tx, reviewWhere),
+      };
+    });
+  }
+
+  applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<ReviewDecisionResult> {
+    return this.db.transaction(async (tx) => {
+      if (!decisionOperations.has(operation.type)) throw new ReviewStoreError("invalid-input", "Unknown decision operation");
+      const current = await currentRevision(tx, reviewId, revision);
+      const result = reduceReviewDecisions(current.request, current.decisions, operation);
+      if (!result.ok) return result;
+
+      const where = revisionWhere(reviewId, revision);
+      await tx.update({ model: "decisions", where, data: { decisions_json: JSON.stringify(result.decisions) } });
+      if (result.decisions.state !== current.decisions.state) {
+        await tx.update({ model: "reviews", where: [eq("review_id", reviewId)], data: {
+          state: result.decisions.state, submitted_at: result.decisions.submittedAt,
+        } });
+      }
+      for (const detail of decisionEvents(current.decisions, result.decisions, operation)) {
+        if (detail.kind === "changed" || detail.kind === "cleared") {
+          await tx.delete({ model: "progress", where: [...where, eq("item_id", detail.itemId)] });
+        }
+        await appendEvent(tx, reviewId, revision, detail);
+      }
+      return result;
+    });
+  }
+
+  requestRefresh(reviewId: string, revision: number, itemId: string | null = null): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      const { request, decisions } = await currentRevision(tx, reviewId, revision);
+      if (decisions.state === "submitted") throw new ReviewStoreError("review-submitted");
+      if (itemId !== null) requireItem(request, itemId);
+      await appendEvent(tx, reviewId, revision, { kind: "refresh_requested", itemId });
+    });
+  }
+
+  /** Use the cursor read alongside the agent's decision. Item changes invalidate older cursors. */
+  setProgress(
+    reviewId: string, revision: number, itemId: string, decisionCursor: number,
+    status: ReviewProgressStatus, note: string | null = null,
+  ): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      if (!Number.isSafeInteger(decisionCursor) || decisionCursor < 0 ||
+          (status !== "working" && status !== "applied") || (note !== null && typeof note !== "string")) {
+        throw new ReviewStoreError("invalid-input", "Invalid progress");
+      }
+      const { request, decisions } = await currentRevision(tx, reviewId, revision);
+      requireItem(request, itemId);
+      const where = [...revisionWhere(reviewId, revision), eq("item_id", itemId)];
+      const lastDecision = await eventCursor(tx, [
+        ...where, { field: "kind", operator: "in", value: ["decided", "changed", "cleared"] },
+      ]);
+      const latest = await eventCursor(tx, [eq("review_id", reviewId)]);
+      if (!decisions.decisions.some((decision) => decision.itemId === itemId) ||
+          decisionCursor < lastDecision || decisionCursor > latest) throw new ReviewStoreError("stale-decision");
+      await tx.upsert({ model: "progress", where,
+        conflictTarget: ["review_id", "revision", "item_id"],
+        create: { review_id: reviewId, revision, item_id: itemId, status, note }, update: { status, note },
+      });
+      await appendEvent(tx, reviewId, revision, { kind: "progress", itemId, status, note });
+    });
+  }
+
+  reply(reviewId: string, revision: number, itemId: string, text: string): Promise<ReviewReply> {
+    return this.db.transaction(async (tx) => {
+      if (typeof text !== "string" || !text.trim()) throw new ReviewStoreError("invalid-input", "Reply cannot be blank");
+      const { request } = await currentRevision(tx, reviewId, revision);
+      requireItem(request, itemId);
+      const row = await tx.create<ReplyRow>({ model: "replies", data: {
+        review_id: reviewId, revision, item_id: itemId, text, created_at: new Date().toISOString(),
+      } });
+      const reply = toReply(row);
+      await appendEvent(tx, reviewId, revision, { kind: "reply", ...reply });
+      return reply;
+    });
+  }
+
+  async listEvents(reviewId: string, afterSequence = 0, limit = 100): Promise<ReviewEvent[]> {
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+      throw new ReviewStoreError("invalid-input", "Invalid event cursor or limit");
+    }
+    const rows = await this.db.findMany<EventRow>({
+      model: "events", where: [eq("review_id", reviewId), { field: "sequence", operator: "gt", value: afterSequence }],
+      orderBy: [{ field: "sequence", direction: "asc" }], limit,
+    });
+    return rows.map((row) => ({
+      ...JSON.parse(row.detail_json) as ReviewEventDetail,
+      sequence: row.sequence, reviewId: row.review_id, revision: row.revision, createdAt: row.created_at,
+    }));
+  }
+}
