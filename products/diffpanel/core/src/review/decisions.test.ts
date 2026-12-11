@@ -96,32 +96,23 @@ describe("diffpanel.decisions/1", () => {
   });
 
   it.each([
-    { state: "open", submittedAt: time },
-    { state: "submitted", submittedAt: null },
-  ])("rejects $state records with submittedAt $submittedAt", (patch) => {
+    { name: "an open review with a submission timestamp", patch: () => ({ submittedAt: time }) },
+    { name: "a submitted review without a submission timestamp", patch: () => ({ state: "submitted" }) },
+    { name: "a blank review ID", patch: () => ({ reviewId: "" }) },
+    ...["itemId", "actionId", "label", "outcome"].map((field) => ({
+      name: `a blank decision ${field}`,
+      patch: (review: ReviewDecisions) => ({
+        decisions: review.decisions.map((decision) => ({ ...decision, [field]: " \t" })),
+      }),
+    })),
+    {
+      name: "duplicate decisions",
+      patch: (review: ReviewDecisions) => ({ decisions: [...review.decisions, ...review.decisions] }),
+    },
+    { name: "an item both decided and open", patch: () => ({ open: ["reader"] }) },
+  ])("rejects $name", ({ patch }) => {
     const review = recorded(request(item("reader")), "reader");
-    expect(reviewDecisionsSchema.safeParse({ ...review, ...patch }).success).toBe(false);
-  });
-
-  it("rejects a blank review ID", () => {
-    const review = recorded(request(item("reader")), "reader");
-    expect(reviewDecisionsSchema.safeParse({ ...review, reviewId: "" }).success).toBe(false);
-  });
-
-  it.each(["itemId", "actionId", "label", "outcome"])("rejects a blank decision %s", (field) => {
-    const review = recorded(request(item("reader")), "reader");
-    const decisions = review.decisions.map((decision) => ({ ...decision, [field]: " \t" }));
-    expect(reviewDecisionsSchema.safeParse({ ...review, decisions }).success).toBe(false);
-  });
-
-  it.each([
-    { name: "duplicate decisions", duplicate: true },
-    { name: "an item both decided and open", duplicate: false },
-  ])("rejects $name", ({ duplicate }) => {
-    const review = recorded(request(item("reader")), "reader");
-    if (duplicate) review.decisions.push(...review.decisions);
-    else review.open.push("reader");
-    expect(reviewDecisionsSchema.safeParse(review).success).toBe(false);
+    expect(reviewDecisionsSchema.safeParse({ ...review, ...patch(review) }).success).toBe(false);
   });
 
   it.each([
