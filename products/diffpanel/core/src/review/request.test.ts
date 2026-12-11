@@ -241,7 +241,15 @@ describe("diffpanel.review/1", () => {
 });
 
 describe("review snapshot", () => {
-  it("uses compact canonical UTF-8 JSON and the standard SHA-256 digest", async () => {
+  it.each([
+    { label: "schema keys", extraKeys: {}, expectedRequester: '{"agent":"Example agent"}' },
+    {
+      label: "mixed-case and non-ASCII keys",
+      // Exercise the serializer's ordering with keys outside the strict request schema.
+      extraKeys: { "é": 4, a: 3, _: 2, B: 1 },
+      expectedRequester: '{"B":1,"_":2,"a":3,"agent":"Example agent","é":4}',
+    },
+  ])("uses compact canonical UTF-8 JSON and SHA-256 for $label", async ({ extraKeys, expectedRequester }) => {
     const request = reviewRequestSchema.parse({
       schema: "diffpanel.review/1",
       reviewId: "example-review",
@@ -253,11 +261,12 @@ describe("review snapshot", () => {
       groups: [{ id: "a", title: "Options" }],
       items: [],
     });
+    const snapshot = { ...request, requestedBy: { ...request.requestedBy, ...extraKeys } };
     const expected = '{"ask":"Choose an option.","createdAt":"2026-01-01T00:00:00Z","groups":[{"id":"a","title":"Options"}],'
-      + '"items":[],"requestedBy":{"agent":"Example agent"},"reviewId":"example-review","revision":1,'
+      + `"items":[],"requestedBy":${expectedRequester},"reviewId":"example-review","revision":1,`
       + '"schema":"diffpanel.review/1","title":"Éxample"}';
-    expect(canonicalReviewJson(request)).toBe(expected);
-    expect(await hashReviewSnapshot(request)).toBe(createHash("sha256").update(expected).digest("hex"));
+    expect(canonicalReviewJson(snapshot)).toBe(expected);
+    expect(await hashReviewSnapshot(snapshot)).toBe(createHash("sha256").update(expected).digest("hex"));
   });
 
   it("ignores object key order at every level and preserves array order", async () => {

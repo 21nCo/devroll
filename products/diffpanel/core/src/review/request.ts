@@ -264,7 +264,12 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 function canonicalJson(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  const properties = Object.keys(value).sort().flatMap((key) => {
+  // Compare UTF-16 code units so the snapshot is independent of the runtime locale.
+  const keys = Object.keys(value).sort((left, right) => {
+    if (left === right) return 0;
+    return left < right ? -1 : 1;
+  });
+  const properties = keys.flatMap((key) => {
     const property = value[key];
     return property === undefined ? [] : [`${JSON.stringify(key)}:${canonicalJson(property)}`];
   });
