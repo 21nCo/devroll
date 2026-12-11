@@ -1,0 +1,174 @@
+import { mkdir, readFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
+} from "@devroll/local-daemon";
+import { defaultDiffpanelHome } from "@diffpanel/storage";
+import { ReviewStore } from "@diffpanel/storage/reviews";
+import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
+import { servePage } from "./web.js";
+
+const DEFAULT_PORT = 7377;
+const STOP_TIMEOUT_MS = 5_000;
+const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
+
+function fromBearer(request: IncomingMessage): string | null {
+  return /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? null;
+}
+
+function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined): string | null {
+  const bearer = fromBearer(request);
+  if (!info) return bearer;
+  const { headers } = request;
+  const origin = `http://${info.host}:${info.port}`;
+  if (headers.origin !== undefined && headers.origin !== origin) return bearer;
+
+  // Follow a review link even from another site. Only top-level page navigation can bootstrap the shell.
+  const method = request.method ?? "";
+  const path = URL.parse(request.url ?? "", origin)?.pathname ?? "";
+  const route = matchRoute(method, path);
+  const navigation = route.kind === "found" && route.name === "page" && method === "GET" &&
+    headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document";
+  const sameOrigin = headers["sec-fetch-site"] === "same-origin" &&
+    (method === "GET" || method === "HEAD" || headers.origin === origin);
+  if (!sameOrigin && !navigation) return bearer;
+
+  // Same-origin fetches need no CORS grant. Adapt them to the shared daemon's token policy after
+  // checking the browser-only Fetch Metadata and Origin above. The shared check still validates Host.
+  delete headers.origin;
+  delete headers["sec-fetch-site"];
+  return request.headers.authorization === undefined ? info.token : bearer;
+}
+
+export async function startReviewDaemon({
+  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
+} = {}) {
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const streams = new AbortController();
+  const pending = new Set<Promise<void>>();
+  let info: LocalDaemonInfo | undefined;
+  let store: Promise<ReviewStore> | undefined;
+  const daemon = await startLocalDaemon<ReviewRoute, LocalDaemonInfo>({
+    name: "Diffpanel",
+    dataDirectory: home,
+    port,
+    describe(address) {
+      info = address;
+      store = ReviewStore.open(home);
+      // The store starts under the daemon lock. Surface a startup error once discovery completes.
+      void store.catch(() => undefined);
+      return address;
+    },
+    readToken: (request) => readToken(request, info),
+    async onClose() {
+      streams.abort();
+      await Promise.allSettled(pending);
+      await (await store?.catch(() => undefined))?.close();
+    },
+    routes: {
+      match: matchRoute,
+      async handle(route, context) {
+        if (!context.ready()) throw new DaemonHttpError(503, "starting", "Diffpanel is starting");
+        if (route === "stop") {
+          if (!fromBearer(context.request)) throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
+          sendEmpty(context.response, 204, { ...context.headers, connection: "close" });
+          streams.abort();
+          context.shutdown();
+          return;
+        }
+        if (route === "page" || route === "asset") return servePage(route, context, assets);
+        const operation = store!.then((db) => handleReviewRoute(route, context, db, streams.signal));
+        pending.add(operation);
+        try {
+          await operation;
+        } finally {
+          pending.delete(operation);
+        }
+      },
+    },
+  }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") throw new Error(`Diffpanel port ${port} is already in use.`, { cause: error });
+    throw error;
+  });
+  try {
+    await store;
+    return {
+      ...daemon,
+      close() {
+        streams.abort();
+        return daemon.close();
+      },
+    };
+  } catch (error) {
+    await daemon.close();
+    throw error;
+  }
+}
+
+type Discovery = Pick<LocalDaemonInfo, "host" | "port" | "token">;
+
+async function readDiscovery(home: string): Promise<Discovery | null> {
+  try {
+    const info = JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as Partial<Discovery> | null;
+    if (info?.host === DAEMON_HOST && typeof info.port === "number" &&
+        Number.isInteger(info.port) && info.port > 0 && info.port <= 65535 &&
+        typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token)) {
+      return { host: info.host, port: info.port, token: info.token };
+    }
+    throw new Error("Invalid Diffpanel daemon file");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
+  const info = await readDiscovery(home);
+  if (!info) return false;
+  const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
+  const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${info.token}` },
+    redirect: "error",
+    signal,
+  }).catch((error: Error) => {
+    if ((error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED") return null;
+    throw error;
+  });
+  if (!response) return false;
+  if (response.status !== 204) {
+    await response.body?.cancel();
+    throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+  }
+  while ((await readDiscovery(home))?.token === info.token) await sleep(25, undefined, { signal });
+  return true;
+}
+
+export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {
+  if (stop) {
+    if (port !== undefined) throw new Error("--stop uses the running daemon's port.");
+    process.stdout.write(await stopReviewDaemon() ? "Diffpanel daemon stopped.\n" : "No Diffpanel daemon is running.\n");
+    return;
+  }
+
+  const value = port ?? process.env.DIFFPANEL_PORT ?? String(DEFAULT_PORT);
+  const selectedPort = Number(value);
+  if (!/^\d+$/.test(value) || selectedPort > 65535) throw new Error("Expected a port from 0 to 65535.");
+  const daemon = await startReviewDaemon({ port: selectedPort });
+  const close = () => void daemon.close().catch((error: unknown) => {
+    process.stderr.write(`diffpanel: ${String(error)}\n`);
+    process.exitCode = 1;
+  });
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
+  try {
+    process.stdout.write(`${daemon.url}\n`);
+    await daemon.closed;
+  } finally {
+    process.removeListener("SIGINT", close);
+    process.removeListener("SIGTERM", close);
+  }
+}

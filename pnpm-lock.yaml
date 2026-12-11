@@ -96,6 +96,9 @@ importers:
 
   products/diffpanel/cli:
     dependencies:
+      '@devfn/ports':
+        specifier: 0.1.2
+        version: 0.1.2
       '@diffpanel/git':
         specifier: '>=0.0.1 <0.1.0'
         version: link:../git
@@ -109,6 +112,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@devroll/local-daemon':
+        specifier: workspace:*
+        version: link:../../../packages/local-daemon
       '@types/node':
         specifier: ^22.15.30
         version: 22.20.1

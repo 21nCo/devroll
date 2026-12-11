@@ -279,6 +279,16 @@ program
     }
   });
 
+program
+  .command("serve")
+  .description("Serve the local Diffpanel review library.")
+  .option("--port <port>", "Loopback port (default: 7377 or DIFFPANEL_PORT)")
+  .option("--stop", "Stop the running review daemon")
+  .action(async (options) => {
+    const { serve } = await import("./serve/index.js");
+    await serve(options);
+  });
+
 program.parseAsync(process.argv).catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`diffpanel: ${message}\n`);
