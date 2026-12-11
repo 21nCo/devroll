@@ -1,0 +1,21 @@
+products/diffpanel/core/src/review/decisions.test.ts
+  s_166d85edf31283::t_1708627bc860c6 98-126,234
+products/diffpanel/core/src/review/decisions.ts
+  s_166d85edf31283::t_a30532e2aa27ae 6,8-9,11-12,21,30-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70bd588975c12b5737938a166171bfd22f749778",
+  "prompts": {},
+  "sessions": {
+    "s_166d85edf31283": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d4b8ea5-d89c-4522-8791-9b1a03085cc5",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
