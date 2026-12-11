@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { hashReviewSnapshot, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReviewStore } from "../index.js";
+import { ReviewStore } from "./index.js";
 
 const reviewId = "release-checklist";
 const time = "2026-04-01T09:30:00Z";
