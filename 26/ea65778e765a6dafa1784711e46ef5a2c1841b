@@ -1,0 +1,19 @@
+products/diffpanel/core/src/review/request.test.ts
+  s_7cff8dfcb7a90c::t_841c12ce4c99d7 114-117,140,150,204,214,222,231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26ea65778e765a6dafa1784711e46ef5a2c1841b",
+  "prompts": {},
+  "sessions": {
+    "s_7cff8dfcb7a90c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d94b67c9-0621-4025-9e21-e5047bf8389b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
