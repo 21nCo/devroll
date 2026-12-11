@@ -16,6 +16,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./reviews": {
+      "types": "./dist/reviews/index.d.ts",
+      "import": "./dist/reviews/index.js",
+      "default": "./dist/reviews/index.js"
     }
   },
   "engines": {
@@ -27,7 +32,7 @@
     "directory": "products/diffpanel/storage"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap --external better-sqlite3",
+    "build": "tsup src/index.ts src/reviews/index.ts --format esm --dts --sourcemap --external better-sqlite3",
     "clean": "rm -rf dist coverage",
     "lint": "eslint src",
     "test": "vitest run",
@@ -35,9 +40,11 @@
   },
   "dependencies": {
     "@diffpanel/generation": ">=0.0.1 <0.1.0",
+    "@superfunctions/db": "0.4.0",
     "diffpanel": ">=0.0.2 <0.1.0",
     "@diffpanel/git": ">=0.0.1 <0.1.0",
-    "better-sqlite3": "^12.2.0"
+    "better-sqlite3": "^12.2.0",
+    "kysely": "^0.29.9"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",

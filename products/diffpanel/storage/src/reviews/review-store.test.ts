@@ -1,0 +1,274 @@
+import { access, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { hashReviewSnapshot, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReviewStore } from "./index.js";
+
+const reviewId = "release-checklist";
+const time = "2026-04-01T09:30:00Z";
+const accept = { id: "ship", kind: "accept", label: "Ship", outcome: "Include it in the release." } as const;
+const later = { id: "hold", kind: "later", label: "Hold", outcome: "Schedule a later release." } as const;
+
+function item(id: string): ReviewRequestItem {
+  return {
+    id, title: `Check ${id}`, group: "release", summary: `Verify the ${id} release step.`,
+    actions: [accept, later], recommended: accept.id, recommendationReason: "Ready for the next release.",
+    comment: { requiredFor: [later.id] }, basis: [],
+  };
+}
+
+function request(revision = 1, items = [item("docs"), item("fixtures"), item("changelog")]): ReviewRequest {
+  return {
+    schema: "diffpanel.review/1", reviewId, revision, title: "Release checklist",
+    ask: "Choose what to include in the release.", requestedBy: { agent: "Test release agent" },
+    createdAt: time, groups: [{ id: "release", title: "Release steps" }], items,
+  };
+}
+
+function decide(itemId: string) {
+  return { type: "decide", itemId, actionId: accept.id, decidedAt: time } as const;
+}
+
+describe("ReviewStore", () => {
+  let home: string;
+  let store: ReviewStore | undefined;
+
+  async function reopen(): Promise<ReviewStore> {
+    await store?.close();
+    store = undefined;
+    store = await ReviewStore.open();
+    return store;
+  }
+
+  async function publishReview(): Promise<ReviewStore> {
+    const db = await reopen();
+    await db.publish(request());
+    return db;
+  }
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "diffpanel-reviews-"));
+    vi.stubEnv("DIFFPANEL_HOME", home);
+  });
+
+  afterEach(async () => {
+    try {
+      await store?.close();
+    } finally {
+      store = undefined;
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reopens the published request, explicit and bulk decisions, and submission", async () => {
+    let db = await reopen();
+    const input = request();
+    const snapshot = await hashReviewSnapshot(input);
+    expect(db.databasePath).toBe(join(await realpath(home), "reviews.sqlite"));
+    expect(await db.publish(input, ["changelog"])).toEqual({ reviewId, revision: 1, snapshot });
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    await db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time });
+    await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time });
+
+    db = await reopen();
+    const stored = await db.getReview(reviewId);
+    expect(stored?.request).toEqual(input);
+    expect(stored?.decisions).toMatchObject({
+      snapshot, state: "submitted", submittedAt: time,
+      decisions: [{ itemId: "docs", via: "item" }, { itemId: "fixtures", via: "accept-rest" }],
+      open: ["changelog"], stale: ["changelog"], summary: "2 of 3 decided: 2 ship; 1 still open.",
+    });
+    expect(await db.listReviews("submitted")).toMatchObject([{ reviewId, revision: 1, submittedAt: time }]);
+    expect(await db.listReviews("open")).toEqual([]);
+    expect(await db.applyDecision(reviewId, 1, { type: "clear", itemId: "docs" }))
+      .toEqual({ ok: false, reason: "review-submitted" });
+
+    const events = await db.listEvents(reviewId);
+    expect(events.map(({ kind, itemId }) => [kind, itemId])).toEqual([
+      ["decided", "docs"], ["decided", "fixtures"], ["submitted", null],
+    ]);
+    expect(stored?.cursor).toBe(events.at(-1)?.sequence);
+  });
+
+  it("rolls back the decisions and the first event when a later event insert fails", async () => {
+    let db = await publishReview();
+
+    // Force SQLite to abort the second event insert, after the decisions and first event were written.
+    const fault = new Database(db.databasePath);
+    try {
+      fault.exec(`CREATE TRIGGER fail_fixture_event BEFORE INSERT ON events
+        WHEN NEW.kind = 'decided' AND NEW.item_id = 'fixtures'
+        BEGIN SELECT RAISE(ABORT, 'test event failure'); END`);
+      await expect(db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time })).rejects.toThrow("test event failure");
+      fault.exec("DROP TRIGGER fail_fixture_event");
+    } finally {
+      fault.close();
+    }
+
+    db = await reopen();
+    expect(await db.listEvents(reviewId)).toEqual([]);
+    expect((await db.getReview(reviewId))?.decisions).toMatchObject({
+      decisions: [], open: ["docs", "fixtures", "changelog"],
+    });
+    expect(await db.applyDecision(reviewId, 1, decide("fixtures"))).toMatchObject({ ok: true });
+  });
+
+  it("pages events in sequence and resumes from the same cursor after a restart", async () => {
+    let db = await publishReview();
+    const other = "separate-review";
+    await db.publish({ ...request(), reviewId: other });
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    await db.applyDecision(other, 1, decide("docs"));
+    await db.applyDecision(reviewId, 1, {
+      ...decide("docs"), type: "change", actionId: later.id, comment: "Schedule the docs for the follow-up.",
+    });
+    const [first] = await db.listEvents(reviewId, 0, 1);
+    if (!first) throw new Error("Expected the first decision event");
+    const [second] = await db.listEvents(reviewId, first.sequence, 1);
+    if (!second) throw new Error("Expected the changed decision event");
+    expect(second).toMatchObject({ kind: "changed", decision: { actionId: later.id } });
+    const [otherEvent] = await db.listEvents(other);
+    expect(otherEvent?.sequence).toBeGreaterThan(first.sequence);
+    expect(second.sequence).toBeGreaterThan(otherEvent!.sequence);
+
+    db = await reopen();
+    await db.applyDecision(reviewId, 1, { type: "clear", itemId: "docs" });
+    await db.requestRefresh(reviewId, 1, "docs");
+    await db.applyDecision(other, 1, { type: "submit", submittedAt: time });
+    await db.applyDecision(other, 1, { type: "reopen" });
+    const tail = await db.listEvents(reviewId, second.sequence);
+    expect(tail.map(({ kind }) => kind)).toEqual(["cleared", "refresh_requested"]);
+    const [third, fourth] = tail;
+    expect(third?.sequence).toBeGreaterThan(second.sequence);
+    expect(fourth?.sequence).toBeGreaterThan(third!.sequence);
+    expect((await db.listEvents(other, otherEvent!.sequence)).map(({ kind }) => kind)).toEqual(["submitted", "reopened"]);
+    expect((await db.getReview(other))?.decisions.state).toBe("open");
+  });
+
+  it("keeps old revisions and carries only decisions on unchanged items", async () => {
+    let db = await publishReview();
+    await db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time });
+    const oldDecision = (await db.getReview(reviewId))!;
+    await db.applyDecision(reviewId, 1, {
+      ...decide("docs"), type: "change", actionId: later.id, comment: "Move the docs to the follow-up.",
+    });
+    const revision = request(2, [item("docs"), { ...item("fixtures"), summary: "Revised fixture scope." }, item("scripts")]);
+    await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time });
+    await expect(db.publish(revision)).rejects.toMatchObject({ code: "review-submitted" });
+    await db.applyDecision(reviewId, 1, { type: "reopen" });
+    const previous = await db.getReview(reviewId, 1);
+    const receipt = await db.publish(revision);
+    expect(await db.publish(revision)).toEqual(receipt);
+    await expect(db.publish({ ...revision, title: "Conflicting revision" })).rejects.toMatchObject({ code: "revision-conflict" });
+    await expect(db.applyDecision(reviewId, 1, { type: "clear", itemId: "docs" })).rejects.toMatchObject({ code: "invalid-revision" });
+
+    db = await reopen();
+    const current = await db.getReview(reviewId);
+    expect(current).toMatchObject({ request: revision, decisions: {
+      revision: 2, snapshot: receipt.snapshot, decisions: [previous?.decisions.decisions[0]], open: ["fixtures", "scripts"],
+    } });
+    expect((await db.getReview(reviewId, 1))?.decisions).toEqual(previous?.decisions);
+    expect(await db.listEvents(reviewId, previous!.cursor)).toMatchObject([
+      { revision: 2, kind: "cleared", itemId: "fixtures" }, { revision: 2, kind: "cleared", itemId: "changelog" },
+    ]);
+    await expect(db.setProgress(reviewId, 2, "docs", oldDecision.cursor, "applied"))
+      .rejects.toMatchObject({ code: "stale-decision" });
+    expect((await db.getReview(reviewId))?.progress).toEqual([]);
+    await db.setProgress(reviewId, 2, "docs", current!.cursor, "working");
+    expect((await db.getReview(reviewId))?.progress).toEqual([{ itemId: "docs", status: "working", note: null }]);
+  });
+
+  it("keeps progress and replies, rejects outdated progress, and preserves prior events", async () => {
+    let db = await publishReview();
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    const decision = (await db.getReview(reviewId))!;
+    await db.setProgress(reviewId, 1, "docs", decision.cursor, "working", "Writing the release notes.");
+    await db.applyDecision(reviewId, 1, { ...decide("docs"), type: "change" });
+    await expect(db.setProgress(reviewId, 1, "docs", decision.cursor, "applied"))
+      .rejects.toMatchObject({ code: "stale-decision" });
+    expect((await db.getReview(reviewId))?.progress).toEqual([]);
+
+    await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time });
+    const submitted = (await db.getReview(reviewId))!;
+    await db.setProgress(reviewId, 1, "docs", submitted.cursor, "working");
+    const note = "Notes are ready. 📄";
+    const text = "The final notes are in the branch. ✅";
+    await db.setProgress(reviewId, 1, "docs", submitted.cursor, "applied", note);
+    const reply = await db.reply(reviewId, 1, "docs", text);
+    expect(reply.text).toBe(text);
+
+    db = await reopen();
+    expect(await db.getReview(reviewId)).toMatchObject({
+      progress: [{ itemId: "docs", status: "applied", note }], replies: [reply],
+    });
+    expect(await db.listEvents(reviewId, decision.cursor)).toMatchObject([
+      { kind: "progress", status: "working", note: "Writing the release notes." }, { kind: "changed" },
+      { kind: "submitted" }, { kind: "progress", status: "working", note: null },
+      { kind: "progress", status: "applied" }, { kind: "reply", ...reply },
+    ]);
+  });
+
+  it("serializes overlapping decisions and keeps reducer rejections out of the log", async () => {
+    const db = await publishReview();
+    const results = await Promise.all([
+      db.applyDecision(reviewId, 1, decide("docs")),
+      db.applyDecision(reviewId, 1, decide("fixtures")),
+      db.applyDecision(reviewId, 1, decide("docs")),
+    ]);
+    expect(results.filter(({ ok }) => ok)).toHaveLength(2);
+    expect(results.filter(({ ok }) => !ok)).toEqual([{ ok: false, reason: "already-decided" }]);
+    expect((await db.getReview(reviewId))?.decisions.open).toEqual(["changelog"]);
+    expect(await db.listEvents(reviewId)).toHaveLength(2);
+  });
+
+  it("rejects malformed Unicode at SQLite text boundaries without recording writes", async () => {
+    const db = await publishReview();
+    const input = request();
+    const malformed = "broken\uD800";
+    for (const invalid of [
+      { ...input, reviewId: malformed },
+      { ...input, revision: 2, title: malformed },
+      { ...input, revision: 2, items: [item(malformed)] },
+    ]) {
+      await expect(db.publish(invalid)).rejects.toMatchObject({ code: "invalid-input" });
+    }
+    await expect(db.requestRefresh(malformed, 1)).rejects.toMatchObject({ code: "invalid-input" });
+    await expect(db.applyDecision(reviewId, 1, decide(malformed))).rejects.toMatchObject({ code: "invalid-input" });
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    const { cursor } = (await db.getReview(reviewId))!;
+    await expect(db.setProgress(reviewId, 1, "docs", cursor, "working", malformed))
+      .rejects.toMatchObject({ code: "invalid-input" });
+    await expect(db.reply(reviewId, 1, "docs", malformed)).rejects.toMatchObject({ code: "invalid-input" });
+    expect(await db.listReviews()).toMatchObject([{ reviewId, revision: 1, title: input.title }]);
+    expect(await db.getReview(reviewId)).toMatchObject({ progress: [], replies: [] });
+    expect(await db.listEvents(reviewId, cursor)).toEqual([]);
+  });
+
+  it("sorts reviews by instant and returns the original timestamp", async () => {
+    const db = await reopen();
+    const chronological = [
+      { reviewId: "newest", createdAt: "2026-04-01T08:30:01-01:00" },
+      { reviewId: "fraction-z", createdAt: "2026-04-01T09:30:00.0002Z" },
+      { reviewId: "fraction-a", createdAt: "2026-04-01T09:30:00.0001Z" },
+      { reviewId: "equal-a", createdAt: "2026-04-01T11:30:00.000+02:00" },
+      { reviewId: "equal-z", createdAt: "2026-04-01T09:30:00Z" },
+    ];
+    for (const entry of [...chronological].reverse()) await db.publish({ ...request(), ...entry });
+    expect(await db.listReviews()).toMatchObject(chronological);
+  });
+
+  it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {
+    const db = await reopen();
+    await expect(db.publish({ ...request(), revision: 0 })).rejects.toMatchObject({ code: "invalid-input" });
+    expect(await db.getReview(reviewId)).toBeNull();
+    await db.publish(request(3));
+    await expect(db.publish(request(2))).rejects.toMatchObject({ code: "invalid-revision" });
+    await expect(db.reply(reviewId, 3, "missing-item", "This should not be recorded.")).rejects.toMatchObject({ code: "unknown-item" });
+    await expect(db.listEvents(reviewId, -1)).rejects.toMatchObject({ code: "invalid-input" });
+    expect(await db.listEvents(reviewId)).toEqual([]);
+    await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
