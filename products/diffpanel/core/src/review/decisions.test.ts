@@ -96,6 +96,35 @@ describe("diffpanel.decisions/1", () => {
   });
 
   it.each([
+    { state: "open", submittedAt: time },
+    { state: "submitted", submittedAt: null },
+  ])("rejects $state records with submittedAt $submittedAt", (patch) => {
+    const review = recorded(request(item("reader")), "reader");
+    expect(reviewDecisionsSchema.safeParse({ ...review, ...patch }).success).toBe(false);
+  });
+
+  it("rejects a blank review ID", () => {
+    const review = recorded(request(item("reader")), "reader");
+    expect(reviewDecisionsSchema.safeParse({ ...review, reviewId: "" }).success).toBe(false);
+  });
+
+  it.each(["itemId", "actionId", "label", "outcome"])("rejects a blank decision %s", (field) => {
+    const review = recorded(request(item("reader")), "reader");
+    const decisions = review.decisions.map((decision) => ({ ...decision, [field]: " \t" }));
+    expect(reviewDecisionsSchema.safeParse({ ...review, decisions }).success).toBe(false);
+  });
+
+  it.each([
+    { name: "duplicate decisions", duplicate: true },
+    { name: "an item both decided and open", duplicate: false },
+  ])("rejects $name", ({ duplicate }) => {
+    const review = recorded(request(item("reader")), "reader");
+    if (duplicate) review.decisions.push(...review.decisions);
+    else review.open.push("reader");
+    expect(reviewDecisionsSchema.safeParse(review).success).toBe(false);
+  });
+
+  it.each([
     { type: "decide", comment: undefined },
     { type: "decide", comment: "" },
     { type: "change", comment: " \n\t " },
@@ -202,6 +231,7 @@ describe("diffpanel.decisions/1", () => {
       decisions: [{ basis: "current" }],
       summary: "1 of 2 decided: 1 accept; 1 still open.",
     });
+    expect(reviewDecisionsSchema.parse(submitted)).toEqual(submitted);
     const { decisions: reopened } = apply(input, submitted, { type: "reopen", staleItemIds: [] });
     expect(reopened).toEqual(initial);
     expect(apply(input, reopened, decide("open")).decisions.open).toEqual([]);

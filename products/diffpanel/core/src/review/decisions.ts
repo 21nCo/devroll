@@ -3,12 +3,13 @@ import { canonicalReviewJson, type ReviewRequest, type ReviewRequestItem } from 
 
 const timestamp = z.iso.datetime({ offset: true });
 const snapshot = z.string().regex(/^[a-f0-9]{64}$/);
+const nonBlankText = z.string().refine((value) => value.trim().length > 0, "Expected non-blank text");
 const decisionSchema = z.strictObject({
-  itemId: z.string(),
-  actionId: z.string(),
+  itemId: nonBlankText,
+  actionId: nonBlankText,
   kind: z.enum(["accept", "reject", "later", "custom"]),
-  label: z.string(),
-  outcome: z.string(),
+  label: nonBlankText,
+  outcome: nonBlankText,
   comment: z.string().nullable(),
   decidedAt: timestamp,
   via: z.enum(["item", "accept-rest"]),
@@ -17,7 +18,7 @@ const decisionSchema = z.strictObject({
 
 export const reviewDecisionsSchema = z.strictObject({
   schema: z.literal("diffpanel.decisions/1"),
-  reviewId: z.string(),
+  reviewId: nonBlankText,
   revision: z.number().int().positive(),
   snapshot,
   state: z.enum(["open", "submitted"]),
@@ -26,6 +27,22 @@ export const reviewDecisionsSchema = z.strictObject({
   open: z.array(z.string()),
   stale: z.array(z.string()),
   summary: z.string(),
+}).refine(({ state, submittedAt }) => (state === "submitted") === (submittedAt !== null), {
+  path: ["submittedAt"],
+  message: "Submitted reviews require a timestamp. Open reviews require null.",
+}).superRefine(({ decisions, open }, ctx) => {
+  const decidedIds = new Set<string>();
+  for (const [index, { itemId }] of decisions.entries()) {
+    if (decidedIds.has(itemId)) {
+      ctx.addIssue({ code: "custom", path: ["decisions", index, "itemId"], message: "Duplicate decision for this item" });
+    }
+    decidedIds.add(itemId);
+  }
+  for (const [index, itemId] of open.entries()) {
+    if (decidedIds.has(itemId)) {
+      ctx.addIssue({ code: "custom", path: ["open", index], message: "A decided item cannot be open" });
+    }
+  }
 });
 
 export type ReviewDecision = z.infer<typeof decisionSchema>;
