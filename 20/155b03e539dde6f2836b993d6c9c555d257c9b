@@ -1,0 +1,14 @@
+packages/local-daemon/src/daemon.contract.test.ts
+  h_2d4740d904158b 111,116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20155b03e539dde6f2836b993d6c9c555d257c9b",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
