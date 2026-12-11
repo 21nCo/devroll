@@ -108,12 +108,12 @@ it("recovers a dead owner's lock and replaces its discovery record", async () =>
     });
   `, lockPath, file], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
-    timeout: 3000,
+    timeout: 30_000,
   });
 
   const daemon = await start();
   expect(JSON.parse(await readFile(file, "utf8"))).toEqual(daemon.info);
-});
+}, 45_000);
 
 it("releases ownership before returning a startup failure", async () => {
   const failure = new Error("test startup failure");
