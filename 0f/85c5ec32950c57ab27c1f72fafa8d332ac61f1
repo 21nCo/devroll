@@ -1,0 +1,39 @@
+products/diffpanel/core/src/index.ts
+  s_8482cb112b79fa::t_0750fd5baf9d62 1
+products/diffpanel/core/src/review/request.test.ts
+  s_8e65c237164e8e::t_8984cbe176b9cf 1-272
+products/diffpanel/core/src/review/request.ts
+  s_c35e06ba6bf89c::t_17084ec40049c1 1-283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f85c5ec32950c57ab27c1f72fafa8d332ac61f1",
+  "prompts": {},
+  "sessions": {
+    "s_8482cb112b79fa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aee9e112-6ef4-4f22-8946-d4330b846f2a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_8e65c237164e8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce4619f3-2d4b-4fc9-9f4b-f88b7ae4b4af",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_c35e06ba6bf89c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d6dd61-e120-4d81-92c4-9dec9d4795d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
