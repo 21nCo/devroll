@@ -111,6 +111,10 @@ function withValue(path: string, value: unknown): unknown {
   return request;
 }
 
+function expectValid(input: unknown): void {
+  expect(validateReviewRequest(input).errors).toEqual([]);
+}
+
 function expectInvalid(input: unknown, path: string): void {
   const result = validateReviewRequest(input);
   expect(result.valid).toBe(false);
@@ -133,7 +137,7 @@ describe("diffpanel.review/1", () => {
   });
 
   it.each(["orca-item", "linear-issue", "github-pr", "url"])("accepts the %s origin", (kind) => {
-    expect(validateReviewRequest(withValue("$.origin.kind", kind)).valid).toBe(true);
+    expectValid(withValue("$.origin.kind", kind));
   });
 
   it("accepts requests without origin, context, releases or visuals", () => {
@@ -143,7 +147,7 @@ describe("diffpanel.review/1", () => {
     delete request.releases;
     delete request.visuals;
     delete request.items[0]!.links;
-    expect(validateReviewRequest(request).valid).toBe(true);
+    expectValid(request);
   });
 
   it.each<[string, unknown]>([
@@ -197,7 +201,7 @@ describe("diffpanel.review/1", () => {
     const request = makeRequest();
     const item = request.items[0]!;
     Object.assign(item, { actions, comment: { requiredFor: [] } });
-    if (count === 5) expect(validateReviewRequest(request).valid).toBe(true);
+    if (count === 5) expectValid(request);
     else expectInvalid(request, "$.items[0].actions");
   });
 
@@ -207,7 +211,7 @@ describe("diffpanel.review/1", () => {
     for (let index = request.items.length; index < 200; index++) {
       request.items.push({ ...template, id: `example-item-${index}` });
     }
-    expect(validateReviewRequest(request).valid).toBe(true);
+    expectValid(request);
     request.items.push({ ...template, id: "one-extra-item" });
     expectInvalid(request, "$.items");
   });
@@ -215,7 +219,7 @@ describe("diffpanel.review/1", () => {
   it.each(["\n", "\r\n", "\r"])("accepts 400 excerpt lines and rejects a 401st with %j line endings", (ending) => {
     const path = "$.items[0].evidence[0].excerpt";
     const line = `example${ending}`;
-    expect(validateReviewRequest(withValue(path, line.repeat(400))).valid).toBe(true);
+    expectValid(withValue(path, line.repeat(400)));
     expectInvalid(withValue(path, line.repeat(401)), path);
   });
 
@@ -224,7 +228,7 @@ describe("diffpanel.review/1", () => {
     request.ask = "";
     const available = 2_000_000 - Buffer.byteLength(JSON.stringify(request));
     request.ask = "é".repeat(Math.floor(available / 2)) + "a".repeat(available % 2);
-    expect(validateReviewRequest(request).valid).toBe(true);
+    expectValid(request);
     request.ask += "é";
     expectInvalid(request, "$");
   });
