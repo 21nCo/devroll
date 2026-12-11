@@ -42,6 +42,12 @@ describe("ReviewStore", () => {
     return store;
   }
 
+  async function publishReview(): Promise<ReviewStore> {
+    const db = await reopen();
+    await db.publish(request());
+    return db;
+  }
+
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "diffpanel-reviews-"));
     vi.stubEnv("DIFFPANEL_HOME", home);
@@ -88,8 +94,7 @@ describe("ReviewStore", () => {
   });
 
   it("rolls back the decisions and the first event when a later event insert fails", async () => {
-    let db = await reopen();
-    await db.publish(request());
+    let db = await publishReview();
 
     // Force SQLite to abort the second event insert, after the decisions and first event were written.
     const fault = new Database(db.databasePath);
@@ -112,9 +117,8 @@ describe("ReviewStore", () => {
   });
 
   it("pages events in sequence and resumes from the same cursor after a restart", async () => {
-    let db = await reopen();
+    let db = await publishReview();
     const other = "separate-review";
-    await db.publish(request());
     await db.publish({ ...request(), reviewId: other });
     await db.applyDecision(reviewId, 1, decide("docs"));
     await db.applyDecision(other, 1, decide("docs"));
@@ -145,9 +149,12 @@ describe("ReviewStore", () => {
   });
 
   it("keeps old revisions and carries only decisions on unchanged items", async () => {
-    let db = await reopen();
-    await db.publish(request());
+    let db = await publishReview();
     await db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time });
+    const oldDecision = (await db.getReview(reviewId))!;
+    await db.applyDecision(reviewId, 1, {
+      ...decide("docs"), type: "change", actionId: later.id, comment: "Move the docs to the follow-up.",
+    });
     const revision = request(2, [item("docs"), { ...item("fixtures"), summary: "Revised fixture scope." }, item("scripts")]);
     await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time });
     await expect(db.publish(revision)).rejects.toMatchObject({ code: "review-submitted" });
@@ -167,11 +174,15 @@ describe("ReviewStore", () => {
     expect(await db.listEvents(reviewId, previous!.cursor)).toMatchObject([
       { revision: 2, kind: "cleared", itemId: "fixtures" }, { revision: 2, kind: "cleared", itemId: "changelog" },
     ]);
+    await expect(db.setProgress(reviewId, 2, "docs", oldDecision.cursor, "applied"))
+      .rejects.toMatchObject({ code: "stale-decision" });
+    expect((await db.getReview(reviewId))?.progress).toEqual([]);
+    await db.setProgress(reviewId, 2, "docs", current!.cursor, "working");
+    expect((await db.getReview(reviewId))?.progress).toEqual([{ itemId: "docs", status: "working", note: null }]);
   });
 
   it("keeps progress and replies, rejects outdated progress, and preserves prior events", async () => {
-    let db = await reopen();
-    await db.publish(request());
+    let db = await publishReview();
     await db.applyDecision(reviewId, 1, decide("docs"));
     const decision = (await db.getReview(reviewId))!;
     await db.setProgress(reviewId, 1, "docs", decision.cursor, "working", "Writing the release notes.");
@@ -183,12 +194,15 @@ describe("ReviewStore", () => {
     await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time });
     const submitted = (await db.getReview(reviewId))!;
     await db.setProgress(reviewId, 1, "docs", submitted.cursor, "working");
-    await db.setProgress(reviewId, 1, "docs", submitted.cursor, "applied", "Notes are ready.");
-    const reply = await db.reply(reviewId, 1, "docs", "The final notes are in the branch.");
+    const note = "Notes are ready. 📄";
+    const text = "The final notes are in the branch. ✅";
+    await db.setProgress(reviewId, 1, "docs", submitted.cursor, "applied", note);
+    const reply = await db.reply(reviewId, 1, "docs", text);
+    expect(reply.text).toBe(text);
 
     db = await reopen();
     expect(await db.getReview(reviewId)).toMatchObject({
-      progress: [{ itemId: "docs", status: "applied", note: "Notes are ready." }], replies: [reply],
+      progress: [{ itemId: "docs", status: "applied", note }], replies: [reply],
     });
     expect(await db.listEvents(reviewId, decision.cursor)).toMatchObject([
       { kind: "progress", status: "working", note: "Writing the release notes." }, { kind: "changed" },
@@ -198,8 +212,7 @@ describe("ReviewStore", () => {
   });
 
   it("serializes overlapping decisions and keeps reducer rejections out of the log", async () => {
-    const db = await reopen();
-    await db.publish(request());
+    const db = await publishReview();
     const results = await Promise.all([
       db.applyDecision(reviewId, 1, decide("docs")),
       db.applyDecision(reviewId, 1, decide("fixtures")),
@@ -209,6 +222,42 @@ describe("ReviewStore", () => {
     expect(results.filter(({ ok }) => !ok)).toEqual([{ ok: false, reason: "already-decided" }]);
     expect((await db.getReview(reviewId))?.decisions.open).toEqual(["changelog"]);
     expect(await db.listEvents(reviewId)).toHaveLength(2);
+  });
+
+  it("rejects malformed Unicode at SQLite text boundaries without recording writes", async () => {
+    const db = await publishReview();
+    const input = request();
+    const malformed = "broken\uD800";
+    for (const invalid of [
+      { ...input, reviewId: malformed },
+      { ...input, revision: 2, title: malformed },
+      { ...input, revision: 2, items: [item(malformed)] },
+    ]) {
+      await expect(db.publish(invalid)).rejects.toMatchObject({ code: "invalid-input" });
+    }
+    await expect(db.requestRefresh(malformed, 1)).rejects.toMatchObject({ code: "invalid-input" });
+    await expect(db.applyDecision(reviewId, 1, decide(malformed))).rejects.toMatchObject({ code: "invalid-input" });
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    const { cursor } = (await db.getReview(reviewId))!;
+    await expect(db.setProgress(reviewId, 1, "docs", cursor, "working", malformed))
+      .rejects.toMatchObject({ code: "invalid-input" });
+    await expect(db.reply(reviewId, 1, "docs", malformed)).rejects.toMatchObject({ code: "invalid-input" });
+    expect(await db.listReviews()).toMatchObject([{ reviewId, revision: 1, title: input.title }]);
+    expect(await db.getReview(reviewId)).toMatchObject({ progress: [], replies: [] });
+    expect(await db.listEvents(reviewId, cursor)).toEqual([]);
+  });
+
+  it("sorts reviews by instant and returns the original timestamp", async () => {
+    const db = await reopen();
+    const chronological = [
+      { reviewId: "newest", createdAt: "2026-04-01T08:30:01-01:00" },
+      { reviewId: "fraction-z", createdAt: "2026-04-01T09:30:00.0002Z" },
+      { reviewId: "fraction-a", createdAt: "2026-04-01T09:30:00.0001Z" },
+      { reviewId: "equal-a", createdAt: "2026-04-01T11:30:00.000+02:00" },
+      { reviewId: "equal-z", createdAt: "2026-04-01T09:30:00Z" },
+    ];
+    for (const entry of [...chronological].reverse()) await db.publish({ ...request(), ...entry });
+    expect(await db.listReviews()).toMatchObject(chronological);
   });
 
   it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {

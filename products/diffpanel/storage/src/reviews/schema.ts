@@ -1,4 +1,4 @@
-import type { Adapter } from "@superfunctions/db";
+import type { Adapter, TableSchemaMap } from "@superfunctions/db";
 
 export const reviewTables = {
   reviews: "reviews",
@@ -8,6 +8,17 @@ export const reviewTables = {
   replies: "replies",
   events: "events",
 };
+
+export const reviewJsonSchema = {
+  decisions: {
+    modelName: reviewTables.decisions,
+    fields: { decisions_json: { type: "json", jsonStorageType: "json-text" } },
+  },
+  events: {
+    modelName: reviewTables.events,
+    fields: { detail_json: { type: "json", jsonStorageType: "json-text" } },
+  },
+} satisfies TableSchemaMap;
 
 export async function initializeReviewSchema(db: Adapter): Promise<void> {
   await db.transaction(async ({ rawSql }) => {
@@ -65,7 +76,7 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
         FOREIGN KEY (review_id, revision) REFERENCES revisions (review_id, revision)
       )`,
       `CREATE INDEX IF NOT EXISTS events_cursor ON events (review_id, sequence)`,
-      `CREATE INDEX IF NOT EXISTS events_item ON events (review_id, revision, item_id, sequence)`,
+      `CREATE INDEX IF NOT EXISTS events_review_item ON events (review_id, item_id, sequence)`,
     ]) await rawSql.execute(statement);
   });
 }

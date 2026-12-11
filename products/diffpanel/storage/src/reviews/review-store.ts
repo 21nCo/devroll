@@ -1,3 +1,5 @@
+/// <reference lib="es2024.string" />
+
 import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
@@ -8,7 +10,7 @@ import {
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
 import { defaultDiffpanelHome } from "../paths.js";
-import { initializeReviewSchema, reviewTables } from "./schema.js";
+import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
 export type ReviewProgressStatus = "working" | "applied";
@@ -106,7 +108,7 @@ interface EventRow {
   sequence: number;
   review_id: string;
   revision: number;
-  detail_json: string;
+  detail_json: ReviewEventDetail;
   created_at: string;
 }
 
@@ -121,6 +123,12 @@ function revisionWhere(reviewId: string, revision: number): WhereClause[] {
   return [eq("review_id", reviewId), eq("revision", revision)];
 }
 
+function requireWellFormedText(value: string, field: string): void {
+  if (typeof value !== "string" || !value.isWellFormed()) {
+    throw new ReviewStoreError("invalid-input", `${field} must be well-formed Unicode text`);
+  }
+}
+
 function toReply(row: ReplyRow): ReviewReply {
   return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
 }
@@ -128,7 +136,7 @@ function toReply(row: ReplyRow): ReviewReply {
 async function appendEvent(tx: TransactionAdapter, reviewId: string, revision: number, detail: ReviewEventDetail) {
   await tx.create({ model: "events", data: {
     review_id: reviewId, revision, kind: detail.kind, item_id: detail.itemId,
-    detail_json: JSON.stringify(detail), created_at: detail.kind === "reply" ? detail.createdAt : new Date().toISOString(),
+    detail_json: detail, created_at: detail.kind === "reply" ? detail.createdAt : new Date().toISOString(),
   } });
 }
 
@@ -143,15 +151,16 @@ async function readRevision(tx: TransactionAdapter, reviewId: string, revision: 
   const where = revisionWhere(reviewId, revision);
   const revisionRow = await tx.findOne<RevisionRow>({ model: "revisions", where });
   if (!revisionRow) return null;
-  const row = await tx.findOne<{ decisions_json: string }>({ model: "decisions", where });
+  const row = await tx.findOne<{ decisions_json: ReviewDecisions }>({ model: "decisions", where });
   if (!row) throw new Error(`Missing decisions for review ${reviewId} revision ${revision}`);
   return {
     request: JSON.parse(revisionRow.request_json) as ReviewRequest,
-    decisions: JSON.parse(row.decisions_json) as ReviewDecisions,
+    decisions: row.decisions_json,
   };
 }
 
 async function currentRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
+  requireWellFormedText(reviewId, "Review ID");
   const review = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", reviewId)] });
   if (!review) throw new ReviewStoreError("review-not-found");
   if (review.revision !== revision) throw new ReviewStoreError("invalid-revision");
@@ -165,6 +174,7 @@ async function requireRevision(tx: TransactionAdapter, reviewId: string, revisio
 }
 
 function requireItem(request: ReviewRequest, itemId: string): void {
+  requireWellFormedText(itemId, "Item ID");
   if (!request.items.some((item) => item.id === itemId)) throw new ReviewStoreError("unknown-item");
 }
 
@@ -195,12 +205,12 @@ export class ReviewStore {
   static async open(home = defaultDiffpanelHome()): Promise<ReviewStore> {
     await mkdir(home, { recursive: true, mode: 0o700 });
     const databasePath = join(await realpath(home), "reviews.sqlite");
-    const [{ kyselyAdapter }, { Kysely, SqliteDialect }] = await Promise.all([
-      import("@superfunctions/db/adapters"), import("kysely"),
+    const [{ kyselyAdapter }, { wrapWithSchema }, { Kysely, SqliteDialect }] = await Promise.all([
+      import("@superfunctions/db/adapters"), import("@superfunctions/db/schema"), import("kysely"),
     ]);
     const database = new Database(databasePath);
     const kysely = new Kysely({ dialect: new SqliteDialect({ database }) });
-    const db = kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables });
+    const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
       await initializeReviewSchema(db);
       return new ReviewStore(databasePath, db);
@@ -219,6 +229,9 @@ export class ReviewStore {
     if (!parsed.valid) throw new ReviewStoreError("invalid-input", parsed.errors.join("\n"));
     const { request } = parsed;
     const { reviewId, revision } = request;
+    requireWellFormedText(reviewId, "Review ID");
+    requireWellFormedText(request.title, "Review title");
+    for (const item of request.items) requireWellFormedText(item.id, "Item ID");
     const snapshot = await hashReviewSnapshot(request);
     const receipt = { reviewId, revision, snapshot };
     return this.db.transaction(async (tx) => {
@@ -256,7 +269,7 @@ export class ReviewStore {
 
       const key = { review_id: reviewId, revision };
       await tx.create({ model: "revisions", data: { ...key, request_json: canonicalReviewJson(request), snapshot } });
-      await tx.create({ model: "decisions", data: { ...key, decisions_json: JSON.stringify(decisions) } });
+      await tx.create({ model: "decisions", data: { ...key, decisions_json: decisions } });
       for (const itemId of cleared) await appendEvent(tx, reviewId, revision, { kind: "cleared", itemId });
       return receipt;
     });
@@ -265,12 +278,18 @@ export class ReviewStore {
   async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
     const rows = await this.db.findMany<ReviewRow>({
       model: "reviews", where: state ? [eq("state", state)] : [],
-      orderBy: [{ field: "created_at", direction: "desc" }, { field: "review_id", direction: "asc" }],
+      orderBy: [{ field: "review_id", direction: "asc" }],
     });
     return rows.map((row) => ({
-      reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
-      createdAt: row.created_at, submittedAt: row.submitted_at,
-    }));
+      row,
+      milliseconds: Date.parse(row.created_at),
+      // Keep precision beyond milliseconds and treat equivalent fractional spellings as ties.
+      fraction: (row.created_at.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, ""),
+    })).sort((a, b) => b.milliseconds - a.milliseconds || b.fraction.localeCompare(a.fraction))
+      .map(({ row }) => ({
+        reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
+        createdAt: row.created_at, submittedAt: row.submitted_at,
+      }));
   }
 
   getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {
@@ -295,12 +314,13 @@ export class ReviewStore {
   applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<ReviewDecisionResult> {
     return this.db.transaction(async (tx) => {
       if (!decisionOperations.has(operation.type)) throw new ReviewStoreError("invalid-input", "Unknown decision operation");
+      if ("itemId" in operation) requireWellFormedText(operation.itemId, "Item ID");
       const current = await currentRevision(tx, reviewId, revision);
       const result = reduceReviewDecisions(current.request, current.decisions, operation);
       if (!result.ok) return result;
 
       const where = revisionWhere(reviewId, revision);
-      await tx.update({ model: "decisions", where, data: { decisions_json: JSON.stringify(result.decisions) } });
+      await tx.update({ model: "decisions", where, data: { decisions_json: result.decisions } });
       if (result.decisions.state !== current.decisions.state) {
         await tx.update({ model: "reviews", where: [eq("review_id", reviewId)], data: {
           state: result.decisions.state, submitted_at: result.decisions.submittedAt,
@@ -332,14 +352,16 @@ export class ReviewStore {
   ): Promise<void> {
     return this.db.transaction(async (tx) => {
       if (!Number.isSafeInteger(decisionCursor) || decisionCursor < 0 ||
-          (status !== "working" && status !== "applied") || (note !== null && typeof note !== "string")) {
+          (status !== "working" && status !== "applied")) {
         throw new ReviewStoreError("invalid-input", "Invalid progress");
       }
+      if (note !== null) requireWellFormedText(note, "Progress note");
       const { request, decisions } = await currentRevision(tx, reviewId, revision);
       requireItem(request, itemId);
       const where = [...revisionWhere(reviewId, revision), eq("item_id", itemId)];
       const lastDecision = await eventCursor(tx, [
-        ...where, { field: "kind", operator: "in", value: ["decided", "changed", "cleared"] },
+        eq("review_id", reviewId), eq("item_id", itemId),
+        { field: "kind", operator: "in", value: ["decided", "changed", "cleared"] },
       ]);
       const latest = await eventCursor(tx, [eq("review_id", reviewId)]);
       if (!decisions.decisions.some((decision) => decision.itemId === itemId) ||
@@ -354,7 +376,8 @@ export class ReviewStore {
 
   reply(reviewId: string, revision: number, itemId: string, text: string): Promise<ReviewReply> {
     return this.db.transaction(async (tx) => {
-      if (typeof text !== "string" || !text.trim()) throw new ReviewStoreError("invalid-input", "Reply cannot be blank");
+      requireWellFormedText(text, "Reply");
+      if (!text.trim()) throw new ReviewStoreError("invalid-input", "Reply cannot be blank");
       const { request } = await currentRevision(tx, reviewId, revision);
       requireItem(request, itemId);
       const row = await tx.create<ReplyRow>({ model: "replies", data: {
@@ -375,7 +398,7 @@ export class ReviewStore {
       orderBy: [{ field: "sequence", direction: "asc" }], limit,
     });
     return rows.map((row) => ({
-      ...JSON.parse(row.detail_json) as ReviewEventDetail,
+      ...row.detail_json,
       sequence: row.sequence, reviewId: row.review_id, revision: row.revision, createdAt: row.created_at,
     }));
   }
