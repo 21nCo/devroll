@@ -1,4 +1,18 @@
-import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
+import {
+  DaemonHttpError,
+  decodeUtf8,
+  invalidRequest,
+  mediaType,
+  notFound,
+  payloadTooLarge,
+  readBody,
+  sendBytes,
+  sendEmpty,
+  sendJson,
+  type LocalRouteContext,
+  type RouteMatch,
+} from "@devroll/local-daemon";
 import {
   daemonEndpoints,
   FEEDBACK_MULTIPART_PARTS,
@@ -15,6 +29,7 @@ import {
   statusRequestSchema,
   batchSizeRequestSchema,
   type DaemonEndpointName,
+  type DaemonErrorCode,
   type DaemonInfo,
   type DaemonStatus,
   type DeleteAllFeedbackResponse,
@@ -24,21 +39,8 @@ import {
   type SlotReport,
 } from "@iterbar/core";
 import type { FeedbackFiles, FeedbackStore } from "../store/index.js";
-import type { OriginAllowList } from "./access.js";
 import type { EventHub } from "./events.js";
-import {
-  DaemonHttpError,
-  decodeUtf8,
-  invalidRequest,
-  mediaType,
-  notFound,
-  payloadTooLarge,
-  readBody,
-  readJson,
-  sendBytes,
-  sendEmpty,
-  sendJson,
-} from "./http.js";
+import { readJson } from "./http.js";
 
 /** Largest `POST /feedback` body: both attachments at their cap plus room for the draft and multipart framing. */
 export const MAX_FEEDBACK_BODY_BYTES = 2 * MAX_ATTACHMENT_BYTES + 1024 * 1024;
@@ -93,25 +95,12 @@ export class KeyedSerializer {
 }
 
 /** Everything a route handler works with. */
-export interface RouteContext {
-  readonly request: IncomingMessage;
-  readonly response: ServerResponse;
-  readonly url: URL;
-  readonly params: Readonly<Record<string, string>>;
-  /** CORS headers for the response. */
-  readonly headers: OutgoingHttpHeaders;
+export interface RouteContext extends LocalRouteContext<DaemonInfo> {
   readonly store: FeedbackStore;
-  readonly origins: OriginAllowList;
   readonly slots: SlotRegistry;
   readonly events: EventHub;
   /** Serializes status changes per feedback id. */
   readonly statusChanges: KeyedSerializer;
-  /** The daemon's own record (pid, start time, project). */
-  readonly info: DaemonInfo;
-  /** Whether the daemon has finished starting (a stop can be carried out). */
-  readonly ready: () => boolean;
-  /** Stops the daemon once the current response is sent. */
-  readonly shutdown: () => void;
 }
 
 type RouteHandler = (context: RouteContext) => Promise<void>;
@@ -138,16 +127,11 @@ const routes: readonly CompiledRoute[] = Object.entries(daemonEndpoints).map(([n
   return { name: name as DaemonEndpointName, method: endpoint.method, pattern: new RegExp(`^${source}$`), params };
 });
 
-export type RouteMatch =
-  | { readonly kind: "found"; readonly name: DaemonEndpointName; readonly params: Record<string, string> }
-  | { readonly kind: "method_not_allowed"; readonly allow: readonly string[] }
-  | { readonly kind: "not_found" };
-
 /**
  * Finds the endpoint for a method and path. Every path parameter must be a safe id: anything else names no
  * resource, so it is `not_found`, never another route.
  */
-export function matchRoute(method: string, pathname: string): RouteMatch {
+export function matchRoute(method: string, pathname: string): RouteMatch<DaemonEndpointName> {
   const allow: string[] = [];
   for (const route of routes) {
     const match = route.pattern.exec(pathname);
@@ -325,7 +309,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   async shutdown(context) {
     // A daemon still starting (its daemon.json just published) says so, rather than accepting a stop it can't make.
-    if (!context.ready()) throw new DaemonHttpError(503, "internal", "The daemon is still starting; try again");
+    if (!context.ready()) throw new DaemonHttpError<DaemonErrorCode>(503, "internal", "The daemon is still starting; try again");
     sendEmpty(context.response, 202, context.headers);
     // After the answer is on its way: the shutdown waits for in-flight requests, this one included.
     context.response.once("finish", () => context.shutdown());
@@ -357,7 +341,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
 
   /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
   events() {
-    return Promise.reject(new DaemonHttpError(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" }));
+    return Promise.reject(new DaemonHttpError<DaemonErrorCode>(426, "invalid_request", "GET /events must be a WebSocket upgrade", { upgrade: "websocket" }));
   },
 };
 
