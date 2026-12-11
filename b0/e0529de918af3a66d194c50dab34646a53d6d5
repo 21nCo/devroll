@@ -1,0 +1,23 @@
+products/diffpanel/core/src/index.ts
+  s_b9fc5ccb64015f::t_222938a9c3369c 1
+products/diffpanel/core/src/review/decisions.test.ts
+  s_b9fc5ccb64015f::t_0e385833b629e5 1-280
+products/diffpanel/core/src/review/decisions.ts
+  s_b9fc5ccb64015f::t_777e42bfd7f598 1-243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b0e0529de918af3a66d194c50dab34646a53d6d5",
+  "prompts": {},
+  "sessions": {
+    "s_b9fc5ccb64015f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264e5-3c3c-7d60-a437-c8b948f639b2",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
