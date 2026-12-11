@@ -1,0 +1,23 @@
+products/diffpanel/storage/src/reviews/review-store.test.ts
+  s_d3a2050e69c34b::t_e9874b7a65fc30 45-50,97,120,152,154-157,177-181,185,197-201,205,215,227-262
+products/diffpanel/storage/src/reviews/review-store.ts
+  s_d3a2050e69c34b::t_965fee1ace3fb7 1-2,6,14,112,127-132,140,155,159,164,178,214,233-235,273,282,285-293,318,324,356,359,364-365,380-381,402
+products/diffpanel/storage/src/reviews/schema.ts
+  s_d3a2050e69c34b::t_3cdb2c8b830dbe 1,12-22,79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c3e29da81e0cf7a26afd5a266c30a4e7309ff591",
+  "prompts": {},
+  "sessions": {
+    "s_d3a2050e69c34b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a265e6-42a7-7410-8c12-f85bc2e746a4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
