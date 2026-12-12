@@ -46,6 +46,9 @@ function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined):
 export async function startReviewDaemon({
   home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
 } = {}) {
+  if (port === 80) {
+    throw new Error("Diffpanel cannot use port 80 because HTTP clients omit it from the Host header.");
+  }
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();

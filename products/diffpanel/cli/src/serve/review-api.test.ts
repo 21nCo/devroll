@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:f
 import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ReviewEvent, StoredDecisionReview } from "@diffpanel/storage/reviews";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -312,10 +313,18 @@ describe("Diffpanel review HTTP contract", () => {
   }, 12_000);
 });
 
-it.each(["not-a-port", "65536", "-1"])("rejects DIFFPANEL_PORT=%s", async (value) => {
-  vi.stubEnv("DIFFPANEL_PORT", value);
+it.each([
+  { source: "DIFFPANEL_PORT=not-a-port", env: "not-a-port", error: "DIFFPANEL_PORT" },
+  { source: "DIFFPANEL_PORT=65536", env: "65536", error: "DIFFPANEL_PORT" },
+  { source: "DIFFPANEL_PORT=-1", env: "-1", error: "DIFFPANEL_PORT" },
+  { source: "DIFFPANEL_PORT=80", env: "80", error: "cannot use port 80" },
+  { source: "--port 80 overriding DIFFPANEL_PORT=0", env: "0", port: "80", error: "cannot use port 80" },
+])("rejects $source", async ({ env, port, error }) => {
+  // An existing file keeps the test from opening a socket if validation regresses.
+  vi.stubEnv("DIFFPANEL_HOME", fileURLToPath(import.meta.url));
+  vi.stubEnv("DIFFPANEL_PORT", env);
   try {
-    await expect(serve({})).rejects.toThrow("DIFFPANEL_PORT");
+    await expect(serve({ port })).rejects.toThrow(error);
   } finally {
     vi.unstubAllEnvs();
   }
