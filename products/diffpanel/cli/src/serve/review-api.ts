@@ -4,9 +4,15 @@ import {
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
+import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
+// Keep room in the HTTP header budget for the route, credentials and client headers.
+const MAX_ENCODED_REVIEW_ID_BYTES = 8 * 1024;
+const collectionPath = "/api/reviews";
+const reviewEndpoint = `${collectionPath}/:reviewId`;
+const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "refresh", "progress", "replies", "events",
 ] as const;
@@ -17,45 +23,65 @@ export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
 
-function methodRoute(
-  method: string, methods: Readonly<Record<string, ReviewRoute>>, params = {},
-): RouteMatch<ReviewRoute> {
-  const name = Object.hasOwn(methods, method) ? methods[method] : undefined;
-  return name ? { kind: "found", name, params } : { kind: "method_not_allowed", allow: Object.keys(methods) };
+function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & { name: ReviewRoute } {
+  return {
+    name, method, path, decodeParams: false,
+    handler() {
+      throw new Error("The local daemon dispatches Diffpanel routes");
+    },
+  };
 }
 
+const router = createRouter({
+  routes: [
+    endpoint("stop", "POST", "/shutdown"),
+    ...["/", "/r/:reviewId"].flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
+    endpoint("asset", "GET", assetEndpoint),
+    endpoint("asset", "HEAD", assetEndpoint),
+    endpoint("list", "GET", collectionPath),
+    endpoint("publish", "POST", collectionPath),
+    endpoint("get", "GET", reviewEndpoint),
+    ...actions.flatMap((action) => {
+      const path = `${reviewEndpoint}/${action}`;
+      if (action === "events") return [endpoint(action, "GET", path)];
+      if (action === "progress" || action === "replies") return [endpoint(action, "GET", path), endpoint(action, "POST", path)];
+      return [endpoint(action, "POST", path)];
+    }),
+  ],
+});
+const routeMethods = [...new Set(router.getRoutes().map((route) => route.method))].sort();
+
 export function matchRoute(method: string, path: string): RouteMatch<ReviewRoute> {
-  if (path === "/shutdown") return methodRoute(method, { POST: "stop" });
-  if (path === "/" || /^\/r\/[^/]+$/.test(path)) return methodRoute(method, { GET: "page", HEAD: "page" });
-  if (path.startsWith("/assets/")) return methodRoute(method, { GET: "asset", HEAD: "asset" }, { path });
-  if (path === "/api/reviews") return methodRoute(method, { GET: "list", POST: "publish" });
-  const match = /^\/api\/reviews\/([^/]+)(?:\/([^/]+))?$/.exec(path);
-  if (!match?.[1]) return { kind: "not_found" };
-  const [, reviewId, action] = match;
-  const params = { reviewId };
-  if (!action) return methodRoute(method, { GET: "get" }, params);
-  const route = actions.find((name) => name === action);
-  if (!route) return { kind: "not_found" };
-  if (route === "events") return methodRoute(method, { GET: route }, params);
-  if (route === "progress" || route === "replies") return methodRoute(method, { GET: route, POST: route }, params);
-  return methodRoute(method, { POST: route }, params);
+  // The router has single-segment parameters. The asset handler validates the full subtree path.
+  const target = path.startsWith("/assets/") ? assetEndpoint : path;
+  if (target !== "/" && target.endsWith("/")) return { kind: "not_found" };
+  const match = router.match(method, target);
+  if (match) {
+    const { name } = match.route as ReturnType<typeof endpoint>;
+    return { kind: "found", name, params: name === "asset" ? { path } : match.params };
+  }
+  const allow = routeMethods.filter((candidate) => router.match(candidate, target) !== null);
+  return allow.length ? { kind: "method_not_allowed", allow } : { kind: "not_found" };
 }
 
 // URL parsers normalize dot segments, including percent-encoded dots. Escape the two
 // special IDs with a marker, and escape IDs beginning with the marker for a round trip.
-export function reviewPath(reviewId: string): string {
-  const segment = reviewId === "." || reviewId === ".." || reviewId.startsWith("~") ? `~${reviewId}` : reviewId;
-  return `/r/${encodeURIComponent(segment)}`;
+function encodePageReviewId(id: string): string {
+  return encodeURIComponent(id === "." || id === ".." || id.startsWith("~") ? `~${id}` : id);
+}
+
+function encodeApiReviewId(id: string): string {
+  // A raw colon distinguishes dot segments from IDs encoded with encodeURIComponent.
+  return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
 }
 
 function decodeReviewId(segment: string): string {
-  let id: string;
+  if (segment === ":." || segment === ":..") return segment.slice(1);
   try {
-    id = decodeURIComponent(segment);
+    return decodeURIComponent(segment);
   } catch {
     throw invalidRequest("Invalid review ID encoding");
   }
-  return id === "~." || id === "~.." || id.startsWith("~~") ? id.slice(1) : id;
 }
 
 function integer(value: unknown, field: string, minimum = 1): number {
@@ -136,9 +162,17 @@ async function dispatch(route: ApiRoute, { request, response, url, params, heade
     return sendJson(response, 200, await store.listReviews(state ?? undefined), headers);
   }
   if (route === "publish") {
-    const publication = await store.publish(await readJson(request));
+    const body = await readJson(request);
+    const id = text(body.reviewId, "reviewId");
+    const apiSegment = encodeApiReviewId(id);
+    const pageSegment = encodePageReviewId(id);
+    if (Math.max(apiSegment.length, pageSegment.length) > MAX_ENCODED_REVIEW_ID_BYTES) {
+      throw invalidRequest("Encoded review ID exceeds the URL length limit");
+    }
+    const publication = await store.publish(body);
+    const origin = `http://${info.host}:${info.port}`;
     return sendJson(response, 200, {
-      ...publication, url: `http://${info.host}:${info.port}${reviewPath(publication.reviewId)}`,
+      ...publication, url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}`,
     }, headers);
   }
   const reviewId = decodeReviewId(params.reviewId!);

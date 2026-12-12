@@ -8,19 +8,18 @@ import {
 } from "@devroll/local-daemon";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
+import { extractBearerTokenFromHeader } from "@superfunctions/auth";
+import { readIntEnv } from "@superfunctions/config";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { servePage } from "./web.js";
 
 const DEFAULT_PORT = 7377;
+const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
 
-function fromBearer(request: IncomingMessage): string | null {
-  return /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? null;
-}
-
 function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined): string | null {
-  const bearer = fromBearer(request);
+  const bearer = extractBearerTokenFromHeader(request.headers.authorization);
   if (!info) return bearer;
   const { headers } = request;
   const origin = `http://${info.host}:${info.port}`;
@@ -36,8 +35,9 @@ function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined):
     (method === "GET" || method === "HEAD" || headers.origin === origin);
   if (!sameOrigin && !navigation) return bearer;
 
-  // Same-origin fetches need no CORS grant. Adapt them to the shared daemon's token policy after
-  // checking the browser-only Fetch Metadata and Origin above. The shared check still validates Host.
+  // Posted links open without a secret. Fetch Metadata and Origin identify same-origin browser
+  // requests, but a local non-browser process can forge them (ROLL-167). The shared daemon still
+  // checks Host, and shutdown requires a bearer credential.
   delete headers.origin;
   delete headers["sec-fetch-site"];
   return request.headers.authorization === undefined ? info.token : bearer;
@@ -73,7 +73,9 @@ export async function startReviewDaemon({
       async handle(route, context) {
         if (!context.ready()) throw new DaemonHttpError(503, "starting", "Diffpanel is starting");
         if (route === "stop") {
-          if (!fromBearer(context.request)) throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
+          if (!extractBearerTokenFromHeader(context.request.headers.authorization)) {
+            throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
+          }
           sendEmpty(context.response, 204, { ...context.headers, connection: "close" });
           streams.abort();
           context.shutdown();
@@ -114,7 +116,7 @@ async function readDiscovery(home: string): Promise<Discovery | null> {
   try {
     const info = JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as Partial<Discovery> | null;
     if (info?.host === DAEMON_HOST && typeof info.port === "number" &&
-        Number.isInteger(info.port) && info.port > 0 && info.port <= 65535 &&
+        Number.isInteger(info.port) && info.port > 0 && info.port <= MAX_PORT &&
         typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token)) {
       return { host: info.host, port: info.port, token: info.token };
     }
@@ -154,9 +156,12 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
     return;
   }
 
-  const value = port ?? process.env.DIFFPANEL_PORT ?? String(DEFAULT_PORT);
-  const selectedPort = Number(value);
-  if (!/^\d+$/.test(value) || selectedPort > 65535) throw new Error("Expected a port from 0 to 65535.");
+  const selectedPort = port === undefined
+    ? readIntEnv("DIFFPANEL_PORT", { defaultValue: DEFAULT_PORT, min: 0, max: MAX_PORT })
+    : Number(port);
+  if (port !== undefined && (!/^\d+$/.test(port) || selectedPort > MAX_PORT)) {
+    throw new Error(`Expected a port from 0 to ${MAX_PORT}.`);
+  }
   const daemon = await startReviewDaemon({ port: selectedPort });
   const close = () => void daemon.close().catch((error: unknown) => {
     process.stderr.write(`diffpanel: ${String(error)}\n`);
