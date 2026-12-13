@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:f
 import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ReviewStore, type ReviewEvent, type StoredDecisionReview } from "@diffpanel/storage/reviews";
 import type { ReviewRequest } from "diffpanel";
@@ -312,7 +313,7 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await stopReviewDaemon(home)).toBe(false);
   }, 12_000);
 
-  it("returns a startup error for review API requests until the store opens", async () => {
+  async function withPausedStore(check: (url: string, headers: OutgoingHttpHeaders) => Promise<void>) {
     await daemon.close();
     let resumeOpen!: () => void;
     const paused = new Promise<void>((resolve) => { resumeOpen = resolve; });
@@ -331,15 +332,43 @@ describe("Diffpanel review HTTP contract", () => {
       await vi.waitFor(async () => {
         expect((await raw(reviewerPath, headers, url)).status).toBe(200);
       });
-      const response = await raw(collection, headers, url);
-      expect(response.status).toBe(503);
-      expect(JSON.parse(response.body)).toMatchObject({ error: { code: "starting" } });
+      await check(url, headers);
     } finally {
       resumeOpen();
       mockOpen.mockRestore();
       daemon = await starting;
     }
+  }
+
+  it("returns a startup error for review API requests until the store opens", async () => {
+    await withPausedStore(async (url, headers) => {
+      const response = await raw(collection, headers, url);
+      expect(response.status).toBe(503);
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: "starting" } });
+    });
     expect(await (await call(collection)).json()).toEqual([]);
+  }, 12_000);
+
+  it("waits for the store and lifetime lock before reporting a successful stop", async () => {
+    let stopping!: Promise<boolean>;
+    await withPausedStore(async () => {
+      stopping = stopReviewDaemon(home);
+      const discoveryRemoved = vi.waitFor(async () => {
+        await expect(access(join(home, "daemon.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+      await expect(Promise.race([stopping, discoveryRemoved.then(() => sleep(150, "pending"))]))
+        .resolves.toBe("pending");
+    });
+    expect(await stopping).toBe(true);
+    await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+    daemon = await startReviewDaemon({ home, port: 0 });
+    expect(await (await call(collection)).json()).toEqual([]);
+  }, 12_000);
+
+  it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
+    await withPausedStore(async () => {
+      await expect(stopReviewDaemon(home)).rejects.toThrow("Timed out stopping the Diffpanel daemon after 5000 ms.");
+    });
   }, 12_000);
 });
 
