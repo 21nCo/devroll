@@ -1,6 +1,6 @@
 {
   "name": "@diffpanel/storage",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "SQLite metadata and immutable content storage for Diffpanel reviews.",
   "type": "module",
   "license": "MIT",

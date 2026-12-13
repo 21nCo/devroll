@@ -103,7 +103,7 @@ importers:
         specifier: '>=0.0.1 <0.1.0'
         version: link:../git
       '@diffpanel/storage':
-        specifier: '>=0.0.1 <0.1.0'
+        specifier: '>=0.0.2 <0.1.0'
         version: link:../storage
       '@superfunctions/auth':
         specifier: 0.2.1
