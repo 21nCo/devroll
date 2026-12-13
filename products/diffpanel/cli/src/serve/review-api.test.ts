@@ -3,7 +3,7 @@ import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ReviewEvent, StoredDecisionReview } from "@diffpanel/storage/reviews";
+import { ReviewStore, type ReviewEvent, type StoredDecisionReview } from "@diffpanel/storage/reviews";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
@@ -62,9 +62,9 @@ describe("Diffpanel review HTTP contract", () => {
   }
 
   // Node's fetch owns Sec-Fetch-Mode and normalizes Host.
-  function raw(path: string, headers: OutgoingHttpHeaders): Promise<{ status: number | undefined; body: string }> {
+  function raw(path: string, headers: OutgoingHttpHeaders, url = daemon.url): Promise<{ status: number | undefined; body: string }> {
     return new Promise((resolve, reject) => {
-      const request = httpRequest(`${daemon.url}${path}`, { headers, signal: AbortSignal.timeout(3_000) }, (response) => {
+      const request = httpRequest(`${url}${path}`, { headers, signal: AbortSignal.timeout(3_000) }, (response) => {
         response.setEncoding("utf8");
         let body = "";
         response.on("data", (chunk: string) => { body += chunk; });
@@ -310,6 +310,36 @@ describe("Diffpanel review HTTP contract", () => {
     await daemon.closed;
     await expect(access(discovery)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await stopReviewDaemon(home)).toBe(false);
+  }, 12_000);
+
+  it("returns a startup error for review API requests until the store opens", async () => {
+    await daemon.close();
+    let resumeOpen!: () => void;
+    const paused = new Promise<void>((resolve) => { resumeOpen = resolve; });
+    const open = ReviewStore.open;
+    const mockOpen = vi.spyOn(ReviewStore, "open").mockImplementationOnce(async (directory) => {
+      await paused;
+      return open(directory);
+    });
+    const starting = startReviewDaemon({ home, port: 0 });
+    try {
+      const { host, port, token } = await vi.waitFor(async () =>
+        JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as typeof daemon.info);
+      const url = `http://${host}:${port}`;
+      const headers = { authorization: `Bearer ${token}` };
+      // The page is available once the shared listener is ready, even while SQLite opens.
+      await vi.waitFor(async () => {
+        expect((await raw(reviewerPath, headers, url)).status).toBe(200);
+      });
+      const response = await raw(collection, headers, url);
+      expect(response.status).toBe(503);
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: "starting" } });
+    } finally {
+      resumeOpen();
+      mockOpen.mockRestore();
+      daemon = await starting;
+    }
+    expect(await (await call(collection)).json()).toEqual([]);
   }, 12_000);
 });
 

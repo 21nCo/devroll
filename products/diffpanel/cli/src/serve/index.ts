@@ -43,6 +43,10 @@ function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined):
   return request.headers.authorization === undefined ? info.token : bearer;
 }
 
+function starting(): DaemonHttpError {
+  return new DaemonHttpError(503, "starting", "Diffpanel is starting");
+}
+
 export async function startReviewDaemon({
   home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
 } = {}) {
@@ -53,28 +57,32 @@ export async function startReviewDaemon({
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();
   let info: LocalDaemonInfo | undefined;
-  let store: Promise<ReviewStore> | undefined;
+  let store: ReviewStore | undefined;
+  let openingStore: Promise<void> | undefined;
   const daemon = await startLocalDaemon<ReviewRoute, LocalDaemonInfo>({
     name: "Diffpanel",
     dataDirectory: home,
     port,
     describe(address) {
       info = address;
-      store = ReviewStore.open(home);
+      openingStore = ReviewStore.open(home).then((opened) => {
+        store = opened;
+      });
       // The store starts under the daemon lock. Surface a startup error once discovery completes.
-      void store.catch(() => undefined);
+      void openingStore.catch(() => undefined);
       return address;
     },
     readToken: (request) => readToken(request, info),
     async onClose() {
       streams.abort();
       await Promise.allSettled(pending);
-      await (await store?.catch(() => undefined))?.close();
+      await openingStore?.catch(() => undefined);
+      await store?.close();
     },
     routes: {
       match: matchRoute,
       async handle(route, context) {
-        if (!context.ready()) throw new DaemonHttpError(503, "starting", "Diffpanel is starting");
+        if (!context.ready()) throw starting();
         if (route === "stop") {
           if (!extractBearerTokenFromHeader(context.request.headers.authorization)) {
             throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
@@ -85,7 +93,9 @@ export async function startReviewDaemon({
           return;
         }
         if (route === "page" || route === "asset") return servePage(route, context, assets);
-        const operation = store!.then((db) => handleReviewRoute(route, context, db, streams.signal));
+        // Attach body listeners immediately for accepted writes.
+        if (!store) throw starting();
+        const operation = handleReviewRoute(route, context, store, streams.signal);
         pending.add(operation);
         try {
           await operation;
@@ -99,7 +109,7 @@ export async function startReviewDaemon({
     throw error;
   });
   try {
-    await store;
+    await openingStore;
     return {
       ...daemon,
       close() {
