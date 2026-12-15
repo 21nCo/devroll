@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -349,21 +349,52 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await (await call(collection)).json()).toEqual([]);
   }, 12_000);
 
-  it("waits for the store and lifetime lock before reporting a successful stop", async () => {
+  it("waits for the lifetime lock on both the first and concurrent stop", async () => {
     let stopping!: Promise<boolean>;
+    let stoppingAgain!: Promise<boolean>;
     await withPausedStore(async () => {
       stopping = stopReviewDaemon(home);
-      const discoveryRemoved = vi.waitFor(async () => {
+      await vi.waitFor(async () => {
         await expect(access(join(home, "daemon.json"))).rejects.toMatchObject({ code: "ENOENT" });
       });
-      await expect(Promise.race([stopping, discoveryRemoved.then(() => sleep(150, "pending"))]))
+      await expect(access(join(home, "daemon.lock", "owner.json"))).resolves.toBeUndefined();
+      stoppingAgain = stopReviewDaemon(home);
+      await expect(Promise.race([stopping, stoppingAgain, sleep(150, "pending")]))
         .resolves.toBe("pending");
     });
-    expect(await stopping).toBe(true);
+    expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, false]);
     await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
     daemon = await startReviewDaemon({ home, port: 0 });
     expect(await (await call(collection)).json()).toEqual([]);
   }, 12_000);
+
+  it("returns promptly when discovery is absent and the lock owner is dead", async () => {
+    await daemon.close();
+    const lock = join(home, "daemon.lock");
+    await mkdir(lock);
+    // This PID is above the system PID limit on both CI platforms.
+    const pid = 2 ** 31 - 1;
+    await writeFile(join(lock, "owner.json"), JSON.stringify({
+      pid, token: "test-lock-owner", createdAt: new Date().toISOString(),
+    }));
+    await expect(Promise.race([stopReviewDaemon(home), sleep(1_000, "pending", { ref: false })]))
+      .resolves.toBe(false);
+  });
+
+  it("stops the daemon when discovery appears while waiting on a live lock", async () => {
+    const discovery = join(home, "daemon.json");
+    const staged = join(home, "staged-discovery.json");
+    // Simulate the startup interval after the lock is acquired and before discovery is published.
+    await rename(discovery, staged);
+    const stopping = stopReviewDaemon(home);
+    try {
+      await expect(Promise.race([stopping, sleep(150, "pending")])).resolves.toBe("pending");
+    } finally {
+      await rename(staged, discovery);
+    }
+    expect(await stopping).toBe(true);
+    await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
     await withPausedStore(async () => {
