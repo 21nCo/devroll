@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
@@ -408,18 +410,85 @@ describe("Diffpanel review HTTP contract", () => {
     await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("leaves a replacement alone when the original shutdown connection is refused", async () => {
+  it.each(["ECONNREFUSED", "HTTP 401"])("leaves a replacement running after %s", async (outcome) => {
     const original = daemon;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    const fetchRequest = globalThis.fetch;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
       await original.close();
       daemon = await startReviewDaemon({ home, port: original.info.port });
-      throw new TypeError("test connection refused", { cause: { code: "ECONNREFUSED" } });
+      if (outcome === "ECONNREFUSED") {
+        throw new TypeError("test connection refused", { cause: { code: outcome } });
+      }
+      const response = await fetchRequest(url, init);
+      expect(response.status).toBe(401);
+      return response;
     });
     try {
       expect(await stopReviewDaemon(home)).toBe(true);
       expect(send).toHaveBeenCalledTimes(1);
       expect(await (await call(collection)).json()).toEqual([]);
     } finally {
+      send.mockRestore();
+    }
+  });
+
+  it("waits for teardown after two overlapping shutdown requests", async () => {
+    const fetchRequest = globalThis.fetch;
+    let releaseRequests!: () => void;
+    const bothRequests = new Promise<void>((resolve) => { releaseRequests = resolve; });
+    const responses: number[] = [];
+    let requests = 0;
+    let finishing!: Promise<boolean[]>;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (++requests === 2) releaseRequests();
+      await bothRequests;
+      const response = await fetchRequest(url, init);
+      responses.push(response.status);
+      return response;
+    });
+    try {
+      await withPausedStore(async () => {
+        finishing = Promise.all([stopReviewDaemon(home), stopReviewDaemon(home)]);
+        await Promise.race([finishing, vi.waitFor(() => {
+          expect(requests).toBe(2);
+          expect(responses).toContain(204);
+        })]);
+        await expect(Promise.race([finishing, sleep(150, "pending")])).resolves.toBe("pending");
+      });
+      expect(await finishing).toEqual([true, true]);
+    } finally {
+      releaseRequests();
+      send.mockRestore();
+      await finishing?.catch(() => undefined);
+    }
+    daemon = await startReviewDaemon({ home, port: 0 });
+    expect(await (await call(collection)).json()).toEqual([]);
+  }, 12_000);
+
+  it("finishes if the observed owner exits and leaves its lock behind", async () => {
+    const ownerPath = join(home, "daemon.lock", "owner.json");
+    const owner = JSON.parse(await readFile(ownerPath, "utf8")) as { token: string };
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+    const exited = once(child, "exit");
+    let acknowledgeShutdown!: () => void;
+    const shutdown = new Promise<void>((resolve) => { acknowledgeShutdown = resolve; });
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      acknowledgeShutdown();
+      return new Response(null, { status: 204 });
+    });
+    try {
+      await once(child, "spawn");
+      await writeFile(ownerPath, JSON.stringify({ token: owner.token, pid: child.pid, createdAt: new Date().toISOString() }));
+      const stopping = stopReviewDaemon(home);
+      await expect(Promise.race([shutdown, stopping, sleep(1_000, "pending", { ref: false })]))
+        .resolves.toBeUndefined();
+      child.stdin.end();
+      await exited;
+      await expect(Promise.race([stopping, sleep(1_000, "pending", { ref: false })])).resolves.toBe(true);
+      await expect(access(ownerPath)).resolves.toBeUndefined();
+    } finally {
+      child.stdin.end();
+      await exited;
       send.mockRestore();
     }
   });

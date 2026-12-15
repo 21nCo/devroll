@@ -185,13 +185,34 @@ async function readDiscovery(home: string, signal: AbortSignal): Promise<Discove
   throw new Error("Invalid Diffpanel daemon file");
 }
 
-async function isStartingResponse(response: Response): Promise<boolean> {
-  if (response.status !== 503) {
-    await response.body?.cancel();
-    return false;
+async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"retry" | "wait"> {
+  try {
+    const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${info.token}` },
+      redirect: "error",
+      signal,
+    });
+    if (response.status === 204) return "wait";
+    if (response.status === 503) {
+      const body = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      }) as { error?: { code?: unknown } } | null;
+      if (body?.error?.code === "starting") return "retry";
+      // The shared daemon uses this response while its listener is shutting down.
+      if (body?.error?.code === "internal") return "wait";
+    } else {
+      await response.body?.cancel();
+    }
+    throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+  } catch (error) {
+    // The listener may already have closed while the daemon still holds its lock.
+    const failure = error as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | null;
+    const code = failure?.cause?.code ?? failure?.code;
+    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "wait";
+    throw error;
   }
-  const body = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
-  return body?.error?.code === "starting";
 }
 
 export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
@@ -202,35 +223,35 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
   try {
     const owner = await readOwner();
     if (!owner) return false;
-    const identity = await Promise.race([
-      processIdentityStatus(owner.pid, owner.birthSignature, owner.createdAt),
-      aborted(signal, owner).then(() => signal.throwIfAborted()),
-    ]);
-    if (identity === "exited" || identity === "identity-mismatch") return false;
+    const deadline = aborted(signal, owner).then(() => signal.throwIfAborted());
+    const isLive = async (record: LockOwner) => {
+      const identity = await Promise.race([
+        processIdentityStatus(record.pid, record.birthSignature, record.createdAt),
+        deadline,
+      ]);
+      return identity === "running" || identity === "unverified";
+    };
+    if (!await isLive(owner)) return false;
+
+    const stillOwnsLock = async () => {
+      const current = await readOwner();
+      return current?.token === owner.token && await isLive(current);
+    };
 
     let waitingForRelease = false;
     for (;;) {
-      const info = await readDiscovery(home, signal);
-      const currentOwner = await readOwner();
-      if (currentOwner?.token !== owner.token) {
-        // Discovery normally disappears before the lock is released. A replacement
-        // can already have published by this point, including in the same process.
-        if (info?.lockOwnerToken !== owner.token) return true;
-      } else if (info?.lockOwnerToken === owner.token && !waitingForRelease) {
-        const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${info.token}` },
-          redirect: "error",
-          signal,
-        }).catch((error: Error) => {
-          if ((error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED") return null;
-          throw error;
-        });
-        if (response === null || response.status === 204) {
-          waitingForRelease = true;
-        } else if (!await isStartingResponse(response)) {
-          throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
-        }
+      const info: Discovery | { error: unknown } | null = waitingForRelease
+        ? null
+        : await readDiscovery(home, signal).catch((error: unknown) => ({ error }));
+      if (!await stillOwnsLock()) return true;
+      if (info && "error" in info) throw info.error;
+      if (info?.lockOwnerToken === owner.token) {
+        const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
+          .catch((error: unknown) => ({ error }));
+        // A response can come from a replacement that bound the same port during the request.
+        if (!await stillOwnsLock()) return true;
+        if (typeof outcome === "object") throw outcome.error;
+        waitingForRelease = outcome === "wait";
       }
       await sleep(STOP_POLL_MS, undefined, { signal });
     }

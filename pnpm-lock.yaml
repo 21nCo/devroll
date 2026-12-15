@@ -231,7 +231,7 @@ importers:
         specifier: ^12.2.0
         version: 12.11.1
       diffpanel:
-        specifier: '>=0.0.2 <0.1.0'
+        specifier: '>=0.0.5 <0.1.0'
         version: link:../core
       kysely:
         specifier: ^0.29.9

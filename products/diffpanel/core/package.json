@@ -1,6 +1,6 @@
 {
   "name": "diffpanel",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Diffpanel: `npx diffpanel` runs the Diffpanel command line (@diffpanel/cli, fetched on demand), and `import ... from \"diffpanel\"` gives the browser-safe review schemas and validation contracts.",
   "type": "module",
   "license": "MIT",
