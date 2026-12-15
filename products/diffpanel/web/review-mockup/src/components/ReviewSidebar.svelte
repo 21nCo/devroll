@@ -2,8 +2,8 @@
   import type { Review } from "../lib/review.svelte";
   import { settings } from "../lib/settings.svelte";
   import Icon from "./Icon.svelte";
-  type Key = "monday" | "audit" | "roadmap";
-  type Page = Key | "contract";
+  type Key = "monday" | "vite" | "audit" | "roadmap";
+  type Page = Key | "contract" | "schema";
   let { reviews, page, onopen }: { reviews: Record<Key, Review>; page: Page; onopen: (p: Page) => void } = $props();
 
   let collapsed = $state(false);
@@ -18,10 +18,11 @@
     return !t || `${r.request.title} ${r.request.requestedBy.agent} ${r.request.origin?.label ?? ""}`.toLowerCase().includes(t);
   };
   const sections = $derived([
-    { id: "open", title: "Needs you", rows: all.filter(({ r }) => !r.submitted && match(r)), empty: "Nothing waiting for you." },
+    { id: "open", title: "Needs you", rows: all.filter(({ r }) => !r.submitted && r.decisionItems.length && match(r)), empty: "Nothing waiting for you." },
+    { id: "reports", title: "Reports", rows: all.filter(({ r }) => !r.decisionItems.length && match(r)), empty: "Standalone reports land here." },
     { id: "done", title: "Submitted", rows: all.filter(({ r }) => r.submitted && match(r)), empty: "Submitted reviews move here, newest first. Older ones fold by month." },
   ]);
-  const waiting = $derived(all.filter(({ r }) => !r.submitted).length);
+  const waiting = $derived(all.filter(({ r }) => !r.submitted && r.decisionItems.length).length);
   const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 </script>
 
@@ -67,9 +68,9 @@
               <span class="grow"></span>
               {#if r.staleIds.length && !r.submitted}<span class="stale" title="{r.staleIds.length} stale"><Icon name="warning" size={11} /> {r.staleIds.length}</span>{/if}
               {#if reps}<span class="reps" title="{reps} reports, {r.readCount} read"><Icon name="report" size={11} /> {reps}</span>{/if}
-              <span class="faint" title="Decisions">{r.decidedCount}/{total}</span>
+              {#if total}<span class="faint" title="Decisions">{r.decidedCount}/{total}</span>{:else}<span class="faint">{r.readCount ? "read" : "new"}</span>{/if}
             </span>
-            <span class="mini" aria-hidden="true"><span style="width:{(r.decidedCount / total) * 100}%"></span></span>
+            {#if total}<span class="mini" aria-hidden="true"><span style="width:{(r.decidedCount / total) * 100}%"></span></span>{/if}
           </button>
         {:else}
           <p class="empty xs faint">{q ? "No match." : sec.empty}</p>
@@ -79,6 +80,9 @@
   {/if}
 
   <div class="foot">
+    <button class="navitem" class:on={page === "schema"} onclick={() => onopen("schema")} title="Report schema">
+      <Icon name="report" size={15} />{#if !collapsed}<span>Report schema</span>{/if}
+    </button>
     <button class="navitem" class:on={page === "contract"} onclick={() => onopen("contract")} title="Agent contract">
       <Icon name="braces" size={15} />{#if !collapsed}<span>Agent contract</span>{/if}
     </button>

@@ -1,0 +1,2489 @@
+{
+  "request": {
+    "schema": "diffpanel.review/1",
+    "reviewId": "monday-2026-12-14",
+    "revision": 1,
+    "title": "Monday review, 7 to 14 December",
+    "ask": "Six weekly reports and four things that need you. The reports need nothing from you; open any of them for the full numbers. Decide the four, or accept them as recommended.",
+    "requestedBy": {
+      "agent": "Orca"
+    },
+    "origin": {
+      "kind": "url",
+      "label": "Pulse weekly, 14 Dec",
+      "title": "Pulse weekly · 2026-12-14",
+      "url": "https://app.notion.com/p/436c4524d52e81ca9b20f3f09b7f6076"
+    },
+    "createdAt": "2026-12-14T07:35:00Z",
+    "context": [
+      {
+        "label": "Window",
+        "text": "Mon 7 Dec to Mon 14 Dec. Each report compares with the 7 days before."
+      },
+      {
+        "label": "Sources",
+        "text": "This morning's runs of pulse weekly, weekly worker review, CI health weekly, weekly Cx review and weekly Orca routine drift. The weekly loop review did not run; its card says why."
+      },
+      {
+        "label": "Full reports",
+        "text": "Each card links its full report in Notion. Numbers here are copied from those reports, not recomputed."
+      }
+    ],
+    "groups": [
+      {
+        "id": "decisions",
+        "title": "Needs your decision"
+      },
+      {
+        "id": "reports",
+        "title": "This week's reports"
+      }
+    ],
+    "items": [
+      {
+        "id": "pulse",
+        "type": "report",
+        "group": "reports",
+        "title": "Pulse weekly",
+        "summary": "547 PRs merged, 417 Orca items closed and 55 loop cards done. 24 asks wait on you; the oldest, API-60 in the apifn lane, has waited 14 days.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "Pulse weekly",
+          "icon": "pulse",
+          "run": {
+            "at": "2026-12-14T05:16:00Z",
+            "status": "success",
+            "previous": "2026-12-07T05:22:00Z"
+          },
+          "blocks": [
+            {
+              "type": "text",
+              "text": "547 PRs merged, 417 Orca items closed and 55 loop cards done. 24 asks wait on you; the oldest, [API-60 in the apifn lane](r:pulse#api-60), has waited 14 days. The [weekly loop review didn't run](r:loop-review) this morning, and [CI health](r:ci-health) only partly ran. Four things need your decision; they are just below."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "PRs merged",
+                  "value": "547",
+                  "note": "12 repos"
+                },
+                {
+                  "label": "Orca items closed",
+                  "value": "417",
+                  "note": "8 canceled"
+                },
+                {
+                  "label": "Loop cards done",
+                  "value": "55",
+                  "note": "17 lanes"
+                },
+                {
+                  "label": "Asks waiting on you",
+                  "value": "24",
+                  "note": "oldest 14 d",
+                  "tone": "warn"
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "id": "decide",
+              "title": "Needs your decision",
+              "note": "The four asks this week's reports raised. Decide here or in the list.",
+              "blocks": [
+                {
+                  "type": "decision",
+                  "item": "rerun-loop-review"
+                },
+                {
+                  "type": "decision",
+                  "item": "hero-test"
+                },
+                {
+                  "type": "decision",
+                  "item": "old-sitemap"
+                },
+                {
+                  "type": "decision",
+                  "item": "settle-drift"
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "Nov 2026 security audit fixes moved backwards: 15% to 11% done",
+                      "dir": "down",
+                      "good": false,
+                      "link": {
+                        "to": "pulse",
+                        "at": "roadmap"
+                      }
+                    },
+                    {
+                      "text": "Drifted routines: 12 to 16 (see routine drift)",
+                      "dir": "up",
+                      "good": false,
+                      "link": {
+                        "to": "routine-drift",
+                        "at": "what-differs"
+                      }
+                    },
+                    {
+                      "text": "87 npm packages shipped a new latest version, 21 of them @mdfn",
+                      "dir": "new"
+                    },
+                    {
+                      "text": "Superfunctions adoption initiative: off track",
+                      "dir": "flat",
+                      "good": false
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [
+                    {
+                      "id": "api-60",
+                      "text": "API-60 (apifn lane) has waited on your loop answer for 334 h",
+                      "tone": "danger",
+                      "link": {
+                        "to": "pulse",
+                        "at": "api-60"
+                      }
+                    },
+                    {
+                      "id": "dev-78",
+                      "text": "DEV-78 (superfunctions lane) has waited 239 h; FLOW-10, TIDY-800 and ROLL-147 are also blocked on you",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "transcripts",
+                      "text": "Transcript archive finished partial 9 times: 1 or 2 upload or redaction failures each run",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "monitor",
+                      "text": "Operate Monitor licence expires on 15 Dec, with no automatic renewal",
+                      "tone": "info"
+                    }
+                  ],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "id": "reports",
+              "title": "This week's reports",
+              "blocks": [
+                {
+                  "type": "columns",
+                  "blocks": [
+                    {
+                      "type": "report",
+                      "to": "loop-review"
+                    },
+                    {
+                      "type": "report",
+                      "to": "worker-review"
+                    },
+                    {
+                      "type": "report",
+                      "to": "ci-health"
+                    },
+                    {
+                      "type": "report",
+                      "to": "cx-review"
+                    },
+                    {
+                      "type": "report",
+                      "to": "routine-drift"
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "id": "reports-table",
+                  "title": "This week's reports",
+                  "filter": true,
+                  "columns": [
+                    {
+                      "label": "Report",
+                      "sort": "text"
+                    },
+                    {
+                      "label": "Ran",
+                      "sort": "text"
+                    },
+                    {
+                      "label": "Headline"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "id": "row-loop",
+                      "cells": [
+                        "Weekly loop review",
+                        "Didn't run (held 06:30)",
+                        "Pulse does not fill in for it"
+                      ],
+                      "tone": "warn",
+                      "link": {
+                        "to": "loop-review"
+                      }
+                    },
+                    {
+                      "id": "row-worker",
+                      "cells": [
+                        "Weekly worker review",
+                        "14 Dec 07:08",
+                        "Task success 95% (91% last week), merged 92%, 31 unresolved"
+                      ],
+                      "link": {
+                        "to": "worker-review"
+                      }
+                    },
+                    {
+                      "id": "row-ci",
+                      "cells": [
+                        "CI health weekly",
+                        "14 Dec 09:02, partial",
+                        "cubic projected 555k vs Nov 360k; superfunctions queue p90 21 min"
+                      ],
+                      "tone": "warn",
+                      "link": {
+                        "to": "ci-health"
+                      }
+                    },
+                    {
+                      "id": "row-cx",
+                      "cells": [
+                        "Weekly Cx review",
+                        "14 Dec 12:58",
+                        "Visitors down on Skillplane and Iterbar, 0 CTA clicks; $0 spend"
+                      ],
+                      "link": {
+                        "to": "cx-review"
+                      }
+                    },
+                    {
+                      "id": "row-drift",
+                      "cells": [
+                        "Weekly Orca routine drift",
+                        "14 Dec 11:47",
+                        "16 routines differ between nos and what runs"
+                      ],
+                      "link": {
+                        "to": "routine-drift"
+                      }
+                    },
+                    {
+                      "id": "row-adoption",
+                      "cells": [
+                        "Superfunctions adoption tracker",
+                        "14 Dec 08:07",
+                        "11/11 scanned; 5 upgrade issues commented; initiative off track"
+                      ],
+                      "link": {
+                        "url": "https://app.notion.com/p/Superfunctions-adoption-tracker-2026-12-14T08-07-03-05-30-436c4524d52e8138ab3bea42573d2a51"
+                      }
+                    },
+                    {
+                      "id": "row-deadcode",
+                      "cells": [
+                        "Dead-code sweep",
+                        "14 Dec 09:11",
+                        "Commented on AUTH-76, EXT-1, PLUG-13, TIDY-799, ROLL-127, SKI-205"
+                      ],
+                      "link": {
+                        "url": "https://app.notion.com/p/Dead-code-sweep-2026-12-14T09-11-31-05-30-436c4524d52e8118b1fcf634a5b39e39"
+                      }
+                    },
+                    {
+                      "id": "row-backlog",
+                      "cells": [
+                        "Backlog disposition (weekly batch)",
+                        "14 Dec 10:01",
+                        "16 release target dates updated, 2 already current"
+                      ],
+                      "link": {
+                        "url": "https://app.notion.com/p/Backlog-disposition-2026-12-14T10-01-14-05-30-436c4524d52e81d287edeec36778b4f7"
+                      }
+                    },
+                    {
+                      "id": "row-roast",
+                      "cells": [
+                        "Weekly roast",
+                        "12 Dec 10:09",
+                        "3 new points (WR-07..09); prior 3/3 adopted"
+                      ],
+                      "link": {
+                        "url": "https://app.notion.com/p/Weekly-roast-2026-12-12-434c4524d52e814e94daf87b5989bb52"
+                      }
+                    }
+                  ],
+                  "note": "Rows open the report: in this bundle they open in place; the others open their Notion page."
+                },
+                {
+                  "type": "chart",
+                  "kind": "graph",
+                  "title": "This bundle",
+                  "note": "Pulse links to every report; decisions sit under the report that raised them.",
+                  "nodes": [
+                    {
+                      "id": "pulse",
+                      "label": "Pulse weekly",
+                      "sub": "main report",
+                      "link": {
+                        "to": "pulse"
+                      }
+                    },
+                    {
+                      "id": "loop-review",
+                      "label": "Weekly loop review",
+                      "sub": "didn't run",
+                      "tone": "warn",
+                      "link": {
+                        "to": "loop-review"
+                      }
+                    },
+                    {
+                      "id": "worker-review",
+                      "label": "Weekly worker review",
+                      "sub": "95% task success",
+                      "link": {
+                        "to": "worker-review"
+                      }
+                    },
+                    {
+                      "id": "ci-health",
+                      "label": "CI health, week 51",
+                      "sub": "partial run",
+                      "tone": "warn",
+                      "link": {
+                        "to": "ci-health"
+                      }
+                    },
+                    {
+                      "id": "cx-review",
+                      "label": "Weekly Cx review",
+                      "sub": "2 decisions",
+                      "link": {
+                        "to": "cx-review"
+                      }
+                    },
+                    {
+                      "id": "routine-drift",
+                      "label": "Weekly Orca routine drift",
+                      "sub": "1 decision",
+                      "link": {
+                        "to": "routine-drift"
+                      }
+                    },
+                    {
+                      "id": "rerun-loop-review",
+                      "label": "Run the loop review now",
+                      "sub": "decision",
+                      "tone": "info",
+                      "link": {
+                        "to": "rerun-loop-review"
+                      }
+                    },
+                    {
+                      "id": "hero-test",
+                      "label": "End the hero test",
+                      "sub": "decision",
+                      "tone": "info",
+                      "link": {
+                        "to": "hero-test"
+                      }
+                    },
+                    {
+                      "id": "old-sitemap",
+                      "label": "Remove the 2019 sitemap",
+                      "sub": "decision",
+                      "tone": "info",
+                      "link": {
+                        "to": "old-sitemap"
+                      }
+                    },
+                    {
+                      "id": "settle-drift",
+                      "label": "Settle 16 drifted routines",
+                      "sub": "decision",
+                      "tone": "info",
+                      "link": {
+                        "to": "settle-drift"
+                      }
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "pulse",
+                      "to": "loop-review"
+                    },
+                    {
+                      "from": "pulse",
+                      "to": "worker-review"
+                    },
+                    {
+                      "from": "pulse",
+                      "to": "ci-health"
+                    },
+                    {
+                      "from": "pulse",
+                      "to": "cx-review"
+                    },
+                    {
+                      "from": "pulse",
+                      "to": "routine-drift"
+                    },
+                    {
+                      "from": "loop-review",
+                      "to": "rerun-loop-review"
+                    },
+                    {
+                      "from": "cx-review",
+                      "to": "hero-test"
+                    },
+                    {
+                      "from": "cx-review",
+                      "to": "old-sitemap"
+                    },
+                    {
+                      "from": "routine-drift",
+                      "to": "settle-drift"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "chart",
+              "kind": "timeline",
+              "title": "Monday's weekly runs",
+              "day": "Mon 14 Dec",
+              "from": "05:00",
+              "to": "13:30",
+              "rows": [
+                {
+                  "label": "Loop review collect",
+                  "time": "05:30",
+                  "status": "success"
+                },
+                {
+                  "label": "Weekly loop review",
+                  "time": "06:30",
+                  "status": "held",
+                  "link": {
+                    "to": "loop-review"
+                  }
+                },
+                {
+                  "label": "Worker review",
+                  "time": "07:08",
+                  "status": "success",
+                  "link": {
+                    "to": "worker-review"
+                  }
+                },
+                {
+                  "label": "CI health",
+                  "time": "09:02",
+                  "status": "partial",
+                  "link": {
+                    "to": "ci-health"
+                  }
+                },
+                {
+                  "label": "Pulse weekly",
+                  "time": "10:46",
+                  "status": "success",
+                  "link": {
+                    "to": "pulse"
+                  }
+                },
+                {
+                  "label": "Routine drift",
+                  "time": "11:47",
+                  "status": "success",
+                  "link": {
+                    "to": "routine-drift"
+                  }
+                },
+                {
+                  "label": "Cx review",
+                  "time": "12:58",
+                  "status": "success",
+                  "link": {
+                    "to": "cx-review"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "id": "work",
+              "title": "Work merged and lanes",
+              "blocks": [
+                {
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "PRs merged per repo",
+                  "series": [
+                    {
+                      "label": "thyaravind/nos",
+                      "value": 274
+                    },
+                    {
+                      "label": "superfunctions",
+                      "value": 159
+                    },
+                    {
+                      "label": "21n",
+                      "value": 25
+                    },
+                    {
+                      "label": "dot-agents",
+                      "value": 22
+                    },
+                    {
+                      "label": "nucleum",
+                      "value": 22
+                    },
+                    {
+                      "label": "super-functions.next",
+                      "value": 15
+                    },
+                    {
+                      "label": "devroll",
+                      "value": 14
+                    },
+                    {
+                      "label": "subset",
+                      "value": 8
+                    },
+                    {
+                      "label": "deargather",
+                      "value": 4
+                    },
+                    {
+                      "label": "skillplane",
+                      "value": 2
+                    },
+                    {
+                      "label": "pager",
+                      "value": 1
+                    },
+                    {
+                      "label": "outright",
+                      "value": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "title": "Lanes waiting on you",
+                  "columns": [
+                    {
+                      "label": "Lane",
+                      "sort": "text"
+                    },
+                    {
+                      "label": "Bot"
+                    },
+                    {
+                      "label": "Queue",
+                      "align": "right",
+                      "sort": "number"
+                    },
+                    {
+                      "label": "Card"
+                    },
+                    {
+                      "label": "Waiting",
+                      "align": "right",
+                      "sort": "number"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        "superfunctions-apifn",
+                        "Orca",
+                        "33",
+                        "API-60: run report redaction engine in @apifn/core",
+                        "334 h"
+                      ],
+                      "tone": "danger",
+                      "id": "api-60",
+                      "sort": [
+                        null,
+                        null,
+                        33,
+                        null,
+                        334
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "superfunctions",
+                        "Orca 0",
+                        "14",
+                        "DEV-78: DevFn test leak guard attributes processes",
+                        "239 h"
+                      ],
+                      "id": "dev-78",
+                      "sort": [
+                        null,
+                        null,
+                        14,
+                        null,
+                        239
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "nucleum-filefn",
+                        "Orca",
+                        "7",
+                        "TIDY-800: Adopt the FileFn server completion-replay release",
+                        "138 h"
+                      ],
+                      "id": "tidy-800",
+                      "sort": [
+                        null,
+                        null,
+                        7,
+                        null,
+                        138
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "superfunctions-next-flowfn",
+                        "Orca",
+                        "16",
+                        "FLOW-10: FlowFn Postgres: drain a bounded batch of jobs",
+                        "119 h"
+                      ],
+                      "id": "flow-10",
+                      "sort": [
+                        null,
+                        null,
+                        16,
+                        null,
+                        119
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "devroll",
+                        "Orca 0",
+                        "16",
+                        "ROLL-147: diffpanel serve: the local review API",
+                        "58 h"
+                      ],
+                      "id": "roll-147",
+                      "sort": [
+                        null,
+                        null,
+                        16,
+                        null,
+                        58
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "nucleum",
+                        "Orca",
+                        "11",
+                        "TIDY-712: Keep public-link tokens and OAuth state",
+                        "–"
+                      ],
+                      "id": "tidy-712",
+                      "sort": [
+                        null,
+                        null,
+                        11,
+                        null,
+                        null
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "nucleum-interfaces",
+                        "Orca",
+                        "9",
+                        "TIDY-767: MCP focus sessions C1: KV key",
+                        "–"
+                      ],
+                      "id": "tidy-767",
+                      "sort": [
+                        null,
+                        null,
+                        9,
+                        null,
+                        null
+                      ]
+                    }
+                  ],
+                  "id": "lanes"
+                },
+                {
+                  "type": "table",
+                  "title": "Roadmap: projects with a forecast or a flag",
+                  "columns": [
+                    {
+                      "label": "Project"
+                    },
+                    {
+                      "label": "Open / done",
+                      "align": "right"
+                    },
+                    {
+                      "label": "Forecast"
+                    },
+                    {
+                      "label": "Change"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        "Nov 2026 security audit fixes",
+                        "81 / 7",
+                        "21 Dec",
+                        "moved backwards, 15% to 11%"
+                      ],
+                      "tone": "warn"
+                    },
+                    {
+                      "cells": [
+                        "Nucleum files on FileFn t1",
+                        "36 / 1",
+                        "25 Jan",
+                        "same"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "21n UI foundation t1",
+                        "98 / 82",
+                        "no forecast",
+                        "4 milestones done this week"
+                      ]
+                    }
+                  ],
+                  "id": "roadmap"
+                }
+              ]
+            },
+            {
+              "type": "link",
+              "label": "Full report: Pulse weekly · 2026-12-14",
+              "url": "https://app.notion.com/p/436c4524d52e81ca9b20f3f09b7f6076"
+            }
+          ]
+        }
+      },
+      {
+        "id": "loop-review",
+        "type": "report",
+        "group": "reports",
+        "title": "Weekly loop review",
+        "summary": "Didn't run this week: the heavy precheck held it at 06:30. Its collect step on Orca 0 ran at 05:30, so this week's data is there; only the review is missing. The numbers below are pulse's.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "Weekly loop review",
+          "icon": "loop",
+          "run": {
+            "at": "2026-12-14T01:00:00Z",
+            "status": "held",
+            "note": "Held by the heavy precheck at 06:30",
+            "previous": "2026-12-07T01:22:00Z"
+          },
+          "parent": "pulse",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Didn't run this week: the heavy precheck held it at 06:30. Its collect step on Orca 0 ran at 05:30, so this week's data is there; only the review is missing. The numbers below are [pulse's](r:pulse#work)."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "Lanes running",
+                  "value": "1",
+                  "note": "clifn"
+                },
+                {
+                  "label": "Waiting on you",
+                  "value": "7",
+                  "tone": "warn"
+                },
+                {
+                  "label": "Paused",
+                  "value": "33"
+                },
+                {
+                  "label": "Loop cards done",
+                  "value": "55"
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "No comparison this week: the review that compares lanes week on week didn't run",
+                      "dir": "flat"
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [
+                    {
+                      "id": "not-run",
+                      "text": "Account limits and credits (Claude accounts, Codex homes, Devin, cubic, Depot) are only reported here, so nothing reported them this week",
+                      "tone": "warn",
+                      "link": {
+                        "to": "ci-health",
+                        "at": "providers"
+                      }
+                    }
+                  ],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "decision",
+              "item": "rerun-loop-review"
+            },
+            {
+              "type": "table",
+              "title": "Loop routines this week (from pulse)",
+              "columns": [
+                {
+                  "label": "Routine"
+                },
+                {
+                  "label": "Bot"
+                },
+                {
+                  "label": "Expected",
+                  "align": "right"
+                },
+                {
+                  "label": "Ran",
+                  "align": "right"
+                },
+                {
+                  "label": "Failures",
+                  "align": "right"
+                },
+                {
+                  "label": "Last success"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "Weekly loop review (Mon 06:30)",
+                    "Orca",
+                    "1",
+                    "1",
+                    "0",
+                    "7 Dec 06:52, held on 14 Dec"
+                  ],
+                  "tone": "warn"
+                },
+                {
+                  "cells": [
+                    "Loop weekly review collect (Mon 05:30)",
+                    "Orca 0",
+                    "1",
+                    "1",
+                    "0",
+                    "14 Dec 05:30"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop-trace archive (daily 03:30)",
+                    "Orca 0",
+                    "7",
+                    "17",
+                    "3",
+                    "13 Dec 03:55"
+                  ],
+                  "tone": "warn"
+                },
+                {
+                  "cells": [
+                    "Loop trace archive daily (03:30)",
+                    "Orca",
+                    "7",
+                    "19",
+                    "2",
+                    "13 Dec 03:55, 2 held"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop watch (every 10 min)",
+                    "Orca",
+                    "1008",
+                    "100+",
+                    "0",
+                    "14 Dec 09:50"
+                  ]
+                }
+              ],
+              "note": "Mon 14: the Orca 0 trace archive failed because its agent hit the weekly limit; the holds were the heavy precheck."
+            }
+          ]
+        }
+      },
+      {
+        "id": "worker-review",
+        "type": "report",
+        "group": "reports",
+        "title": "Weekly worker review",
+        "summary": "Task success rose to 95% (91% last week) across 485 tasks, but workers got slower: the median dispatch took 27 minutes (was 17.5). In the model trial, Sonnet is faster than the Opus control but needs more follow-ups. Nothing needs you this week.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "Weekly worker review",
+          "icon": "robot",
+          "run": {
+            "at": "2026-12-14T01:38:26Z",
+            "status": "success"
+          },
+          "parent": "pulse",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Task success rose to 95% (91% last week) across 485 tasks, but workers got slower: the median dispatch took 27 minutes (was 17.5). In the [model trial](r:worker-review#trial), Sonnet is faster than the Opus control but needs more follow-ups. Nothing needs you this week."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "Task success",
+                  "value": "95%",
+                  "delta": {
+                    "text": "+4 pts",
+                    "dir": "up",
+                    "good": true
+                  }
+                },
+                {
+                  "label": "Merged",
+                  "value": "92%",
+                  "delta": {
+                    "text": "+8 pts",
+                    "dir": "up",
+                    "good": true
+                  }
+                },
+                {
+                  "label": "Median dispatch",
+                  "value": "27 min",
+                  "delta": {
+                    "text": "was 17.5",
+                    "dir": "up",
+                    "good": false
+                  }
+                },
+                {
+                  "label": "Unresolved tasks",
+                  "value": "31",
+                  "delta": {
+                    "text": "was 23",
+                    "dir": "up",
+                    "good": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "Failed tasks: 51 to 24",
+                      "dir": "down",
+                      "good": true
+                    },
+                    {
+                      "text": "p90 dispatch: 158 to 273 min",
+                      "dir": "up",
+                      "good": false
+                    },
+                    {
+                      "text": "Spec followed: 91% to 88%; mean score 4.52 to 4.43",
+                      "dir": "down",
+                      "good": false
+                    },
+                    {
+                      "text": "Dispatches with known token use: 23% to 37%",
+                      "dir": "up",
+                      "good": true
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [
+                    {
+                      "id": "unfinished",
+                      "text": "5 dispatches unfinished for more than 24 h; the oldest, Design drift research, since 29 Nov",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "no-cap",
+                      "text": "No run recorded a review cap, and only 7 review rounds were logged, so the ALL CLEAR numbers are empty",
+                      "tone": "info"
+                    }
+                  ],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "checklist",
+              "id": "recommendations",
+              "title": "Recommendations",
+              "items": [
+                {
+                  "text": "Record --review-cap at every worker start that uses the review loop, and one review-round event per round",
+                  "done": false
+                },
+                {
+                  "text": "Close the stale listen sessions and the Nov 29 research dispatch; settle the 31 unresolved chains",
+                  "done": false,
+                  "note": "mostly UIfn styled shell, FileFn FILE-86, ProbeFn merge steps, CLI-24"
+                },
+                {
+                  "text": "Record agent, model and ledgerTier at every start, including relays and Orca 0 handoffs",
+                  "done": false
+                }
+              ]
+            },
+            {
+              "type": "chart",
+              "kind": "bar",
+              "title": "Task outcomes",
+              "series": [
+                {
+                  "label": "Succeeded",
+                  "value": 396,
+                  "tone": "ok"
+                },
+                {
+                  "label": "Merged",
+                  "value": 31,
+                  "tone": "ok"
+                },
+                {
+                  "label": "Unresolved",
+                  "value": 31,
+                  "tone": "warn"
+                },
+                {
+                  "label": "Failed",
+                  "value": 24,
+                  "prev": 51,
+                  "tone": "danger"
+                },
+                {
+                  "label": "Abandoned",
+                  "value": 3,
+                  "tone": "neutral"
+                }
+              ]
+            },
+            {
+              "type": "table",
+              "title": "Model trial, item 723 (10 to 23 Dec, descriptive)",
+              "columns": [
+                {
+                  "label": "Arm"
+                },
+                {
+                  "label": "Dispatches",
+                  "align": "right"
+                },
+                {
+                  "label": "Succeeded",
+                  "align": "right"
+                },
+                {
+                  "label": "Follow-ups / rated",
+                  "align": "right"
+                },
+                {
+                  "label": "Median",
+                  "align": "right"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "Opus control",
+                    "42",
+                    "38",
+                    "2 / 22",
+                    "81 min"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Sonnet trial",
+                    "28",
+                    "24",
+                    "7 / 15",
+                    "55 min"
+                  ]
+                }
+              ],
+              "note": "Keep the trial running; no default change.",
+              "id": "trial"
+            },
+            {
+              "type": "section",
+              "id": "details",
+              "title": "Dispatch details",
+              "collapsed": true,
+              "blocks": [
+                {
+                  "type": "table",
+                  "title": "Dispatches by kind",
+                  "columns": [
+                    {
+                      "label": "Kind",
+                      "sort": "text"
+                    },
+                    {
+                      "label": "Workers",
+                      "align": "right",
+                      "sort": "number"
+                    },
+                    {
+                      "label": "Success",
+                      "align": "right",
+                      "sort": "number"
+                    },
+                    {
+                      "label": "Median",
+                      "align": "right",
+                      "sort": "number"
+                    },
+                    {
+                      "label": "p90",
+                      "align": "right",
+                      "sort": "number"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        "code",
+                        "123",
+                        "95%",
+                        "46 min",
+                        "229 min"
+                      ],
+                      "sort": [
+                        null,
+                        123,
+                        95,
+                        46,
+                        229
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "operator",
+                        "95",
+                        "95%",
+                        "7 min",
+                        "78 min"
+                      ],
+                      "sort": [
+                        null,
+                        95,
+                        95,
+                        7,
+                        78
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "publish",
+                        "8",
+                        "83%",
+                        "49 min",
+                        "573 min"
+                      ],
+                      "sort": [
+                        null,
+                        8,
+                        83,
+                        49,
+                        573
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "other",
+                        "381",
+                        "95%",
+                        "29 min",
+                        "332 min"
+                      ],
+                      "sort": [
+                        null,
+                        381,
+                        95,
+                        29,
+                        332
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "research",
+                        "1",
+                        "100%",
+                        "3 min",
+                        "3 min"
+                      ],
+                      "sort": [
+                        null,
+                        1,
+                        100,
+                        3,
+                        3
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "title": "Unfinished for more than 24 hours",
+                  "columns": [
+                    {
+                      "label": "Dispatch"
+                    },
+                    {
+                      "label": "Started"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        "Design drift research (item 175)",
+                        "29 Nov"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "Nucleum design iteration pass through Iterbar",
+                        "11 Dec"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "Keep listening for the owner on Rhombus",
+                        "11 Dec"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "ARM feedback through Iterbar on top of PR #25",
+                        "11 Dec"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "devfn.dev: match @devfn/cli 0.1.3",
+                        "12 Dec"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "link",
+              "label": "Full report: Weekly worker review · 2026-12-14",
+              "url": "https://app.notion.com/p/436c4524d52e8141ae12c1f6e462a205"
+            }
+          ]
+        }
+      },
+      {
+        "id": "ci-health",
+        "type": "report",
+        "group": "reports",
+        "title": "CI health, week 51",
+        "summary": "Hosted cubic is projected at 555,549 lines this month against November's 360,188, mostly from first reviews on hand-made superfunctions PRs. superfunctions runs doubled to 8,277 and its queue p90 rose to 21 minutes. nucleum's account-service-deploy has failed every run since #758.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "CI health weekly",
+          "icon": "ci",
+          "run": {
+            "at": "2026-12-14T03:32:05Z",
+            "status": "partial",
+            "note": "Remote-check figures copied by hand: the validator rejects the e2b backend"
+          },
+          "parent": "pulse",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Hosted cubic is projected at 555,549 lines this month against November's 360,188, mostly from first reviews on hand-made superfunctions PRs. superfunctions runs doubled to 8,277 and its queue p90 rose to 21 minutes. nucleum's account-service-deploy has failed every run since #758."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "cubic, projected month",
+                  "value": "555k lines",
+                  "delta": {
+                    "text": "Nov 360k",
+                    "dir": "up",
+                    "good": false
+                  },
+                  "tone": "danger"
+                },
+                {
+                  "label": "Workflow runs",
+                  "value": "9,618",
+                  "delta": {
+                    "text": "was 5,228",
+                    "dir": "up"
+                  }
+                },
+                {
+                  "label": "superfunctions queue p90",
+                  "value": "21.3 min",
+                  "delta": {
+                    "text": "was 1.5",
+                    "dir": "up",
+                    "good": false
+                  }
+                },
+                {
+                  "label": "Private Actions minutes",
+                  "value": "299 / 2,000",
+                  "note": "15%, $0 this month"
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "superfunctions fail rate 2.5% to 6.3%; nucleum 2.4% to 8.1%",
+                      "dir": "up",
+                      "good": false
+                    },
+                    {
+                      "text": "#714 moved PR JavaScript jobs to Depot: no clear effect",
+                      "dir": "flat"
+                    },
+                    {
+                      "text": "CircleCI credits 0.60× the week before (27k in 7 days)",
+                      "dir": "down",
+                      "good": true
+                    },
+                    {
+                      "text": "stateplane check no longer flagged as slow",
+                      "dir": "down",
+                      "good": true
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [
+                    {
+                      "id": "account-deploy",
+                      "text": "nucleum account-service-deploy failed 21 of 21 runs since #758 (TIDY-756)",
+                      "tone": "danger"
+                    },
+                    {
+                      "id": "stuck-checks",
+                      "text": "7 checks stuck on open PRs for over 6 h, the oldest 152 h (codeql, pullfrog)",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "required",
+                      "text": "7 active repos still have no required status checks on the default branch (open since last week)",
+                      "tone": "info"
+                    }
+                  ],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "table",
+              "title": "GitHub Actions by repo",
+              "columns": [
+                {
+                  "label": "Repo",
+                  "sort": "text"
+                },
+                {
+                  "label": "Runs",
+                  "align": "right",
+                  "sort": "number"
+                },
+                {
+                  "label": "Fail rate",
+                  "align": "right",
+                  "sort": "number"
+                },
+                {
+                  "label": "Rerun to green",
+                  "align": "right",
+                  "sort": "number"
+                },
+                {
+                  "label": "Queue p90",
+                  "align": "right",
+                  "sort": "number"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "superfunctions",
+                    "8,277 (3,690)",
+                    "6.3% (2.5%)",
+                    "141",
+                    "21.3 m (1.5)"
+                  ],
+                  "tone": "warn",
+                  "sort": [
+                    null,
+                    8277,
+                    6.3,
+                    141,
+                    21.3
+                  ]
+                },
+                {
+                  "cells": [
+                    "nucleum",
+                    "365 (487)",
+                    "8.1% (2.4%)",
+                    "1",
+                    "9.5 m (9.7)"
+                  ],
+                  "tone": "warn",
+                  "sort": [
+                    null,
+                    365,
+                    8.1,
+                    1,
+                    9.5
+                  ]
+                },
+                {
+                  "cells": [
+                    "21n",
+                    "351 (219)",
+                    "1.2% (0.9%)",
+                    "0",
+                    "0.0 m"
+                  ],
+                  "sort": [
+                    null,
+                    351,
+                    1.2,
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "cells": [
+                    "thyaravind/nos",
+                    "274 (2)",
+                    "6.9% (50%)",
+                    "0",
+                    "0.1 m"
+                  ],
+                  "sort": [
+                    null,
+                    274,
+                    6.9,
+                    0,
+                    0.1
+                  ]
+                },
+                {
+                  "cells": [
+                    "devroll",
+                    "200 (448)",
+                    "6.2% (2.8%)",
+                    "5",
+                    "7.5 m (1.1)"
+                  ],
+                  "sort": [
+                    null,
+                    200,
+                    6.2,
+                    5,
+                    7.5
+                  ]
+                },
+                {
+                  "cells": [
+                    "subset",
+                    "68 (16)",
+                    "1.6% (12.5%)",
+                    "1",
+                    "19.6 m (6.3)"
+                  ],
+                  "sort": [
+                    null,
+                    68,
+                    1.6,
+                    1,
+                    19.6
+                  ]
+                },
+                {
+                  "cells": [
+                    "skillplane",
+                    "47 (238)",
+                    "0.0% (4.3%)",
+                    "0",
+                    "6.9 m (0.6)"
+                  ],
+                  "sort": [
+                    null,
+                    47,
+                    0,
+                    0,
+                    6.9
+                  ]
+                }
+              ],
+              "note": "Last week in brackets. 9,618 runs in total.",
+              "id": "actions",
+              "filter": true
+            },
+            {
+              "type": "chart",
+              "kind": "bar",
+              "title": "cubic lines this month, by repo",
+              "series": [
+                {
+                  "label": "superfunctions",
+                  "value": 192146,
+                  "tone": "danger"
+                },
+                {
+                  "label": "devroll",
+                  "value": 21365
+                },
+                {
+                  "label": "skillplane",
+                  "value": 11619
+                },
+                {
+                  "label": "nucleum",
+                  "value": 5268
+                },
+                {
+                  "label": "deargather",
+                  "value": 4334
+                },
+                {
+                  "label": "subset",
+                  "value": 222
+                }
+              ],
+              "unit": "lines",
+              "note": "235,255 lines by day 13 of 31, against a pace of 152,447 for 360,000. Initial reviews 208,793; follow-up commits 26,462."
+            },
+            {
+              "type": "table",
+              "title": "CI changes this week",
+              "columns": [
+                {
+                  "label": "Change"
+                },
+                {
+                  "label": "Before"
+                },
+                {
+                  "label": "After"
+                },
+                {
+                  "label": "Verdict"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "nucleum #758 TIDY-756, account-service-deploy",
+                    "p50 2.6 m, 9% fail",
+                    "p50 8.3 m, 100% fail",
+                    "worse"
+                  ],
+                  "tone": "danger"
+                },
+                {
+                  "cells": [
+                    "superfunctions #714 PR JavaScript on Depot",
+                    "p50 25.0 m, 29% fail",
+                    "p50 23.8 m, 20% fail",
+                    "no clear effect"
+                  ]
+                },
+                {
+                  "cells": [
+                    "devroll #76 ROLL-84, iterbar-browser",
+                    "p50 10.4 m, 8% fail",
+                    "p50 12.7 m, 17% fail",
+                    "worse"
+                  ]
+                },
+                {
+                  "cells": [
+                    "superfunctions #698 docs content fixes, ci.yml",
+                    "p50 38.7 m, 30% fail",
+                    "p50 25.0 m, 29% fail",
+                    "helped"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "id": "providers",
+              "title": "Provider usage against allowance",
+              "blocks": [
+                {
+                  "type": "table",
+                  "title": "This month",
+                  "columns": [
+                    {
+                      "label": "Provider"
+                    },
+                    {
+                      "label": "Used"
+                    },
+                    {
+                      "label": "Projected month"
+                    },
+                    {
+                      "label": "Allowance"
+                    }
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        "GitHub Actions, private repos",
+                        "299 min",
+                        "662 min",
+                        "2,000 min (15%)"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "Depot Actions runners",
+                        "1,370 min this week",
+                        "≈6,067 min",
+                        "20,000 min (30%)"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "Depot container builds",
+                        "61.6 min",
+                        "145 min",
+                        "5,000 min (3%)"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "CircleCI",
+                        "27,041 credits in 7 days",
+                        "–",
+                        "not set in config"
+                      ]
+                    },
+                    {
+                      "cells": [
+                        "cubic hosted reviews",
+                        "235,255 lines",
+                        "555,549 lines",
+                        "November billed 360,188"
+                      ],
+                      "tone": "danger"
+                    }
+                  ],
+                  "note": "Claude, Codex and Devin account limits are in the weekly loop review, which didn't run this week."
+                }
+              ]
+            },
+            {
+              "type": "link",
+              "label": "Full report: CI health weekly · 2026-12-14",
+              "url": "https://app.notion.com/p/436c4524d52e819ab59ce4b448806f5b"
+            }
+          ]
+        }
+      },
+      {
+        "id": "cx-review",
+        "type": "report",
+        "group": "reports",
+        "title": "Weekly Cx review",
+        "summary": "Weekly activated workspaces still can't be measured on any site. Landing visitors fell on Skillplane (9 to 4) and Iterbar (31 to 6, after its launch week), with 0 CTA clicks on both. Google indexing rose on Skillplane from 9 to 13 of 22 pages. Spend so far: $0.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "Weekly Cx review",
+          "icon": "users",
+          "run": {
+            "at": "2026-12-14T07:28:00Z",
+            "status": "success",
+            "previous": "2026-12-07T05:23:08Z"
+          },
+          "parent": "pulse",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Weekly activated workspaces still can't be measured on any site. Landing visitors fell on Skillplane (9 to 4) and Iterbar (31 to 6, after its launch week), with 0 CTA clicks on both. Google indexing rose on Skillplane from 9 to 13 of 22 pages. Spend so far: $0."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "Iterbar visitors",
+                  "value": "6",
+                  "delta": {
+                    "text": "was 31",
+                    "dir": "down",
+                    "good": false
+                  }
+                },
+                {
+                  "label": "Skillplane visitors",
+                  "value": "4",
+                  "delta": {
+                    "text": "was 9",
+                    "dir": "down",
+                    "good": false
+                  }
+                },
+                {
+                  "label": "CTA clicks",
+                  "value": "0",
+                  "note": "both sites",
+                  "tone": "warn"
+                },
+                {
+                  "label": "Spend",
+                  "value": "$0"
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "Skillplane pages indexed by Google: 9 to 13 of 22",
+                      "dir": "up",
+                      "good": true
+                    },
+                    {
+                      "text": "24 Superfunctions sites live 6 days: 20 of 24 home pages indexed, none flagged yet",
+                      "dir": "new"
+                    },
+                    {
+                      "text": "Iterbar traffic back down after its launch week",
+                      "dir": "down",
+                      "good": false
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [
+                    {
+                      "id": "deargather-posthog",
+                      "text": "DearGather: PostHog has had no events for two weeks, though the new landing is live",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "sf-404",
+                      "text": "Search Console: 404s on 8 Superfunctions sites and canonical mix-ups on 4",
+                      "tone": "warn"
+                    },
+                    {
+                      "id": "north-star",
+                      "text": "North star (weekly activated workspaces) can't be measured on any site yet",
+                      "tone": "info"
+                    }
+                  ],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "id": "decide",
+              "title": "Decisions from this review",
+              "blocks": [
+                {
+                  "type": "decision",
+                  "item": "hero-test"
+                },
+                {
+                  "type": "decision",
+                  "item": "old-sitemap"
+                }
+              ]
+            },
+            {
+              "type": "table",
+              "title": "Sites this week",
+              "columns": [
+                {
+                  "label": "Site"
+                },
+                {
+                  "label": "Visitors",
+                  "align": "right"
+                },
+                {
+                  "label": "CTA clicks",
+                  "align": "right"
+                },
+                {
+                  "label": "Google indexed"
+                },
+                {
+                  "label": "Measured through"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "Skillplane",
+                    "4 (9)",
+                    "0",
+                    "13 of 22 pages",
+                    "landing analytics"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Iterbar",
+                    "6 (31)",
+                    "0",
+                    "–",
+                    "npm and GitHub only"
+                  ]
+                },
+                {
+                  "cells": [
+                    "DearGather",
+                    "no data",
+                    "–",
+                    "no sitemap",
+                    "nothing: no events for 2 weeks"
+                  ],
+                  "tone": "warn"
+                },
+                {
+                  "cells": [
+                    "Superfunctions (24 sites)",
+                    "–",
+                    "–",
+                    "20 of 24 home pages",
+                    "no analytics yet"
+                  ]
+                }
+              ],
+              "note": "Last week in brackets.",
+              "id": "sites"
+            },
+            {
+              "type": "table",
+              "title": "What each site needs before activation can be measured",
+              "columns": [
+                {
+                  "label": "Site"
+                },
+                {
+                  "label": "Missing"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "Skillplane",
+                    "An app signup event and an MCP event tied to a workspace"
+                  ]
+                },
+                {
+                  "cells": [
+                    "DearGather",
+                    "Any analytics events"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Iterbar",
+                    "Anything beyond npm downloads and GitHub"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Superfunctions",
+                    "Analytics"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "link",
+              "label": "Full report: Weekly Cx review, 7 to 14 Dec",
+              "url": "https://claude.ai/artifact/PQRjbvrLfQXoJNHTJuJNYL"
+            }
+          ]
+        }
+      },
+      {
+        "id": "routine-drift",
+        "type": "report",
+        "group": "reports",
+        "title": "Weekly Orca routine drift",
+        "summary": "16 routines differ between nos and what actually runs: 9 on Orca, 7 on Orca 0. Ten of them are agent, harness or model changes made live; three run without being declared in nos at all.",
+        "evidence": [],
+        "actions": [],
+        "recommended": "",
+        "basis": [],
+        "report": {
+          "source": "Weekly Orca routine drift",
+          "icon": "drift",
+          "run": {
+            "at": "2026-12-14T06:17:00Z",
+            "status": "success",
+            "previous": "2026-12-07T05:16:30Z"
+          },
+          "parent": "pulse",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "16 routines differ between nos and what actually runs: 9 on Orca, 7 on Orca 0. Ten of them are agent, harness or model changes made live; three run without being declared in nos at all."
+            },
+            {
+              "type": "stats",
+              "items": [
+                {
+                  "label": "Drifted routines",
+                  "value": "16",
+                  "delta": {
+                    "text": "was 12",
+                    "dir": "up",
+                    "good": false
+                  },
+                  "tone": "warn"
+                },
+                {
+                  "label": "Orca: declared / live",
+                  "value": "25 / 26"
+                },
+                {
+                  "label": "Orca 0: declared / live",
+                  "value": "8 / 9"
+                },
+                {
+                  "label": "Undeclared",
+                  "value": "3"
+                }
+              ]
+            },
+            {
+              "type": "columns",
+              "blocks": [
+                {
+                  "type": "list",
+                  "id": "changes",
+                  "title": "Since last week",
+                  "style": "changes",
+                  "items": [
+                    {
+                      "text": "Orca declares 3 more routines than last week (22 to 25)",
+                      "dir": "up"
+                    },
+                    {
+                      "text": "The name collision reported last week is gone",
+                      "dir": "down",
+                      "good": true
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "id": "attention",
+                  "title": "Needs attention",
+                  "style": "attention",
+                  "items": [],
+                  "empty": "Nothing this week."
+                }
+              ]
+            },
+            {
+              "type": "decision",
+              "item": "settle-drift"
+            },
+            {
+              "type": "table",
+              "title": "What differs",
+              "columns": [
+                {
+                  "label": "Routine",
+                  "sort": "text"
+                },
+                {
+                  "label": "Bot",
+                  "sort": "text"
+                },
+                {
+                  "label": "Differs",
+                  "sort": "text"
+                }
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    "Host watch",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop owner ask (instant)",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop watch",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Upstream watch (SF deps for Nucleum/Rhombus)",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Weekly AI & Product Review",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Weekly roast",
+                    "Orca",
+                    "agent, harness, model"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop trace archive daily (03:30)",
+                    "Orca",
+                    "prompt"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Idle PR queue: start the next unit (item 422)",
+                    "Orca",
+                    "not declared"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Owner decisions and lost asks weekly review",
+                    "Orca",
+                    "not declared"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Daily 5 AM wrap-up",
+                    "Orca 0",
+                    "harness"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Host watch",
+                    "Orca 0",
+                    "harness"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop weekly review collect (Mon 05:30)",
+                    "Orca 0",
+                    "harness"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop owner ask (instant)",
+                    "Orca 0",
+                    "enabled, harness"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Loop watch",
+                    "Orca 0",
+                    "enabled"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Upstream status",
+                    "Orca 0",
+                    "enabled"
+                  ]
+                },
+                {
+                  "cells": [
+                    "Skillplane v0 + upstream hand-loop watch (every 2h)",
+                    "Orca 0",
+                    "not declared"
+                  ]
+                }
+              ],
+              "id": "what-differs",
+              "filter": true
+            },
+            {
+              "type": "link",
+              "label": "Full report: Weekly Orca routine drift · 2026-12-14",
+              "url": "https://app.notion.com/p/436c4524d52e81ff96e5de11d349e301"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hero-test",
+        "group": "decisions",
+        "fromReport": "cx-review",
+        "title": "End the Skillplane hero test and show one hero to everyone",
+        "summary": "The hero test has had 12 visitors in 15 days and 0 clicks on either hero. At this traffic it can't reach a result, and it splits what little traffic there is.",
+        "badges": [
+          {
+            "label": "Cx",
+            "tone": "info"
+          }
+        ],
+        "evidence": [
+          {
+            "type": "link",
+            "label": "Weekly Cx review, 7 to 14 Dec",
+            "url": "https://claude.ai/artifact/PQRjbvrLfQXoJNHTJuJNYL"
+          }
+        ],
+        "actions": [
+          {
+            "id": "end",
+            "kind": "accept",
+            "label": "End the test",
+            "outcome": "Cx bot closes the test as inconclusive and shows the current hero to every visitor."
+          },
+          {
+            "id": "keep",
+            "kind": "reject",
+            "label": "Keep it running",
+            "outcome": "The split stays; Cx bot checks it again in next Monday's review."
+          },
+          {
+            "id": "later",
+            "kind": "later",
+            "label": "Later",
+            "outcome": "Stays on Cx bot's runner item; it comes back next Monday."
+          }
+        ],
+        "recommended": "end",
+        "recommendationReason": "12 visitors in 15 days won't separate two heroes; one hero gives a cleaner baseline for the CTA work.",
+        "basis": []
+      },
+      {
+        "id": "old-sitemap",
+        "group": "decisions",
+        "fromReport": "cx-review",
+        "title": "Remove the 2019 sitemap from superfunctions.com in Search Console",
+        "summary": "An old 2019 sitemap is still submitted for superfunctions.com and shows an error. Removing a submission changes a live property, so it needs your OK.",
+        "badges": [
+          {
+            "label": "Cx",
+            "tone": "info"
+          }
+        ],
+        "evidence": [
+          {
+            "type": "link",
+            "label": "Weekly Cx review, 7 to 14 Dec",
+            "url": "https://claude.ai/artifact/PQRjbvrLfQXoJNHTJuJNYL"
+          }
+        ],
+        "actions": [
+          {
+            "id": "remove",
+            "kind": "accept",
+            "label": "Remove it",
+            "outcome": "Cx bot removes the 2019 sitemap submission and folds the change into the open Superfunctions quality audit."
+          },
+          {
+            "id": "keep",
+            "kind": "reject",
+            "label": "Keep it",
+            "outcome": "The submission and its error stay; Cx bot stops raising it."
+          },
+          {
+            "id": "later",
+            "kind": "later",
+            "label": "Later",
+            "outcome": "Asked again next Monday."
+          }
+        ],
+        "recommended": "remove",
+        "recommendationReason": "The current sitemap is already submitted; the 2019 one only adds an error to the property.",
+        "basis": []
+      },
+      {
+        "id": "rerun-loop-review",
+        "group": "decisions",
+        "fromReport": "loop-review",
+        "title": "Run this week's loop review now",
+        "summary": "The heavy precheck held the 06:30 run. heavy has room now (0 of 2 slots in use, memory pressure normal), and the collect step already gathered this week's data.",
+        "badges": [
+          {
+            "label": "Routine",
+            "tone": "neutral"
+          }
+        ],
+        "evidence": [],
+        "actions": [
+          {
+            "id": "run",
+            "kind": "accept",
+            "label": "Run it now",
+            "outcome": "Orca replays the weekly loop review once now; its card here updates when the report lands."
+          },
+          {
+            "id": "skip",
+            "kind": "reject",
+            "label": "Skip this week",
+            "outcome": "No loop review for 7 to 14 Dec; next Monday's covers two weeks."
+          }
+        ],
+        "recommended": "run",
+        "recommendationReason": "It is the only report that covers account limits and credits, and nothing else reported them this week.",
+        "basis": []
+      },
+      {
+        "id": "settle-drift",
+        "group": "decisions",
+        "fromReport": "routine-drift",
+        "title": "Settle the 16 drifted Orca routines",
+        "summary": "nos and the live routines disagree on 16 routines. Applying nos would revert the 10 agent, harness and model changes made live; declaring the live settings keeps what runs today and puts it under review in a nos PR.",
+        "badges": [
+          {
+            "label": "Routines",
+            "tone": "neutral"
+          }
+        ],
+        "evidence": [
+          {
+            "type": "link",
+            "label": "Weekly Orca routine drift · 2026-12-14",
+            "url": "https://app.notion.com/p/436c4524d52e81ff96e5de11d349e301"
+          }
+        ],
+        "actions": [
+          {
+            "id": "declare",
+            "kind": "accept",
+            "label": "Declare live in nos",
+            "outcome": "Orca opens one nos PR that declares the 16 routines as they run today."
+          },
+          {
+            "id": "apply",
+            "kind": "custom",
+            "label": "Apply nos to live",
+            "outcome": "Orca runs orca-routines-sync --apply on both bots; live routines go back to what nos declares."
+          },
+          {
+            "id": "leave",
+            "kind": "reject",
+            "label": "Leave as is",
+            "outcome": "Nothing changes; the drift report keeps listing them."
+          },
+          {
+            "id": "later",
+            "kind": "later",
+            "label": "Later",
+            "outcome": "Asked again next Monday."
+          }
+        ],
+        "recommended": "declare",
+        "recommendationReason": "Most of the drift is deliberate live changes; applying nos would undo them.",
+        "comment": {
+          "prompt": "Routines to treat differently",
+          "requiredFor": [
+            "apply"
+          ]
+        },
+        "basis": []
+      }
+    ],
+    "bundle": {
+      "title": "Monday review, 7 to 14 December",
+      "main": "pulse",
+      "period": "7 to 14 Dec 2026"
+    }
+  },
+  "decisions": {
+    "schema": "diffpanel.decisions/1",
+    "reviewId": "monday-2026-12-14",
+    "revision": 1,
+    "snapshot": "computing…",
+    "state": "open",
+    "decisions": [
+      {
+        "itemId": "rerun-loop-review",
+        "actionId": "run",
+        "kind": "accept",
+        "label": "Run it now",
+        "outcome": "Orca replays the weekly loop review once now; its card here updates when the report lands.",
+        "decidedAt": "2026-12-14T07:40:00.000Z",
+        "via": "item",
+        "basis": "current"
+      }
+    ],
+    "open": [
+      "hero-test",
+      "old-sitemap",
+      "settle-drift"
+    ],
+    "stale": [],
+    "summary": "1 of 4 decided: 1 run it now; 3 still open. 2 of 6 reports read.",
+    "reports": [
+      {
+        "itemId": "pulse",
+        "readAt": "2026-12-14T07:40:47.000Z",
+        "decisionAsked": []
+      },
+      {
+        "itemId": "loop-review",
+        "readAt": "2026-12-14T07:40:47.000Z",
+        "decisionAsked": []
+      },
+      {
+        "itemId": "worker-review",
+        "decisionAsked": []
+      },
+      {
+        "itemId": "ci-health",
+        "decisionAsked": []
+      },
+      {
+        "itemId": "cx-review",
+        "decisionAsked": []
+      },
+      {
+        "itemId": "routine-drift",
+        "decisionAsked": []
+      }
+    ]
+  },
+  "exportedAt": "2026-12-15T13:30:34.145Z"
+}

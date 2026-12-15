@@ -1,0 +1,951 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "vite-week-2026-12-13",
+  "revision": 1,
+  "title": "vitejs/vite this week, 7 to 13 December",
+  "ask": "A standalone report: what happened in the Vite repository this week. Nothing to decide.",
+  "requestedBy": {
+    "agent": "Claude Code"
+  },
+  "origin": {
+    "kind": "url",
+    "label": "github.com/vitejs/vite",
+    "url": "https://github.com/vitejs/vite"
+  },
+  "createdAt": "2026-12-15T13:05:00Z",
+  "context": [
+    {
+      "label": "Source",
+      "text": "GitHub search and releases API for vitejs/vite, read on 15 Dec 2026."
+    },
+    {
+      "label": "Window",
+      "text": "Mon 7 Dec to Sun 13 Dec, compared with the 7 days before."
+    }
+  ],
+  "items": [
+    {
+      "id": "vite-week",
+      "type": "report",
+      "title": "vitejs/vite this week",
+      "summary": "29 PRs merged (25 last week); 15 issues opened and 4 closed; v8.4.2 and plugin-legacy 8.2.5 shipped.",
+      "evidence": [],
+      "actions": [],
+      "recommended": "",
+      "basis": [],
+      "report": {
+        "source": "GitHub activity digest",
+        "icon": "report",
+        "run": {
+          "at": "2026-12-15T13:05:00Z",
+          "status": "partial",
+          "note": "Open PR count missing: GitHub's API rate limit was hit while collecting"
+        },
+        "blocks": [
+          {
+            "type": "text",
+            "text": "29 pull requests merged in vitejs/vite this week (25 the week before), 12 of them on Monday. Issues piled up: 15 opened and only 4 closed, against 23 closed the week before. v8.4.2 shipped on 8 Dec with [plugin-legacy 8.2.5](r:vite-week#releases) two days later; v8.4.3 followed on 14 Dec, just after this window."
+          },
+          {
+            "type": "stats",
+            "items": [
+              {
+                "label": "PRs merged",
+                "value": "29",
+                "delta": {
+                  "text": "was 25",
+                  "dir": "up",
+                  "good": true
+                }
+              },
+              {
+                "label": "Issues opened",
+                "value": "15",
+                "delta": {
+                  "text": "same as last week",
+                  "dir": "flat"
+                }
+              },
+              {
+                "label": "Issues closed",
+                "value": "4",
+                "delta": {
+                  "text": "was 23",
+                  "dir": "down",
+                  "good": false
+                },
+                "tone": "warn"
+              },
+              {
+                "label": "Open issues",
+                "value": "510",
+                "note": "on 15 Dec"
+              }
+            ]
+          },
+          {
+            "type": "columns",
+            "blocks": [
+              {
+                "type": "chart",
+                "kind": "line",
+                "title": "Pull requests opened per day",
+                "x": [
+                  "Mon 7",
+                  "Tue 8",
+                  "Wed 9",
+                  "Thu 10",
+                  "Fri 11",
+                  "Sat 12",
+                  "Sun 13"
+                ],
+                "series": [
+                  {
+                    "label": "Opened",
+                    "values": [
+                      17,
+                      12,
+                      5,
+                      10,
+                      10,
+                      12,
+                      12
+                    ]
+                  },
+                  {
+                    "label": "Merged",
+                    "values": [
+                      12,
+                      3,
+                      6,
+                      6,
+                      2,
+                      0,
+                      0
+                    ],
+                    "tone": "ok"
+                  }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "stacked",
+                "title": "Issues opened and closed per day",
+                "categories": [
+                  "Mon 7",
+                  "Tue 8",
+                  "Wed 9",
+                  "Thu 10",
+                  "Fri 11",
+                  "Sat 12",
+                  "Sun 13"
+                ],
+                "series": [
+                  {
+                    "label": "Opened",
+                    "values": [
+                      2,
+                      0,
+                      6,
+                      1,
+                      2,
+                      1,
+                      3
+                    ],
+                    "tone": "warn"
+                  },
+                  {
+                    "label": "Closed",
+                    "values": [
+                      0,
+                      0,
+                      1,
+                      2,
+                      0,
+                      0,
+                      1
+                    ],
+                    "tone": "ok"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "bar",
+            "title": "Merged PRs by type",
+            "series": [
+              {
+                "label": "fix",
+                "value": 11
+              },
+              {
+                "label": "docs",
+                "value": 4
+              },
+              {
+                "label": "test",
+                "value": 4
+              },
+              {
+                "label": "feat",
+                "value": 3
+              },
+              {
+                "label": "release",
+                "value": 2
+              },
+              {
+                "label": "chore",
+                "value": 2
+              },
+              {
+                "label": "refactor",
+                "value": 2
+              },
+              {
+                "label": "perf",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "id": "releases",
+            "title": "Releases",
+            "columns": [
+              {
+                "label": "Release"
+              },
+              {
+                "label": "Published"
+              },
+              {
+                "label": "In this window"
+              }
+            ],
+            "rows": [
+              {
+                "cells": [
+                  "v8.4.2",
+                  "8 Dec",
+                  "yes"
+                ],
+                "link": {
+                  "url": "https://github.com/vitejs/vite/releases/tag/v8.4.2"
+                }
+              },
+              {
+                "cells": [
+                  "plugin-legacy@8.2.5",
+                  "10 Dec",
+                  "yes"
+                ],
+                "link": {
+                  "url": "https://github.com/vitejs/vite/releases/tag/plugin-legacy%408.2.5"
+                }
+              },
+              {
+                "cells": [
+                  "v8.4.3",
+                  "14 Dec",
+                  "no, the day after"
+                ],
+                "link": {
+                  "url": "https://github.com/vitejs/vite/releases/tag/v8.4.3"
+                }
+              },
+              {
+                "cells": [
+                  "create-vite@9.4.1",
+                  "14 Dec",
+                  "no, the day after"
+                ],
+                "link": {
+                  "url": "https://github.com/vitejs/vite/releases/tag/create-vite%409.4.1"
+                }
+              }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "bar",
+            "title": "Most merged PRs by author",
+            "series": [
+              {
+                "label": "sapphi-red",
+                "value": 7
+              },
+              {
+                "label": "btea",
+                "value": 4
+              },
+              {
+                "label": "materwelonDhruv",
+                "value": 3
+              },
+              {
+                "label": "github-actions[bot]",
+                "value": 2
+              },
+              {
+                "label": "Flaybe",
+                "value": 2
+              },
+              {
+                "label": "hyfdev",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "merged",
+            "title": "All 29 merged pull requests",
+            "collapsed": true,
+            "blocks": [
+              {
+                "type": "table",
+                "title": "Merged 7 to 13 Dec",
+                "filter": true,
+                "columns": [
+                  {
+                    "label": "PR",
+                    "sort": "number"
+                  },
+                  {
+                    "label": "Title",
+                    "sort": "text"
+                  },
+                  {
+                    "label": "Author",
+                    "sort": "text"
+                  },
+                  {
+                    "label": "Type",
+                    "sort": "text"
+                  },
+                  {
+                    "label": "Merged",
+                    "sort": "number"
+                  }
+                ],
+                "rows": [
+                  {
+                    "id": "pr-24392",
+                    "cells": [
+                      "#24392",
+                      "fix(build): escape inline chunk import maps",
+                      "sapphi-red",
+                      "fix",
+                      "11 Dec"
+                    ],
+                    "sort": [
+                      24392,
+                      null,
+                      null,
+                      null,
+                      11
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24392"
+                    }
+                  },
+                  {
+                    "id": "pr-24037",
+                    "cells": [
+                      "#24037",
+                      "refactor: vendor etag implementation",
+                      "btea",
+                      "refactor",
+                      "11 Dec"
+                    ],
+                    "sort": [
+                      24037,
+                      null,
+                      null,
+                      null,
+                      11
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24037"
+                    }
+                  },
+                  {
+                    "id": "pr-24385",
+                    "cells": [
+                      "#24385",
+                      "release: plugin-legacy@8.2.5",
+                      "github-actions[bot]",
+                      "release",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24385,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24385"
+                    }
+                  },
+                  {
+                    "id": "pr-24383",
+                    "cells": [
+                      "#24383",
+                      "fix: add PluginContext.markNotCacheable with a dummy implementation to fix type error",
+                      "sapphi-red",
+                      "fix",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24383,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24383"
+                    }
+                  },
+                  {
+                    "id": "pr-24382",
+                    "cells": [
+                      "#24382",
+                      "fix(legacy): lower CSS to legacy target",
+                      "sapphi-red",
+                      "fix",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24382,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24382"
+                    }
+                  },
+                  {
+                    "id": "pr-24308",
+                    "cells": [
+                      "#24308",
+                      "fix(server): load errors were missing the module id",
+                      "materwelonDhruv",
+                      "fix",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24308,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24308"
+                    }
+                  },
+                  {
+                    "id": "pr-24281",
+                    "cells": [
+                      "#24281",
+                      "fix(bundled-dev): handle dev engine rejections after the server is closed",
+                      "james-elicx",
+                      "fix",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24281,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24281"
+                    }
+                  },
+                  {
+                    "id": "pr-24124",
+                    "cells": [
+                      "#24124",
+                      "feat(build): support `chunkImportMap.include` of Rolldown",
+                      "shulaoda",
+                      "feat",
+                      "10 Dec"
+                    ],
+                    "sort": [
+                      24124,
+                      null,
+                      null,
+                      null,
+                      10
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24124"
+                    }
+                  },
+                  {
+                    "id": "pr-24363",
+                    "cells": [
+                      "#24363",
+                      "docs: document preview.headers default",
+                      "Flaybe",
+                      "docs",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24363,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24363"
+                    }
+                  },
+                  {
+                    "id": "pr-24362",
+                    "cells": [
+                      "#24362",
+                      "feat(glob): point parse errors at the offending argument",
+                      "btea",
+                      "feat",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24362,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24362"
+                    }
+                  },
+                  {
+                    "id": "pr-24361",
+                    "cells": [
+                      "#24361",
+                      "docs: update module preload link in backend guide",
+                      "Flaybe",
+                      "docs",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24361,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24361"
+                    }
+                  },
+                  {
+                    "id": "pr-24346",
+                    "cells": [
+                      "#24346",
+                      "fix(bundled-dev): update `?init` wasm imports when the wasm file changes",
+                      "h-a-n-a",
+                      "fix",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24346,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24346"
+                    }
+                  },
+                  {
+                    "id": "pr-24322",
+                    "cells": [
+                      "#24322",
+                      "fix(preview): close the preview server when it fails to start",
+                      "hktitof",
+                      "fix",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24322,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24322"
+                    }
+                  },
+                  {
+                    "id": "pr-24302",
+                    "cells": [
+                      "#24302",
+                      "fix(bundled-dev): run plugin transforms on `?url` CSS (fix #22863)",
+                      "hyfdev",
+                      "fix",
+                      "09 Dec"
+                    ],
+                    "sort": [
+                      24302,
+                      null,
+                      null,
+                      null,
+                      9
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24302"
+                    }
+                  },
+                  {
+                    "id": "pr-24359",
+                    "cells": [
+                      "#24359",
+                      "release: v8.4.2",
+                      "github-actions[bot]",
+                      "release",
+                      "08 Dec"
+                    ],
+                    "sort": [
+                      24359,
+                      null,
+                      null,
+                      null,
+                      8
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24359"
+                    }
+                  },
+                  {
+                    "id": "pr-24351",
+                    "cells": [
+                      "#24351",
+                      "fix(create-vite): type the Svelte JS mount target",
+                      "hyfdev",
+                      "fix",
+                      "08 Dec"
+                    ],
+                    "sort": [
+                      24351,
+                      null,
+                      null,
+                      null,
+                      8
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24351"
+                    }
+                  },
+                  {
+                    "id": "pr-24309",
+                    "cells": [
+                      "#24309",
+                      "feat(cli): plugin name on cli startup errors",
+                      "materwelonDhruv",
+                      "feat",
+                      "08 Dec"
+                    ],
+                    "sort": [
+                      24309,
+                      null,
+                      null,
+                      null,
+                      8
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24309"
+                    }
+                  },
+                  {
+                    "id": "pr-24344",
+                    "cells": [
+                      "#24344",
+                      "test: use for-loop consistently over `test.for` and `test.each`",
+                      "sapphi-red",
+                      "test",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24344,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24344"
+                    }
+                  },
+                  {
+                    "id": "pr-24343",
+                    "cells": [
+                      "#24343",
+                      "docs(guide/static-deploy): pin full version for github pages workflow",
+                      "sapphi-red",
+                      "docs",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24343,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24343"
+                    }
+                  },
+                  {
+                    "id": "pr-24342",
+                    "cells": [
+                      "#24342",
+                      "test(dev): add test for ModuleInfo.meta",
+                      "sapphi-red",
+                      "test",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24342,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24342"
+                    }
+                  },
+                  {
+                    "id": "pr-24341",
+                    "cells": [
+                      "#24341",
+                      "fix(deps): update rolldown-related dependencies",
+                      "renovate[bot]",
+                      "fix",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24341,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24341"
+                    }
+                  },
+                  {
+                    "id": "pr-24339",
+                    "cells": [
+                      "#24339",
+                      "test(css): add test for css modules composed file hmr",
+                      "sapphi-red",
+                      "test",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24339,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24339"
+                    }
+                  },
+                  {
+                    "id": "pr-24338",
+                    "cells": [
+                      "#24338",
+                      "test: run the CommonJS dynamic import tests in bundled dev",
+                      "h-a-n-a",
+                      "test",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24338,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24338"
+                    }
+                  },
+                  {
+                    "id": "pr-24337",
+                    "cells": [
+                      "#24337",
+                      "perf(build): skip native transform sourcemaps when `build.sourcemap` is false",
+                      "magurotuna",
+                      "perf",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24337,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24337"
+                    }
+                  },
+                  {
+                    "id": "pr-24335",
+                    "cells": [
+                      "#24335",
+                      "fix(deps): update all non-major dependencies",
+                      "renovate[bot]",
+                      "fix",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24335,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24335"
+                    }
+                  },
+                  {
+                    "id": "pr-24333",
+                    "cells": [
+                      "#24333",
+                      "chore(deps): bump minimatch from 11.0.8 to 11.0.10",
+                      "dependabot[bot]",
+                      "chore",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24333,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24333"
+                    }
+                  },
+                  {
+                    "id": "pr-24323",
+                    "cells": [
+                      "#24323",
+                      "chore: update virtual modules convention link",
+                      "btea",
+                      "chore",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24323,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24323"
+                    }
+                  },
+                  {
+                    "id": "pr-24306",
+                    "cells": [
+                      "#24306",
+                      "docs(config): fs.allow applies under root too",
+                      "materwelonDhruv",
+                      "docs",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24306,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24306"
+                    }
+                  },
+                  {
+                    "id": "pr-24304",
+                    "cells": [
+                      "#24304",
+                      "refactor(scanner): reset `scriptRE` lastIndex before matching HTML scripts",
+                      "btea",
+                      "refactor",
+                      "07 Dec"
+                    ],
+                    "sort": [
+                      24304,
+                      null,
+                      null,
+                      null,
+                      7
+                    ],
+                    "link": {
+                      "url": "https://github.com/vitejs/vite/pull/24304"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "checklist",
+            "title": "What this digest covered",
+            "items": [
+              {
+                "text": "Merged pull requests (GitHub search, merged 7 to 13 Dec)",
+                "done": true
+              },
+              {
+                "text": "Issues opened and closed per day",
+                "done": true
+              },
+              {
+                "text": "Releases and their dates",
+                "done": true
+              },
+              {
+                "text": "Open pull request count",
+                "done": false,
+                "note": "the API rate limit was reached; next run picks it up"
+              }
+            ]
+          },
+          {
+            "type": "link",
+            "label": "vitejs/vite pull requests on GitHub",
+            "url": "https://github.com/vitejs/vite/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-12-07..2026-12-13"
+          }
+        ]
+      }
+    }
+  ]
+}

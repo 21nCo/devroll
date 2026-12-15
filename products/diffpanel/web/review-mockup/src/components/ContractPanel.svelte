@@ -34,6 +34,8 @@
     ["get_decisions", "reviewId", "Read the current ReviewDecisions without waiting."],
     ["mark_working / mark_applied", "reviewId, itemId, note?", "Report progress on a decided item; shown on the item and in the list. Fails if the owner changed that decision since the agent read it."],
     ["reply", "reviewId, itemId, text", "Answer a comment or a refresh request in the item's thread."],
+    ["export_ready (event)", "reviewId, scope, files {html, json}", "Diffpanel wrote a self-contained HTML export and its source JSON; the agent uploads both to its archive."],
+    ["backup_status", "reviewId, scope, step (exported | uploaded | summary_written | failed), note?", "The agent reports each backup step; Diffpanel shows it in the Export sheet."],
     ["list_reviews", "state?", "Open and submitted reviews in this Diffpanel library."],
   ];
 
@@ -65,7 +67,7 @@
         <li><code>comment.requiredFor</code>: actions that need a comment. A comment box is always there.</li>
         <li><code>basis[]</code>: what the item was written against: a git ref and commit, or a Linear issue and its <code>updatedAt</code>.</li>
         <li><code>visuals[]</code> and <code>releases[]</code>: graph and timeline data that reference item ids, so nodes link to items.</li>
-        <li><code>type: "report"</code> items: no actions. <code>report</code> holds <code>run</code> (when, status, previous run), 2–4 <code>metrics</code> with their change, <code>changes[]</code>, <code>attention[]</code> and <code>blocks[]</code> (tables, bar charts, run timelines, plus every evidence type). A decision raised by a report names it in <code>fromReport</code>.</li>
+        <li><code>type: "report"</code> items: no actions. <code>report</code> holds <code>source</code>, <code>run?</code>, <code>parent?</code>, <code>glance?</code> and generic <code>blocks[]</code> (see Report schema). <code>bundle</code> on the request makes the reports one linked set. A decision raised by a report names it in <code>fromReport</code>.</li>
       </ul>
     </div>
     <div class="card">

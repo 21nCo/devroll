@@ -9,7 +9,8 @@ npm install
 npx vite --host 127.0.0.1 --port 5185
 ```
 
-Open `http://127.0.0.1:5185/#/monday`. Routes: `#/monday`, `#/audit`, `#/roadmap`, `#/contract`; add `?state=undecided|partial|stale|submitted`.
+Open `http://127.0.0.1:5185/#/monday`. Routes: `#/monday`, `#/vite`, `#/audit`, `#/roadmap`, `#/contract`, `#/schema`;
+deep links `#/<review>/r/<item>/a/<anchor>`; add `?state=undecided|partial|stale|submitted`.
 The dashed "Mockup state" control in the top bar jumps between those states, and its "Host" half switches what
 Diffpanel's host reports: `CLI` (the `diffpanel` CLI found VS Code, Cursor and Zed), `Extension` (the page runs inside the
 VS Code extension) or `None found`. The URL form is `&host=extension|none`. The control is not part of the design.
@@ -26,10 +27,12 @@ All items are real; `src/fixtures/*.json` is shaped like the proposed request sc
   30 decisions (5 new projects, 8 moves, 13 team-queue groups, 1 closure, 2 rules), with issue titles, states and
   "blocks" links read from Linear on Dec 9. The release lanes are a draft from the owner's Dec 9 release answers;
   Orca 0's fourth version replaces them. Forecasts are the Dec 7 roadmap's.
-- `monday-review.json`: a Monday review for 7 to 14 Dec built from that morning's real routine runs (pulse weekly,
-  weekly worker review, CI health weekly, weekly Cx review, weekly Orca routine drift; the weekly loop review was
-  held by the heavy precheck). Six report items carry their numbers as the reports wrote them; the four decision
-  items are the asks those reports raised. Bots are named Orca and Orca 0.
+- `monday-review.json`: a bundle of six linked reports for 7 to 14 Dec built from that morning's real routine runs
+  (pulse weekly is the main report; weekly loop review, worker review, CI health, Cx review and Orca routine drift
+  sit under it), plus the four decisions those reports raised. Numbers are as the reports wrote them. Bots are named
+  Orca and Orca 0.
+- `vite-week.json`: a standalone, non-21n report: vitejs/vite activity for 7 to 13 Dec, read from GitHub's public API
+  on 15 Dec (merged PRs, issues opened and closed per day, releases).
 - Stale state: replays real history. Draft 14's v5 copy was written against skillplane `fc4ccdd9`; #93 then added a
   migration test in its evidence area (`f74bfa2d`). No roadmap issue changed after the third version was written.
 - The partly decided and submitted states preset a few owner decisions; everything else is what you click.
@@ -44,24 +47,37 @@ The owner picked a winner for each Iterbar slot, and the mockup now renders only
 
 ## Report items (Dec 15)
 
-A report item (`type: "report"`) is informational: no actions, never counted as undecided, never touched by Accept the
-rest. It reads at a glance (routine, run status, one headline number with its change, how many lines to look at, how
-many decisions it raised) and opens into headline tiles, "Since last week", "Needs attention", the decisions it raised,
-and blocks: tables, bar charts, a run timeline, and the existing evidence blocks (links, issues, diagrams, code).
-Opening a report marks it read. Counts: the meter, Open and Accept the rest count decisions only; reports show as
-"n of m reports read". Decisions name their report (`fromReport`) and link back to it.
+Reports are generic: any agent or tool builds one from the blocks documented on the Report schema page (`#/schema`,
+types in `src/lib/schema.ts`): text with inline links, stat tiles, lists (changes, attention), charts (bar, line,
+stacked, timeline, graph), sortable and filterable tables, checklists, collapsible sections, columns, report cards,
+inline decisions, and every evidence block. A report item has no actions, never counts as open and is skipped by Accept
+the rest; opening it marks it read. Decision items work inside a report (a `decision` block) and in the list.
 
-Iterbar slots on the Monday review (reviews without reports render as before):
+- Linking: links (`{to, at?, url?}`) sit on stat tiles, list lines, bars, table rows, timeline rows, graph nodes,
+  checklist items and inline text (`[label](r:loop-review#accounts)`). A link opens the target in place with a
+  breadcrumb (bundle › parent › report) and a Back chip, and is a deep link to a section, row or line.
+- Bundle or standalone: `bundle {title, main, period}` makes the reports one set (the Monday review); a review with one
+  report and no bundle is a standalone report (the Vite digest), rendered full width with nothing to submit.
+- Export and backup: Export in the header (or Export this report in a report's footer) opens the sheet: scope (bundle
+  or this report), the two files, and the backup steps to the tron Artifacts row with the page summary. The agent does
+  the upload over MCP (`export_ready`, then `backup_status`); Diffpanel never writes to Notion. The mockup simulates
+  the backup and uploads nothing.
+- Real exports: `scripts/export-report.mjs <fixture> <out-dir> [scenario]` renders a review with the same Svelte
+  blocks through Vite's SSR loader into one self-contained HTML file (styles, two font weights and a small script for
+  sorting, filtering and anchor targets inlined) plus its source JSON. `public/exports/` holds the Monday bundle
+  (partly decided state) and the Vite report; their links between reports are in-page anchors and work offline.
 
-- `report-glance`: `cards` (a strip of report cards above the list) or `rows` (no strip; richer report rows in the list).
-- `report-order`: `decisions-first`, `reports-first`, or `beside-source` (each report followed by the decisions it raised).
+Iterbar slots (reviews without reports render as before):
+
+- `report-glance`: `cards` (a strip of report cards above the list) or `rows` (no strip; richer report rows).
+- `report-order`: `decisions-first`, `reports-first`, or `beside-source` (each report followed by its decisions).
 - `report-actions`: `light` (optional Acknowledge, and Ask for a decision on an attention line; both go back to the
-  agent as `reports[]` receipts) or `read-only` (opening is all the agent hears).
+  agent as `reports[]` receipts) or `read-only`. On the standalone report this is the only slot.
 
-Mobbin references for report items: GitHub Insights Pulse (period summary: overview counts, prose summary, lists),
-Plausible (KPI tiles with change against the previous period above tabbed tables), Tines Monitoring (metric cards
-with a "need attention" count), Asana portfolio Progress (status counts and an AI summary above the latest status),
-Superhuman Mail (a read-only "Latest updates" column beside the inbox that needs action).
+Mobbin references for report items: GitHub Insights Pulse, Plausible, Tines Monitoring, Asana portfolio Progress,
+Superhuman Mail's Latest updates column. For linking and export: Wise Statements and reports (a report index whose
+rows open each report), Render blueprint syncs (breadcrumb back to the parent, sync steps with status), Gamma's export
+panel (a static copy, with in-progress status) and Causal's export dialog (scope, target, output).
 
 ## Mobbin references
 

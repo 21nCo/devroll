@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Review } from "../lib/review.svelte";
   import Icon from "./Icon.svelte";
-  let { review, onjson }: { review: Review; onjson: () => void } = $props();
+  let { review, onjson, onexport }: { review: Review; onjson: () => void; onexport?: () => void } = $props();
+  const backup = $derived(review.exports[review.request.bundle ? "bundle" : review.items[0]!.id]);
 
   const total = $derived(review.decisionItems.length);
   const reports = $derived(review.reportItems.length);
@@ -62,6 +63,14 @@
 
 <div class="bar" class:stuck>
   <div class="stucktitle trunc sm" aria-hidden={!stuck}>{review.request.title}</div>
+  {#if total === 0}
+    <div class="progress solo">
+      <div class="row xs">
+        <strong>Report</strong><span class="muted">· nothing to decide · {review.readCount ? "read" : "not opened yet"}</span>
+        {#if review.ackAt[review.items[0]!.id]}<span class="muted">· acknowledged</span>{/if}
+      </div>
+    </div>
+  {:else}
   <div class="progress">
     <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax={total} aria-valuenow={review.decidedCount} aria-label="Items decided">
       {#each ["accept", "custom", "later", "reject"] as k}
@@ -83,9 +92,17 @@
       {/if}
     </div>
   </div>
+  {/if}
   <div class="actions">
       <button class="btn ghost sm" onclick={onjson} title="Request and decision JSON"><Icon name="braces" size={14} /> JSON</button>
-      {#if review.submitted}
+      {#if onexport}
+        <button class="btn ghost sm" onclick={onexport} title="Export to a self-contained HTML file and back it up to Notion">
+          <Icon name="send" size={13} /> Export{#if backup?.backup === "done"}<span class="bk ok" title="Backed up to Notion"><Icon name="check" size={10} /></span>{:else if backup?.backup === "running"}<span class="bk run"></span>{/if}
+        </button>
+      {/if}
+      {#if total === 0}
+        <!-- A standalone report has nothing to submit. -->
+      {:else if review.submitted}
         <button class="btn sm" onclick={() => review.reopen()}><Icon name="refresh" size={13} /> Reopen</button>
       {:else}
         <div class="pop">
@@ -151,6 +168,10 @@
   .progress .row > .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
   .seg { background: var(--k); transition: width .35s; }
+  .bk { display: inline-grid; place-items: center; width: 14px; height: 14px; margin-left: 2px; border-radius: 50%; }
+  .bk.ok { background: var(--dp-ok); color: #fff; }
+  .bk.run { border: 2px solid var(--dp-accent-soft); border-top-color: var(--dp-accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   .reports { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--dp-border); color: var(--dp-muted); }
   .origin { display: inline-flex; align-items: center; gap: 3px; }
   .live { display: inline-flex; align-items: center; gap: 6px; color: var(--dp-ok-text); }

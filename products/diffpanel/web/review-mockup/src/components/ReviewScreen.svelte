@@ -12,8 +12,29 @@
   import Timeline from "./Timeline.svelte";
   import ReportStrip from "./ReportStrip.svelte";
   import ReportDetail from "./ReportDetail.svelte";
+  import ExportSheet from "./ExportSheet.svelte";
+  import RenderScope from "./blocks/RenderScope.svelte";
   import Icon from "./Icon.svelte";
-  let { review }: { review: Review } = $props();
+  import type { Link } from "../lib/schema";
+  import { setRender } from "../lib/report";
+  let { review, href, navigate }: { review: Review; href: (l: Link) => string; navigate: (l: Link) => void } = $props();
+
+  // One renderer for reports, here live; ExportView uses the same blocks statically.
+  // svelte-ignore state_referenced_locally
+  setRender({
+    mode: "app",
+    review,
+    href: (l) => href(l),
+    go(link, e, from) {
+      if (link.url && !link.to) return;
+      e.preventDefault();
+      review.cameFrom = from && from !== link.to ? from : null;
+      navigate(link);
+    },
+    actions: "light",
+  });
+  let exportScope = $state<"report" | "bundle" | null>(null);
+  const standalone = $derived(review.items.length === 1 && review.items[0]!.type === "report");
 
   let json = $state(false);
   let bandTab = $state<"graph" | "timeline">("graph");
@@ -46,6 +67,7 @@
   }
 
   async function pick(id: string) {
+    review.cameFrom = null;
     review.selected = id;
     await tick();
     pinToTop();
@@ -123,11 +145,13 @@
   </div>
 {/snippet}
 {#snippet detail(mode: "light" | "read-only")}
-  {#if review.current.type === "report"}
-    <ReportDetail {review} item={review.current} actions={mode} onpick={pick} />
-  {:else}
-    <ItemDetail {review} item={review.current} />
-  {/if}
+  <RenderScope actions={mode}>
+    {#if review.current.type === "report"}
+      <ReportDetail {review} item={review.current} onexport={(s) => (exportScope = s)} />
+    {:else}
+      <ItemDetail {review} item={review.current} />
+    {/if}
+  </RenderScope>
 {/snippet}
 {#snippet glanceCards()}
   <ReportStrip {review} onpick={pick} />
@@ -135,11 +159,32 @@
 {/snippet}
 {#snippet glanceRows()}{@render reportSplit(true)}{/snippet}
 
+{#snippet standaloneView()}
+  {#snippet sLight()}{@render detail("light")}{/snippet}
+  {#snippet sRead()}{@render detail("read-only")}{/snippet}
+  <div class="solo" class:withjson={json}>
+    <div class="solobody">
+      <Variants
+        slot="report-actions"
+        variants={{ light: { snippet: sLight }, "read-only": { snippet: sRead } }}
+        default="light"
+        descriptions={{
+          light: "Optional Acknowledge, and Ask for a decision on any attention line; both go back with the decisions",
+          "read-only": "No buttons on reports: opening one marks it read, and that is all the agent gets",
+        }}
+      />
+    </div>
+    {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
+  </div>
+{/snippet}
+
 <div class="screen">
-  <ReviewHeader {review} onjson={() => (json = !json)} />
+  <ReviewHeader {review} onjson={() => (json = !json)} onexport={hasReports ? () => (exportScope = review.request.bundle ? "bundle" : "report") : undefined} />
   {#if review.submitted}<SubmittedPanel {review} onjson={() => (json = true)} />{/if}
   {#if hasVisuals}{@render visualBand()}{/if}
-  {#if hasReports}
+  {#if standalone}
+    {@render standaloneView()}
+  {:else if hasReports}
     <div class="vslot">
       <Variants
         slot="report-glance"
@@ -161,10 +206,14 @@
     </div>
   {/if}
   {#if review.confirmSubmit}<SubmitSheet {review} />{/if}
+  {#if exportScope}<ExportSheet {review} scope={exportScope} onscope={(s) => (exportScope = s)} onclose={() => (exportScope = null)} />{/if}
 </div>
 
 <style>
   .vslot { display: contents; }
+  .solo { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--dp-border); }
+  .solo.withjson { grid-template-columns: minmax(0, 1fr) 420px; }
+  .solobody { padding: 18px 28px 0; max-width: 1080px; width: 100%; margin: 0 auto; }
   .screen { --bar-h: 56px; --pin-top: var(--bar-h); display: flex; flex-direction: column; }
   .pin { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); }
   .pin:not(.pinned) :global(.scroll), .pin:not(.pinned) > .detailpane, .pin:not(.pinned) > :global(.drawer) { overflow: hidden; }

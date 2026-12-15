@@ -61,6 +61,10 @@ export class Review {
   readAt = $state<Record<string, string>>({});
   ackAt = $state<Record<string, string>>({});
   asked = $state<Record<string, { text: string; comment?: string; at: string }>>({});
+  /** The report a link was followed from, for Back. Cleared when the owner picks from the list. */
+  cameFrom = $state<string | null>(null);
+  /** Export and backup status, per scope (`bundle` or a report id). */
+  exports = $state<Record<string, { exportedAt?: string; backup?: "running" | "done" | "failed"; backedUpAt?: string; step?: number }>>({});
   initialised = false;
 
   constructor(request: ReviewRequest) {
@@ -240,6 +244,8 @@ export class Review {
     this.readAt = {};
     this.ackAt = {};
     this.asked = {};
+    this.cameFrom = null;
+    this.exports = {};
     this.confirmRest = false;
     this.confirmSubmit = false;
     const preset = PRESETS[this.request.reviewId]?.partial ?? {};

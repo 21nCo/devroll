@@ -2,7 +2,7 @@
   import type { Review } from "../lib/review.svelte";
   import type { ReviewItem } from "../lib/schema";
   import Icon from "./Icon.svelte";
-  import { afterNumber, attention, reportIcon, runLabel } from "../lib/report";
+  import { afterNumber, attention, glance, reportIcon, runLabel, stats } from "../lib/report";
   type Order = "decisions-first" | "reports-first" | "beside-source";
   let { review, order = "decisions-first", rich = false, onpick }: { review: Review; order?: Order; rich?: boolean; onpick?: (id: string) => void } = $props();
 
@@ -61,16 +61,16 @@
             {#if it.type === "report"}
               {@const r = it.report!}
               {@const att = attention(r)}
-              {@const m = r.metrics[0]!}
+              {@const m = glance(r)}
               <button class="item report" class:sel={review.selected === it.id} class:unread={!review.readAt[it.id]} onclick={() => pick(it.id)} aria-current={review.selected === it.id}>
                 <span class="rmark"><Icon name={reportIcon(r.icon)} size={11} /></span>
                 <span class="txt">
                   <span class="t">{it.title}{#if !review.readAt[it.id]}<span class="udot" title="Not opened yet"></span>{/if}</span>
                   {#if rich}
                     <span class="metrics xs">
-                      {#if r.run.status === "held"}<span class="held">{runLabel(r.run)}: {r.run.note?.toLowerCase()}</span>
+                      {#if r.run?.status === "held"}<span class="held">{runLabel(r.run)}: {r.run.note?.toLowerCase()}</span>
                       {:else}
-                        {#each r.metrics.slice(0, 2) as mm}
+                        {#each stats(r).slice(0, 2) as mm}
                           <span class="mm"><b>{mm.value}</b> <span class="muted">{afterNumber(mm.label)}</span>{#if mm.delta}<span class="d {mm.delta.good === true ? 'good' : mm.delta.good === false ? 'bad' : ''}"><Icon name={arrow[mm.delta.dir]} size={9} />{mm.delta.text}</span>{/if}</span>
                         {/each}
                       {/if}
@@ -78,7 +78,7 @@
                   {/if}
                   <span class="sub xs">
                     {#if !rich}
-                      {#if r.run.status === "held"}<span class="held">{runLabel(r.run)}</span>{:else}<span class="muted"><b class="v">{m.value}</b> {afterNumber(m.label)}</span>{/if}
+                      {#if r.run?.status === "held"}<span class="held">{runLabel(r.run)}</span>{:else if m}<span class="muted"><b class="v">{m.value}</b> {afterNumber(m.label)}</span>{/if}
                     {/if}
                     {#if att.n}<span class="att {att.tone}"><Icon name="warning" size={10} /> {att.n} to look at</span>{/if}
                     {#if review.ackAt[it.id]}<span class="faint"><Icon name="check" size={10} /> acknowledged</span>{/if}
