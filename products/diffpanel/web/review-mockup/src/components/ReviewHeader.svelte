@@ -3,7 +3,8 @@
   import Icon from "./Icon.svelte";
   let { review, onjson }: { review: Review; onjson: () => void } = $props();
 
-  const total = $derived(review.items.length);
+  const total = $derived(review.decisionItems.length);
+  const reports = $derived(review.reportItems.length);
   const segs = $derived.by(() => {
     const by: Record<string, number> = { accept: 0, custom: 0, later: 0, reject: 0 };
     for (const d of Object.values(review.decisions)) by[d.kind] = (by[d.kind] ?? 0) + 1;
@@ -70,6 +71,7 @@
     <div class="row xs">
       <strong>{review.decidedCount} of {total} decided</strong>
       {#each Object.entries(review.counts()) as [label, n]}<span class="muted">· {n} {label.toLowerCase()}</span>{/each}
+      {#if reports}<span class="reports" title="Reports need no decision and never count as open"><Icon name="report" size={12} /> {review.readCount} of {reports} reports read</span>{/if}
       {#if review.staleIds.length}<span class="chip warn"><Icon name="warning" size={11} /> {review.staleIds.length} stale</span>{/if}
       <span class="grow"></span>
       {#if review.submitted}
@@ -144,8 +146,12 @@
   dt { color: var(--dp-muted); }
   dd { margin: 0; }
   .progress { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  .progress .row { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+  .progress .row > * { flex: none; }
+  .progress .row > .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
   .seg { background: var(--k); transition: width .35s; }
+  .reports { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--dp-border); color: var(--dp-muted); }
   .origin { display: inline-flex; align-items: center; gap: 3px; }
   .live { display: inline-flex; align-items: center; gap: 6px; color: var(--dp-ok-text); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dp-ok); box-shadow: 0 0 0 3px var(--dp-ok-soft); }

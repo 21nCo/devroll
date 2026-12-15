@@ -65,6 +65,7 @@
         <li><code>comment.requiredFor</code>: actions that need a comment. A comment box is always there.</li>
         <li><code>basis[]</code>: what the item was written against: a git ref and commit, or a Linear issue and its <code>updatedAt</code>.</li>
         <li><code>visuals[]</code> and <code>releases[]</code>: graph and timeline data that reference item ids, so nodes link to items.</li>
+        <li><code>type: "report"</code> items: no actions. <code>report</code> holds <code>run</code> (when, status, previous run), 2–4 <code>metrics</code> with their change, <code>changes[]</code>, <code>attention[]</code> and <code>blocks[]</code> (tables, bar charts, run timelines, plus every evidence type). A decision raised by a report names it in <code>fromReport</code>.</li>
       </ul>
     </div>
     <div class="card">
@@ -75,6 +76,7 @@
         <li><code>decisions[]</code>: <code>itemId</code>, <code>actionId</code>, <code>kind</code>, <code>label</code>, <code>outcome</code>, <code>comment</code>, <code>decidedAt</code>, <code>via</code> (item or accept-rest), <code>basis</code> (current or stale).</li>
         <li><code>open[]</code>, <code>stale[]</code>: item ids still undecided or stale.</li>
         <li><code>summary</code>: the one line the agent posts where the ask lives.</li>
+        <li><code>reports[]</code> (only when the review has report items): per report <code>readAt</code>, optional <code>acknowledgedAt</code>, and <code>decisionAsked[]</code>, attention lines the owner wants back as decision items in the next revision. Reports never appear in <code>open</code>.</li>
       </ul>
       <p class="xs muted">Events from <code>wait_for_decisions</code>: <code>decided</code>, <code>changed</code>, <code>cleared</code>, <code>refresh_requested</code>, <code>submitted</code>, <code>reopened</code>.</p>
     </div>

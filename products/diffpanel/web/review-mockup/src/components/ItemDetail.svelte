@@ -9,7 +9,8 @@
 
   const group = $derived(review.request.groups?.find((g) => g.id === item.group));
   const release = $derived(review.request.releases?.find((r) => r.id === item.move?.release));
-  const index = $derived(review.items.findIndex((i) => i.id === item.id));
+  const index = $derived(review.decisionItems.findIndex((i) => i.id === item.id));
+  const source = $derived(item.fromReport ? review.item(item.fromReport) : undefined);
   const status = $derived(review.agentStatus[item.id]);
   const basisLine = $derived.by(() => {
     const git = item.basis.find((b) => b.kind === "git");
@@ -28,7 +29,8 @@
     <div class="row xs muted">
       <span class="eyebrow">{group?.title ?? ""}</span>
       <span class="faint">·</span>
-      <span>{index + 1} of {review.items.length}</span>
+      <span>{index + 1} of {review.decisionItems.length}</span>
+      {#if source}<span class="faint">·</span><button class="srclink" onclick={() => (review.selected = source.id)}><Icon name="report" size={11} /> From {source.title}</button>{/if}
       <span class="grow"></span>
       {#if status}
         <span class="chip {status === 'applied' ? 'ok' : 'info'}" title="Reported by the agent over MCP"><Icon name="robot" size={12} /> {status === "applied" ? "Agent applied this" : "Agent is working on this"}</span>
@@ -120,6 +122,8 @@
 </article>
 
 <style>
+  .srclink { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--dp-accent); font-size: inherit; cursor: pointer; }
+  .srclink:hover { text-decoration: underline; }
   .detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   header { display: grid; gap: 7px; }
   h2 { font-size: 19px; line-height: 1.3; }

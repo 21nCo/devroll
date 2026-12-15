@@ -2,13 +2,14 @@
   import type { Review } from "../lib/review.svelte";
   import { settings } from "../lib/settings.svelte";
   import Icon from "./Icon.svelte";
-  type Page = "audit" | "roadmap" | "contract";
-  let { reviews, page, onopen }: { reviews: Record<"audit" | "roadmap", Review>; page: Page; onopen: (p: Page) => void } = $props();
+  type Key = "monday" | "audit" | "roadmap";
+  type Page = Key | "contract";
+  let { reviews, page, onopen }: { reviews: Record<Key, Review>; page: Page; onopen: (p: Page) => void } = $props();
 
   let collapsed = $state(false);
   let q = $state("");
   const all = $derived(
-    (Object.entries(reviews) as ["audit" | "roadmap", Review][])
+    (Object.entries(reviews) as [Key, Review][])
       .map(([key, r]) => ({ key, r }))
       .sort((a, b) => Date.parse(b.r.request.createdAt) - Date.parse(a.r.request.createdAt)),
   );
@@ -57,14 +58,16 @@
       {#each sections as sec (sec.id)}
         <div class="sechead xs"><span>{sec.title}</span><span class="faint">{sec.rows.length}</span></div>
         {#each sec.rows as { key, r } (key)}
-          {@const total = r.items.length}
+          {@const total = r.decisionItems.length}
+          {@const reps = r.reportItems.length}
           <button class="row" class:on={page === key} onclick={() => onopen(key)}>
             <span class="t">{r.request.title}</span>
             <span class="meta xs">
               <span>{r.request.requestedBy.agent}</span><span class="faint">·</span><span>{day(r.request.createdAt)}</span>
               <span class="grow"></span>
               {#if r.staleIds.length && !r.submitted}<span class="stale" title="{r.staleIds.length} stale"><Icon name="warning" size={11} /> {r.staleIds.length}</span>{/if}
-              <span class="faint">{r.decidedCount}/{total}</span>
+              {#if reps}<span class="reps" title="{reps} reports, {r.readCount} read"><Icon name="report" size={11} /> {reps}</span>{/if}
+              <span class="faint" title="Decisions">{r.decidedCount}/{total}</span>
             </span>
             <span class="mini" aria-hidden="true"><span style="width:{(r.decidedCount / total) * 100}%"></span></span>
           </button>
@@ -106,6 +109,7 @@
   .row.on { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
   .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .meta { display: flex; align-items: center; gap: 4px; color: var(--dp-muted); }
+  .reps { display: inline-flex; align-items: center; gap: 2px; color: var(--dp-faint); }
   .stale { display: inline-flex; align-items: center; gap: 2px; color: var(--dp-warn-text); }
   .mini { display: block; height: 3px; border-radius: 2px; background: var(--dp-sunken); overflow: hidden; }
   .mini span { display: block; height: 100%; background: var(--dp-ok); transition: width .3s; }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import auditRequest from "./fixtures/audit-review.json";
   import roadmapRequest from "./fixtures/roadmap-review.json";
+  import mondayRequest from "./fixtures/monday-review.json";
   import { Review, type Scenario } from "./lib/review.svelte";
   import type { ReviewRequest } from "./lib/schema";
   import ReviewScreen from "./components/ReviewScreen.svelte";
@@ -11,10 +12,12 @@
   import { host, type HostScenario } from "./lib/host.svelte";
 
   const reviews = {
+    monday: new Review(mondayRequest as unknown as ReviewRequest),
     audit: new Review(auditRequest as unknown as ReviewRequest),
     roadmap: new Review(roadmapRequest as unknown as ReviewRequest),
   };
-  type Page = "audit" | "roadmap" | "contract";
+  type Key = keyof typeof reviews;
+  type Page = Key | "contract";
   const SCENARIOS: [Scenario, string][] = [["undecided", "Undecided"], ["partial", "Partly decided"], ["stale", "Stale"], ["submitted", "Submitted"]];
 
   const HOSTS: [HostScenario, string, string][] = [
@@ -24,12 +27,12 @@
   ];
 
   function parse(): { page: Page; state: Scenario; host: HostScenario } {
-    const m = location.hash.match(/^#\/(audit|roadmap|contract)(?:\?state=(undecided|partial|stale|submitted))?/);
+    const m = location.hash.match(/^#\/(monday|audit|roadmap|contract)(?:\?state=(undecided|partial|stale|submitted))?/);
     const h = location.hash.match(/[?&]host=(cli|extension|none)\b/);
     return { page: (m?.[1] as Page) ?? "audit", state: (m?.[2] as Scenario) ?? "undecided", host: (h?.[1] as HostScenario) ?? "cli" };
   }
   let route = $state(parse());
-  let lastReview = $state<"audit" | "roadmap">("audit");
+  let lastReview = $state<Key>("audit");
   const active = $derived(route.page === "contract" ? reviews[lastReview] : reviews[route.page]);
 
   let mainEl: HTMLElement | undefined = $state();

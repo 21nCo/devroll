@@ -9,7 +9,7 @@ npm install
 npx vite --host 127.0.0.1 --port 5185
 ```
 
-Open `http://127.0.0.1:5185/#/audit`. Routes: `#/audit`, `#/roadmap`, `#/contract`; add `?state=undecided|partial|stale|submitted`.
+Open `http://127.0.0.1:5185/#/monday`. Routes: `#/monday`, `#/audit`, `#/roadmap`, `#/contract`; add `?state=undecided|partial|stale|submitted`.
 The dashed "Mockup state" control in the top bar jumps between those states, and its "Host" half switches what
 Diffpanel's host reports: `CLI` (the `diffpanel` CLI found VS Code, Cursor and Zed), `Extension` (the page runs inside the
 VS Code extension) or `None found`. The URL form is `&host=extension|none`. The control is not part of the design.
@@ -26,6 +26,10 @@ All items are real; `src/fixtures/*.json` is shaped like the proposed request sc
   30 decisions (5 new projects, 8 moves, 13 team-queue groups, 1 closure, 2 rules), with issue titles, states and
   "blocks" links read from Linear on Dec 9. The release lanes are a draft from the owner's Dec 9 release answers;
   Orca 0's fourth version replaces them. Forecasts are the Dec 7 roadmap's.
+- `monday-review.json`: a Monday review for 7 to 14 Dec built from that morning's real routine runs (pulse weekly,
+  weekly worker review, CI health weekly, weekly Cx review, weekly Orca routine drift; the weekly loop review was
+  held by the heavy precheck). Six report items carry their numbers as the reports wrote them; the four decision
+  items are the asks those reports raised. Bots are named Orca and Orca 0.
 - Stale state: replays real history. Draft 14's v5 copy was written against skillplane `fc4ccdd9`; #93 then added a
   migration test in its evidence area (`f74bfa2d`). No roadmap issue changed after the third version was written.
 - The partly decided and submitted states preset a few owner decisions; everything else is what you click.
@@ -37,6 +41,27 @@ The owner picked a winner for each Iterbar slot, and the mockup now renders only
 - Layout: the item list with a side detail, on both review screens.
 - Roadmap visuals: the dependency graph and timeline in a collapsible band above the list.
 - Graph style: release swimlanes.
+
+## Report items (Dec 15)
+
+A report item (`type: "report"`) is informational: no actions, never counted as undecided, never touched by Accept the
+rest. It reads at a glance (routine, run status, one headline number with its change, how many lines to look at, how
+many decisions it raised) and opens into headline tiles, "Since last week", "Needs attention", the decisions it raised,
+and blocks: tables, bar charts, a run timeline, and the existing evidence blocks (links, issues, diagrams, code).
+Opening a report marks it read. Counts: the meter, Open and Accept the rest count decisions only; reports show as
+"n of m reports read". Decisions name their report (`fromReport`) and link back to it.
+
+Iterbar slots on the Monday review (reviews without reports render as before):
+
+- `report-glance`: `cards` (a strip of report cards above the list) or `rows` (no strip; richer report rows in the list).
+- `report-order`: `decisions-first`, `reports-first`, or `beside-source` (each report followed by the decisions it raised).
+- `report-actions`: `light` (optional Acknowledge, and Ask for a decision on an attention line; both go back to the
+  agent as `reports[]` receipts) or `read-only` (opening is all the agent hears).
+
+Mobbin references for report items: GitHub Insights Pulse (period summary: overview counts, prose summary, lists),
+Plausible (KPI tiles with change against the previous period above tabbed tables), Tines Monitoring (metric cards
+with a "need attention" count), Asana portfolio Progress (status counts and an AI summary above the latest status),
+Superhuman Mail (a read-only "Latest updates" column beside the inbox that needs action).
 
 ## Mobbin references
 

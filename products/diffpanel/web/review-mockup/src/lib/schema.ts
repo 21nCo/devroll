@@ -63,8 +63,50 @@ export interface Move {
   from: string[];
 }
 
+/** A headline number on a report: the value, and how it moved since the routine's previous run. */
+export interface Metric {
+  label: string;
+  value: string;
+  /** Since the previous run. `good` says whether the move is good news; leave it out when it is neither. */
+  delta?: { text: string; dir: "up" | "down" | "flat"; good?: boolean };
+  note?: string;
+  tone?: Tone;
+}
+
+/** Report blocks reuse the evidence blocks (links, issues, diagrams, code, diffs) and add charts and tables. */
+export type ReportBlock =
+  | Evidence
+  | { type: "table"; title: string; columns: { label: string; align?: "right" }[]; rows: string[][]; note?: string; tones?: Record<string, Tone> }
+  | { type: "bars"; title: string; unit?: string; note?: string; series: { label: string; value: number; prev?: number; tone?: Tone }[] }
+  | { type: "runs"; title: string; day: string; from: string; to: string; runs: { label: string; time: string; status: RunStatus; item?: string }[] };
+
+export type RunStatus = "success" | "partial" | "failed" | "held";
+
+/**
+ * An informational item: a routine's weekly report. It has no actions and never counts as undecided. The owner reads
+ * it; acknowledging it, or asking for a decision on one of its lines, is optional and goes back with the decisions.
+ */
+export interface Report {
+  routine: string;
+  icon?: string;
+  /** This run: when, how it went, and the previous run it compares with. */
+  run: { at: string; status: RunStatus; note?: string; previous?: string };
+  /** Two to four headline numbers. */
+  metrics: Metric[];
+  /** What changed since the previous run, one line each. */
+  changes: { text: string; dir: "up" | "down" | "flat" | "new"; good?: boolean }[];
+  /** Lines that need attention. Each can become a decision the agent sends back in the next revision. */
+  attention: { id: string; text: string; tone: Tone }[];
+  blocks: ReportBlock[];
+}
+
 export interface ReviewItem {
   id: string;
+  /** "decision" (the default) needs one of its actions; "report" is read-only and has no actions. */
+  type?: "decision" | "report";
+  report?: Report;
+  /** For a decision raised by a report in the same review: that report's item id. */
+  fromReport?: string;
   group?: string;
   kind?: string;
   title: string;
@@ -78,9 +120,9 @@ export interface ReviewItem {
   links?: { item: string; label: string }[];
   milestones?: string[];
   move?: Move;
-  /** Two to five actions, picked by the agent. */
+  /** Two to five actions, picked by the agent. Empty on a report item. */
   actions: Action[];
-  /** The id of the recommended action. */
+  /** The id of the recommended action (empty on a report item). */
   recommended: string;
   recommendationReason?: string;
   /** A comment box is always shown; requiredFor lists actions that need one. */
@@ -158,10 +200,21 @@ export interface ReviewDecisions {
   state: "open" | "submitted";
   submittedAt?: string;
   decisions: Decision[];
+  /** Undecided decision items only. Report items are never open. */
   open: string[];
   stale: string[];
+  /** Report items: whether the owner opened, acknowledged or asked for a decision on any line. Optional receipts. */
+  reports?: ReportReceipt[];
   /** The one line the agent posts where the ask lives (origin) once the owner submits. */
   summary: string;
+}
+
+export interface ReportReceipt {
+  itemId: string;
+  readAt?: string;
+  acknowledgedAt?: string;
+  /** Attention lines the owner wants a decision on; the agent adds them as decision items in the next revision. */
+  decisionAsked: { line: string; text: string; comment?: string; at: string }[];
 }
 
 /**
