@@ -5,6 +5,9 @@ name: Depot agent check
 # The runner verifies the submitted tree; Depot controls who may submit a workflow.
 # Keep the source verification and credential isolation inline in this workflow.
 # remote-check: command-file job=check isolation=user
+# remote-check: node-test-files=required
+# Workspace test scripts select their own config, executable and working directory.
+# remote-check: exclude-direct-runners=playwright,vitest
 
 on:
   workflow_dispatch:
@@ -77,6 +80,9 @@ jobs:
               if (typeof arg !== "string" || !arg.length || arg.length > 4096) throw new Error(`argument ${index} must be a string of 1 to 4096 characters`);
               if (arg.includes("\0") || !arg.isWellFormed()) throw new Error(`argument ${index} holds a NUL or an unpaired surrogate`);
             });
+            const command = argv[1] === "exec" && ["npm", "pnpm", "yarn"].includes(argv[0])
+              ? argv.slice(argv[2] === "--" ? 3 : 2) : argv;
+            if (["playwright", "vitest"].includes(command[0])) throw new Error("use a workspace test script for this runner");
             const payload = JSON.stringify({ nonce, tree, argv });
             fs.writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "agent-check-command.json"), payload, { flag: "wx" });
             // The run step executes the copy only if it still has these bytes.
@@ -90,7 +96,31 @@ jobs:
           DIGEST: ${{ steps.exact.outputs.digest }}
           AGENT_CHECK_USER: agent-check
           # Additional repository setup, run as the isolated user after source and credential checks.
-          AGENT_CHECK_SETUP: '[]'
+          AGENT_CHECK_SETUP: '[["pnpm","-r","rebuild","esbuild","better-sqlite3"]]'
+          AGENT_CHECK_OUTPUTS: >-
+            ["packages/devroll/dist/",
+             "packages/front-door-launcher/dist/",
+             "packages/local-daemon/dist/",
+             "products/diffpanel/cli/dist/",
+             "products/diffpanel/core/dist/",
+             "products/diffpanel/generation/dist/",
+             "products/diffpanel/git/dist/",
+             "products/diffpanel/presentation/dist/",
+             "products/diffpanel/storage/dist/",
+             "products/diffpanel/vscode/dist/",
+             "products/iterbar/bar/dist/",
+             "products/iterbar/bar/src/brand-mark.ts",
+             "products/iterbar/bare/dist/",
+             "products/iterbar/cli/dist/",
+             "products/iterbar/cli/skills/",
+             "products/iterbar/core/dist/",
+             "products/iterbar/examples/sveltekit/.svelte-kit/",
+             "products/iterbar/examples/sveltekit/dist/",
+             "products/iterbar/examples/vite-react/dist/",
+             "products/iterbar/react/dist/",
+             "products/iterbar/svelte/dist/",
+             "products/iterbar/variants/dist/",
+             "products/iterbar/vite/dist/"]
           # Only so the probe can look for it: the step fails if the isolated user can read it anywhere.
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
@@ -110,7 +140,16 @@ jobs:
               "${clean[@]}" sudo -n pkill -KILL -u "$AGENT_CHECK_USER" || true
               "${clean[@]}" sudo -n pkill -KILL -U "$AGENT_CHECK_USER" || true
             }
-            left() { created && { "${clean[@]}" pgrep -u "$AGENT_CHECK_USER" >/dev/null || "${clean[@]}" pgrep -U "$AGENT_CHECK_USER" >/dev/null; }; }
+            left() {
+              created || return 1
+              for flag in -u -U; do
+                found=0
+                "${clean[@]}" pgrep "$flag" "$AGENT_CHECK_USER" >/dev/null || found=$?
+                # Only status 1 confirms that a process search found no match.
+                [ "$found" -eq 1 ] || return 0
+              done
+              return 1
+            }
             # A signal ends this shell while node may still run: keep stopping the user's processes until node has
             # exited, so nothing it starts later survives (each of its steps as that user then fails). kill -0 only
             # asks whether node is still there; nothing is sent to it.
@@ -156,7 +195,18 @@ jobs:
             const user = process.env.AGENT_CHECK_USER ?? "";
             if (!/^[a-z][a-z0-9-]{0,30}$/.test(user)) fail("AGENT_CHECK_USER must be a plain user name");
             const base = `/var/lib/${user}`, home = `${base}/home`, src = `${base}/src`, tools = `${base}/tools`;
+            const managerBin = `${tools}/manager-bin`, corepackHome = `${tools}/corepack`;
             const workspace = process.env.GITHUB_WORKSPACE;
+
+            // Depot writes client credentials into the runner home before the job starts.
+            // Keep the whole home private before creating the unprivileged account.
+            const runnerHome = process.env.HOME;
+            if (!runnerHome || !path.isAbsolute(runnerHome) || path.resolve(runnerHome) === "/") fail("the runner home is invalid");
+            const runnerHomeInfo = fs.lstatSync(runnerHome);
+            if (!runnerHomeInfo.isDirectory() || runnerHomeInfo.uid === 0 || runnerHomeInfo.uid !== process.geteuid()) {
+              fail("the runner home must be a directory owned by the runner user");
+            }
+            fs.chmodSync(runnerHome, 0o700);
             const lastLine = (text) => String(text ?? "").trim().split("\n").pop();
             const system = (command, args, what) => {
               const result = spawnSync(command, args, { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
@@ -201,6 +251,8 @@ jobs:
               // The whole forms come first, so a message has them replaced in full.
               [...new Set([Buffer.from(`x-access-token:${value}`).toString("base64"), Buffer.from(value).toString("base64"), value, ...embedded(value)])]
                 .map((text) => ({ name, text, bytes: Buffer.from(text) })));
+            if (argv.some((arg) => needles.some((needle) => arg.includes(needle.text)))) fail("the submitted command contains a protected value");
+            needles.push({ name: "command confirmation nonce", text: nonce, bytes: Buffer.from(nonce) });
             // The probe reads large files in chunks that overlap by at least the longest form of any credential, so no value can
             // straddle two chunks unseen, however long it is.
             const OVERLAP = Math.max(4096, ...needles.map((needle) => needle.bytes.length));
@@ -217,9 +269,13 @@ jobs:
             sudo(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", base, tools], "creating the tool directory");
             sudo(["install", "-d", "-m", "0700", "-o", user, "-g", user, home, `${home}/tmp`, `${home}/.npm`, `${home}/.cargo`, src], "creating the isolated directories");
 
+            sudo(["install", "-d", "-m", "0755", "-o", user, "-g", user, managerBin, corepackHome], "creating the manager cache");
+            sudo(["install", "-d", "-m", "0555", "-o", "root", "-g", "root", `${tools}/config`], "creating the empty user configuration directory");
+            sudo(["install", "-m", "0444", "-o", "root", "-g", "root", "/dev/null", `${tools}/npmrc`], "creating the empty npm configuration");
+
             // Toolchains are mounted read-only, so the user can run them but not change them for later steps or runs.
             const readOnly = (from, to) => {
-              sudo(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", to], `creating ${to}`);
+              if (from !== to) sudo(["install", "-d", "-m", "0755", "-o", "root", "-g", "root", to], `creating ${to}`);
               sudo(["mount", "--bind", from, to], `mounting ${from}`);
               sudo(["mount", "-o", "remount,bind,ro", to], `making ${to} read-only`);
             };
@@ -228,9 +284,14 @@ jobs:
 
             // The whole environment of the isolated user: an allowlist, never inherited.
             const env = {
-              HOME: home, USER: user, LOGNAME: user, SHELL: "/bin/sh", LANG: "C.UTF-8", CI: "true", TURBO_CONCURRENCY: "2", TMPDIR: `${home}/tmp`,
-              PATH: [`${tools}/node/bin`, SYSTEM.PATH].join(":"),
-              npm_config_cache: `${home}/.npm`,
+              HOME: home, USER: user, LOGNAME: user, SHELL: "/bin/sh", LANG: "C.UTF-8", GIT_OPTIONAL_LOCKS: "0", CI: "true", TURBO_CONCURRENCY: "2", TMPDIR: `${home}/tmp`,
+              PATH: [managerBin, `${tools}/node/bin`, SYSTEM.PATH].join(":"),
+              npm_config_cache: `${home}/.npm`, npm_config_userconfig: "/dev/null", npm_config_globalconfig: `${tools}/npmrc`,
+              // Turbo tasks inherit only the isolated environment declared here.
+              TURBO_ENV_MODE: "loose",
+              COREPACK_HOME: corepackHome, COREPACK_ENV_FILE: "0", COREPACK_DEFAULT_TO_LATEST: "0",
+              XDG_CONFIG_HOME: `${tools}/config`, PNPM_CONFIG_HOME: `${tools}/config`,
+              GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1",
             };
             // Every process started as the isolated user first checks for the stop marker that the step shell writes as root, next
             // to the user directory, when the step ends: once it is there, nothing new can start as that user.
@@ -263,46 +324,13 @@ jobs:
             sudo(["chmod", "0700", checkoutGit], "closing .git in the checkout");
 
             // The private copy the check runs in: the checkout as Depot patched it, without the command file and without .git.
-            // The extracting tar runs as the isolated user, so it checks the stop marker first, as every such process does.
-            const copy = (from, to, args, what) => system("bash", ["-c",
-              "set -o pipefail; from=$1 user=$2 to=$3 stop=$4; shift 4; tar -C \"$from\" --anchored -cf - \"$@\" | sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin /bin/sh -c \"test ! -e \\\"\\$0\\\" || exit 125; exec tar -C \\\"\\$1\\\" -xf -\" \"$stop\" \"$to\"",
-              "copy", from, user, to, stop, ...args], what);
-            copy(workspace, src, ["--exclude=./.depot/agent-check.command", "--exclude=./.git", "--", "."], "copying the source");
-            // Of .git, only what git needs to read the repository, each file chosen by its name and, for the text ones, checked
-            // for what git writes there: HEAD, refs and packed-refs naming objects, shallow, and object files and pack data. The
-            // rest stays out: the config (a minimal one is written below), objects/info (which can name other object stores),
-            // hooks, logs, the index (rebuilt below) and any other file.
-            // A ref name as git allows it: no control character, space, ~, ^, :, ?, *, [ or backslash.
-            const oid = "(?:[0-9a-f]{40}|[0-9a-f]{64})", refName = "refs/[^\\x00-\\x20\\x7f~^:?*[\\\\]+";
-            const refContent = new RegExp(`^(?:${oid}|ref: ${refName})\\n?$`);
-            const gitFiles = [
-              [/^HEAD$/, refContent],
-              [new RegExp(`^${refName}$`), refContent],
-              [/^packed-refs$/, new RegExp(`^(?:(?:# pack-refs with:[^\\n]*|\\^${oid}|${oid} ${refName})\\n)*$`)],
-              [/^shallow$/, new RegExp(`^(?:${oid}\\n)*$`)],
-              [new RegExp(`^objects/(?:[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})|pack/pack-${oid}\\.(?:pack|idx|rev))$`)],
-            ];
-            // Names stay bytes throughout (a ref name need not be UTF-8); patterns see them as Latin-1, one character per byte.
-            const bytes = (...parts) => Buffer.concat(parts.map((part) => typeof part === "string" ? Buffer.from(part) : part));
-            const gitMembers = ["", "/objects", "/refs"].map((dir) => bytes(`./.git${dir}`));
-            const pickGit = (dir) => {
-              for (const entry of fs.readdirSync(bytes(checkoutGit, "/", dir), { encoding: "buffer", withFileTypes: true })) {
-                const name = dir.length ? bytes(dir, "/", entry.name) : entry.name;
-                const text = name.toString("latin1");
-                if (entry.isDirectory() && /^(objects|refs)(\/|$)/.test(text)) pickGit(name);
-                const rule = entry.isFile() && gitFiles.find(([pattern]) => pattern.test(text));
-                if (!rule) continue;
-                if (rule[1] && !rule[1].test(fs.readFileSync(bytes(checkoutGit, "/", name), "latin1"))) fail("the checkout .git holds a HEAD, ref, packed-refs or shallow file unlike what git writes");
-                gitMembers.push(bytes("./.git/", name));
-              }
-            };
-            pickGit(Buffer.alloc(0));
-            const gitList = path.join(process.env.RUNNER_TEMP, "agent-check-git-files");
-            fs.writeFileSync(gitList, bytes(...gitMembers.flatMap((name) => [name, "\0"])), { flag: "wx" });
-            copy(workspace, src, ["--null", "--no-recursion", "-T", gitList], "copying the repository");
-            const repositoryConfig = path.join(process.env.RUNNER_TEMP, "agent-check-git-config");
-            fs.writeFileSync(repositoryConfig, `[core]\n\trepositoryformatversion = ${format === "sha256" ? 1 : 0}\n\tfilemode = true\n\tbare = false\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`, { flag: "wx" });
-            sudo(["install", "-m", "0444", "-o", "root", "-g", "root", repositoryConfig, `${src}/.git/config`], "writing the repository config");
+            // Keep the private destination mode and leave all fetched Git objects behind.
+            system("bash", ["-c", [
+              "set -euo pipefail",
+              "from=$1 user=$2 to=$3 stop=$4",
+              "tar -C \"$from\" --anchored --exclude=./.depot/agent-check.command --exclude=./.git -cf - -- . |",
+              "  sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin sh -c \"test ! -e \\\"\\$0\\\" || exit 125; exec tar --no-overwrite-dir -C \\\"\\$1\\\" -xf -\" \"$stop\" \"$to\"",
+            ].join("\n"), "copy", workspace, user, src, stop], "copying the source");
 
             // The copy must be exactly the screened commit: a skipped patch, a partial one or another checkout gives another tree.
             // The tree is hashed from the bytes, modes and link targets as they are on disk, without git, so no attribute, filter
@@ -345,14 +373,26 @@ jobs:
             const actual = runAsUser(["node", "-e", `(${hashTree})(...JSON.parse(process.argv[1]))`, JSON.stringify([src, format])], "hashing the source").trim();
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
             console.log(`agent-check source: tree ${actual}, as screened`);
-            // The index of the copy is the screened tree (every file of the copy, which is exactly that tree), so git ls-files
-            // and git diff see the files the upload added; HEAD stays the checked-out commit. While the index is built, an
-            // info/attributes file (which outranks every .gitattributes) turns off every conversion, so no line-ending rule or
-            // filter the upload adds changes the verified bytes on their way in; it is removed again afterwards, with its folder.
-            // This runs before the probe, so git reads no system or global config here and runs no hook or fsmonitor: a hook
-            // path in the config of the runner could otherwise point into the upload.
-            const indexed = runAsUser(["sh", "-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null && g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; } && a=$(g rev-parse --git-path info/attributes) && mkdir -p \"${a%/*}\" && printf \"* -text -eol -filter -ident -working-tree-encoding\\n\" > \"$a\" && g read-tree HEAD && g add --all --force -- . && rm -f \"$a\" && rmdir \"${a%/*}\" && g write-tree"], "building the index of the copy").trim();
+            // Build Git metadata from the screened source alone. A synthetic root commit supports
+            // checks that use ls-files, status or HEAD without exposing unscreened history or refs.
+            const indexed = runAsUser(["sh", "-c", [
+              "set -eu",
+              "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1",
+              "g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }",
+              "g init --quiet --template= --object-format=\"$1\" --initial-branch=agent-check",
+              "mkdir -p .git/info",
+              "printf \"* -text -eol -filter -ident -working-tree-encoding\\n\" > .git/info/attributes",
+              "g add --all --force -- .",
+              "rm .git/info/attributes",
+              "indexed=$(g write-tree)",
+              "test \"$indexed\" = \"$2\" || { printf \"unexpected index tree: %s\\n\" \"$indexed\" >&2; exit 1; }",
+              "commit=$(g -c user.name=\"Depot agent check\" -c user.email=depot-agent-check@example.invalid commit-tree \"$indexed\" -m \"Screened source\")",
+              "g update-ref HEAD \"$commit\"",
+              "g rev-parse HEAD^{tree}",
+            ].join("\n"), "index-screened-source", format, tree], "building the private Git snapshot").trim();
             if (indexed !== tree) fail(`the index of the copy (tree ${indexed}) is not the screened tree (tree ${tree})`);
+            // A bind mount also prevents replacing the Git directory from its writable parent.
+            readOnly(`${src}/.git`, `${src}/.git`);
 
             // What the isolated user can reach, found in two parts. As root, a lister walks the whole file system (the kernel views
             // aside) and sends every path back here, where its name is searched; regular files go on to the probe, which runs as
@@ -450,7 +490,7 @@ jobs:
                     return;
                   }
                   fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-                  if (!fs.fstatSync(fd).isFile()) return;
+                  if (!fs.fstatSync(fd).isFile()) throw Object.assign(new Error("a path changed type during the credential probe"), { code: "CHANGED_TYPE" });
                   let kept = 0, read;
                   while ((read = fs.readSync(fd, buffer, kept, chunk, null)) > 0) {
                     const end = kept + read;
@@ -467,6 +507,7 @@ jobs:
                   // Linux namespace handles have a regular mode but cannot be read as byte streams.
                   const namespace = error.code === "EINVAL" && fd !== undefined &&
                     fs.statfsSync(`/proc/self/fd/${fd}`).type === 0x6e736673; // NSFS_MAGIC
+                  if (error.code === "CHANGED_TYPE") throw error;
                   if (!namespace && !ignoredRead(error)) throw new Error(`credential probe could not read a file (${error.code ?? "unknown"})`);
                   stats.unreadable += 1;
                 } finally {
@@ -624,61 +665,241 @@ jobs:
 
             function run() {
               if (!stopUser()) fail("a process of the isolated user is still running");
-              let setup;
+              let setup, outputs;
               try {
                 setup = JSON.parse(process.env.AGENT_CHECK_SETUP);
+                outputs = JSON.parse(process.env.AGENT_CHECK_OUTPUTS || "[]");
               } catch {}
               if (!Array.isArray(setup) || !setup.every((step) => Array.isArray(step) && step.length && step.every((arg) => typeof arg === "string"))) fail("AGENT_CHECK_SETUP must be a JSON array of argv arrays");
+              if (!Array.isArray(outputs) || !outputs.every((entry) => typeof entry === "string" && /^(?:[\w.-]+\/)*[\w.-]+\/?$/.test(entry) && !entry.split("/").some((part) => part === "." || part === ".." || part === ".git" || part === ".npmrc"))) fail("AGENT_CHECK_OUTPUTS must list relative generated paths");
               // The setup and the argv reach the user in a file it can read but not change (an argv can be longer than one
               // argument may be), and the launcher reads it before the setup runs any code from the checkout.
+              // Record the raw names and object IDs outside the writable source directory.
+              function recordPaths() {
+                try {
+                  const { execFileSync } = require("node:child_process");
+                  process.stdout.write(execFileSync("git", ["ls-tree", "-rzt", "HEAD"], { maxBuffer: 40 * 1024 * 1024 }).toString("base64"));
+                } catch {
+                  process.stderr.write("cannot list the verified Git paths\n");
+                  process.exit(1);
+                }
+              }
+              const manifest = runAsUser(["node", "-e", `(${recordPaths})()`], "recording the screened paths");
               const draft = path.join(process.env.RUNNER_TEMP, "agent-check-launch.json");
-              fs.writeFileSync(draft, JSON.stringify({ setup, argv }), { flag: "wx" });
+              fs.writeFileSync(draft, JSON.stringify({ setup, outputs, argv, manifest }), { flag: "wx" });
               sudo(["install", "-m", "0444", "-o", "root", "-g", "root", draft, `${base}/launch.json`], "writing the launch file");
-              function launch(file) {
+              function launch(file, phase, managerBin) {
                 const path = require("node:path");
                 const { spawnSync } = require("node:child_process");
                 const fs = require("node:fs");
                 const { setup, argv } = JSON.parse(fs.readFileSync(file, "utf8"));
                 // A command killed by a signal reports 128 + the signal number, as a shell would.
                 const status = (result) => result.status ?? (result.signal ? 128 + (require("node:os").constants.signals[result.signal] ?? 0) : 1);
-                const bin = path.join(process.env.HOME, "bin");
-                const env = { ...process.env, PATH: [bin, process.env.PATH].join(path.delimiter) };
-                const install = [];
-                const hasNpmLock = fs.existsSync("package-lock.json") || fs.existsSync("npm-shrinkwrap.json");
-                const hasPnpmLock = fs.existsSync("pnpm-lock.yaml");
-                const declared = fs.existsSync("package.json")
-                  ? JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).packageManager
-                  : undefined;
-                if (!declared && hasNpmLock && hasPnpmLock) throw new Error("declare a package manager when both locks exist");
-                const manager = declared?.split("@")[0] ?? (hasPnpmLock ? "pnpm" : hasNpmLock ? "npm" : undefined);
-                if (manager === "pnpm" && hasPnpmLock) {
-                  fs.mkdirSync(bin);
-                  install.push(["corepack", "enable", "--install-directory", bin, "pnpm"], ["pnpm", "install", "--frozen-lockfile"]);
-                } else if (manager === "npm" && hasNpmLock) {
-                  install.push(["npm", "ci", "--no-audit", "--no-fund"]);
-                } else if (manager) {
-                  throw new Error("the declared package manager needs a supported matching lockfile");
-                }
-                for (const step of [...install, ...setup]) {
+                const env = { ...process.env };
+                const runStep = (step) => {
                   console.log(`agent-check setup: ${step.join(" ")}`);
                   const result = spawnSync(step[0], step.slice(1), { stdio: "inherit", env });
                   if (result.error || result.status !== 0) {
                     console.error(`agent-check setup failed: ${step.join(" ")}`);
                     process.exit(result.error ? 127 : status(result) || 1);
                   }
+                };
+                const targets = argv.map((arg) => path.normalize(arg.replace(/^--(?:project|tsconfig|filter)=/, "")));
+                const workspaces = require("node:child_process").execFileSync("git", ["ls-files", "-z", "--",
+                  ":(glob)packages/*/package.json", ":(glob)products/*/*/package.json",
+                  ":(glob)products/iterbar/examples/*/package.json"], { encoding: "utf8", env })
+                  .split("\0").filter(Boolean).map((manifest) => path.dirname(manifest));
+                const runner = argv[1] === "exec" && ["npm", "pnpm", "yarn"].includes(argv[0])
+                  ? argv.slice(argv[2] === "--" ? 3 : 2) : argv;
+                const configIndex = runner.findIndex((arg) => arg === "--tsconfig" || arg.startsWith("--tsconfig="));
+                const configArg = configIndex < 0 ? "" : runner[configIndex].split(/=(.*)/s, 2)[1] ?? runner[configIndex + 1] ?? "";
+                const localConfig = configArg && path.relative(process.cwd(), path.resolve(configArg));
+                const workspace = runner[0] === "svelte-check" && localConfig &&
+                  workspaces.find((directory) => localConfig.startsWith(directory + "/"));
+                const workspaceBins = workspace && path.resolve(workspace, "node_modules/.bin");
+                const workspaceChecker = workspaceBins && path.join(workspaceBins, "svelte-check");
+                const rootChecker = path.resolve("node_modules/.bin/svelte-check");
+                if (phase === "prepare" || phase === "setup") {
+                  const install = [];
+                  const hasNpmLock = fs.existsSync("package-lock.json") || fs.existsSync("npm-shrinkwrap.json");
+                  const hasPnpmLock = fs.existsSync("pnpm-lock.yaml");
+                  const declared = fs.existsSync("package.json")
+                    ? JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).packageManager
+                    : undefined;
+                  if (!declared && hasNpmLock && hasPnpmLock) throw new Error("declare a package manager when both locks exist");
+                  const manager = declared?.split("@")[0] ?? (hasPnpmLock ? "pnpm" : hasNpmLock ? "npm" : undefined);
+                  if (phase === "prepare") {
+                    if (manager === "pnpm") {
+                      if (!/^(?:pnpm|npm)@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+sha(?:224|256|384|512)\.[0-9a-f]+)?$/.test(declared) ||
+                          declared.endsWith(".tgz")) {
+                        throw new Error("declare an exact packageManager version");
+                      }
+                      runStep([path.join(path.dirname(process.execPath), "corepack"), "install", "--global", declared]);
+                      runStep([path.join(path.dirname(process.execPath), "corepack"), "enable", "--install-directory", managerBin, manager]);
+                      // Some pnpm releases initialize their platform executable on first use.
+                      runStep([path.join(managerBin, manager), "--version"]);
+                    }
+                    return;
+                  }
+                  if (manager === "pnpm" && hasPnpmLock) {
+                    install.push(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]);
+                  } else if (manager === "npm" && hasNpmLock) {
+                    install.push(["npm", "ci", "--no-audit", "--no-fund"]);
+                  } else if (manager) {
+                    throw new Error("the declared package manager needs a supported matching lockfile");
+                  }
+                  const selected = new Set();
+                  for (const directory of workspaces) {
+                    if (!targets.some((arg) => arg === directory || arg.startsWith(directory + "/"))) continue;
+                    const workspace = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8")).name;
+                    if (!/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/.test(workspace)) throw new Error("invalid workspace name");
+                    selected.add(workspace);
+                  }
+                  if (selected.has("iterbar")) setup.push(["pnpm", "--filter", "@iterbar/cli...", "run", "build"]);
+                  for (const workspace of selected) {
+                    const suffix = workspace.startsWith("@iterbar/example-") ? "^..." : "...";
+                    setup.push(["pnpm", "--filter", workspace + suffix, "run", "build"]);
+                  }
+                  if (selected.has("@iterbar/example-sveltekit")) {
+                    setup.push(["pnpm", "--filter", "@iterbar/example-sveltekit", "exec", "svelte-kit", "sync"]);
+                  }
+                  for (const step of [...install, ...setup]) runStep(step);
+                  // npm exec searches the root dependency bins before considering an install.
+                  if (argv[0] === "npm" && argv[1] === "exec" && workspaceChecker && fs.existsSync(workspaceChecker)
+                      && !fs.lstatSync(rootChecker, { throwIfNoEntry: false })) {
+                    const installed = path.resolve(workspace, "node_modules/svelte-check");
+                    const { bin } = JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"));
+                    const target = fs.realpathSync(path.join(installed, typeof bin === "string" ? bin : bin["svelte-check"]));
+                    fs.mkdirSync(path.dirname(rootChecker), { recursive: true });
+                    // Resolve the JavaScript entry point so the pnpm shell shim keeps its normal working path.
+                    fs.symlinkSync(target, rootChecker);
+                  }
+                  return;
                 }
-                // Bare commands such as vitest come from the installed packages, as under npm exec.
-                env.PATH = [path.resolve("node_modules/.bin"), env.PATH].join(path.delimiter);
-                // Non-interactive npm exec must not fetch a check tool missing from the locked install.
-                const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit", env: { ...env, npm_config_yes: "false" } });
+                // Resolve Node and the package managers from the toolchain and its shims.
+                // Bare check tools such as vitest come from the installed packages.
+                let executable = argv[0];
+                const localBins = path.resolve("node_modules/.bin");
+                const hasWorkspaceChecker = workspaceChecker && fs.existsSync(workspaceChecker);
+                if (executable === "node") {
+                  executable = process.execPath;
+                  // Node scripts can start project tools without shadowing the platform toolchain.
+                  env.PATH = [env.PATH, localBins].join(path.delimiter);
+                } else if (["npm", "npx", "pnpm", "yarn", "bun", "corepack", "git"].includes(executable)) {
+                  const shim = path.join(managerBin, executable);
+                  const bundled = path.join(path.dirname(process.execPath), executable);
+                  if (fs.existsSync(shim)) executable = shim;
+                  else if (fs.existsSync(bundled)) executable = bundled;
+                  if (hasWorkspaceChecker) env.PATH = [env.PATH, workspaceBins].join(path.delimiter);
+                } else {
+                  const installed = hasWorkspaceChecker ? workspaceChecker : path.join(localBins, executable);
+                  if (!executable.includes("/") && fs.existsSync(installed)) executable = installed;
+                  env.PATH = [env.PATH, localBins].join(path.delimiter);
+                }
+                // Check-time dependency verification may fail, but it cannot reinstall from a script invocation.
+                const result = spawnSync(executable, argv.slice(1), { stdio: "inherit", env: {
+                  ...env, npm_config_yes: "false", pnpm_config_verify_deps_before_run: "error",
+                } });
                 if (result.error) {
                   console.error(`could not run ${JSON.stringify(argv[0])}: ${result.error.code ?? "error"}`);
                   process.exit(127);
                 }
                 process.exit(status(result));
               }
-              const [command, ...args] = asUser(["node", "-e", `(${launch})(process.argv[1])`, `${base}/launch.json`]);
-              // The whole confirmation line is written before anything from the checkout runs, however long the argv.
+              function verifyInstalledSource(file, root, algorithm) {
+                const fs = require("node:fs");
+                const crypto = require("node:crypto");
+                try {
+                  const { manifest, outputs } = JSON.parse(fs.readFileSync(file, "utf8"));
+                  const records = Buffer.from(manifest, "base64");
+                  const tracked = new Set();
+                  const directories = [Buffer.alloc(0)];
+                  const rootPrefix = Buffer.from(root + "/");
+                  const reserved = ["node", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "corepack", "git", "cargo", "rustc", "rustup", "sh", "bash", "env"];
+                  const checkDependencyBins = (directory) => {
+                    const bin = Buffer.concat([rootPrefix, directory, Buffer.from("node_modules/.bin/")]);
+                    for (const executable of reserved) {
+                      const candidate = Buffer.concat([bin, Buffer.from(executable)]);
+                      if (fs.lstatSync(candidate, { throwIfNoEntry: false })) {
+                        throw new Error(`a dependency bin shadows the platform tool ${executable}`);
+                      }
+                    }
+                  };
+                  for (let start = 0, end; (end = records.indexOf(0, start)) >= 0; start = end + 1) {
+                    const record = records.subarray(start, end);
+                    const tab = record.indexOf(9);
+                    const [mode, , expected] = record.subarray(0, tab).toString("ascii").split(" ");
+                    const relative = record.subarray(tab + 1);
+                    tracked.add(relative.toString("hex"));
+                    const file = Buffer.concat([rootPrefix, relative]);
+                    const info = fs.lstatSync(file);
+                    if (mode === "040000") {
+                      if (!info.isDirectory()) throw new Error("dependency setup changed a screened directory");
+                      directories.push(Buffer.concat([relative, Buffer.from("/")]));
+                      continue;
+                    }
+                    const actualMode = info.isSymbolicLink() ? "120000" : info.isFile()
+                      ? info.mode & 0o100 ? "100755" : "100644"
+                      : "";
+                    if (actualMode !== mode) throw new Error("dependency setup changed the mode of a screened path");
+                    const content = info.isSymbolicLink() ? fs.readlinkSync(file, { encoding: "buffer" }) : fs.readFileSync(file);
+                    const actual = crypto.createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
+                    if (actual !== expected) throw new Error("dependency setup changed bytes in a screened path");
+                  }
+                  // Additional configuration or a nested Git repository can change how the check discovers screened files.
+                  for (const directory of directories) {
+                    checkDependencyBins(directory);
+                    const entries = fs.readdirSync(Buffer.concat([rootPrefix, directory]), { encoding: "buffer" });
+                    const declaredOutput = outputs.some((output) => output.endsWith("/") && directory.subarray(0, Buffer.byteLength(output)).equals(Buffer.from(output)));
+                    if (declaredOutput) continue; // Tracked paths in this output directory were verified above.
+                    for (const entry of entries) {
+                      const relative = Buffer.concat([directory, entry]);
+                      if (tracked.has(relative.toString("hex"))) continue;
+                      const added = Buffer.concat([rootPrefix, relative]);
+                      const info = fs.lstatSync(added);
+                      if (info.isDirectory() && (entry.equals(Buffer.from("node_modules")) ||
+                          (!directory.length && entry.equals(Buffer.from(".git"))))) continue;
+                      const name = relative.toString("utf8");
+                      if (Buffer.from(name).equals(relative)) {
+                        if ((info.isDirectory() && outputs.includes(name + "/")) ||
+                            (info.isFile() && outputs.includes(name))) continue;
+                        if (info.isDirectory() && outputs.some((output) => output.startsWith(name + "/"))) {
+                          directories.push(Buffer.concat([relative, Buffer.from("/")]));
+                          continue;
+                        }
+                      }
+                      throw new Error(`dependency setup added an unexpected path: ${JSON.stringify(name)}`);
+                    }
+                  }
+                } catch (error) {
+                  const reason = error.code === "ENOENT" ? "dependency setup removed a screened path"
+                    : error.code ? `cannot read a screened path (${error.code})` : error.message;
+                  process.stderr.write(`${reason}\n`);
+                  process.exit(1);
+                }
+              }
+              const launchFile = `${base}/launch.json`;
+              const launcher = (phase) => asUser(["node", "-e", `(${launch})(...process.argv.slice(1))`, launchFile, phase, managerBin]);
+              const [prepareCommand, ...prepareArgs] = launcher("prepare");
+              const prepared = spawnSync(prepareCommand, prepareArgs, { cwd: "/", env: SYSTEM, stdio: "inherit" });
+              if (prepared.status !== 0) {
+                process.exitCode = prepared.error ? 127 : prepared.status ?? 1;
+                return;
+              }
+              readOnly(managerBin, managerBin);
+              readOnly(corepackHome, corepackHome);
+              env.COREPACK_ENABLE_NETWORK = "0";
+              const [setupCommand, ...setupArgs] = launcher("setup");
+              const installed = spawnSync(setupCommand, setupArgs, { cwd: "/", env: SYSTEM, stdio: "inherit" });
+              if (!stopUser()) fail("a process of the isolated user is still running after dependency setup");
+              if (installed.status !== 0) {
+                process.exitCode = installed.error ? 127 : installed.status ?? 1;
+                return;
+              }
+              runAsUser(["node", "-e", `(${verifyInstalledSource})(...process.argv.slice(1))`,
+                launchFile, src, format], "rechecking the screened paths after dependency setup");
+              const [command, ...args] = launcher("check");
+              // The confirmation follows the secured setup and tracked-source verification.
               process.stdout.write(`REMOTE_CHECK_COMMAND nonce=${nonce} tree=${actual} isolation=checked argv=${JSON.stringify(argv)}\n`, () => {
                 const result = spawnSync(command, args, { cwd: "/", env: SYSTEM, stdio: "inherit" });
                 // Nothing the check started outlives it.
