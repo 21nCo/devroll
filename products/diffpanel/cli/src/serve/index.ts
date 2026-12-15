@@ -1,8 +1,11 @@
-import { access, mkdir, readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { aborted } from "node:util";
+import { processIdentityStatus } from "@devfn/processes";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
@@ -18,6 +21,14 @@ const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
 const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
+
+interface ReviewDaemonInfo extends LocalDaemonInfo {
+  readonly lockOwnerToken: string;
+}
+
+function lockOwnerPath(home: string): string {
+  return join(home, "daemon.lock", "owner.json");
+}
 
 function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined): string | null {
   const bearer = extractBearerTokenFromHeader(request.headers.authorization);
@@ -60,18 +71,21 @@ export async function startReviewDaemon({
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;
-  const daemon = await startLocalDaemon<ReviewRoute, LocalDaemonInfo>({
+  const daemon = await startLocalDaemon<ReviewRoute, ReviewDaemonInfo>({
     name: "Diffpanel",
     dataDirectory: home,
     port,
     describe(address) {
+      // The shared daemon calls describe under the lifetime lock, before publishing discovery.
+      const owner = parseLockOwner(readFileSync(lockOwnerPath(home), "utf8"));
+      if (owner?.pid !== process.pid) throw new Error("Invalid Diffpanel daemon lock owner");
       info = address;
       openingStore = ReviewStore.open(home).then((opened) => {
         store = opened;
       });
       // The store starts under the daemon lock. Surface a startup error once discovery completes.
       void openingStore.catch(() => undefined);
-      return address;
+      return { ...address, lockOwnerToken: owner.token };
     },
     readToken: (request) => readToken(request, info),
     async onClose() {
@@ -124,7 +138,30 @@ export async function startReviewDaemon({
   }
 }
 
-type Discovery = Pick<LocalDaemonInfo, "host" | "port" | "token">;
+type Discovery = Pick<ReviewDaemonInfo, "host" | "port" | "token" | "lockOwnerToken">;
+
+interface LockOwner {
+  token: string;
+  pid: number;
+  birthSignature?: string;
+  createdAt: string;
+}
+
+function parseLockOwner(contents: string | null): LockOwner | null {
+  if (contents === null) return null;
+  try {
+    const owner = JSON.parse(contents) as Partial<LockOwner> | null;
+    if (typeof owner?.token === "string" && owner.token !== "" &&
+        typeof owner.pid === "number" && Number.isInteger(owner.pid) && owner.pid > 0 && owner.pid <= 0x7fffffff &&
+        (owner.birthSignature === undefined || typeof owner.birthSignature === "string") &&
+        typeof owner.createdAt === "string" && Number.isFinite(Date.parse(owner.createdAt))) {
+      return { token: owner.token, pid: owner.pid, birthSignature: owner.birthSignature, createdAt: owner.createdAt };
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return null;
+}
 
 async function readOptional(path: string, signal: AbortSignal): Promise<string | null> {
   try {
@@ -141,82 +178,61 @@ async function readDiscovery(home: string, signal: AbortSignal): Promise<Discove
   const info = JSON.parse(contents) as Partial<Discovery> | null;
   if (info?.host === DAEMON_HOST && typeof info.port === "number" &&
       Number.isInteger(info.port) && info.port > 0 && info.port <= MAX_PORT &&
-      typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token)) {
-    return { host: info.host, port: info.port, token: info.token };
+      typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token) &&
+      typeof info.lockOwnerToken === "string" && info.lockOwnerToken !== "") {
+    return { host: info.host, port: info.port, token: info.token, lockOwnerToken: info.lockOwnerToken };
   }
   throw new Error("Invalid Diffpanel daemon file");
 }
 
-async function lockMayBeHeld(lockPath: string, ownerPath: string, signal: AbortSignal): Promise<boolean> {
-  const owner = await readOptional(ownerPath, signal);
-  if (owner === null) {
-    // Startup creates the lock directory before it publishes the owner record.
-    try {
-      await access(lockPath);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw error;
-    }
+async function isStartingResponse(response: Response): Promise<boolean> {
+  if (response.status !== 503) {
+    await response.body?.cancel();
+    return false;
   }
-
-  const pid = (JSON.parse(owner) as { pid?: unknown } | null)?.pid;
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
-    throw new Error("Invalid Diffpanel daemon lock owner");
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ESRCH") return false;
-    if (code === "EPERM") return true;
-    throw error;
-  }
+  const body = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
+  return body?.error?.code === "starting";
 }
 
 export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
   const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
-  const lockPath = join(home, "daemon.lock");
-  const ownerPath = join(lockPath, "owner.json");
-  let refusedToken: string | undefined;
+  const ownerPath = lockOwnerPath(home);
+  const readOwner = async () => parseLockOwner(await readOptional(ownerPath, signal));
 
   try {
+    const owner = await readOwner();
+    if (!owner) return false;
+    const identity = await Promise.race([
+      processIdentityStatus(owner.pid, owner.birthSignature, owner.createdAt),
+      aborted(signal, owner).then(() => signal.throwIfAborted()),
+    ]);
+    if (identity === "exited" || identity === "identity-mismatch") return false;
+
+    let waitingForRelease = false;
     for (;;) {
       const info = await readDiscovery(home, signal);
-      if (!info || info.token === refusedToken) {
-        // Discovery can be absent during startup or after another stop closes the listener.
-        if (!await lockMayBeHeld(lockPath, ownerPath, signal)) return false;
-        await sleep(STOP_POLL_MS, undefined, { signal });
-        continue;
+      const currentOwner = await readOwner();
+      if (currentOwner?.token !== owner.token) {
+        // Discovery normally disappears before the lock is released. A replacement
+        // can already have published by this point, including in the same process.
+        if (info?.lockOwnerToken !== owner.token) return true;
+      } else if (info?.lockOwnerToken === owner.token && !waitingForRelease) {
+        const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${info.token}` },
+          redirect: "error",
+          signal,
+        }).catch((error: Error) => {
+          if ((error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED") return null;
+          throw error;
+        });
+        if (response === null || response.status === 204) {
+          waitingForRelease = true;
+        } else if (!await isStartingResponse(response)) {
+          throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+        }
       }
-
-      // The owner record changes on every acquisition, even in the same process.
-      const owner = await readOptional(ownerPath, signal);
-      const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${info.token}` },
-        redirect: "error",
-        signal,
-      }).catch((error: Error) => {
-        if ((error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED") return null;
-        throw error;
-      });
-      if (!response) {
-        refusedToken = info.token;
-        continue;
-      }
-      if (response.status !== 204) {
-        await response.body?.cancel();
-        throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
-      }
-
-      // Discovery is removed before onClose. The lifetime lock is released after the store closes.
-      while ((await readDiscovery(home, signal))?.token === info.token ||
-             (owner !== null && await readOptional(ownerPath, signal) === owner)) {
-        await sleep(STOP_POLL_MS, undefined, { signal });
-      }
-      return true;
+      await sleep(STOP_POLL_MS, undefined, { signal });
     }
   } catch (error) {
     if (signal.aborted) throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, { cause: error });

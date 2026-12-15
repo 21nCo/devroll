@@ -99,6 +99,9 @@ importers:
       '@devfn/ports':
         specifier: 0.1.2
         version: 0.1.2
+      '@devfn/processes':
+        specifier: 0.1.2
+        version: 0.1.2
       '@diffpanel/git':
         specifier: '>=0.0.1 <0.1.0'
         version: link:../git

@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@devfn/ports": "0.1.2",
+    "@devfn/processes": "0.1.2",
     "diffpanel": "workspace:*",
     "@diffpanel/git": ">=0.0.1 <0.1.0",
     "@diffpanel/storage": ">=0.0.2 <0.1.0",

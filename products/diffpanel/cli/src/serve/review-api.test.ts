@@ -362,30 +362,42 @@ describe("Diffpanel review HTTP contract", () => {
       await expect(Promise.race([stopping, stoppingAgain, sleep(150, "pending")]))
         .resolves.toBe("pending");
     });
-    expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, false]);
+    expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, true]);
     await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
     daemon = await startReviewDaemon({ home, port: 0 });
     expect(await (await call(collection)).json()).toEqual([]);
   }, 12_000);
 
-  it("returns promptly when discovery is absent and the lock owner is dead", async () => {
-    await daemon.close();
+  it.each(["exited", "reused PID", "malformed", "missing"])("returns promptly for a lock owner that is %s", async (state) => {
     const lock = join(home, "daemon.lock");
+    const ownerPath = join(lock, "owner.json");
+    const owner = JSON.parse(await readFile(ownerPath, "utf8")) as { birthSignature?: string };
+    await daemon.close();
     await mkdir(lock);
-    // This PID is above the system PID limit on both CI platforms.
-    const pid = 2 ** 31 - 1;
-    await writeFile(join(lock, "owner.json"), JSON.stringify({
-      pid, token: "test-lock-owner", createdAt: new Date().toISOString(),
-    }));
+    if (state === "malformed") {
+      await writeFile(ownerPath, "{");
+    } else if (state !== "missing") {
+      if (state === "reused PID") expect(owner.birthSignature).toEqual(expect.any(String));
+      await writeFile(ownerPath, JSON.stringify({
+        // This PID is above the system PID limit on both CI platforms.
+        pid: state === "exited" ? 2 ** 31 - 1 : process.pid,
+        birthSignature: state === "reused PID" ? `${owner.birthSignature}-different` : undefined,
+        token: "test-lock-owner",
+        createdAt: new Date().toISOString(),
+      }));
+    }
     await expect(Promise.race([stopReviewDaemon(home), sleep(1_000, "pending", { ref: false })]))
       .resolves.toBe(false);
   });
 
-  it("stops the daemon when discovery appears while waiting on a live lock", async () => {
+  it.each(["absent", "stale"])("waits for matching discovery when the file is initially %s", async (state) => {
     const discovery = join(home, "daemon.json");
     const staged = join(home, "staged-discovery.json");
     // Simulate the startup interval after the lock is acquired and before discovery is published.
     await rename(discovery, staged);
+    if (state === "stale") {
+      await writeFile(discovery, JSON.stringify({ ...daemon.info, lockOwnerToken: "test-previous-lock-owner" }));
+    }
     const stopping = stopReviewDaemon(home);
     try {
       await expect(Promise.race([stopping, sleep(150, "pending")])).resolves.toBe("pending");
@@ -394,6 +406,35 @@ describe("Diffpanel review HTTP contract", () => {
     }
     expect(await stopping).toBe(true);
     await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("leaves a replacement alone when the original shutdown connection is refused", async () => {
+    const original = daemon;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      await original.close();
+      daemon = await startReviewDaemon({ home, port: original.info.port });
+      throw new TypeError("test connection refused", { cause: { code: "ECONNREFUSED" } });
+    });
+    try {
+      expect(await stopReviewDaemon(home)).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await (await call(collection)).json()).toEqual([]);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it("retries a starting response before completing shutdown", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ error: { code: "starting" } }, { status: 503 }),
+    );
+    try {
+      expect(await stopReviewDaemon(home)).toBe(true);
+      expect(send).toHaveBeenCalledTimes(2);
+      await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
