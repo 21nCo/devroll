@@ -1,15 +1,18 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
+import { getDevClock, resolveDevClockTime, type DevClock } from "./clock.js";
 import { frozenJsonCopy, type JsonValue } from "./json.js";
 
 /** The control kinds this version supports. */
-export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value"] as const;
+export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value", "time"] as const;
 export type DevControlKind = (typeof DEV_CONTROL_KINDS)[number];
 
 /** Most controls one page may register. */
 export const MAX_DEV_CONTROLS = 256;
 /** Most options one select control may declare. */
 export const MAX_SELECT_OPTIONS = 100;
+/** Most presets one time control may declare. */
+export const MAX_TIME_PRESETS = 20;
 /** Runs the action log keeps; older ones are dropped first. */
 export const ACTION_LOG_LIMIT = 50;
 /** The group a control without one is listed in. */
@@ -55,11 +58,35 @@ export interface ValueControlDefinition extends DevControlDefinitionBase {
   readonly kind: "value";
 }
 
+/** A named time a time control offers, such as `{ label: "Jump to 17:00", time: "17:00" }`. */
+export interface TimePreset {
+  readonly label: string;
+  /** An ISO 8601 date-time or a time of day (`"17:00"`); see {@link DevClock.setTime}. */
+  readonly time: string;
+}
+
+/**
+ * Moves or freezes the page's dev clock; its state is the clock's {@link TimeControlState}. Its presets are the
+ * times the bar offers in one click; a run with a preset's `time` moves the clock there.
+ */
+export interface TimeControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "time";
+  readonly options?: { readonly presets?: readonly TimePreset[] };
+}
+
+/** A time control's state: the dev clock's time as an ISO 8601 timestamp, its offset from the real time and whether it is frozen. */
+export interface TimeControlState {
+  readonly time: string;
+  readonly offset: number;
+  readonly frozen: boolean;
+}
+
 export type DevControlDefinition =
   | ActionControlDefinition
   | SelectControlDefinition
   | ToggleControlDefinition
-  | ValueControlDefinition;
+  | ValueControlDefinition
+  | TimeControlDefinition;
 
 /** Runs an action. A JSON return value (or the value a returned promise resolves to) is recorded as the run's result. */
 export type ActionHandler = (input: JsonValue | undefined) => unknown;
@@ -73,7 +100,10 @@ export type ToggleHandler = (on: boolean) => unknown;
  */
 export type ValueSource = (emit: (value: JsonValue) => void) => (() => void) | void;
 
-export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource;
+/** Called after a run has moved the dev clock, with the clock's new time as an ISO 8601 timestamp. */
+export type TimeHandler = (time: string) => unknown;
+
+export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource | TimeHandler;
 
 /** How a control is listed: its definition without the handler, and its current state. */
 export interface DevControlInfo {
@@ -83,6 +113,8 @@ export interface DevControlInfo {
   readonly kind: DevControlKind;
   /** A select control's options; absent for other kinds. */
   readonly options?: readonly DevControlOption[];
+  /** A time control's presets; absent for other kinds. */
+  readonly presets?: readonly TimePreset[];
   readonly state: JsonValue;
 }
 
@@ -145,6 +177,8 @@ export class DevControlError extends Error {
 export interface DevControlsRegistryOptions {
   /** The clock run times are read from; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** The dev clock time controls move; defaults to the page's shared one ({@link getDevClock}). */
+  readonly clock?: DevClock;
 }
 
 interface ValidDefinition {
@@ -153,6 +187,7 @@ interface ValidDefinition {
   readonly group: string;
   readonly kind: DevControlKind;
   readonly options?: readonly DevControlOption[];
+  readonly presets?: readonly TimePreset[];
   readonly initial: JsonValue;
 }
 
@@ -185,7 +220,7 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
   }
   if (!DEV_CONTROL_KINDS.includes(kind as DevControlKind)) return invalid(`kind must be one of ${DEV_CONTROL_KINDS.join(", ")}`);
   const raw = definition as unknown as Record<string, unknown>;
-  if (kind !== "select" && raw.options !== undefined) return invalid("options are only for select controls");
+  if (kind !== "select" && kind !== "time" && raw.options !== undefined) return invalid("options are only for select and time controls");
   if (kind !== "select" && kind !== "toggle" && raw.initial !== undefined) {
     return invalid("initial is only for select and toggle controls");
   }
@@ -211,6 +246,25 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
     if (typeof initial !== "string" || !seen.has(initial)) return invalid("initial must be the id of one of its options");
     return { ...base, options: Object.freeze(copies), initial };
   }
+  if (kind === "time") {
+    const options = raw.options ?? {};
+    if (typeof options !== "object" || options === null || Array.isArray(options)
+      || Object.keys(options).some((key) => key !== "presets")) {
+      return invalid("options must be an object with only presets");
+    }
+    const presets = (options as { presets?: unknown }).presets ?? [];
+    if (!Array.isArray(presets) || presets.length > MAX_TIME_PRESETS) return invalid(`presets must list at most ${MAX_TIME_PRESETS} presets`);
+    const copies: TimePreset[] = [];
+    for (const preset of presets as unknown[]) {
+      const { label: presetLabel, time } = (typeof preset === "object" && preset !== null ? preset : {}) as Record<string, unknown>;
+      if (!isText(presetLabel)) return invalid(`each preset needs a non-empty label of at most ${MAX_LABEL_LENGTH} characters`);
+      if (typeof time !== "string" || !isReadableTime(time)) {
+        return invalid(`preset "${presetLabel}" needs a time: an ISO 8601 date-time or "HH:MM"`);
+      }
+      copies.push(Object.freeze({ label: presetLabel, time }));
+    }
+    return { ...base, presets: Object.freeze(copies), initial: null };
+  }
   if (kind === "toggle") {
     const initial = raw.initial ?? false;
     if (typeof initial !== "boolean") return invalid("initial must be a boolean");
@@ -228,6 +282,7 @@ export class DevControlsRegistry {
   readonly #controls = new Map<string, ControlRecord>();
   readonly #listeners = new Set<(snapshot: DevControlsSnapshot) => void>();
   readonly #now: () => number;
+  #clock: DevClock | undefined;
   /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
@@ -246,6 +301,7 @@ export class DevControlsRegistry {
 
   constructor(options: DevControlsRegistryOptions = {}) {
     this.#now = options.now ?? Date.now;
+    this.#clock = options.clock;
     this.api = Object.freeze({
       list: () => this.list(),
       run: (id: string, input?: JsonValue) => this.run(id, input),
@@ -264,9 +320,11 @@ export class DevControlsRegistry {
   register(definition: SelectControlDefinition, handler: SelectHandler): () => void;
   register(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
   register(definition: ValueControlDefinition, source: ValueSource): () => void;
+  register(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
   register(definition: DevControlDefinition, handler: DevControlHandler): () => void;
-  register(definition: DevControlDefinition, handler: DevControlHandler): () => void {
+  register(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
     const valid = validateDevControlDefinition(definition);
+    if (valid.kind === "time" && handler === undefined) handler = () => {};
     if (typeof handler !== "function") {
       throw new DevControlError("invalid_definition", `Iterbar dev control "${valid.id}": the handler must be a function`);
     }
@@ -284,6 +342,14 @@ export class DevControlsRegistry {
     this.#controls.set(valid.id, record);
     if (previous) this.#stop(previous);
     if (valid.kind === "value" && this.#controls.get(valid.id) === record) this.#start(record, handler as ValueSource);
+    if (valid.kind === "time" && this.#controls.get(valid.id) === record) {
+      // The state is read from the clock; each clock change, from this control or the app, is a change to list.
+      const stop = this.#devClock().onChange(() => {
+        if (this.#controls.get(valid.id) === record) this.#notify();
+      });
+      if (this.#controls.get(valid.id) === record) record.stop = stop;
+      else stop();
+    }
     this.#notify();
     let done = false;
     return () => {
@@ -298,12 +364,12 @@ export class DevControlsRegistry {
   }
 
   list(): DevControlInfo[] {
-    return [...this.#controls.values()].map(info);
+    return [...this.#controls.values()].map((record) => this.#info(record));
   }
 
   /** The control's state; it is frozen, so it never changes under the caller. */
   state(id: string): JsonValue {
-    return this.#record(id).state;
+    return this.#stateOf(this.#record(id));
   }
 
   log(): DevControlRun[] {
@@ -336,6 +402,10 @@ export class DevControlsRegistry {
         break;
       case "action":
         return this.#execute(record, frozenInput);
+      case "time": {
+        const move = this.#timeMove(id, frozenInput);
+        return this.#execute(record, frozenInput, move);
+      }
     }
     // Select and toggle runs on one control take turns, so each starts from the state the previous one left: two
     // quick flips of a toggle turn it on and off again, and the state ends at the last run's value.
@@ -371,8 +441,8 @@ export class DevControlsRegistry {
     return Object.freeze({ controls: Object.freeze(this.list()), log: Object.freeze(this.log()) });
   }
 
-  /** Calls the handler and records the run; never rejects. */
-  async #execute(record: ControlRecord, argument: JsonValue | undefined): Promise<DevControlRun> {
+  /** Calls the handler and records the run; never rejects. A time run first moves the clock (`move`) and calls the handler with the new time. */
+  async #execute(record: ControlRecord, argument: JsonValue | undefined, move?: () => string): Promise<DevControlRun> {
     const { definition } = record;
     const id = definition.id;
     const time = new Date(this.#now()).toISOString();
@@ -380,7 +450,8 @@ export class DevControlsRegistry {
     if (argument !== undefined) entry.input = argument;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
-      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(thaw(argument));
+      const handlerArgument = move ? move() : thaw(argument);
+      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (definition.kind === "select" || definition.kind === "toggle") this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
       if (result !== undefined) entry.result = result;
@@ -408,6 +479,63 @@ export class DevControlsRegistry {
     }
     const remembered = current ? undefined : this.#remembered.get(definition.id);
     if (remembered && remembered.kind === definition.kind) remembered.state = state;
+  }
+
+  /**
+   * Checks a time run's input and returns the function that applies it: no input resets the clock to the real time;
+   * a time (a string or milliseconds) sets it; `{ time?, frozen? }` sets the time and freezes or unfreezes it.
+   * Throws `invalid_input` without changing anything for any other input.
+   */
+  #timeMove(id: string, input: JsonValue | undefined): () => string {
+    const clock = this.#devClock();
+    const invalid = (problem: string): never => {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": ${problem}`);
+    };
+    const readTime = (time: JsonValue): number => {
+      if (typeof time !== "string" && typeof time !== "number") return invalid("the time must be a string or milliseconds");
+      try {
+        return resolveDevClockTime(time, clock.now());
+      } catch (error) {
+        return invalid(errorMessage(error));
+      }
+    };
+    const done = () => new Date(clock.now()).toISOString();
+    if (input === undefined) return () => (clock.reset(), done());
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      const target = readTime(input as JsonValue);
+      return () => (clock.setTime(target), done());
+    }
+    const keys = Object.keys(input);
+    if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
+      return invalid("input must be a time, nothing, or { time?, frozen? } with at least one of them");
+    }
+    const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
+    if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
+    const target = time === undefined ? undefined : readTime(time);
+    return () => {
+      if (frozen === true) clock.freeze();
+      if (frozen === false) clock.unfreeze();
+      if (target !== undefined) clock.setTime(target);
+      return done();
+    };
+  }
+
+  #devClock(): DevClock {
+    return this.#clock ??= getDevClock();
+  }
+
+  #stateOf(record: ControlRecord): JsonValue {
+    if (record.definition.kind !== "time") return record.state;
+    const { time, offset, frozen } = this.#devClock().state();
+    return Object.freeze({ time: new Date(time).toISOString(), offset, frozen });
+  }
+
+  #info(record: ControlRecord): DevControlInfo {
+    const { id, label, group, kind, options, presets } = record.definition;
+    const state = this.#stateOf(record);
+    if (options) return Object.freeze({ id, label, group, kind, options, state });
+    if (presets) return Object.freeze({ id, label, group, kind, presets, state });
+    return Object.freeze({ id, label, group, kind, state });
   }
 
   #remember(record: ControlRecord): void {
@@ -524,15 +652,16 @@ export function registerDevControl(definition: ActionControlDefinition, handler:
 export function registerDevControl(definition: SelectControlDefinition, handler: SelectHandler): () => void;
 export function registerDevControl(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
 export function registerDevControl(definition: ValueControlDefinition, source: ValueSource): () => void;
+export function registerDevControl(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void;
-export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void {
+export function registerDevControl(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
   // On a server (server-side rendering, no window) nothing is registered: no page globals are installed in the server
   // process and no value source starts there. The definition is still checked, so mistakes show up either way.
   if (typeof window === "undefined") {
     validateDevControlDefinition(definition);
     return () => {};
   }
-  return getDevControlsRegistry().register(definition, handler);
+  return getDevControlsRegistry().register(definition, handler as DevControlHandler);
 }
 
 function keptState(previous: { kind: DevControlKind; state: JsonValue } | ControlRecord | undefined, definition: ValidDefinition): JsonValue {
@@ -548,15 +677,18 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
   }
 }
 
-function info(record: ControlRecord): DevControlInfo {
-  const { id, label, group, kind, options } = record.definition;
-  const { state } = record;
-  return Object.freeze(options ? { id, label, group, kind, options, state } : { id, label, group, kind, state });
-}
-
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */
 function thaw(value: JsonValue | undefined): JsonValue | undefined {
   return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
+}
+
+function isReadableTime(time: string): boolean {
+  try {
+    resolveDevClockTime(time, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isText(value: unknown): value is string {
