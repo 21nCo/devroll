@@ -304,11 +304,13 @@ describe("replacing and unregistering", () => {
 
   it("does not change a select's state when the control is replaced while its handler runs", async () => {
     const { registry, api } = setup();
-    let finish: () => void = () => {};
+    const noop = () => {};
+    let finish: () => void = noop;
     registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, () => new Promise<void>((resolve) => {
       finish = resolve;
     }));
     const run = api.run("role", "viewer");
+    await vi.waitFor(() => expect(finish).not.toBe(noop));
     registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions, initial: "owner" }, () => {});
     finish();
     expect(await run).toMatchObject({ ok: true });
@@ -377,5 +379,98 @@ describe("the page API", () => {
     expect(installControlsApi(registry, pageApi)).toBe(true);
     expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
+  });
+});
+
+describe("round trips that must not lose or change state", () => {
+  it("keeps a select's choice and a toggle's setting when dispose unregisters before the new module registers", async () => {
+    const { registry, api } = setup();
+    const offRole = registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, () => {});
+    const offToggle = registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => {});
+    await api.run("role", "viewer");
+    await api.run("offline");
+    offRole();
+    offToggle();
+    expect(api.list()).toEqual([]);
+    registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, () => {});
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => {});
+    expect(api.state("role")).toBe("viewer");
+    expect(api.state("offline")).toBe(true);
+  });
+
+  it("runs overlapping toggle flips one after another", async () => {
+    const { registry, api } = setup();
+    const calls: boolean[] = [];
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, async (on) => {
+      calls.push(on);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    await Promise.all([api.run("offline"), api.run("offline")]);
+    expect(calls).toEqual([true, false]);
+    expect(api.state("offline")).toBe(false);
+  });
+
+  it("ends a select at the last run's option even when an earlier handler is slower", async () => {
+    const { registry, api } = setup();
+    registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, (option) =>
+      new Promise((resolve) => setTimeout(resolve, option === "viewer" ? 20 : 1)));
+    await Promise.all([api.run("role", "viewer"), api.run("role", "owner")]);
+    expect(api.state("role")).toBe("owner");
+  });
+
+  it("logs the input the handler was called with, and hands out frozen entries", async () => {
+    const { registry, api } = setup();
+    registry.register({ id: "act", label: "Act", kind: "action" }, (input) => {
+      (input as { items: string[] }).items.push("changed by handler");
+      return { count: 1 };
+    });
+    const input = { items: [] as string[] };
+    const entry = await api.run("act", input);
+    input.items.push("changed by caller");
+    expect(entry.input).toEqual({ items: [] });
+    expect(Object.isFrozen(entry.result)).toBe(true);
+    expect(() => {
+      (entry.result as { count: number }).count = 0;
+    }).toThrow(TypeError);
+    expect(api.log()[0]).toEqual({ seq: 1, id: "act", input: { items: [] }, time: new Date(FIXED_TIME).toISOString(), ok: true, result: { count: 1 } });
+  });
+
+  it("does not call toJSON: a value with one is checked as it is", async () => {
+    const { registry, api } = setup();
+    const handler = vi.fn(() => Object.assign([1], { toJSON: () => undefined }));
+    registry.register({ id: "act", label: "Act", kind: "action" }, handler);
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => Object.assign([1], { toJSON: () => undefined }));
+    const tricky = { toJSON: () => "x" };
+    expect((await rejection(api.run("act", tricky as never))).code).toBe("invalid_input");
+    expect(await api.run("act")).toMatchObject({ ok: true, result: [1] });
+    expect(await api.run("offline")).toMatchObject({ ok: true, input: true });
+    expect(api.state("offline")).toBe(true);
+  });
+
+  it("makes the replacement current before stopping the old value source", () => {
+    const { registry, api } = setup();
+    const seen: JsonValue[] = [];
+    api.subscribe((snapshot) => seen.push(snapshot.controls[0]?.state ?? "none"));
+    registry.register({ id: "count", label: "Count", kind: "value" }, (emit) => {
+      emit(1);
+      return () => emit(99);
+    });
+    registry.register({ id: "count", label: "Count", kind: "value" }, (emit) => emit(2));
+    expect(api.state("count")).toBe(2);
+    expect(seen).not.toContain(99);
+  });
+
+  it("delivers a change a subscriber makes only after the current snapshot reached every subscriber", () => {
+    const { registry, api } = setup();
+    const second: number[] = [];
+    let added = false;
+    api.subscribe(() => {
+      if (added) return;
+      added = true;
+      registry.register({ id: "b", label: "B", kind: "action" }, () => {});
+    });
+    api.subscribe((snapshot) => second.push(snapshot.controls.length));
+    registry.register({ id: "a", label: "A", kind: "action" }, () => {});
+    expect(second).toEqual([1, 2]);
   });
 });

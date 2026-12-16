@@ -1,6 +1,6 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
-import { copyJson, isJsonValue, type JsonValue } from "./json.js";
+import { frozenJsonCopy, type JsonValue } from "./json.js";
 
 /** The control kinds this version supports. */
 export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value"] as const;
@@ -161,7 +161,12 @@ interface ControlRecord {
   readonly handler: DevControlHandler;
   state: JsonValue;
   stop?: () => void;
+  /** Settles when this control's select or toggle runs queued so far have finished; they run one at a time. */
+  queue: Promise<unknown>;
 }
+
+/** Most unregistered controls whose last state is remembered for when the same id registers again. */
+const MAX_REMEMBERED_STATES = MAX_DEV_CONTROLS;
 
 /**
  * Checks a control definition and returns the normalised copy the registry keeps. Throws `invalid_definition` with
@@ -225,8 +230,12 @@ export class DevControlsRegistry {
   readonly #controls = new Map<string, ControlRecord>();
   readonly #listeners = new Set<(snapshot: DevControlsSnapshot) => void>();
   readonly #now: () => number;
+  /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
+  readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
   #seq = 0;
+  #notifying = false;
+  #notifyAgain = false;
 
   /** The `window.__ITERBAR__.controls` object for this registry; see {@link installControlsApi}. */
   readonly api: DevControlsApi;
@@ -261,10 +270,16 @@ export class DevControlsRegistry {
     if (!previous && this.#controls.size >= MAX_DEV_CONTROLS) {
       throw new DevControlError("too_many_controls", `Iterbar dev controls: a page may register at most ${MAX_DEV_CONTROLS} controls`);
     }
-    if (previous) this.#stop(previous);
-    const record: ControlRecord = { definition: valid, handler, state: keptState(previous, valid) };
+    const earlier = previous ?? this.#remembered.get(valid.id);
+    this.#remembered.delete(valid.id);
+    const record: ControlRecord = {
+      definition: valid, handler, state: keptState(earlier, valid), queue: Promise.resolve(),
+    };
+    // The new registration is current before the old one's source is stopped, so anything the stop does (an emit,
+    // another registration of this id) sees it.
     this.#controls.set(valid.id, record);
-    if (valid.kind === "value") this.#start(record, handler as ValueSource);
+    if (previous) this.#stop(previous);
+    if (valid.kind === "value" && this.#controls.get(valid.id) === record) this.#start(record, handler as ValueSource);
     this.#notify();
     let done = false;
     return () => {
@@ -272,6 +287,7 @@ export class DevControlsRegistry {
       done = true;
       if (this.#controls.get(valid.id) !== record) return;
       this.#controls.delete(valid.id);
+      this.#remember(record);
       this.#stop(record);
       this.#notify();
     };
@@ -281,8 +297,9 @@ export class DevControlsRegistry {
     return [...this.#controls.values()].map(info);
   }
 
+  /** The control's state; it is frozen, so it never changes under the caller. */
   state(id: string): JsonValue {
-    return copyJson(this.#record(id).state);
+    return this.#record(id).state;
   }
 
   log(): DevControlRun[] {
@@ -292,10 +309,10 @@ export class DevControlsRegistry {
   async run(id: string, input?: JsonValue): Promise<DevControlRun> {
     const record = this.#record(id);
     const { definition } = record;
-    if (input !== undefined && !isJsonValue(input)) {
+    const frozenInput = input === undefined ? undefined : frozenJsonCopy(input);
+    if (input !== undefined && frozenInput === undefined) {
       throw new DevControlError("invalid_input", `Iterbar dev control "${id}": input must be JSON`);
     }
-    let argument: JsonValue | undefined;
     switch (definition.kind) {
       case "value":
         throw new DevControlError("not_runnable", `Iterbar dev control "${id}" is a read-only value and cannot run`);
@@ -303,39 +320,24 @@ export class DevControlsRegistry {
         if (typeof input !== "string" || !definition.options!.some((option) => option.id === input)) {
           throw new DevControlError(
             "invalid_option",
-            `Iterbar dev control "${id}" has no option ${JSON.stringify(input ?? null)}; `
+            `Iterbar dev control "${id}" has no option ${JSON.stringify(frozenInput ?? null)}; `
             + `its options are ${definition.options!.map((option) => option.id).join(", ")}`,
           );
         }
-        argument = input;
         break;
       case "toggle":
         if (input !== undefined && typeof input !== "boolean") {
           throw new DevControlError("invalid_input", `Iterbar dev control "${id}" takes true, false or no input`);
         }
-        argument = input ?? !record.state;
         break;
       case "action":
-        argument = input === undefined ? undefined : copyJson(input);
-        break;
+        return this.#execute(record, frozenInput);
     }
-    const time = new Date(this.#now()).toISOString();
-    let entry: DevControlRun;
-    try {
-      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(argument);
-      if ((definition.kind === "select" || definition.kind === "toggle") && this.#controls.get(id) === record) {
-        record.state = argument!;
-      }
-      entry = { seq: 0, id, time, ok: true };
-      if (returned !== undefined && isJsonValue(returned)) entry = { ...entry, result: copyJson(returned) };
-    } catch (error) {
-      entry = { seq: 0, id, time, ok: false, error: errorMessage(error) };
-    }
-    if (argument !== undefined) entry = { ...entry, input: argument };
-    entry = Object.freeze({ ...entry, seq: ++this.#seq });
-    this.#log = [...this.#log, entry].slice(-ACTION_LOG_LIMIT);
-    this.#notify();
-    return entry;
+    // Select and toggle runs on one control take turns, so each starts from the state the previous one left: two
+    // quick flips of a toggle turn it on and off again, and the state ends at the last run's value.
+    const run = record.queue.then(() => this.#execute(record, definition.kind === "toggle" ? (input ?? !record.state) : frozenInput));
+    record.queue = run;
+    return run;
   }
 
   subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void {
@@ -350,6 +352,37 @@ export class DevControlsRegistry {
     return { controls: this.list(), log: this.log() };
   }
 
+  /** Calls the handler and records the run; never rejects. */
+  async #execute(record: ControlRecord, argument: JsonValue | undefined): Promise<DevControlRun> {
+    const { definition } = record;
+    const id = definition.id;
+    const time = new Date(this.#now()).toISOString();
+    let entry: { -readonly [K in keyof DevControlRun]: DevControlRun[K] } = { seq: 0, id, time, ok: true };
+    if (argument !== undefined) entry.input = argument;
+    try {
+      // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
+      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(thaw(argument));
+      if ((definition.kind === "select" || definition.kind === "toggle") && this.#controls.get(id) === record) {
+        record.state = argument!;
+      }
+      const result = returned === undefined ? undefined : frozenJsonCopy(returned);
+      if (result !== undefined) entry.result = result;
+    } catch (error) {
+      entry = { ...entry, ok: false, error: errorMessage(error) };
+    }
+    entry.seq = ++this.#seq;
+    const frozen = Object.freeze(entry);
+    this.#log = [...this.#log, frozen].slice(-ACTION_LOG_LIMIT);
+    this.#notify();
+    return frozen;
+  }
+
+  #remember(record: ControlRecord): void {
+    this.#remembered.delete(record.definition.id);
+    this.#remembered.set(record.definition.id, { kind: record.definition.kind, state: record.state });
+    if (this.#remembered.size > MAX_REMEMBERED_STATES) this.#remembered.delete(this.#remembered.keys().next().value!);
+  }
+
   #record(id: string): ControlRecord {
     const record = typeof id === "string" ? this.#controls.get(id) : undefined;
     if (!record) throw new DevControlError("unknown_control", `No Iterbar dev control ${JSON.stringify(String(id))} is registered`);
@@ -358,10 +391,11 @@ export class DevControlsRegistry {
 
   #start(record: ControlRecord, source: ValueSource): void {
     const emit = (value: JsonValue): void => {
-      if (!isJsonValue(value)) throw new TypeError(`Iterbar dev control "${record.definition.id}": values must be JSON`);
       // A replaced or unregistered control's source may still emit; its values no longer reach anyone.
       if (this.#controls.get(record.definition.id) !== record) return;
-      record.state = copyJson(value);
+      const state = frozenJsonCopy(value);
+      if (state === undefined) throw new TypeError(`Iterbar dev control "${record.definition.id}": values must be JSON`);
+      record.state = state;
       this.#notify();
     };
     try {
@@ -382,14 +416,28 @@ export class DevControlsRegistry {
   }
 
   #notify(): void {
-    if (!this.#listeners.size) return;
-    const snapshot = this.getSnapshot();
-    for (const listener of [...this.#listeners]) {
-      try {
-        listener(snapshot);
-      } catch (error) {
-        console.error("Iterbar dev controls: a subscriber threw", error);
-      }
+    // A change made by a listener is delivered after the current snapshot has reached every listener, so no listener
+    // gets an older snapshot after a newer one.
+    if (this.#notifying) {
+      this.#notifyAgain = true;
+      return;
+    }
+    this.#notifying = true;
+    try {
+      do {
+        this.#notifyAgain = false;
+        if (!this.#listeners.size) return;
+        const snapshot = this.getSnapshot();
+        for (const listener of [...this.#listeners]) {
+          try {
+            listener(snapshot);
+          } catch (error) {
+            console.error("Iterbar dev controls: a subscriber threw", error);
+          }
+        }
+      } while (this.#notifyAgain);
+    } finally {
+      this.#notifying = false;
     }
   }
 }
@@ -440,7 +488,8 @@ export function getDevControlsRegistry(): DevControlsRegistry {
 
 /**
  * Registers a dev control on the page's shared registry and returns its unregister function. Call it beside the
- * code the handler drives; under hot module replacement, call the unregister function from `import.meta.hot.dispose`.
+ * code the handler drives; under hot module replacement, call the unregister function from `import.meta.hot.dispose`
+ * (a select's or toggle's state is kept for the replacement). Without a browser window it registers nothing.
  */
 export function registerDevControl(definition: ActionControlDefinition, handler: ActionHandler): () => void;
 export function registerDevControl(definition: SelectControlDefinition, handler: SelectHandler): () => void;
@@ -448,11 +497,18 @@ export function registerDevControl(definition: ToggleControlDefinition, handler:
 export function registerDevControl(definition: ValueControlDefinition, source: ValueSource): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void {
+  // On a server (server-side rendering, no window) nothing is registered: no page globals are installed in the server
+  // process and no value source starts there. The definition is still checked, so mistakes show up either way.
+  if (typeof window === "undefined") {
+    validateDevControlDefinition(definition);
+    return () => {};
+  }
   return getDevControlsRegistry().register(definition, handler);
 }
 
-function keptState(previous: ControlRecord | undefined, definition: ValidDefinition): JsonValue {
-  if (!previous || previous.definition.kind !== definition.kind) return definition.initial;
+function keptState(previous: { kind: DevControlKind; state: JsonValue } | ControlRecord | undefined, definition: ValidDefinition): JsonValue {
+  const kind = previous && ("definition" in previous ? previous.definition.kind : previous.kind);
+  if (!previous || kind !== definition.kind) return definition.initial;
   switch (definition.kind) {
     case "select":
       return definition.options!.some((option) => option.id === previous.state) ? previous.state : definition.initial;
@@ -465,8 +521,13 @@ function keptState(previous: ControlRecord | undefined, definition: ValidDefinit
 
 function info(record: ControlRecord): DevControlInfo {
   const { id, label, group, kind, options } = record.definition;
-  const state = copyJson(record.state);
+  const { state } = record;
   return options ? { id, label, group, kind, options, state } : { id, label, group, kind, state };
+}
+
+/** A mutable copy of a frozen JSON value, for a handler to keep or change. */
+function thaw(value: JsonValue | undefined): JsonValue | undefined {
+  return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
 function isText(value: unknown): value is string {

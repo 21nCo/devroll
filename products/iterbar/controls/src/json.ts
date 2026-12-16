@@ -1,51 +1,64 @@
 /** A value that survives `JSON.stringify` and `JSON.parse` unchanged. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+const NOT_JSON = Symbol("not JSON");
+
 /**
  * True when `value` is JSON: null, a boolean, a finite number, a string, or an array or plain object of JSON values
  * with no cycles. `undefined`, functions, symbols, bigints, non-finite numbers, class instances and sparse arrays are
- * not.
+ * not. `toJSON` methods are not called.
  */
 export function isJsonValue(value: unknown): value is JsonValue {
-  return check(value, new Set());
+  return copy(value, new Set()) !== NOT_JSON;
 }
 
-function check(value: unknown, path: Set<object>): boolean {
-  if (value === null) return true;
+/**
+ * A deep, frozen copy of `value` when it is JSON (see {@link isJsonValue}), read in the same pass that checks it, so
+ * later changes to the caller's object never reach the copy; `undefined` when it is not JSON.
+ */
+export function frozenJsonCopy(value: unknown): JsonValue | undefined {
+  const result = copy(value, new Set());
+  return result === NOT_JSON ? undefined : result;
+}
+
+function copy(value: unknown, path: Set<object>): JsonValue | typeof NOT_JSON {
+  if (value === null) return null;
   switch (typeof value) {
     case "boolean":
     case "string":
-      return true;
+      return value;
     case "number":
-      return Number.isFinite(value);
+      return Number.isFinite(value) ? value : NOT_JSON;
     case "object":
       break;
     default:
-      return false;
+      return NOT_JSON;
   }
   const object = value as object;
-  if (path.has(object)) return false;
+  if (path.has(object)) return NOT_JSON;
   path.add(object);
   try {
     if (Array.isArray(object)) {
+      const items: JsonValue[] = [];
       for (let index = 0; index < object.length; index += 1) {
-        if (!(index in object) || !check(object[index], path)) return false;
+        if (!(index in object)) return NOT_JSON;
+        const item = copy(object[index], path);
+        if (item === NOT_JSON) return NOT_JSON;
+        items.push(item);
       }
-      return true;
+      return Object.freeze(items) as JsonValue[];
     }
     const prototype = Object.getPrototypeOf(object);
-    if (prototype !== Object.prototype && prototype !== null) return false;
-    if (Object.getOwnPropertySymbols(object).length) return false;
+    if (prototype !== Object.prototype && prototype !== null) return NOT_JSON;
+    if (Object.getOwnPropertySymbols(object).length) return NOT_JSON;
+    const fields: Record<string, JsonValue> = {};
     for (const key of Object.keys(object)) {
-      if (!check((object as Record<string, unknown>)[key], path)) return false;
+      const field = copy((object as Record<string, unknown>)[key], path);
+      if (field === NOT_JSON) return NOT_JSON;
+      Object.defineProperty(fields, key, { value: field, enumerable: true, writable: true, configurable: true });
     }
-    return true;
+    return Object.freeze(fields);
   } finally {
     path.delete(object);
   }
-}
-
-/** A deep copy of a JSON value, so later changes to the caller's object do not reach the registry. */
-export function copyJson<T extends JsonValue>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
 }

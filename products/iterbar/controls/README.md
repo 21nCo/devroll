@@ -55,8 +55,10 @@ A `value` control's handler is its source: it is called once when the control
 registers, calls `emit` with each new JSON value, and may return a function
 that stops it, called when the control is unregistered or replaced.
 
-Handlers may return a promise; the run finishes when it settles. A control's
-state is always JSON.
+Handlers may return a promise; the run finishes when it settles. Runs of one
+select or toggle take turns, each starting once the previous one has settled,
+so two quick flips of a toggle turn it on and off again. A control's state is
+always JSON and is handed out frozen.
 
 ## Registration
 
@@ -64,9 +66,15 @@ Controls are kept by id, which is 1 to 64 letters, digits, `.`, `_`, `:` or
 `-`, starting with a letter or digit. Registering an id again replaces the
 earlier registration, as a hot update does: the new handler takes over, a
 select keeps its choice when the new options still have it, and a toggle keeps
-its setting. Each `registerDevControl` call returns an unregister function
-that removes that registration only, so calling an earlier registration's
-function after the id was registered again does nothing.
+its setting. The registry also remembers the last state of an unregistered
+control, so the pattern above, which unregisters in `dispose` before the new
+module registers again, keeps those states too. Each `registerDevControl` call
+returns an unregister function that removes that registration only, so calling
+an earlier registration's function after the id was registered again does
+nothing.
+
+Without a browser window (server-side rendering), `registerDevControl` checks
+the definition and registers nothing.
 
 A control without a `group` is listed under `General`. A page may register
 at most 256 controls and a select may declare at most 100 options. An invalid
@@ -94,7 +102,9 @@ first use if the page has no slots yet):
 
 Each run is recorded with its `seq`, the control `id`, the `input` the
 handler got, the start `time`, and either its JSON `result` (`ok: true`) or
-the message of the error the handler threw (`ok: false`). A throwing handler
+the message of the error the handler threw (`ok: false`). Entries are frozen
+copies: the handler gets its own copy of the input, so changing it does not
+change the log. A throwing handler
 does not change the control's state or the rest of the registry. The page
 keeps the last 50 runs.
 
