@@ -373,8 +373,9 @@ export class DevSheet {
         const input = h("input", { type: "checkbox", role: "switch", id, "data-role": "control-toggle", "data-focus-key": key("toggle") });
         input.addEventListener("change", () => run({ value: input.checked }));
         const update = (next: DevControlView) => {
-          const waiting = pending();
-          input.checked = (waiting ? waiting.value : next.state) === true;
+          const waiting = pending()?.value;
+          // Only a toggle run's setting counts: a run of an earlier control under this id carries other input.
+          input.checked = (typeof waiting === "boolean" ? waiting : next.state) === true;
         };
         update(control);
         return row(h("label", { class: "settings-toggle dev-toggle", for: id }, input, h("span", {}, control.label)), update);

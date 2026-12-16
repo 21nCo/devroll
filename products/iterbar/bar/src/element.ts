@@ -921,7 +921,10 @@ export class IterbarBarElement extends ElementBase {
     // AltGr reports Ctrl and Alt on Windows: in a text field it is typing a character, not a shortcut.
     const altGraph = typeof event.getModifierState === "function" && event.getModifierState("AltGraph");
     if ((!shortcut.command || altGraph) && isTextEntry(event.composedPath()[0])) return false;
+    // The key belongs to the Dev sheet alone: a combination the bar also uses (Ctrl+Enter in the composer, an arrow
+    // in a list) must not act there too. This listener runs first, on the window in the capture phase.
     event.preventDefault();
+    event.stopImmediatePropagation();
     if (open) {
       // Focus goes back to the Dev button only when it was in the bar; a page that had it keeps it.
       this.#closePanel(this.#root.activeElement !== null);

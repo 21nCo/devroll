@@ -682,3 +682,32 @@ describe("edge cases", () => {
     expect(q<HTMLInputElement>(control(root, "app.time"), "[data-role=control-time-input]").value).toBe("0099-02-03T09:00");
   });
 });
+
+describe("after review", () => {
+  it("gives a Dev shortcut the bar also uses to the Dev sheet alone", () => {
+    const { registry } = setup({ shortcut: "Ctrl+ArrowRight" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    const seen: string[] = [];
+    root.addEventListener("keydown", () => seen.push("bar"));
+    q<HTMLButtonElement>(root, "[data-role=logo]").focus();
+    press("ArrowRight", "ArrowRight", { ctrlKey: true }, root.activeElement!);
+    expect(panel(root).dataset.panel).toBe("dev");
+    expect(seen).toEqual([]);
+  });
+
+  it("shows a replacement toggle's own state while a run of the earlier control under its id is going", async () => {
+    const { registry } = setup();
+    let release: () => void = () => {};
+    registry.register({ id: "mode", label: "Mode", kind: "action" }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "mode"), "button").click();
+    await settle();
+    registry.register({ id: "mode", label: "Mode", kind: "toggle", initial: true }, () => {});
+    expect(q<HTMLInputElement>(control(root, "mode"), "input").checked).toBe(true);
+    release();
+    await settle();
+  });
+});
