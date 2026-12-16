@@ -1,0 +1,119 @@
+# @iterbar/controls
+
+Framework-neutral dev controls for Iterbar. A dev control is a button,
+choice, switch or readout a page registers in code, beside the handler it
+runs: "+ Urgent ask (mock)", "Signed-in role", "Offline mode". The registry
+keeps them on the page API as `window.__ITERBAR__.controls`, so the Iterbar
+bar and the daemon can list, run and read them.
+
+It is meant for development builds only. Handlers stay in the page: the
+registry lists definitions and states, never handlers.
+
+```ts
+import { registerDevControl } from "@iterbar/controls";
+
+const disposers = [
+  registerDevControl(
+    { id: "inbox.add-urgent", label: "+ Urgent ask (mock)", group: "Inbox", kind: "action" },
+    () => inbox.add(mockUrgentAsk()),
+  ),
+  registerDevControl(
+    {
+      id: "session.role",
+      label: "Signed-in role",
+      group: "Session",
+      kind: "select",
+      options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }],
+      initial: "owner",
+    },
+    (role) => session.setRole(role),
+  ),
+  registerDevControl(
+    { id: "network.offline", label: "Offline mode", group: "Network", kind: "toggle" },
+    (offline) => network.setOffline(offline),
+  ),
+  registerDevControl(
+    { id: "inbox.count", label: "Asks in the inbox", group: "Inbox", kind: "value" },
+    (emit) => inbox.subscribe((asks) => emit(asks.length)),
+  ),
+];
+
+// Hot module replacement: unregister this module's controls before it is replaced.
+import.meta.hot?.dispose(() => disposers.forEach((unregister) => unregister()));
+```
+
+## Kinds
+
+| Kind | Options | State | A run |
+| --- | --- | --- | --- |
+| `action` | none | always `null` | calls the handler with the run's input (any JSON, or nothing) |
+| `select` | `options: [{ id, label }]`, `initial` (default: the first option) | the chosen option's id | calls the handler with the option id; the state changes when the handler returns |
+| `toggle` | `initial` (default `false`) | the boolean | calls the handler with `true` or `false` (without input, the opposite of the state); the state changes when the handler returns |
+| `value` | none | the last value its source emitted, `null` before that | cannot run |
+
+A `value` control's handler is its source: it is called once when the control
+registers, calls `emit` with each new JSON value, and may return a function
+that stops it, called when the control is unregistered or replaced.
+
+Handlers may return a promise; the run finishes when it settles. Runs of one
+select or toggle take turns, each starting once the previous one has settled,
+so two quick flips of a toggle turn it on and off again. A run waiting for its
+turn uses whichever registration of the id is current when the turn comes, and
+is refused (`unknown_control`) if the id was unregistered meanwhile. A run that
+finishes after a hot update replaced its control still sets the replacement's
+state, since its handler has changed the page. A control's state is
+always JSON and is handed out frozen.
+
+## Registration
+
+Controls are kept by id, which is 1 to 64 letters, digits, `.`, `_`, `:` or
+`-`, starting with a letter or digit. Registering an id again replaces the
+earlier registration, as a hot update does: the new handler takes over, a
+select keeps its choice when the new options still have it, and a toggle keeps
+its setting. The registry also remembers the last state of an unregistered
+control, so the pattern above, which unregisters in `dispose` before the new
+module registers again, keeps those states too. Each `registerDevControl` call
+returns an unregister function that removes that registration only, so calling
+an earlier registration's function after the id was registered again does
+nothing.
+
+Without a browser window (server-side rendering), `registerDevControl` checks
+the definition and registers nothing.
+
+A control without a `group` is listed under `General`. A page may register
+at most 256 controls and a select may declare at most 100 options. An invalid
+definition throws a `DevControlError` with the code `invalid_definition`.
+
+## The page API
+
+`registerDevControl` uses the page's shared registry, which adds `controls`
+to `window.__ITERBAR__` (the page API from `@iterbar/variants`, set up on
+first use if the page has no slots yet):
+
+- `list()`: every control's `id`, `label`, `group`, `kind`, a select's
+  `options`, and its `state`.
+- `run(id, input?)`: runs a control and resolves with its action log entry.
+  It rejects with a `DevControlError`, without running anything, for an id
+  that is not registered (`unknown_control`), a `value` control
+  (`not_runnable`), an option the select does not declare (`invalid_option`),
+  or input that is not JSON or not a toggle's boolean (`invalid_input`).
+- `state(id)`: the control's current state.
+- `log()`: the action log.
+- `subscribe(listener)`: calls `listener` with a frozen `{ controls, log }`
+  after every change, in order (a change a listener makes is delivered once the
+  current snapshot has reached every listener), and returns the unsubscribe
+  function.
+
+## The action log
+
+Each run is recorded with its `seq`, the control `id`, the `input` the
+handler got, the start `time`, and either its JSON `result` (`ok: true`) or
+the message of the error the handler threw (`ok: false`). Entries are frozen
+copies: the handler gets its own copy of the input, so changing it does not
+change the log. A throwing handler
+does not change the control's state or the rest of the registry. The page
+keeps the last 50 runs.
+
+`createDevControlsRegistry()` makes a registry that is not installed
+anywhere, for tests; `installControlsApi(registry, pageApi)` installs one by
+hand.

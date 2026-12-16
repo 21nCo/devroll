@@ -175,7 +175,9 @@ export class VariantsRegistry {
         return this.subscribe(() => listener(this.getSnapshot()));
       },
     };
-    this.pageApi = Object.freeze(pageApi);
+    // Its own fields are fixed, but the object stays extensible: @iterbar/controls adds `controls` to the same page API.
+    for (const key of Object.keys(pageApi)) Object.defineProperty(pageApi, key, { writable: false, configurable: false });
+    this.pageApi = pageApi;
   }
 
   /**
