@@ -3,8 +3,11 @@ import type { Duplex } from "node:stream";
 import { WEBSOCKET_SUBPROTOCOL, type DaemonEvent } from "@iterbar/core";
 import { WebSocket, WebSocketServer } from "ws";
 
-/** Largest message a client may send; clients send no application messages, so anything bigger is abuse. */
-const MAX_CLIENT_MESSAGE_BYTES = 1024;
+/**
+ * Largest message a client may send. Only a dev page sends any: its hello and its answers to control requests, the
+ * largest a list of every control a page may declare (the same cap as a JSON request body).
+ */
+const MAX_CLIENT_MESSAGE_BYTES = 32 * 1024 * 1024;
 
 /** Most bytes buffered for one client; a client an event would take past it is disconnected instead. */
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
@@ -18,11 +21,14 @@ const GOING_AWAY = 1001;
 export interface EventHubOptions {
   /** Most bytes buffered for one client; defaults to {@link MAX_BUFFERED_BYTES}. */
   readonly maxBufferedBytes?: number;
+  /** Called with each accepted client, to listen for the messages a dev page sends. */
+  readonly onClient?: (client: WebSocket, request: IncomingMessage) => void;
 }
 
 /** The `/events` WebSocket clients and the daemon events pushed to them. */
 export class EventHub {
   readonly #maxBufferedBytes: number;
+  readonly #onClient: EventHubOptions["onClient"];
   readonly #server = new WebSocketServer({
     noServer: true,
     clientTracking: true,
@@ -34,14 +40,16 @@ export class EventHub {
 
   constructor(options: EventHubOptions = {}) {
     this.#maxBufferedBytes = options.maxBufferedBytes ?? MAX_BUFFERED_BYTES;
+    this.#onClient = options.onClient;
   }
 
   /** Completes an already-authorized upgrade. */
   accept(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     this.#server.handleUpgrade(request, socket, head, (client) => {
       client.on("error", () => client.terminate());
-      // Clients send no application messages; anything they send is ignored.
+      // Messages other than a dev page's are ignored.
       client.on("message", () => undefined);
+      this.#onClient?.(client, request);
     });
   }
 

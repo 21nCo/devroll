@@ -47,6 +47,9 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
   `wait_for_feedback`, `get_slot_picks`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the
   project's daemon (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
+  `list_controls`, `run_control` and `get_control_state` list, run and read the dev controls of the dev page connected
+  to the daemon. A run names a control the page declared and passes JSON data to its handler, never code; every run is
+  stored with the agent's name in `<root>/.iterbar/control-runs.jsonl` and listed by `list_feedback`.
 - `check` builds the app as `vite build` does in `<root>`, through the `@iterbar/vite` installed there (`iterbar()` in
   its Vite config analyses the `Variants` usages; a build whose output shows no Iterbar package or import can pass
   without it), and

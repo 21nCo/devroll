@@ -128,6 +128,8 @@ export interface FeedbackStore {
   deleteAll(): Promise<{ deleted: string[]; failed: string[]; leftover: string[] }>;
   /** Waits for pending writes, then releases the lock. Idempotent. */
   close(): Promise<void>;
+  /** Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed. */
+  assertHeld(): Promise<void>;
 }
 
 /** The name a new item's private folder in the feedback folder starts with, until it is renamed to the item's id. */
@@ -317,6 +319,11 @@ class FileFeedbackStore implements FeedbackStore {
 
   #assertOpen(): void {
     if (this.#closed) throw new IterbarStoreError("store_closed", "The feedback store is closed");
+  }
+
+  assertHeld(): Promise<void> {
+    this.#assertOpen();
+    return this.#lock.assertHeld();
   }
 
   /** Runs `write` after every earlier write, while this process still holds the lock. */
