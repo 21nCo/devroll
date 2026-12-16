@@ -9,6 +9,26 @@ npm install
 npx vite --host 127.0.0.1 --port 5185
 ```
 
+Or run it under [DevFn](https://www.npmjs.com/package/@devfn/cli), which leases the port and publishes an `https`
+`.localhost` route through its shared Caddy (internal TLS; no DNS or hosts changes):
+
+```bash
+npx @devfn/cli doctor --trust            # first run only: trust this manifest
+npx @devfn/cli up --profile review --json
+```
+
+Open `urls.web` from the `up --json` receipt: `https://diffpanel-review-mockup-o-<owner>.localhost`, with `:8443` on
+macOS unless port 443 is forwarded to DevFn's Caddy (the receipt keeps showing `:8443`; the same host without a port
+also works then). DevFn does not install Caddy's local CA into any trust store, so the browser warns about the
+certificate until you trust that CA or accept the warning for this host. `vite.config.ts` derives the route host from
+`DEVFN_INSTANCE_ID` so Iterbar's daemon accepts both origins. Stop it with:
+
+```bash
+npx @devfn/cli down
+```
+
+Without DevFn the fixed :5185 start above works as before.
+
 Open `http://127.0.0.1:5185/#/monday`. Routes: `#/monday`, `#/vite`, `#/audit`, `#/roadmap`, `#/contract`, `#/schema`;
 deep links `#/<review>/r/<item>/a/<anchor>`; add `?state=undecided|partial|stale|submitted`.
 The dashed "Mockup state" control in the top bar jumps between those states, and its "Host" half switches what
