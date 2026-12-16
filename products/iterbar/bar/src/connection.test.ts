@@ -40,6 +40,10 @@ describe("parseDaemonConfig", () => {
 class FakeSocket extends EventTarget {
   static instances: FakeSocket[] = [];
   closed = false;
+  readonly sent: string[] = [];
+  send(data: string): void {
+    this.sent.push(data);
+  }
   constructor(readonly url: string, readonly protocols: string[]) {
     super();
     FakeSocket.instances.push(this);
@@ -121,6 +125,33 @@ describe("DaemonConnection", () => {
   const list = (items: Feedback[]) => ({ schemaVersion: SCHEMA_VERSION, items });
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const variants = () => pending("/slots").map((request) => (request.body as SlotReport).slots[0]?.activeVariant);
+
+  it("passes the daemon's control requests on and sends the page's messages only while connected", async () => {
+    const received: unknown[] = [];
+    const connection = new DaemonConnection({ url: "http://127.0.0.1:4555", token }, {
+      onStatus: () => {}, onFeedback: () => true, isComplete: () => true, onListing: () => true,
+      onControlRequest: (request) => received.push(request),
+    });
+    const hello = { schemaVersion: SCHEMA_VERSION, type: "controls.page", pageUrl: "http://localhost:5173/", pageId: "page-1" } as const;
+    connection.start();
+    expect(connection.sendPageMessage(hello)).toBe(false);
+    socket().open();
+    expect(connection.sendPageMessage(hello)).toBe(true);
+    expect(socket().sent.map((data) => JSON.parse(data))).toEqual([hello]);
+
+    const request = {
+      schemaVersion: SCHEMA_VERSION, type: "controls.request", requestId: "cq_1", pageId: "page-1", pageUrl: "http://localhost:5173/",
+      op: "run", controlId: "seed", input: { count: 1 }, agent: "test-agent",
+    };
+    socket().receive(request);
+    // Malformed ones (a bad control id, an unknown op) are dropped.
+    socket().receive({ ...request, controlId: "bad id" });
+    socket().receive({ ...request, op: "delete" });
+    expect(received).toEqual([request]);
+
+    connection.stop();
+    expect(connection.sendPageMessage(hello)).toBe(false);
+  });
 
   it("says a comment may already be stored when the daemon misses the deadline, and that an unreadable success was stored", async () => {
     const connection = connect();

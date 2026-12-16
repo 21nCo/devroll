@@ -171,7 +171,7 @@ export class ControlPages {
   }
 
   /** Sends one request to `page` and resolves with its result; `control_timeout` when it does not answer in time. */
-  request(page: ControlPage, request: Pick<ControlsRequest, "op" | "controlId" | "input">): Promise<unknown> {
+  request(page: ControlPage, request: Pick<ControlsRequest, "op" | "controlId" | "input" | "agent">): Promise<unknown> {
     // A page that disconnected or navigated since it was picked gets nothing more.
     if (this.#pages.get(page.socket) !== page || page.socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(noPage("The page disconnected or navigated before the request was sent"));
@@ -444,6 +444,7 @@ export const controlHandlers = {
     try {
       answer = await context.controls.request(page, {
         op: "run", controlId: request.controlId, ...(request.input === undefined ? {} : { input: request.input }),
+        agent: request.agent,
       });
     } catch (error) {
       // A run the page may still have made (it timed out or the page went away mid-run) is recorded as not confirmed.

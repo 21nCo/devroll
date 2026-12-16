@@ -211,6 +211,8 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     expect(toggle.run).toMatchObject({ ok: true, state: true });
     expect(page.requests.every((request) => request.pageId === "page-1" && request.pageUrl === PAGE_URL)).toBe(true);
     expect(page.runs.map((run) => [run.controlId, run.input])).toEqual([["seed.urgent", { count: 1 }], ["theme", "dark"], ["offline", undefined]]);
+    // The page learns which agent asked, so its Dev sheet can say so.
+    expect(page.runs.every((run) => run.agent === AGENT.name)).toBe(true);
 
     expect(await ok(client, "get_control_state", { controlId: "theme" })).toEqual({ pageUrl: PAGE_URL, states: [{ id: "theme", state: "dark" }] });
     const all = await ok<{ states: { id: string; state: unknown }[] }>(client, "get_control_state");

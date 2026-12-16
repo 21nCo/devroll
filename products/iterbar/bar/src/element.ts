@@ -5,6 +5,7 @@ import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
 import { h, isRendered } from "./dom.js";
 import { AgentHelp } from "./agent-help.js";
+import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet } from "./dev/dev-sheet.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
 import { DraftTray, type DraftView } from "./drafts.js";
@@ -365,6 +366,8 @@ export class IterbarBarElement extends ElementBase {
     "aria-label": "Dev controls", hidden: true,
   }, icon("dev"), h("span", { class: "tool-label", "aria-hidden": "true" }, "Dev"));
   readonly #dev: DevSheet;
+  /** Agents' control requests relayed by the daemon, answered through the page's controls. */
+  readonly #agentRuns: AgentRuns;
   /** The Dev sheet's key combination from the project's controls config, read once the page's controls are found. */
   #devShortcut: DevShortcut | null = null;
   /** Whether the page has had dev controls since the bar was mounted. */
@@ -468,7 +471,13 @@ export class IterbarBarElement extends ElementBase {
       onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
       onAgentHelp: () => this.#openPanel("agent", true),
     });
+    this.#agentRuns = new AgentRuns({
+      send: (message) => this.#connection?.sendPageMessage(message) ?? false,
+      pageUrl: () => (/^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null),
+      onRun: () => this.#dev.refresh(),
+    });
     this.#dev = new DevSheet({
+      agentRuns: this.#agentRuns,
       onChange: (count) => this.#onDevControls(count),
       announce: (text) => this.#announce(text),
       focusFallback: () => {
@@ -861,6 +870,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dev.detach();
     this.#connection?.stop();
     this.#connection = null;
+    this.#agentRuns.disconnected();
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
     // The composer stays while its comment is being posted (see #leavePicking), but its count stops with the bar.
@@ -941,6 +951,8 @@ export class IterbarBarElement extends ElementBase {
 
   /** The page's controls or its shortcut changed: the Dev button shows while there are controls. */
   #onDevControls(count: number): void {
+    // The daemon learns of the page once it has controls.
+    this.#agentRuns.announce();
     this.#devShortcut = parseDevShortcut(this.#dev.shortcut, isApplePlatform());
     if (this.#devShortcut) this.#devButton.setAttribute("aria-keyshortcuts", this.#devShortcut.aria);
     else this.#devButton.removeAttribute("aria-keyshortcuts");
@@ -1815,6 +1827,8 @@ export class IterbarBarElement extends ElementBase {
     // Pins belong to the page they were left on.
     this.#pins.update(this.#threads.threads);
     this.#slots.pageChanged();
+    // Requests made before the navigation are refused; the page registers again at its new URL.
+    this.#agentRuns.announce();
     if (this.#slotsForReport && reportPageUrl(location.href) !== this.#reportedUrl) this.#queueReport(this.#slotsForReport);
   };
 
@@ -1889,6 +1903,7 @@ export class IterbarBarElement extends ElementBase {
     if (this.#connection && key === this.#connectionKey) return;
     this.#connection?.stop();
     this.#connection = null;
+    this.#agentRuns.disconnected();
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
       this.#threads.clear();
@@ -1910,6 +1925,9 @@ export class IterbarBarElement extends ElementBase {
       onStatus: (status) => {
         if (this.#connection !== connection) return;
         this.#renderStatus(status);
+        // Each open socket is a new connection to the daemon, which then knows no registration of this page.
+        if (status.kind === "connected") this.#agentRuns.connected();
+        else this.#agentRuns.disconnected();
         // A page list asked for before the connection opened comes from this daemon now.
         if (status.kind === "connected" && this.#state.panel === "variants") void this.#slots.refreshPages();
         // A size update cut short by a daemon switch goes on through this connection.
@@ -1925,6 +1943,9 @@ export class IterbarBarElement extends ElementBase {
       },
       onSlotsReported: () => {
         if (this.#connection === connection && this.#state.panel === "variants") void this.#slots.refreshPages();
+      },
+      onControlRequest: (request) => {
+        if (this.#connection === connection) void this.#agentRuns.handle(request);
       },
       onListing: (items, touched): boolean => this.#connection !== connection || this.#threads.replace(items, touched),
       isComplete: (): boolean => this.#connection !== connection || this.#threads.complete,
