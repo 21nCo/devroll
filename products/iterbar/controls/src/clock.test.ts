@@ -354,6 +354,12 @@ describe("the shared clock", () => {
     expect(now()).toBe(START + HOUR);
   });
 
+  it("replaces an object under the shared symbol that is not a whole clock", () => {
+    Object.defineProperty(globalThis, SHARED, { value: { now: () => 1, setTime() {}, onChange() {} }, configurable: true });
+    expect(getDevClock()).toBeInstanceOf(DevClock);
+    expect(now()).toBe(START);
+  });
+
   it("reuses a clock another copy of the package installed", () => {
     const other = new DevClock({ realNow: () => 42 });
     Object.defineProperty(globalThis, SHARED, { value: other, configurable: true });
@@ -476,6 +482,16 @@ describe("the time control", () => {
     clock.setOffset(1);
     expect(offsets).toEqual([1, 2]);
     expect(api.state("clock")).toMatchObject({ offset: 2 });
+  });
+
+  it("shows one instant of a running clock for every time control in a listing", () => {
+    let real = START;
+    const clock = new DevClock({ realNow: () => real++ });
+    const registry = createDevControlsRegistry({ clock });
+    registry.register({ id: "a", label: "A", kind: "time" });
+    registry.register({ id: "b", label: "B", kind: "time" });
+    const [a, b] = registry.api.list();
+    expect(a!.state).toEqual(b!.state);
   });
 
   it("sends one snapshot for a run that sets the time and freezes the clock", async () => {

@@ -246,8 +246,10 @@ function describe(time: unknown): string {
   return dateTime(time) !== undefined ? "Invalid Date" : time === null ? "null" : typeof time;
 }
 
+const CLOCK_METHODS = ["now", "state", "setOffset", "setTime", "update", "freeze", "unfreeze", "reset", "onChange"] as const;
+
 function isClockLike(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<Record<keyof DevClock, unknown>>;
-  return typeof candidate.now === "function" && typeof candidate.setTime === "function" && typeof candidate.onChange === "function";
+  return CLOCK_METHODS.every((method) => typeof candidate[method] === "function");
 }

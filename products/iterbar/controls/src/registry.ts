@@ -362,7 +362,14 @@ export class DevControlsRegistry {
   }
 
   list(): DevControlInfo[] {
-    return [...this.#controls.values()].map((record) => this.#info(record));
+    // Every time control in one listing shows the same instant of the clock.
+    const outer = this.#clockState;
+    if (outer === undefined && this.#clockWatchers > 0) this.#clockState = this.#devClock().state();
+    try {
+      return [...this.#controls.values()].map((record) => this.#info(record));
+    } finally {
+      this.#clockState = outer;
+    }
   }
 
   /** The control's state; it is frozen, so it never changes under the caller. */

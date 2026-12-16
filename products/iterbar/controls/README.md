@@ -117,8 +117,9 @@ moved into March.
 
 A `time` control lists its `presets` and the clock's state, with `time` as an
 ISO 8601 timestamp. A run's input is a time (`"17:00"`, a date-time or
-milliseconds) to move the clock there, `{ time?, frozen? }` to also freeze or
-unfreeze it, or nothing to reset it; other input is refused with
+milliseconds) to move the clock there, an object with `time`, `frozen` or
+both to also freeze or unfreeze it, or no input at all to reset it; other
+input, including `{}`, is refused with
 `invalid_input`. The clock moves before the handler runs, so a handler that
 throws records a failed run but leaves the clock moved. Changes the app makes
 to the clock reach the bar too. A control registers at most 20 presets.
@@ -155,8 +156,8 @@ first use if the page has no slots yet):
   It rejects with a `DevControlError`, without running anything, for an id
   that is not registered (`unknown_control`), a `value` control
   (`not_runnable`), an option the select does not declare (`invalid_option`),
-  or input that is not JSON, not a toggle's boolean or not a time a time
-  control can read (`invalid_input`).
+  or input that is not JSON, not a toggle's boolean, or not a time control's
+  input (`invalid_input`).
 - `state(id)`: the control's current state.
 - `log()`: the action log.
 - `subscribe(listener)`: calls `listener` with a frozen `{ controls, log }`
