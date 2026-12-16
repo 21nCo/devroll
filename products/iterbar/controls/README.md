@@ -125,6 +125,12 @@ condition, and `iterbar()` from `@iterbar/vite` in every `vite build`, resolve
 `@iterbar/controls` to a module with the same exports and no registry:
 `registerDevControl` keeps and calls nothing and returns an unregister function
 that does nothing, `getDevControlsRegistry()` lists no controls and installs no
-page global, and `installControlsApi` returns false. With nothing passed on,
-the bundler drops each handler. `iterbar check` fails a build whose output
-still contains the registry.
+page global, and `installControlsApi` returns false. The bundler drops a
+handler written inline in the `registerDevControl` call with the call. A
+handler kept elsewhere (in an object of handlers, or passed through a dynamic
+`import()` of the package) never runs but can stay in the bundle as unused
+code, so keep dev-only data inside the inline handler or behind
+`import.meta.env.DEV`. `iterbar check` fails a build whose output still
+contains the registry or imports the package at runtime. Production source
+maps with `sourcesContent` still carry the app's own source, handlers
+included.

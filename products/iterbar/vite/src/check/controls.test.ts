@@ -1,4 +1,4 @@
-import { realpath, rm } from "node:fs/promises";
+import { cp, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,8 +16,11 @@ vi.setConfig({ testTimeout: 90_000 });
 
 const HANDLER_MARKERS = ["HANDLER_ACTION_7f3a", "HANDLER_SELECT_7f3a", "HANDLER_TOGGLE_7f3a", "HANDLER_VALUE_7f3a"];
 
-/** Registers one control of each kind, at the top level and inside a function, keeping the unregister functions alive. */
-const CONTROLS_APP = `import { registerDevControl } from "@iterbar/controls";
+/**
+ * Registers one control of each kind, at the top level and inside a function, keeping the unregister functions alive.
+ * It uses no DOM, so a worker or a server build can run it too.
+ */
+const CONTROLS_MODULE = `import { registerDevControl } from "@iterbar/controls";
 
 const off = registerDevControl({ id: "inbox.add", label: "Add", kind: "action" }, () => {
   console.log("${HANDLER_MARKERS[0]}");
@@ -28,15 +31,16 @@ export function setup() {
   return [
     registerDevControl(
       { id: "session.role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }] },
-      (role) => { document.title = "${HANDLER_MARKERS[1]}" + role; },
+      (role) => { globalThis.role = "${HANDLER_MARKERS[1]}" + role; },
     ),
-    registerDevControl({ id: "network.offline", label: "Offline", kind: "toggle" }, (on) => { document.body.dataset.mode = "${HANDLER_MARKERS[2]}" + on; }),
+    registerDevControl({ id: "network.offline", label: "Offline", kind: "toggle" }, (on) => { globalThis.mode = "${HANDLER_MARKERS[2]}" + on; }),
   ];
 }
-window.addEventListener("pagehide", () => setup().forEach((unregister) => unregister()));
-window.keep = registerDevControl({ id: "inbox.count", label: "Count", kind: "value" }, (emit) => { emit("${HANDLER_MARKERS[3]}"); });
-document.body.textContent = "app";
+globalThis.addEventListener?.("pagehide", () => setup().forEach((unregister) => unregister()));
+globalThis.keep = registerDevControl({ id: "inbox.count", label: "Count", kind: "value" }, (emit) => { emit("${HANDLER_MARKERS[3]}"); });
 `;
+
+const CONTROLS_APP = `${CONTROLS_MODULE}document.body.textContent = "app";\n`;
 
 const BUILD: InlineConfig["build"] = { write: false };
 
@@ -98,7 +102,56 @@ describe("production builds", () => {
   });
 });
 
+describe("production builds with iterbar() also", () => {
+  it("leave them out of a worker, whatever the resolve conditions", async () => {
+    await app(`new Worker(new URL("./worker.js", import.meta.url), { type: "module" });\ndocument.body.textContent = "app";\n`);
+    await writeFixture(root, { "src/worker.js": CONTROLS_MODULE });
+    const text = await builtText({ plugins: [iterbar()], resolve: { conditions: ["module", "browser", "development"] } });
+    expect(text).toMatch(/new Worker/);
+    expect(text).not.toContain(DEV_CONTROLS_REGISTRY_MARKER);
+    for (const marker of HANDLER_MARKERS) expect(text).not.toContain(marker);
+  });
+
+  it("leave them out of a server build, which bundles the package", async () => {
+    // A copy installed in the app's own node_modules, which a server build leaves external by default (a linked
+    // workspace package it would bundle anyway). The app needs nothing else from node_modules.
+    const installed = join(createRequire(join(root, "package.json")).resolve("@iterbar/controls"), "..", "..");
+    await rm(join(root, "node_modules"));
+    await cp(join(installed, "package.json"), join(root, "node_modules/@iterbar/controls/package.json"));
+    await cp(join(installed, "dist"), join(root, "node_modules/@iterbar/controls/dist"), { recursive: true });
+    await writeFixture(root, { "src/server.js": `${CONTROLS_MODULE}export const ok = setup;\n` });
+    const text = await builtText({ plugins: [iterbar()], build: { ssr: "src/server.js" } });
+    expect(text).toContain("ok");
+    expect(text).not.toContain("@iterbar/controls");
+    expect(text).not.toContain(DEV_CONTROLS_REGISTRY_MARKER);
+    for (const marker of HANDLER_MARKERS) expect(text).not.toContain(marker);
+  });
+
+  it("build with an older @iterbar/controls that has no production module, which the check then fails", async () => {
+    await writeFixture(root, {
+      "src/node_modules/@iterbar/controls/package.json": JSON.stringify({ name: "@iterbar/controls", version: "0.0.1", type: "module", exports: { ".": "./index.js" } }),
+      "src/node_modules/@iterbar/controls/index.js": `export function registerDevControl() { return globalThis[Symbol.for("${DEV_CONTROLS_REGISTRY_MARKER}")]; }\n`,
+    });
+    await app(`import { registerDevControl } from "@iterbar/controls";\nwindow.off = registerDevControl({ id: "a", label: "A", kind: "action" }, () => {});\n`);
+    const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [iterbar()], build: BUILD } });
+    expect(result.error).toBeNull();
+    expect(result.controls).toEqual([expect.objectContaining({ reason: "registry", build: "the client build" })]);
+    expect(result.passed).toBe(false);
+  });
+});
+
 describe("iterbar check", () => {
+  it("fails while a chunk imports @iterbar/controls at runtime", async () => {
+    await app(CONTROLS_APP);
+    const result = await runCheck({
+      root, configFile: false,
+      inlineConfig: { logLevel: "silent", plugins: [iterbar()], build: { ...BUILD, rollupOptions: { external: ["@iterbar/controls"] } } },
+    });
+    expect(result.passed).toBe(false);
+    expect(result.controls).toEqual([expect.objectContaining({ reason: "external", build: "the client build" })]);
+    expect(result.report).toContain("it imports @iterbar/controls at runtime");
+  });
+
   it("passes on a production build of an app with dev controls", async () => {
     await app(CONTROLS_APP);
     const result = await runCheck({ root, configFile: false, inlineConfig: { logLevel: "silent", plugins: [iterbar()], build: BUILD } });
@@ -157,6 +210,8 @@ describe("findDevControls", () => {
           { type: "asset", fileName: "assets/index.js.map", source: marked },
           { type: "asset", fileName: "logo.svg", source: "<svg/>" },
           { type: "chunk", fileName: "assets/opaque.js" },
+          { type: "chunk", fileName: "assets/external.js", code: "", imports: ["@iterbar/controls"] },
+          { type: "chunk", fileName: "assets/stripped.js", code: "", imports: ["@iterbar/controls/production"] },
         ],
       },
       { label: "the ssr build", output: [{ type: "chunk", fileName: "assets/index.js", code: DEV_CONTROLS_REGISTRY_MARKER }] },
@@ -165,6 +220,7 @@ describe("findDevControls", () => {
       { file: "assets/index.js", build: "the client build", reason: "registry" },
       { file: "assets/index.js.map", build: "the client build", reason: "registry" },
       { file: "assets/opaque.js", build: "the client build", reason: "unreadable" },
+      { file: "assets/external.js", build: "the client build", reason: "external" },
       { file: "assets/index.js", build: "the ssr build", reason: "registry" },
     ]);
   });

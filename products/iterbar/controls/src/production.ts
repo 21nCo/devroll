@@ -39,6 +39,7 @@ export {
 export { isJsonValue, type JsonValue } from "./json.js";
 
 const unregistered = (): void => {};
+const EMPTY_SNAPSHOT: DevControlsSnapshot = Object.freeze({ controls: Object.freeze([]), log: Object.freeze([]) });
 
 function unknown(id: string): DevControlError {
   return new DevControlError("unknown_control", `No Iterbar dev control ${JSON.stringify(String(id))} is registered (dev controls are left out of production builds)`);
@@ -55,6 +56,7 @@ export class DevControlsRegistry {
 
   readonly log: () => DevControlRun[] = () => [];
   readonly subscribe: (listener: (snapshot: DevControlsSnapshot) => void) => () => void = () => unregistered;
+  readonly getSnapshot: () => DevControlsSnapshot = () => EMPTY_SNAPSHOT;
   readonly api: DevControlsApi = Object.freeze({
     list: this.list, run: this.run, state: this.state, log: this.log, subscribe: this.subscribe,
   });

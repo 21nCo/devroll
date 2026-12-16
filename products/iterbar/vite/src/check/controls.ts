@@ -14,7 +14,15 @@ export interface ControlsLeftover {
   /** The build whose output it is, as the check's report names it. */
   readonly build: string;
   /** Why it fails the check. */
-  readonly reason: "registry" | "unreadable";
+  readonly reason: "registry" | "external" | "unreadable";
+}
+
+/** The package by name (any subpath but the production module), or a file of an installation of it by path. */
+const CONTROLS_IMPORT = /^@iterbar\/controls(?:$|\/(?!production$))|[\\/]node_modules[\\/]@iterbar[\\/]controls[\\/](?!dist[\\/]production\.js$)/;
+
+/** Whether a chunk leaves the package's development entry to the runtime (an external import). */
+function importsControls(file: OutputFile): boolean {
+  return [...(file.imports ?? []), ...(file.dynamicImports ?? [])].some((imported) => CONTROLS_IMPORT.test(imported));
 }
 
 /** One build output the check covers, as `coverBuild` labels it. */
@@ -36,7 +44,8 @@ function textOf(file: OutputFile): string | null {
 
 /**
  * The files of these outputs that still contain the dev controls registry. Stripping fails closed: any occurrence of
- * the registry's marker counts, wherever it is (code, a copied asset, a source map), and so does a chunk or asset
+ * the registry's marker counts, wherever it is (code, a copied asset, a source map), and so do a chunk that leaves
+ * `@iterbar/controls` to the runtime (an external import, whose registry the output would load) and a chunk or asset
  * whose content the check cannot read. A file listed by several outputs is reported once per build.
  */
 export function findDevControls(outputs: readonly LabelledOutput[]): ControlsLeftover[] {
@@ -47,7 +56,9 @@ export function findDevControls(outputs: readonly LabelledOutput[]): ControlsLef
       const key = `${label}\0${file.fileName}`;
       if (seen.has(key)) continue;
       const text = textOf(file);
-      const reason = text === null ? "unreadable" : text.includes(DEV_CONTROLS_REGISTRY_MARKER) ? "registry" : null;
+      const reason = text === null ? "unreadable"
+        : text.includes(DEV_CONTROLS_REGISTRY_MARKER) ? "registry"
+          : file.type === "chunk" && importsControls(file) ? "external" : null;
       if (reason === null) continue;
       seen.add(key);
       found.push({ file: file.fileName, build: label, reason });
@@ -58,8 +69,8 @@ export function findDevControls(outputs: readonly LabelledOutput[]): ControlsLef
 
 /** `assets/index-1a2b.js (the client build): it contains the Iterbar dev controls registry`. */
 export function describeControlsLeftover(leftover: ControlsLeftover): string {
-  const why = leftover.reason === "registry"
-    ? "it contains the Iterbar dev controls registry"
-    : "iterbar check cannot read its content to rule out the dev controls registry";
+  const why = leftover.reason === "registry" ? "it contains the Iterbar dev controls registry"
+    : leftover.reason === "external" ? "it imports @iterbar/controls at runtime, which loads the dev controls registry"
+      : "iterbar check cannot read its content to rule out the dev controls registry";
   return `${leftover.file} (${leftover.build}): ${why}`;
 }

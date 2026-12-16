@@ -34,6 +34,14 @@ describe("the production module", () => {
     expect(Object.getOwnPropertySymbols(globalThis).map(String)).not.toContain(`Symbol(${DEV_CONTROLS_REGISTRY_MARKER})`);
   });
 
+  it("gives a registry with every public member of the development registry", () => {
+    const members = Object.getOwnPropertyNames(development.DevControlsRegistry.prototype).filter((name) => name !== "constructor");
+    const registry = new production.DevControlsRegistry() as unknown as Record<string, unknown>;
+    for (const name of [...members, "api"]) expect(registry[name], name).toBeTypeOf(name === "api" ? "object" : "function");
+    expect(Object.keys(registry.api as object).sort()).toEqual(Object.keys(development.createDevControlsRegistry().api).sort());
+    expect(production.getDevControlsRegistry().getSnapshot()).toEqual({ controls: [], log: [] });
+  });
+
   it("gives a registry that keeps nothing", async () => {
     const registry = production.getDevControlsRegistry();
     expect(production.getDevControlsRegistry()).toBe(registry);
