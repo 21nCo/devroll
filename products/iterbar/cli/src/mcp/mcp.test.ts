@@ -471,6 +471,59 @@ describe("wait_for_feedback", { timeout: 60_000 }, () => {
     expect(after).toMatchObject({ outcome: "timeout", events: [] });
   });
 
+  it("delivers the user's answer from the bar's inbox on a needs-info thread, which stays needs-info until the agent claims it", async () => {
+    const daemon = await start();
+    const { client } = await connect();
+    // The bar posts from the dev server's page, whose origin the dev server registered.
+    const DEV_ORIGIN = "http://localhost:5173";
+    const registered = await send(daemon.info, {
+      method: "POST", path: "/origins", headers: { ...bearer(daemon.info.token), ...json },
+      body: JSON.stringify({ schemaVersion: 2, origins: [DEV_ORIGIN] }),
+    });
+    expect(registered.status, registered.text).toBe(200);
+    const browserReply = (feedbackId: string, text: string) => send(daemon.info, {
+      method: "POST", path: `/feedback/${feedbackId}/replies`,
+      headers: { ...bearer(daemon.info.token), ...json, origin: DEV_ORIGIN, "sec-fetch-site": "cross-site" },
+      body: JSON.stringify({ schemaVersion: 2, author: { kind: "user", name: null }, text }),
+    });
+
+    const asked = await sendFeedback(daemon);
+    const session = await ok<{ cursor: string }>(client, "list_feedback");
+    await ok(client, "reply", { feedbackId: asked.id, text: "How much bigger?" });
+    await ok(client, "set_status", { feedbackId: asked.id, status: "needs-info" });
+    const before = await ok<WaitOutput>(client, "wait_for_feedback", { cursor: session.cursor, timeoutSeconds: 1 });
+    expect(before).toMatchObject({ outcome: "timeout", events: [] });
+
+    // Blank answers are refused: nothing is stored and no event reaches the agent.
+    for (const blank of ["", "   \n\t "]) {
+      const refused = await browserReply(asked.id, blank);
+      expect(refused.status, refused.text).toBe(400);
+    }
+    const quiet = await ok<WaitOutput>(client, "wait_for_feedback", { cursor: before.cursor, timeoutSeconds: 1 });
+    expect(quiet).toMatchObject({ outcome: "timeout", events: [] });
+
+    const answered = await browserReply(asked.id, "Twice as big.");
+    expect(answered.status, answered.text).toBe(200);
+    expect(answered.headers["access-control-allow-origin"]).toBe(DEV_ORIGIN);
+    const stored = JSON.parse(answered.text) as Feedback;
+    expect(stored.status).toBe("needs-info");
+    const answerId = stored.replies.at(-1)?.id;
+    expect(stored.replies.at(-1)).toMatchObject({ author: { kind: "user", name: null }, text: "Twice as big." });
+
+    const delivered = await ok<WaitOutput>(client, "wait_for_feedback", { cursor: before.cursor, timeoutSeconds: 10 });
+    expect(delivered.outcome).toBe("feedback");
+    expect(delivered.events).toEqual([expect.objectContaining({ feedbackId: asked.id, kind: "user_reply", replyId: answerId })]);
+    const read = await ok<{ feedback: Feedback }>(client, "get_feedback", { feedbackId: asked.id, includeAttachments: false });
+    expect(read.feedback.status).toBe("needs-info");
+    expect(read.feedback.replies.map((reply) => [reply.author.kind, reply.text])).toEqual([["agent", "How much bigger?"], ["user", "Twice as big."]]);
+    expect(read.feedback.replies.at(-1)?.id).toBe(answerId);
+
+    const { feedback: claimed } = await ok<{ feedback: Feedback }>(client, "set_status", { feedbackId: asked.id, status: "working" });
+    expect(claimed.status).toBe("working");
+    const after = await ok<WaitOutput>(client, "wait_for_feedback", { cursor: delivered.cursor, timeoutSeconds: 1 });
+    expect(after).toMatchObject({ outcome: "timeout", events: [] });
+  });
+
   it("tells every client, in its instructions and both pickup tools, that events can repeat and how to skip them", async () => {
     await start();
     const { client } = await connect();
