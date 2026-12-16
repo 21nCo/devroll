@@ -576,6 +576,10 @@ it.each([
   { source: "DIFFPANEL_PORT=-1", env: "-1", error: "DIFFPANEL_PORT" },
   { source: "DIFFPANEL_PORT=80", env: "80", error: "cannot use port 80" },
   { source: "--port 80 overriding DIFFPANEL_PORT=0", env: "0", port: "80", error: "cannot use port 80" },
+  { source: "DIFFPANEL_PORT=6000", env: "6000", error: "cannot use port 6000" },
+  { source: "--port 6000", env: "0", port: "6000", error: "cannot use port 6000" },
+  { source: "DIFFPANEL_PORT=10080", env: "10080", error: "cannot use port 10080" },
+  { source: "--port 10080", env: "0", port: "10080", error: "cannot use port 10080" },
 ])("rejects $source", async ({ env, port, error }) => {
   // An existing file keeps the test from opening a socket if validation regresses.
   vi.stubEnv("DIFFPANEL_HOME", fileURLToPath(import.meta.url));

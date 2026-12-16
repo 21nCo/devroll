@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
+import { isFetchBlockedPort } from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
@@ -66,6 +67,9 @@ export async function startReviewDaemon({
 } = {}) {
   if (port === 80) {
     throw new Error("Diffpanel cannot use port 80 because HTTP clients omit it from the Host header.");
+  }
+  if (isFetchBlockedPort(port)) {
+    throw new Error(`Diffpanel cannot use port ${port} because browsers and fetch block it.`);
   }
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
