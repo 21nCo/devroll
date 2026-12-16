@@ -50,6 +50,7 @@ import.meta.hot?.dispose(() => disposers.forEach((unregister) => unregister()));
 | `select` | `options: [{ id, label }]`, `initial` (default: the first option) | the chosen option's id | calls the handler with the option id; the state changes when the handler returns |
 | `toggle` | `initial` (default `false`) | the boolean | calls the handler with `true` or `false` (without input, the opposite of the state); the state changes when the handler returns |
 | `value` | none | the last value its source emitted, `null` before that | cannot run |
+| `time` | `options: { presets: [{ label, time }] }` | the dev clock's `{ time, offset, frozen }` | moves, freezes or resets the dev clock, then calls the handler (optional) with the new time |
 
 A `value` control's handler is its source: it is called once when the control
 registers, calls `emit` with each new JSON value, and may return a function
@@ -63,6 +64,65 @@ is refused (`unknown_control`) if the id was unregistered meanwhile. A run that
 finishes after a hot update replaced its control still sets the replacement's
 state, since its handler has changed the page. A control's state is
 always JSON and is handed out frozen.
+
+## The dev clock
+
+Apps that read the time through Iterbar's dev clock can have it moved or
+frozen from the bar, without touching `Date` or the system clock: only code
+that calls `now()` sees the dev time.
+
+```ts
+import { getDevClock, now, registerDevControl } from "@iterbar/controls";
+
+const dueSoon = (task) => task.due - now() < 60 * 60 * 1000;
+
+registerDevControl({
+  id: "app.time",
+  label: "App time",
+  group: "Time",
+  kind: "time",
+  options: { presets: [{ label: "Jump to 17:00", time: "17:00" }] },
+});
+
+getDevClock().onChange(() => rerender());
+```
+
+`now()` returns milliseconds since the epoch, like `Date.now()`: the real
+time plus the dev offset, or the frozen time. The page's clock,
+`getDevClock()`, also has:
+
+- `setOffset(ms)`: the dev time is `ms` from the real time.
+- `setTime(time)`: a `Date`, milliseconds, an ISO 8601 date-time (read in the
+  page's time zone when it names none) or a time of day such as `"17:00"`,
+  which lands on that time of the dev clock's current date in the page's time
+  zone. A time of day a daylight-saving change skips lands after the jump, as
+  `Date` puts it.
+- `freeze()` and `unfreeze()`: stop the dev time, and run on from where it
+  stopped.
+- `update({ time?, frozen? })`: sets the time and freezes or unfreezes the
+  clock in one change, so listeners hear only the result.
+- `reset()`: back to the real time, running.
+- `state()`: `{ time, offset, frozen }`.
+- `onChange(listener)`: calls `listener` with the state once per change (not
+  for a call that changes nothing) and returns the function that stops it. A
+  change a listener makes is delivered after the current one has reached every
+  listener.
+
+The offset is elapsed time, so a moved clock stays the same distance from the
+real time across a daylight-saving change. Copies of the package loaded by
+different bundles share one clock.
+
+A date-time must name a real calendar day: February 30 is refused, not
+moved into March.
+
+A `time` control lists its `presets` and the clock's state, with `time` as an
+ISO 8601 timestamp. A run's input is a time (`"17:00"`, a date-time or
+milliseconds) to move the clock there, an object with `time`, `frozen` or
+both to also freeze or unfreeze it, or no input at all to reset it; other
+input, including `{}`, is refused with
+`invalid_input`. The clock moves before the handler runs, so a handler that
+throws records a failed run but leaves the clock moved. Changes the app makes
+to the clock reach the bar too. A control registers at most 20 presets.
 
 ## Registration
 
@@ -91,12 +151,13 @@ to `window.__ITERBAR__` (the page API from `@iterbar/variants`, set up on
 first use if the page has no slots yet):
 
 - `list()`: every control's `id`, `label`, `group`, `kind`, a select's
-  `options`, and its `state`.
+  `options`, a time control's `presets`, and its `state`.
 - `run(id, input?)`: runs a control and resolves with its action log entry.
   It rejects with a `DevControlError`, without running anything, for an id
   that is not registered (`unknown_control`), a `value` control
   (`not_runnable`), an option the select does not declare (`invalid_option`),
-  or input that is not JSON or not a toggle's boolean (`invalid_input`).
+  or input that is not JSON, not a toggle's boolean, or not a time control's
+  input (`invalid_input`).
 - `state(id)`: the control's current state.
 - `log()`: the action log.
 - `subscribe(listener)`: calls `listener` with a frozen `{ controls, log }`
