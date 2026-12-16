@@ -73,6 +73,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const controlRuns = new ControlRunLog(store.paths.directory, store.paths.tmpDirectory, {
     ...(options.now ? { now: options.now } : {}),
     onError: reportSafely(options.onError),
+    assertHeld: () => store.assertHeld(),
   });
   const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
 

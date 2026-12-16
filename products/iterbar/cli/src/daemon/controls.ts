@@ -266,7 +266,18 @@ export class ControlRunLog {
   #closed = false;
   #ids = 0;
 
-  constructor(directory: string, tmpDirectory: string, options: { now?: () => number; onError?: (error: unknown) => void } = {}) {
+  readonly #assertHeld: () => Promise<void>;
+
+  /**
+   * `assertHeld` throws once this process no longer owns the store (another daemon took it over): no write is made
+   * after that, so a run log another daemon now owns is never appended to or replaced.
+   */
+  constructor(directory: string, tmpDirectory: string, options: {
+    now?: () => number;
+    onError?: (error: unknown) => void;
+    assertHeld?: () => Promise<void>;
+  } = {}) {
+    this.#assertHeld = options.assertHeld ?? (() => Promise.resolve());
     this.#file = join(directory, CONTROL_RUNS_FILE);
     this.#tmpDirectory = tmpDirectory;
     this.#now = options.now ?? Date.now;
@@ -331,6 +342,7 @@ export class ControlRunLog {
 
   async #write(entry: ControlRunEntry): Promise<void> {
     if (this.#closed) return;
+    await this.#assertHeld();
     const separator = this.#needsNewline ? "\n" : "";
     // A failed append may leave part of a line behind; the next one then starts on a new line.
     this.#needsNewline = true;
@@ -346,6 +358,7 @@ export class ControlRunLog {
     const temporary = temporaryPath(this.#tmpDirectory, "control-runs");
     await writeNewFile(temporary, this.#written.map((kept) => `${JSON.stringify(kept)}\n`).join(""), 0o600);
     try {
+      await this.#assertHeld();
       await rename(temporary, this.#file);
     } catch (error) {
       await removeFile(temporary);

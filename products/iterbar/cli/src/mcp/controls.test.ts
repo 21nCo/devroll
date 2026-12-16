@@ -357,4 +357,16 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     expect(new Set(lines).size).toBe(lines.length);
     expect(lines.length).toBeLessThanOrEqual(2 * MAX_CONTROL_RUNS);
   });
+
+  it("writes no run once another process owns the store, and still answers with the run", async () => {
+    const { directory, tmpDirectory } = iterbarPaths(root);
+    await mkdir(tmpDirectory, { recursive: true });
+    const reported: unknown[] = [];
+    const lost = new Error("lock_lost");
+    const log = new ControlRunLog(directory, tmpDirectory, { onError: (error) => reported.push(error), assertHeld: () => Promise.reject(lost) });
+    const entry = await log.append({ pageUrl: PAGE_URL, controlId: "seed.urgent", ok: true, agent: AGENT.name });
+    expect(entry).toMatchObject({ controlId: "seed.urgent", ok: true });
+    expect(reported).toEqual([lost]);
+    await expect(readFile(join(directory, CONTROL_RUNS_FILE), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
