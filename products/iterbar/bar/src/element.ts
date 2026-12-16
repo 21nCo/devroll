@@ -885,8 +885,10 @@ export class IterbarBarElement extends ElementBase {
   };
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
-    if (event.repeat || event.defaultPrevented) return;
+    if (event.defaultPrevented) return;
+    // Before the repeat check: a held Dev shortcut keeps its key from the bar's other handlers.
     if (this.#onDevShortcut(event)) return;
+    if (event.repeat) return;
     // Text fields keep both shortcuts: Ctrl/Cmd+. is an editor command in some (Quick Fix), and the comment key is a letter.
     if (isTextEntry(event.composedPath()[0])) return;
     // Turned off in the settings: the page keeps both keys.
@@ -925,6 +927,8 @@ export class IterbarBarElement extends ElementBase {
     // in a list) must not act there too. This listener runs first, on the window in the capture phase.
     event.preventDefault();
     event.stopImmediatePropagation();
+    // Holding the keys down repeats them: only the first press opens or closes the sheet.
+    if (event.repeat) return true;
     if (open) {
       // Focus goes back to the Dev button only when it was in the bar; a page that had it keeps it.
       this.#closePanel(this.#root.activeElement !== null);

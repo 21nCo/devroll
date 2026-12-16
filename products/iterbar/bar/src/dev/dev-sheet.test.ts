@@ -711,3 +711,16 @@ describe("after review", () => {
     await settle();
   });
 });
+
+describe("a held Dev shortcut", () => {
+  it("opens the sheet once and keeps its repeats from the bar's other keys", () => {
+    const { registry } = setup({ shortcut: "Ctrl+Escape" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    press("Escape", "Escape", { ctrlKey: true });
+    expect(panel(root).hidden).toBe(false);
+    const repeat = press("Escape", "Escape", { ctrlKey: true, repeat: true }, root.activeElement!);
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(panel(root).hidden).toBe(false);
+  });
+});

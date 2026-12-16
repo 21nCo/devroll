@@ -421,8 +421,9 @@ Removing the element closes the stream and cancels every timer.
   also works in a text field (except with AltGr, which is typing). Letters,
   digits and punctuation are matched by their place on the keyboard, so Alt
   (Option) and Shift combinations such as `Mod+Shift+/` or `Mod++` work.
-  A key press that matches it goes to the Dev sheet alone: neither the bar's
-  other keys nor the page's own handlers see it. Closing the
+  A key press that matches it, held down or not, goes to the Dev sheet alone:
+  the bar's other keys never see it, and nor do the page's handlers, except a
+  capture-phase listener on `window` the page added before the bar. Closing the
   sheet with it returns focus to the Dev button when focus was in the bar.
 - Set the `commentShortcut` mount option or element property, or the
   `comment-shortcut` attribute, to a single letter to replace **C**. An empty
