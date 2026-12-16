@@ -1,6 +1,7 @@
 import { relative } from "node:path";
 import { sourceRoot } from "../source/location.js";
 import type { VariantsAnalysis } from "./analysis.js";
+import type { LabelledOutput } from "./controls.js";
 import type { BuildReport, CheckScope, OutputFile, VariantsUsage } from "./usage.js";
 
 /** A module id Vite bundles as a worker: `w.ts?worker`, `w.ts?sharedworker&inline`, `w.ts?worker=&inline`. */
@@ -13,6 +14,8 @@ const SCRIPT_ASSET = /\.[cm]?js$/i;
 export interface BuildCoverage {
   readonly usages: readonly VariantsUsage[];
   readonly problems: readonly string[];
+  /** Every output covered (the build's own, those of the builds it started and of their workers), by its report label. */
+  readonly outputs: readonly LabelledOutput[];
 }
 
 /** One output the check covers: a check-owned build's, a build it started, or a bundled worker. */
@@ -157,5 +160,5 @@ export function coverBuild(
   // A started build that did not finish has no output to match its workers to: those whose analysis finished keep
   // their usages, as for a check build that fails.
   if (unfinished) for (const worker of own) if (!covered.has(worker) && worker.usages !== null) for (const found of worker.usages.values()) usages.push(...found);
-  return { usages, problems };
+  return { usages, problems, outputs: units.map(({ label, output: files }) => ({ label, output: files })) };
 }

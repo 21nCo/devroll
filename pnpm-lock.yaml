@@ -642,6 +642,9 @@ importers:
         specifier: ^0.30.21
         version: 0.30.21
     devDependencies:
+      '@iterbar/controls':
+        specifier: workspace:*
+        version: link:../controls
       '@jridgewell/trace-mapping':
         specifier: ^0.3.31
         version: 0.3.31
