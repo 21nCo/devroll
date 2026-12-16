@@ -67,10 +67,9 @@ export function normalizeDevControlsConfig(raw: unknown): DevControlsConfig {
   if (typeof raw !== "object" || Array.isArray(raw)) return problem("it must be an object");
   const { presets = [], groups = [], shortcut = null } = raw as Record<string, unknown>;
   if (!Array.isArray(presets)) return problem("presets must be an array");
-  // Array.from visits every position, so a hole in a sparse array is refused like `undefined`.
-  if (!Array.isArray(groups) || !Array.from(groups as unknown[]).every((group) => typeof group === "string")) {
-    return problem("groups must be an array of strings");
-  }
+  // One snapshot of the groups is checked and kept. Array.from visits every position, so a hole is refused.
+  const groupNames = Array.isArray(groups) ? Array.from(groups as unknown[]) : null;
+  if (!groupNames || !groupNames.every((group) => typeof group === "string")) return problem("groups must be an array of strings");
   if (shortcut !== null && typeof shortcut !== "string") return problem("shortcut must be a string");
   const ids = new Set<string>();
   const copies = Array.from(presets as unknown[], (preset, index): DevControlPreset => {
@@ -92,7 +91,7 @@ export function normalizeDevControlsConfig(raw: unknown): DevControlsConfig {
   });
   return Object.freeze({
     presets: Object.freeze(copies),
-    groups: Object.freeze([...new Set(groups as string[])]),
+    groups: Object.freeze([...new Set(groupNames as string[])]),
     shortcut: shortcut as string | null,
   });
 }
@@ -118,13 +117,14 @@ export function getDevControlsConfig(): DevControlsConfig {
   return config;
 }
 
-/** The last malformed primitive config reported, so each one is reported once. */
-let reportedPrimitive: { value: unknown } | null = null;
+/** Malformed primitive configs already reported, so each one is reported once (at most this many are tracked). */
+const reportedPrimitives = new Set<unknown>();
+const MAX_REPORTED_PRIMITIVES = 100;
 
 function ignored(raw: unknown, error: unknown): DevControlsConfig {
-  if (typeof raw === "object" || !reportedPrimitive || !Object.is(reportedPrimitive.value, raw)) {
+  if (typeof raw === "object" || !reportedPrimitives.has(raw)) {
     console.error("Iterbar: the dev controls config is ignored:", error);
-    if (typeof raw !== "object") reportedPrimitive = { value: raw };
+    if (typeof raw !== "object" && reportedPrimitives.size < MAX_REPORTED_PRIMITIVES) reportedPrimitives.add(raw);
   }
   return EMPTY_CONFIG;
 }

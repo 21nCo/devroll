@@ -86,6 +86,13 @@ describe("checkControlsOption", () => {
     expect(() => iterbar({ controls: option as ControlsOption })).toThrow(message);
   });
 
+  it("reads array input through its own data properties only", () => {
+    const throwing: unknown[] = [1];
+    Object.defineProperty(throwing, 0, { get: () => { throw new Error("getter ran"); }, enumerable: true });
+    const option = (input: unknown) => ({ presets: [{ id: "p", label: "P", steps: [{ control: "c", input }] }] });
+    expect(() => checkControlsOption(option(throwing))).toThrow(/steps\[0\]\.input must be JSON/);
+  });
+
   it("rejects more presets or steps than the limits", () => {
     const step = { control: "c" };
     const presets = Array.from({ length: MAX_PRESETS + 1 }, (_, index) => ({ id: `p${index}`, label: "P", steps: [step] }));
@@ -153,7 +160,7 @@ describe("the controls config in vite dev", () => {
   it("sets the presets, group order and shortcut on the page before the app's entry runs", async () => {
     const dev = await start(signedOut);
     const html = await dev.transformIndexHtml("/", await readFile(join(root, "index.html"), "utf8"));
-    const configScript = `<script type="module" src="/@id/${CONTROLS_CONFIG_ID}"></script>`;
+    const configScript = '<script type="module" src="/@id/__x00__iterbar:controls-config"></script>';
     expect(html).toContain(configScript);
     expect(html.indexOf(configScript)).toBeLessThan(html.indexOf("/src/main.js"));
     expect(html.indexOf(configScript)).toBeLessThan(html.indexOf(`/@id/${CLIENT_ID}`));
@@ -163,6 +170,9 @@ describe("the controls config in vite dev", () => {
     expect(pageConfig(code)).toEqual(checkControlsOption(signedOut));
     // Pages Vite does not serve (SvelteKit) get it through the client module, ahead of the bar.
     expect(await load(dev, "\0iterbar:client")).toMatch(new RegExp(`^import "${CONTROLS_CONFIG_ID}";\\nimport \\{ mountIterbarBar \\}`));
+    // The client module's import is served from the same URL as the page's script, so the browser runs it once.
+    const client = await dev.transformRequest(CLIENT_ID);
+    expect(client?.code).toContain('import "/@id/__x00__iterbar:controls-config";');
   });
 
   it("keeps an own __proto__ key in step input as a key", async () => {

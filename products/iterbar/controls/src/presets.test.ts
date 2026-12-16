@@ -160,6 +160,23 @@ describe("the page's config", () => {
     expect(error).toHaveBeenCalledTimes(1);
   });
 
+  it("reports alternating malformed primitives once each", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const raw of [Symbol.for("a"), 7, Symbol.for("a"), 7]) {
+      (globalThis as Record<symbol, unknown>)[DEV_CONTROLS_CONFIG_KEY] = raw;
+      expect(getDevControlsConfig().presets).toEqual([]);
+    }
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the group names it checked", () => {
+    let reads = 0;
+    const groups: string[] = [];
+    Object.defineProperty(groups, 0, { get: () => (reads++ === 0 ? "Session" : 42), enumerable: true });
+    Object.defineProperty(groups, "length", { value: 1 });
+    expect(normalizeDevControlsConfig({ groups }).groups).toEqual(["Session"]);
+  });
+
   it("refuses holes in a hand-set config", () => {
     expect(() => setDevControlsConfig({ presets: [{ id: "p", label: "P", steps: new Array(1) }] })).toThrow(/step 0 needs a control/);
     // eslint-disable-next-line no-sparse-arrays

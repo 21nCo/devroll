@@ -188,7 +188,8 @@ function jsonCopy(value: unknown, path: Set<object>): ControlsJson | typeof NOT_
   if (Object.getOwnPropertySymbols(value).length) return NOT_JSON;
   path.add(value);
   try {
-    const keys = Array.isArray(value) ? Array.from(value, (_item, index) => String(index)) : Object.keys(value);
+    // An array's positions come from its length, never from reading its items or its iterator.
+    const keys = Array.isArray(value) ? Array.from({ length: value.length }, (_item, index) => String(index)) : Object.keys(value);
     const copy: Record<string, ControlsJson> = {};
     const items: ControlsJson[] = [];
     for (const key of keys) {

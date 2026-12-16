@@ -50,6 +50,8 @@ const RESOLVED_CLIENT_ID = "\0iterbar:client";
  */
 export const CONTROLS_CONFIG_ID = "@iterbar/vite/controls-config";
 const RESOLVED_CONTROLS_CONFIG_ID = "\0iterbar:controls-config";
+/** Where Vite serves the resolved config module: `/@id/` and its id with the null byte written as `__x00__`. */
+const CONTROLS_CONFIG_URL = `@id/${RESOLVED_CONTROLS_CONFIG_ID.replace("\0", "__x00__")}`;
 const BAR_ID = "@iterbar/bar";
 /** This file, so the bar resolves from the plugin's own dependencies rather than the app's. */
 const PLUGIN_FILE = fileURLToPath(import.meta.url);
@@ -328,7 +330,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       // First in <head>: module scripts run in document order, so the config is set before the app's entry runs.
       const config: HtmlTagDescriptor = {
         tag: "script",
-        attrs: { type: "module", src: withBase(server.config.base, `@id/${CONTROLS_CONFIG_ID}`) },
+        // The URL Vite rewrites the client module's import of the config to, so the page loads and runs it once.
+        attrs: { type: "module", src: withBase(server.config.base, CONTROLS_CONFIG_URL) },
         injectTo: "head-prepend",
       };
       return [config, tag];
