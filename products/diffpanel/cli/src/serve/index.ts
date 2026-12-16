@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -20,6 +20,8 @@ const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
+// The ownerless recovery threshold used by @devfn/ports withFileLock.
+const OWNERLESS_LOCK_STALE_MS = 300_000;
 const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
 
 interface ReviewDaemonInfo extends LocalDaemonInfo {
@@ -147,12 +149,11 @@ interface LockOwner {
   createdAt: string;
 }
 
-function parseLockOwner(contents: string | null): LockOwner | null {
-  if (contents === null) return null;
+function parseLockOwner(contents: string): LockOwner | null {
   try {
     const owner = JSON.parse(contents) as Partial<LockOwner> | null;
     if (typeof owner?.token === "string" && owner.token !== "" &&
-        typeof owner.pid === "number" && Number.isInteger(owner.pid) && owner.pid > 0 && owner.pid <= 0x7fffffff &&
+        typeof owner.pid === "number" && Number.isSafeInteger(owner.pid) && owner.pid > 0 &&
         (owner.birthSignature === undefined || typeof owner.birthSignature === "string") &&
         typeof owner.createdAt === "string" && Number.isFinite(Date.parse(owner.createdAt))) {
       return { token: owner.token, pid: owner.pid, birthSignature: owner.birthSignature, createdAt: owner.createdAt };
@@ -168,6 +169,15 @@ async function readOptional(path: string, signal: AbortSignal): Promise<string |
     return await readFile(path, { encoding: "utf8", signal });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function hasFreshLockDirectory(path: string): Promise<boolean> {
+  try {
+    return Date.now() - (await stat(path)).mtimeMs <= OWNERLESS_LOCK_STALE_MS;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
 }
@@ -207,10 +217,10 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
     }
     throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
   } catch (error) {
-    // The listener may already have closed while the daemon still holds its lock.
+    // A transport failure may occur before the daemon receives the request.
     const failure = error as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | null;
     const code = failure?.cause?.code ?? failure?.code;
-    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "wait";
+    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "retry";
     throw error;
   }
 }
@@ -218,24 +228,37 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
 export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
   const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
   const ownerPath = lockOwnerPath(home);
-  const readOwner = async () => parseLockOwner(await readOptional(ownerPath, signal));
+  const readOwner = async (): Promise<LockOwner | "unresolved" | null> => {
+    const contents = await readOptional(ownerPath, signal);
+    return contents === null ? null : parseLockOwner(contents) ?? "unresolved";
+  };
 
   try {
-    const owner = await readOwner();
+    let owner = await readOwner();
+    // mkdir and owner publication are separate. A malformed record also holds the lock.
+    while (owner === "unresolved" || (owner === null && await hasFreshLockDirectory(dirname(ownerPath)))) {
+      await sleep(STOP_POLL_MS, undefined, { signal });
+      owner = await readOwner();
+    }
+    signal.throwIfAborted();
     if (!owner) return false;
-    const deadline = aborted(signal, owner).then(() => signal.throwIfAborted());
+    const deadline = aborted(signal, signal);
     const isLive = async (record: LockOwner) => {
       const identity = await Promise.race([
         processIdentityStatus(record.pid, record.birthSignature, record.createdAt),
         deadline,
       ]);
+      signal.throwIfAborted();
       return identity === "running" || identity === "unverified";
     };
     if (!await isLive(owner)) return false;
 
+    const ownerToken = owner.token;
     const stillOwnsLock = async () => {
       const current = await readOwner();
-      return current?.token === owner.token && await isLive(current);
+      if (current === "unresolved") return current;
+      // withFileLock removes the directory atomically; a published record does not disappear before release.
+      return current?.token === ownerToken && await isLive(current);
     };
 
     let waitingForRelease = false;
@@ -243,15 +266,21 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
       const info: Discovery | { error: unknown } | null = waitingForRelease
         ? null
         : await readDiscovery(home, signal).catch((error: unknown) => ({ error }));
-      if (!await stillOwnsLock()) return true;
-      if (info && "error" in info) throw info.error;
-      if (info?.lockOwnerToken === owner.token) {
-        const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
-          .catch((error: unknown) => ({ error }));
-        // A response can come from a replacement that bound the same port during the request.
-        if (!await stillOwnsLock()) return true;
-        if (typeof outcome === "object") throw outcome.error;
-        waitingForRelease = outcome === "wait";
+      const ownsLock = await stillOwnsLock();
+      if (ownsLock === false) return true;
+      if (ownsLock === true && info) {
+        if ("error" in info) throw info.error;
+        if (info.lockOwnerToken === ownerToken) {
+          const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
+            .catch((error: unknown) => ({ error }));
+          // A response can come from a replacement that bound the same port during the request.
+          const ownsLockAfterResponse = await stillOwnsLock();
+          if (ownsLockAfterResponse === false) return true;
+          if (ownsLockAfterResponse === true) {
+            if (typeof outcome === "object") throw outcome.error;
+            waitingForRelease = outcome === "wait";
+          }
+        }
       }
       await sleep(STOP_POLL_MS, undefined, { signal });
     }
