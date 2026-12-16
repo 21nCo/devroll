@@ -442,6 +442,7 @@ export class IterbarBarElement extends ElementBase {
       },
       onFilter: (filter) => this.#saveState({ ...this.#state, filter }),
       onStatus: (ids, status) => this.#setStatuses(ids, status),
+      onReply: (id, text) => this.#reply(id, text),
       onDelete: (ids) => this.#deleteThreads(ids),
       announce: (text) => this.#announce(text),
       onNeedListing: () => this.#connection?.refresh(),
@@ -1468,7 +1469,20 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
+  /**
+   * Posts the user's reply on a thread that needs info. Like a status change, the stream announces the reply. When the
+   * outcome is unknown, the connection has already listed the threads again.
+   */
+  async #reply(id: string, text: string): Promise<void> {
+    const connection = this.#connection;
+    if (!connection) throw new Error("The bar is not connected to the Iterbar daemon.");
+    await connection.reply(id, text);
+    // The answer is not merged, for the reason #setStatuses gives; a listing reconciles anything the stream missed.
+    if (this.#connection === connection) connection.refresh();
+  }
+
   /** Sets `status` on each thread through the daemon, merging what it answers; rejects saying how many failed. */
+
   async #setStatuses(ids: readonly string[], status: FeedbackStatus): Promise<void> {
     const connection = this.#connection;
     if (!connection) throw new Error("The bar is not connected to the Iterbar daemon.");

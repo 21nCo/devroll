@@ -309,3 +309,189 @@ test("a listing after a reconnect that no longer has a thread under Undo takes i
   for (const socket of [...daemon.sockets]) socket.close();
   await expect(inBar(page, "[data-role=undo]")).toBeHidden({ timeout: 10_000 });
 });
+
+test.describe("replying to a thread that needs info", () => {
+  test("shows a reply box once the agent asks, posts the answer as the user and keeps the thread needing info", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Make the button bigger");
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+    await thread.locator("summary").click();
+    await expect(thread.locator("[data-role=thread-reply]")).toBeHidden();
+
+    // The agent asks and sets needs-info, as MCP reply and set_status do.
+    const asked = {
+      ...item, status: "needs-info" as const, updatedAt: new Date(Date.parse(item.updatedAt) + 1000).toISOString(),
+      replies: [{ id: "r1", author: { kind: "agent" as const, name: "Codex" }, text: "How much bigger?", createdAt: item.updatedAt }],
+    };
+    daemon.items = [asked];
+    daemon.send({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback: asked });
+    await expect(thread.locator(".badge")).toHaveText("Needs info");
+    const box = thread.locator("[data-role=reply-text]");
+    const send = thread.locator("[data-role=reply-send]");
+    await expect(box).toBeVisible();
+    await expect(box).toBeEnabled();
+    await expect(send).toBeDisabled();
+
+    await box.fill("  Twice as big.  ");
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect.poll(() => daemon.replyPosts).toEqual([{
+      feedbackId: item.id, body: { schemaVersion: SCHEMA_VERSION, author: { kind: "user", name: null }, text: "Twice as big." },
+    }]);
+    // The listing after the send brings the reply in; the thread still needs info and the box stays, emptied.
+    await expect(thread.locator(".reply")).toHaveText(["Agent (Codex)How much bigger?", "YouTwice as big."]);
+    await expect(thread.locator(".badge")).toHaveText("Needs info");
+    await expect(box).toBeVisible();
+    await expect(box).toHaveValue("");
+    await expect(send).toBeDisabled();
+
+    // Ctrl/Cmd+Enter sends a second answer from the box.
+    await box.fill("And blue.");
+    await box.press("ControlOrMeta+Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(2);
+    await expect(thread.locator(".reply")).toHaveCount(3);
+    await expect(thread.locator(".badge")).toHaveText("Needs info");
+
+    // The agent claims the thread: the box goes, and focus in it moves to the thread's summary.
+    await box.focus();
+    const current = daemon.items[0]!;
+    daemon.send({
+      schemaVersion: SCHEMA_VERSION, type: "feedback.updated",
+      feedback: { ...current, status: "working", updatedAt: new Date(Date.parse(current.updatedAt) + 1000).toISOString() },
+    });
+    await expect(thread.locator(".badge")).toHaveText("In progress");
+    await expect(thread.locator("[data-role=thread-reply]")).toBeHidden();
+    await expect(thread.locator("summary")).toBeFocused();
+  });
+
+  test("refuses blank and whitespace-only replies without posting anything", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Needs an answer", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    const box = inBar(page, ".thread [data-role=reply-text]");
+    const send = inBar(page, ".thread [data-role=reply-send]");
+    await expect(send).toBeDisabled();
+    await box.fill("   \n\t ");
+    await expect(send).toBeDisabled();
+    await box.press("ControlOrMeta+Enter");
+    await send.click({ force: true });
+    // A real answer afterwards is the first post: the blank ones never reached the daemon.
+    await box.fill("Yes.");
+    await send.click();
+    await expect.poll(() => daemon.replyPosts.map((post) => (post.body as { text: string }).text)).toEqual(["Yes."]);
+  });
+
+  test("keeps the text and shows why when the daemon refuses the reply", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Gone soon", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    // Deleted elsewhere: the daemon answers 404.
+    daemon.items = [];
+    await inBar(page, ".thread [data-role=reply-text]").fill("Keep this text");
+    await inBar(page, ".thread [data-role=reply-send]").click();
+    await expect(inBar(page, ".thread [data-role=reply-error]")).toBeVisible();
+    await expect(inBar(page, ".thread [data-role=reply-error]")).toHaveText("The daemon answered 404.");
+    await expect(inBar(page, ".thread [data-role=reply-text]")).toHaveValue("Keep this text");
+  });
+
+  test("keeps keyboard focus in the box when Reply is pressed from the keyboard", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Keyboard answer", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    await inBar(page, ".thread [data-role=reply-text]").fill("From the keyboard.");
+    await inBar(page, ".thread [data-role=reply-send]").focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    await expect(inBar(page, ".thread [data-role=reply-text]")).toHaveValue("");
+    await expect(inBar(page, ".thread [data-role=reply-text]")).toBeFocused();
+  });
+
+  test("says the reply may be stored and lists again when the daemon fails after storing it", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Late failure", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    daemon.failReplyAfterStore = 500;
+    const listings = daemon.requests.filter((request) => request.path === "/feedback").length;
+    await inBar(page, ".thread [data-role=reply-text]").fill("Maybe stored.");
+    await inBar(page, ".thread [data-role=reply-send]").click();
+    await expect(inBar(page, ".thread [data-role=reply-error]")).toContainText("the reply may already be stored. Check the thread before sending it again.");
+    // The listing that follows shows the stored reply, so the user can see it before sending again.
+    await expect.poll(() => daemon.requests.filter((request) => request.path === "/feedback").length).toBeGreaterThan(listings);
+    await expect(inBar(page, ".thread .reply")).toHaveText(["YouMaybe stored."]);
+  });
+
+  test("shows a failed send in the inbox when the thread left needs-info while it was sent", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Claimed meanwhile", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+    await thread.locator("summary").click();
+    let release!: () => void;
+    daemon.holdReply = new Promise((resolve) => (release = resolve));
+    await thread.locator("[data-role=reply-text]").fill("Too late.");
+    await thread.locator("[data-role=reply-text]").press("ControlOrMeta+Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    // The agent claims the thread, then the thread is deleted elsewhere, so the held send is answered 404.
+    daemon.send({
+      schemaVersion: SCHEMA_VERSION, type: "feedback.updated",
+      feedback: { ...item, status: "working", updatedAt: new Date(Date.parse(item.updatedAt) + 1000).toISOString() },
+    });
+    await expect(thread.locator("[data-role=thread-reply]")).toBeHidden();
+    await expect(thread.locator("summary")).toBeFocused();
+    daemon.items = [];
+    release();
+    await expect(inBar(page, "[data-role=inbox-error]")).toBeVisible();
+    await expect(inBar(page, "[data-role=inbox-error]")).toContainText("Your reply:");
+    // Back in needs-info later, the box shows no stale error.
+    daemon.send({
+      schemaVersion: SCHEMA_VERSION, type: "feedback.updated",
+      feedback: { ...item, status: "needs-info", updatedAt: new Date(Date.parse(item.updatedAt) + 2000).toISOString() },
+    });
+    await expect(thread.locator("[data-role=thread-reply]")).toBeVisible();
+    await expect(thread.locator("[data-role=reply-error]")).toBeHidden();
+    // A send that starts again clears that inbox error.
+    daemon.holdReply = null;
+    daemon.items = [{ ...item, status: "needs-info", updatedAt: new Date(Date.parse(item.updatedAt) + 2000).toISOString() }];
+    await thread.locator("[data-role=reply-text]").press("ControlOrMeta+Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(2);
+    await expect(inBar(page, "[data-role=inbox-error]")).toBeHidden();
+  });
+
+  test("shows a failed send in the inbox when its thread was collapsed meanwhile", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Collapsed meanwhile", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+    await thread.locator("summary").click();
+    let release!: () => void;
+    daemon.holdReply = new Promise((resolve) => (release = resolve));
+    await thread.locator("[data-role=reply-text]").fill("Gone.");
+    await thread.locator("[data-role=reply-send]").click();
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    await thread.locator("summary").click();
+    await expect(thread.locator("details")).not.toHaveAttribute("open", "");
+    daemon.items = [];
+    release();
+    await expect(inBar(page, "[data-role=inbox-error]")).toContainText("Your reply:");
+  });
+
+  test("offers no reply box on open, in-progress, done, resolved or archived threads, which keep their actions", async ({ page, openFixture, fixtureServer }) => {
+    const items = [
+      comment("Open one"), comment("Working one", { status: "working" }), comment("Done one", { status: "done" }),
+      comment("Resolved one", { status: "resolved" }), comment("Archived one", { status: "archived" }),
+    ];
+    const daemon = await openInbox(page, openFixture, items, fixtureServer.origin);
+    const expected: Record<string, string[]> = {
+      open: ["done", "archive", "delete"], working: ["done", "archive", "delete"], done: ["reopen", "archive", "delete"],
+      resolved: ["reopen", "archive", "delete"], archived: ["done", "reopen", "delete"],
+    };
+    for (const item of items) {
+      if (item.status === "archived") await inBar(page, "[data-filter=archived]").click();
+      const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+      await thread.locator("summary").click();
+      await expect(thread.locator("[data-role=thread-reply]")).toBeHidden();
+      await expect(thread.locator("[data-role=reply-text]")).toBeHidden();
+      await expect(thread.locator(".thread-actions [data-action]")).toHaveCount(expected[item.status]!.length);
+      for (const action of expected[item.status]!) await expect(thread.locator(`[data-action=${action}]`)).toBeVisible();
+    }
+    expect(daemon.replyPosts).toEqual([]);
+  });
+});
