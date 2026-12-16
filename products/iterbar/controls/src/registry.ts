@@ -161,8 +161,6 @@ interface ControlRecord {
   readonly handler: DevControlHandler;
   state: JsonValue;
   stop?: () => void;
-  /** Settles when this control's select or toggle runs queued so far have finished; they run one at a time. */
-  queue: Promise<unknown>;
 }
 
 /** Most unregistered controls whose last state is remembered for when the same id registers again. */
@@ -234,8 +232,14 @@ export class DevControlsRegistry {
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
   #seq = 0;
+  /**
+   * Per id, settles when the select or toggle runs queued so far have finished; they run one at a time, across
+   * replacements of the control.
+   */
+  readonly #queues = new Map<string, Promise<unknown>>();
+  /** Snapshots waiting to be delivered, one per change, in order. */
+  readonly #pending: DevControlsSnapshot[] = [];
   #notifying = false;
-  #notifyAgain = false;
 
   /** The `window.__ITERBAR__.controls` object for this registry; see {@link installControlsApi}. */
   readonly api: DevControlsApi;
@@ -273,7 +277,7 @@ export class DevControlsRegistry {
     const earlier = previous ?? this.#remembered.get(valid.id);
     this.#remembered.delete(valid.id);
     const record: ControlRecord = {
-      definition: valid, handler, state: keptState(earlier, valid), queue: Promise.resolve(),
+      definition: valid, handler, state: keptState(earlier, valid),
     };
     // The new registration is current before the old one's source is stopped, so anything the stop does (an emit,
     // another registration of this id) sees it.
@@ -335,8 +339,22 @@ export class DevControlsRegistry {
     }
     // Select and toggle runs on one control take turns, so each starts from the state the previous one left: two
     // quick flips of a toggle turn it on and off again, and the state ends at the last run's value.
-    const run = record.queue.then(() => this.#execute(record, definition.kind === "toggle" ? (input ?? !record.state) : frozenInput));
-    record.queue = run;
+    // A run waiting for its turn runs on the control registered under the id when the turn comes; if the id was
+    // unregistered meanwhile, or now has another kind, it is refused like a run of an unknown control.
+    const previous = this.#queues.get(id) ?? Promise.resolve();
+    const run = previous.then(() => {
+      const current = this.#controls.get(id);
+      if (!current || current.definition.kind !== definition.kind
+        || (definition.kind === "select" && !current.definition.options!.some((option) => option.id === input))) {
+        throw new DevControlError("unknown_control", `Iterbar dev control "${id}" was unregistered or replaced before the run's turn`);
+      }
+      return this.#execute(current, definition.kind === "toggle" ? (input ?? !current.state) : frozenInput);
+    });
+    const tail = run.then(() => undefined, () => undefined);
+    this.#queues.set(id, tail);
+    void tail.then(() => {
+      if (this.#queues.get(id) === tail) this.#queues.delete(id);
+    });
     return run;
   }
 
@@ -348,8 +366,9 @@ export class DevControlsRegistry {
     };
   }
 
+  /** A frozen snapshot, so one subscriber cannot change what the next one sees. */
   getSnapshot(): DevControlsSnapshot {
-    return { controls: this.list(), log: this.log() };
+    return Object.freeze({ controls: Object.freeze(this.list()), log: Object.freeze(this.log()) });
   }
 
   /** Calls the handler and records the run; never rejects. */
@@ -362,9 +381,7 @@ export class DevControlsRegistry {
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(thaw(argument));
-      if ((definition.kind === "select" || definition.kind === "toggle") && this.#controls.get(id) === record) {
-        record.state = argument!;
-      }
+      if (definition.kind === "select" || definition.kind === "toggle") this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
       if (result !== undefined) entry.result = result;
     } catch (error) {
@@ -375,6 +392,22 @@ export class DevControlsRegistry {
     this.#log = [...this.#log, frozen].slice(-ACTION_LOG_LIMIT);
     this.#notify();
     return frozen;
+  }
+
+  /**
+   * Records a select's or toggle's new state after its handler ran. The handler has changed the page even when the
+   * control was replaced or unregistered meanwhile (a hot update), so the state goes to the id's current registration,
+   * or to its remembered state, when that has the same kind and (for a select) still has the option.
+   */
+  #commit(definition: ValidDefinition, state: JsonValue): void {
+    const current = this.#controls.get(definition.id);
+    const target = current ? { kind: current.definition.kind, options: current.definition.options } : undefined;
+    if (current && target!.kind === definition.kind && (target!.kind !== "select" || target!.options!.some((option) => option.id === state))) {
+      current.state = state;
+      return;
+    }
+    const remembered = current ? undefined : this.#remembered.get(definition.id);
+    if (remembered && remembered.kind === definition.kind) remembered.state = state;
   }
 
   #remember(record: ControlRecord): void {
@@ -416,18 +449,14 @@ export class DevControlsRegistry {
   }
 
   #notify(): void {
-    // A change made by a listener is delivered after the current snapshot has reached every listener, so no listener
-    // gets an older snapshot after a newer one.
-    if (this.#notifying) {
-      this.#notifyAgain = true;
-      return;
-    }
+    if (!this.#listeners.size) return;
+    // One snapshot per change, delivered in order: a change a listener makes is delivered after the current snapshot
+    // has reached every listener, so every listener sees every change and never an older snapshot after a newer one.
+    this.#pending.push(this.getSnapshot());
+    if (this.#notifying) return;
     this.#notifying = true;
     try {
-      do {
-        this.#notifyAgain = false;
-        if (!this.#listeners.size) return;
-        const snapshot = this.getSnapshot();
+      for (let snapshot = this.#pending.shift(); snapshot; snapshot = this.#pending.shift()) {
         for (const listener of [...this.#listeners]) {
           try {
             listener(snapshot);
@@ -435,7 +464,7 @@ export class DevControlsRegistry {
             console.error("Iterbar dev controls: a subscriber threw", error);
           }
         }
-      } while (this.#notifyAgain);
+      }
     } finally {
       this.#notifying = false;
     }
@@ -522,7 +551,7 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
 function info(record: ControlRecord): DevControlInfo {
   const { id, label, group, kind, options } = record.definition;
   const { state } = record;
-  return options ? { id, label, group, kind, options, state } : { id, label, group, kind, state };
+  return Object.freeze(options ? { id, label, group, kind, options, state } : { id, label, group, kind, state });
 }
 
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */
@@ -540,9 +569,9 @@ function describeId(definition: unknown): string {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message || error.name;
   try {
-    return String(error);
+    const message = error instanceof Error ? error.message || error.name : String(error);
+    return typeof message === "string" ? message : "Unknown error";
   } catch {
     return "Unknown error";
   }

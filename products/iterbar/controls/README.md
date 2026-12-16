@@ -57,7 +57,11 @@ that stops it, called when the control is unregistered or replaced.
 
 Handlers may return a promise; the run finishes when it settles. Runs of one
 select or toggle take turns, each starting once the previous one has settled,
-so two quick flips of a toggle turn it on and off again. A control's state is
+so two quick flips of a toggle turn it on and off again. A run waiting for its
+turn uses whichever registration of the id is current when the turn comes, and
+is refused (`unknown_control`) if the id was unregistered meanwhile. A run that
+finishes after a hot update replaced its control still sets the replacement's
+state, since its handler has changed the page. A control's state is
 always JSON and is handed out frozen.
 
 ## Registration
@@ -95,8 +99,10 @@ first use if the page has no slots yet):
   or input that is not JSON or not a toggle's boolean (`invalid_input`).
 - `state(id)`: the control's current state.
 - `log()`: the action log.
-- `subscribe(listener)`: calls `listener` with `{ controls, log }` after every
-  change and returns the unsubscribe function.
+- `subscribe(listener)`: calls `listener` with a frozen `{ controls, log }`
+  after every change, in order (a change a listener makes is delivered once the
+  current snapshot has reached every listener), and returns the unsubscribe
+  function.
 
 ## The action log
 

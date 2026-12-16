@@ -302,7 +302,7 @@ describe("replacing and unregistering", () => {
     expect(api.list()).toHaveLength(1);
   });
 
-  it("does not change a select's state when the control is replaced while its handler runs", async () => {
+  it("gives a replacement the option a run chose while the control was being replaced", async () => {
     const { registry, api } = setup();
     const noop = () => {};
     let finish: () => void = noop;
@@ -314,7 +314,8 @@ describe("replacing and unregistering", () => {
     registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions, initial: "owner" }, () => {});
     finish();
     expect(await run).toMatchObject({ ok: true });
-    expect(api.state("role")).toBe("owner");
+    // The handler changed the page, so the replacement shows its choice.
+    expect(api.state("role")).toBe("viewer");
   });
 });
 
@@ -472,5 +473,103 @@ describe("round trips that must not lose or change state", () => {
     api.subscribe((snapshot) => second.push(snapshot.controls.length));
     registry.register({ id: "a", label: "A", kind: "action" }, () => {});
     expect(second).toEqual([1, 2]);
+  });
+});
+
+describe("hardening", () => {
+  it("refuses a queued run whose control was unregistered, and runs a queued run on the replacement", async () => {
+    const { registry, api } = setup();
+    let finish: () => void = () => {};
+    const oldHandler = vi.fn((on: boolean) => (on ? new Promise<void>((resolve) => {
+      finish = resolve;
+    }) : undefined));
+    const unregister = registry.register({ id: "offline", label: "Offline", kind: "toggle" }, oldHandler);
+    const first = api.run("offline");
+    const second = api.run("offline");
+    const third = api.run("offline");
+    await vi.waitFor(() => expect(oldHandler).toHaveBeenCalledTimes(1));
+    unregister();
+    const newHandler = vi.fn();
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, newHandler);
+    finish();
+    expect(await first).toMatchObject({ ok: true, input: true });
+    // The first run's result reaches the replacement, and the queued runs use the replacement's handler.
+    expect(await second).toMatchObject({ ok: true, input: false });
+    expect(await third).toMatchObject({ ok: true, input: true });
+    expect(oldHandler).toHaveBeenCalledTimes(1);
+    expect(newHandler.mock.calls).toEqual([[false], [true]]);
+    expect(api.state("offline")).toBe(true);
+
+    let release: (() => void) | undefined;
+    const off = registry.register({ id: "slow", label: "Slow", kind: "toggle" }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const running = api.run("slow");
+    const waiting = api.run("slow");
+    await vi.waitFor(() => expect(release).not.toBe(undefined));
+    off();
+    release!();
+    expect(await running).toMatchObject({ ok: true });
+    expect((await rejection(waiting)).code).toBe("unknown_control");
+  });
+
+  it("keeps running a toggle after a handler throws an error whose message cannot be read", async () => {
+    const { registry, api } = setup();
+    let calls = 0;
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => {
+      calls += 1;
+      if (calls === 1) {
+        const error = new Error("hidden");
+        Object.defineProperty(error, "message", { get: () => { throw new Error("no message"); } });
+        throw error;
+      }
+    });
+    expect(await api.run("offline")).toMatchObject({ ok: false, error: "Unknown error" });
+    expect(await api.run("offline")).toMatchObject({ ok: true, input: true });
+  });
+
+  it("refuses accessors and proxies that throw, and keeps -0 as 0 for both the handler and the log", async () => {
+    const { registry, api } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "act", label: "Act", kind: "action" }, handler);
+    const getter = Object.defineProperty({}, "x", { enumerable: true, get: () => { throw new Error("getter ran"); } });
+    const proxy = new Proxy({}, { ownKeys: () => { throw new Error("trap ran"); } });
+    expect((await rejection(api.run("act", getter as never))).code).toBe("invalid_input");
+    expect((await rejection(api.run("act", proxy as never))).code).toBe("invalid_input");
+    const entry = await api.run("act", { value: -0 });
+    expect(Object.is((handler.mock.calls[0]![0] as { value: number }).value, 0)).toBe(true);
+    expect(Object.is((entry.input as { value: number }).value, 0)).toBe(true);
+  });
+
+  it("records an uncopyable toggle result as no result, after the state changed", async () => {
+    const { registry, api } = setup();
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () =>
+      Object.defineProperty({}, "x", { enumerable: true, get: () => { throw new Error("getter ran"); } }));
+    const entry = await api.run("offline");
+    expect(entry).toEqual({ seq: 1, id: "offline", input: true, time: new Date(FIXED_TIME).toISOString(), ok: true });
+    expect(api.state("offline")).toBe(true);
+  });
+
+  it("delivers every change in order, including ones a subscriber makes, as frozen snapshots", () => {
+    const { registry, api } = setup();
+    let emit: (value: JsonValue) => void = () => {};
+    registry.register({ id: "count", label: "Count", kind: "value" }, (next) => {
+      emit = next;
+    });
+    const seen: JsonValue[] = [];
+    api.subscribe((snapshot) => {
+      if (snapshot.controls[0]!.state === 0) {
+        emit(1);
+        emit(2);
+      }
+    });
+    api.subscribe((snapshot) => {
+      seen.push(snapshot.controls[0]!.state);
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      expect(Object.isFrozen(snapshot.controls)).toBe(true);
+      expect(Object.isFrozen(snapshot.controls[0])).toBe(true);
+    });
+    emit(0);
+    expect(seen).toEqual([0, 1, 2]);
   });
 });
