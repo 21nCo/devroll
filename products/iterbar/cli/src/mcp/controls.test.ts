@@ -1,44 +1,42 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { webSocketProtocols, type ControlRunEntry, type ControlsRequest } from "@iterbar/core";
+import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { CONTROL_TIMEOUT_MS } from "../daemon/controls.js";
+import { CONTROL_RUNS_FILE, CONTROL_TIMEOUT_MS } from "../daemon/controls.js";
 import { startDaemon, type RunningDaemon } from "../daemon/index.js";
 import { bearer, json, send } from "../daemon/test-support/client.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
-import { createIterbarMcpServer, type IterbarMcpServer } from "./server.js";
+import { createIterbarMcpServer } from "./server.js";
 
 const DEV_ORIGIN = "http://localhost:5173";
 const PAGE_URL = `${DEV_ORIGIN}/inbox`;
 const AGENT = { name: "test-agent", version: "1.0.0" };
 
 let root: string;
-let cleanup: () => Promise<void>;
-const daemons: RunningDaemon[] = [];
-const servers: IterbarMcpServer[] = [];
-const clients: Client[] = [];
-const pages: FakePage[] = [];
+/** Everything a test opened, closed in reverse order after it. */
+let teardown: (() => unknown)[] = [];
 const unexpected: unknown[] = [];
 
 beforeEach(async () => {
-  ({ root, cleanup } = await temporaryProject());
+  const project = await temporaryProject();
+  root = project.root;
+  teardown = [project.cleanup];
 });
 
 afterEach(async () => {
-  for (const page of pages.splice(0)) page.close();
-  await Promise.all(clients.splice(0).map((client) => client.close()));
-  await Promise.all(servers.splice(0).map((server) => server.close()));
-  await Promise.all(daemons.splice(0).map((daemon) => daemon.close()));
-  await cleanup();
+  for (const step of teardown.reverse()) await step();
   expect(unexpected.splice(0)).toEqual([]);
 });
 
 /** A test daemon with the dev server's origin registered, as `iterbar dev` does. */
 async function start(): Promise<RunningDaemon> {
   const daemon = await startDaemon({ projectRoot: root, onError: (error) => unexpected.push(error) });
-  daemons.push(daemon);
+  teardown.push(() => daemon.close());
   const response = await send(daemon.info, {
     method: "POST",
     path: "/origins",
@@ -52,12 +50,12 @@ async function start(): Promise<RunningDaemon> {
 /** An agent: the official SDK client, in process, connected to the Iterbar MCP server for the test project. */
 async function connectAgent(): Promise<Client> {
   const mcp = createIterbarMcpServer({ projectRoot: root, onError: (error) => unexpected.push(error) });
-  servers.push(mcp);
+  teardown.push(() => mcp.close());
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await mcp.server.connect(serverTransport);
   const client = new Client(AGENT);
   await client.connect(clientTransport);
-  clients.push(client);
+  teardown.push(() => client.close());
   return client;
 }
 
@@ -77,13 +75,15 @@ async function errorCode(client: Client, name: string, args: Record<string, unkn
   return (result.structuredContent as { error: { code: string } }).error.code;
 }
 
-type Behaviour = "answer" | "silent" | "disconnect";
+type Behaviour = "answer" | "silent" | "disconnect" | "malformed" | "throw-long" | "huge-result";
 
 /** A synthetic dev page: it connects from the dev server's origin and answers control requests like the bar's registry. */
 class FakePage {
   readonly requests: ControlsRequest[] = [];
   /** What the page does with a run request. */
   onRun: Behaviour = "answer";
+  /** A URL the page navigates to (saying hello again) before it answers its next list request. */
+  navigateOnList: string | null = null;
   readonly state: Record<string, unknown> = { theme: "light", offline: false, unread: 3, "seed.urgent": null };
 
   private constructor(readonly socket: WebSocket) {
@@ -99,7 +99,7 @@ class FakePage {
       socket.once("error", reject);
     });
     const page = new FakePage(socket);
-    pages.push(page);
+    teardown.push(() => page.close());
     socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl }));
     // The hello is handled before any later request the test sends over HTTP.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -117,6 +117,10 @@ class FakePage {
   #answer(request: ControlsRequest): void {
     this.requests.push(request);
     if (request.op === "list") {
+      if (this.navigateOnList) {
+        this.socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl: this.navigateOnList }));
+        this.navigateOnList = null;
+      }
       this.#reply(request, {
         result: {
           controls: [
@@ -141,6 +145,18 @@ class FakePage {
       this.socket.close();
       return;
     }
+    if (this.onRun === "malformed") {
+      this.#reply(request, { result: { ok: "yes" } });
+      return;
+    }
+    if (this.onRun === "throw-long") {
+      this.#reply(request, { result: { ok: false, error: "x".repeat(5000) } });
+      return;
+    }
+    if (this.onRun === "huge-result") {
+      this.#reply(request, { result: { ok: true, result: "y".repeat(20_000) } });
+      return;
+    }
     const id = request.controlId ?? "";
     if (id === "theme") this.state.theme = request.input;
     if (id === "offline") this.state.offline = request.input ?? !this.state.offline;
@@ -151,7 +167,7 @@ class FakePage {
   }
 
   close(): void {
-    this.socket.close();
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.close();
   }
 }
 
@@ -207,7 +223,7 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     expect(run).toMatchObject({ agent: AGENT.name, controlId: "theme", input: "dark", createdAt: expect.any(String) });
 
     // The daemon's own listing carries it too, and it survives a daemon restart.
-    await daemons.splice(0)[0]?.close();
+    await daemon.close();
     const restarted = await start();
     const response = await send(restarted.info, { path: "/feedback", headers: bearer(restarted.info.token) });
     expect((JSON.parse(response.text) as { controlRuns: ControlRunEntry[] }).controlRuns).toEqual([run]);
@@ -276,5 +292,47 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     expect(elapsed).toBeLessThan(CONTROL_TIMEOUT_MS + 5_000);
     const listed = await ok<{ controlRuns: ControlRunEntry[] }>(client, "list_feedback");
     expect(listed.controlRuns).toMatchObject([{ controlId: "seed.urgent", ok: false, error: expect.stringContaining("control_timeout") }]);
+  });
+
+  it("never runs a request on a page that navigated after it was picked", async () => {
+    const daemon = await start();
+    const page = await FakePage.open(daemon);
+    page.navigateOnList = `${DEV_ORIGIN}/settings`;
+    const client = await connectAgent();
+    expect(await errorCode(client, "run_control", { controlId: "seed.urgent", pageUrl: PAGE_URL })).toBe("no_page");
+    expect(page.runs).toEqual([]);
+    expect((await ok<{ pageUrl: string }>(client, "list_controls")).pageUrl).toBe(`${DEV_ORIGIN}/settings`);
+  });
+
+  it("records a run whose answer is malformed as unconfirmed, and caps stored errors and values", async () => {
+    const daemon = await start();
+    const page = await FakePage.open(daemon);
+    const client = await connectAgent();
+    page.onRun = "malformed";
+    expect(await errorCode(client, "run_control", { controlId: "seed.urgent" })).toBe("internal");
+    page.onRun = "throw-long";
+    const failed = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "seed.urgent" });
+    expect(failed.run).toMatchObject({ ok: false });
+    expect(failed.run.error).toHaveLength(2000);
+    page.onRun = "huge-result";
+    const huge = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "seed.urgent" });
+    expect(huge.run.result).toEqual({ "iterbar.truncated": true, bytes: 20_002 });
+    const listed = await ok<{ controlRuns: ControlRunEntry[] }>(client, "list_feedback");
+    expect(listed.controlRuns.map((run) => run.ok)).toEqual([false, false, true]);
+    expect(listed.controlRuns[0]?.error).toContain("malformed");
+  });
+
+  it("keeps the next run after a line a crash cut short", async () => {
+    const { directory } = iterbarPaths(root);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, CONTROL_RUNS_FILE), '{"schemaVersion":2,"id":"cr_cut');
+    const daemon = await start();
+    await FakePage.open(daemon);
+    const client = await connectAgent();
+    const { run } = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "theme", input: "dark" });
+    await daemon.close();
+    const restarted = await start();
+    const response = await send(restarted.info, { path: "/feedback", headers: bearer(restarted.info.token) });
+    expect((JSON.parse(response.text) as { controlRuns: ControlRunEntry[] }).controlRuns).toEqual([run]);
   });
 });

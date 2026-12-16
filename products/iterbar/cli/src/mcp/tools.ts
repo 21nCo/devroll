@@ -156,7 +156,8 @@ export function registerTools(context: ToolContext): void {
       "wait_for_feedback. Pass your latest cursor in: without filters, the result says what is new since that cursor " +
       "and the cursor moves past it; with filters, your cursor comes back unchanged, so nothing the filters hid is " +
       "skipped, but the items it shows come back too: take work only from an unfiltered listing (or a wait) and use " +
-      "filters to look things up. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
+      "filters to look things up. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
+      "with run_control (oldest first, large values truncated), history to read, never work to handle. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
       status: feedbackStatusSchema.optional().describe("Only items with this status (a lookup; it leaves your cursor unchanged)."),
       kind: feedbackKindSchema.optional().describe("\"comment\" or \"choose_variant\"."),

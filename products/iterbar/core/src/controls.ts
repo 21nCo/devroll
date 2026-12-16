@@ -49,7 +49,8 @@ export const pageControlRunSchema = z.object({
   ok: z.boolean(),
   input: z.json().optional(),
   result: z.json().optional(),
-  error: z.string().max(2000).optional(),
+  /** The handler's error message; the daemon keeps at most 2000 characters of it. */
+  error: z.string().optional(),
   /** The control's state after the run. */
   state: z.json().optional(),
 });

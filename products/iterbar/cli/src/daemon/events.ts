@@ -5,9 +5,9 @@ import { WebSocket, WebSocketServer } from "ws";
 
 /**
  * Largest message a client may send. Only a dev page sends any: its hello and its answers to control requests, the
- * largest a list of every control a page may declare.
+ * largest a list of every control a page may declare (the same cap as a JSON request body).
  */
-const MAX_CLIENT_MESSAGE_BYTES = 4 * 1024 * 1024;
+const MAX_CLIENT_MESSAGE_BYTES = 32 * 1024 * 1024;
 
 /** Most bytes buffered for one client; a client an event would take past it is disconnected instead. */
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
