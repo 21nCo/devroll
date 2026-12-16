@@ -75,6 +75,16 @@ function encodeApiReviewId(id: string): string {
   return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
 }
 
+function reviewLocator({ host, port }: LocalDaemonInfo, id: string) {
+  const origin = `http://${host}:${port}`;
+  const pageSegment = encodePageReviewId(id);
+  const apiSegment = encodeApiReviewId(id);
+  return {
+    links: { url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}` },
+    encodedLength: Math.max(pageSegment.length, apiSegment.length),
+  };
+}
+
 function decodeReviewId(segment: string): string {
   if (segment === ":." || segment === ":..") return segment.slice(1);
   try {
@@ -159,21 +169,20 @@ async function dispatch(route: ApiRoute, { request, response, url, params, heade
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
-    return sendJson(response, 200, await store.listReviews(state ?? undefined), headers);
+    const reviews = await store.listReviews(state ?? undefined);
+    return sendJson(response, 200, reviews.map((review) => ({
+      ...review, ...reviewLocator(info, review.reviewId).links,
+    })), headers);
   }
   if (route === "publish") {
     const body = await readJson(request);
     const id = text(body.reviewId, "reviewId");
-    const apiSegment = encodeApiReviewId(id);
-    const pageSegment = encodePageReviewId(id);
-    if (Math.max(apiSegment.length, pageSegment.length) > MAX_ENCODED_REVIEW_ID_BYTES) {
+    const { links, encodedLength } = reviewLocator(info, id);
+    if (encodedLength > MAX_ENCODED_REVIEW_ID_BYTES) {
       throw invalidRequest("Encoded review ID exceeds the URL length limit");
     }
     const publication = await store.publish(body);
-    const origin = `http://${info.host}:${info.port}`;
-    return sendJson(response, 200, {
-      ...publication, url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}`,
-    }, headers);
+    return sendJson(response, 200, { ...publication, ...links }, headers);
   }
   const reviewId = decodeReviewId(params.reviewId!);
   if (request.method === "GET") {

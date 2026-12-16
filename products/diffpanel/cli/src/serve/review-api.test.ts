@@ -16,7 +16,7 @@ const reviewerPath = `/r/${encodeURIComponent(reviewId)}`;
 const collection = "/api/reviews";
 const review = `${collection}${reviewerPath.slice(2)}`;
 const events = `${review}/events`;
-const stopTimeoutMessage = "Timed out stopping the Diffpanel daemon after 5000 ms.";
+const stopTimeoutMessage = "Timed out stopping the Diffpanel daemon after 5000 ms";
 const stoppedDuringStartup = "Diffpanel daemon stopped during startup.";
 
 async function expectMissing(path: string) {
@@ -274,20 +274,29 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await (await call(`${review}?revision=1`)).json()).toMatchObject({ request: { revision: 1 } });
   }, 12_000);
 
-  it("round-trips dot, tilde and literal marker IDs without addressing a neighboring review", async () => {
+  it("uses listed review links for dot, tilde, literal marker and ordinary IDs", async () => {
     const cases = [
       ["~x", "~~x", "~x"],
       ["~~x", "~~~x", "~~x"],
       [".", "~.", ":."],
       ["..", "~..", ":.."],
       [":..", "%3A..", "%3A.."],
+      ["ordinary-review", "ordinary-review", "ordinary-review"],
     ] as const;
     const published = [];
     for (const [id, page, api] of cases) {
       const receipt = await seed(1, id, `/r/${page}`, `${collection}/${api}`);
-      published.push({ id, ...receipt });
+      published.push(expect.objectContaining({
+        reviewId: id, revision: 1, state: "open", title: fixture().title,
+        createdAt: fixture().createdAt, submittedAt: null, url: receipt.url, apiUrl: receipt.apiUrl,
+      }));
     }
-    for (const { id, url, apiUrl } of published) {
+    const response = await call(collection);
+    expect(response.status).toBe(200);
+    const listed = await response.json() as { reviewId: string; url: string; apiUrl: string }[];
+    expect(listed).toHaveLength(cases.length);
+    expect(listed).toEqual(expect.arrayContaining(published));
+    for (const { reviewId: id, url, apiUrl } of listed) {
       expect((await call(new URL(url).pathname)).status).toBe(200);
       const path = new URL(apiUrl).pathname;
       expect(await (await call(path)).json()).toMatchObject({ request: { reviewId: id } });
@@ -659,15 +668,27 @@ describe("Diffpanel review HTTP contract", () => {
     await expectLifetimeLockReleased(home);
   }, 12_000);
 
-  it.each([0, 3_750])("reports a timeout with the refusal as its cause after a %i ms refusal delay", async (delay) => {
+  it.each([
+    { scenario: "immediate refusal", delay: 0, status: 401, cli: false },
+    { scenario: "delayed refusal", delay: 3_750, status: 401, cli: false },
+    { scenario: "CLI stop refusal", delay: 0, status: 401, cli: true },
+    { scenario: "internal shutdown response", delay: 0, status: 503, cli: false },
+  ])("reports the HTTP status in the timeout message and cause after $scenario", async ({ delay, status, cli }) => {
     const send = interceptShutdownFetch(async (_url, init) => {
       await sleep(delay, undefined, { signal: init?.signal ?? undefined });
-      return new Response(null, { status: 401 });
+      return status === 503 ? Response.json({ error: { code: "internal" } }, { status }) : new Response(null, { status });
     });
-    await expect(stopReviewDaemon(home)).rejects.toMatchObject({
-      message: stopTimeoutMessage,
-      cause: { message: "Diffpanel daemon refused to stop (HTTP 401)." },
-    });
+    vi.stubEnv("DIFFPANEL_HOME", home);
+    const reason = `Diffpanel daemon refused to stop (HTTP ${status}).`;
+    try {
+      const stopping = cli ? serve({ stop: true }) : stopReviewDaemon(home);
+      await expect(stopping).rejects.toMatchObject({
+        message: `${stopTimeoutMessage}: ${reason}`,
+        cause: { message: reason },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(send).toHaveBeenCalledTimes(1);
     await expectNoReviews();
   }, 12_000);
@@ -737,14 +758,14 @@ describe("Diffpanel review HTTP contract", () => {
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
     await withStoppedStartup(async () => {
-      await expect(stopReviewDaemon(home)).rejects.toThrow(stopTimeoutMessage);
+      await expect(stopReviewDaemon(home)).rejects.toHaveProperty("message", `${stopTimeoutMessage}.`);
     });
   }, 12_000);
 
-  it("reports the discovery error as the cause if shutdown times out before valid discovery", async () => {
-    await writeFile(join(home, "daemon.json"), "{}");
+  it.each(["{}", "test-daemon-token is not JSON"])("reports invalid discovery without exposing its contents (%s)", async (contents) => {
+    await writeFile(join(home, "daemon.json"), contents);
     await expect(stopReviewDaemon(home)).rejects.toMatchObject({
-      message: stopTimeoutMessage,
+      message: `${stopTimeoutMessage}: Invalid Diffpanel daemon file`,
       cause: { message: "Invalid Diffpanel daemon file" },
     });
   }, 12_000);

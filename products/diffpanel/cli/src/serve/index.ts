@@ -196,7 +196,13 @@ async function hasFreshLockDirectory(path: string): Promise<boolean> {
 async function readDiscovery(home: string, signal: AbortSignal): Promise<Discovery | null> {
   const contents = await readOptional(join(home, "daemon.json"), signal);
   if (contents === null) return null;
-  const info = JSON.parse(contents) as Partial<Discovery> | null;
+  let info: Partial<Discovery> | null;
+  try {
+    info = JSON.parse(contents) as Partial<Discovery> | null;
+  } catch {
+    // JSON parse errors can quote the discovery file, which contains the daemon token.
+    info = null;
+  }
   if (info?.host === DAEMON_HOST && typeof info.port === "number" &&
       Number.isInteger(info.port) && info.port > 0 && info.port <= MAX_PORT &&
       typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token) &&
@@ -206,7 +212,9 @@ async function readDiscovery(home: string, signal: AbortSignal): Promise<Discove
   throw new Error("Invalid Diffpanel daemon file");
 }
 
-async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"retry" | "wait"> {
+async function requestShutdown(
+  info: Discovery, signal: AbortSignal, recordHttpRefusal: (error: Error) => void,
+): Promise<"retry" | "wait"> {
   try {
     const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
       method: "POST",
@@ -215,6 +223,8 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
       signal,
     });
     if (response.status === 204) return "wait";
+    const refusal = new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+    recordHttpRefusal(refusal);
     if (response.status === 503) {
       const body = await response.json().catch((error: unknown) => {
         if (error instanceof SyntaxError) return null;
@@ -226,7 +236,7 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
     } else {
       await response.body?.cancel();
     }
-    throw new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+    throw refusal;
   } catch (error) {
     // A transport failure may occur before the daemon receives the request.
     const failure = error as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | null;
@@ -245,7 +255,8 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
     const contents = await readOptional(ownerPath, signal);
     return contents === null ? null : parseLockOwner(contents) ?? "unresolved";
   };
-  let timeoutCause: unknown;
+  let discoveryError: unknown;
+  let httpRefusal: Error | undefined;
   let attempt: ShutdownAttempt | undefined;
 
   try {
@@ -286,7 +297,7 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
         : await readDiscovery(home, signal).catch((error: unknown) => {
           if (signal.aborted) throw error;
           // An unreadable record does not prove that discovery was withdrawn.
-          timeoutCause = error;
+          discoveryError = error;
           return undefined;
         });
       const ownsLock = await stillOwnsLock();
@@ -302,7 +313,7 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
         if (!attempt || outcome === "retry") {
           const next: ShutdownAttempt = {};
           attempt = next;
-          void requestShutdown(info, requestSignal).then(
+          void requestShutdown(info, requestSignal, (error) => { httpRefusal = error; }).then(
             (result) => { next.outcome = result; },
             (error: unknown) => {
               if (!requestSignal.aborted) next.outcome = { error };
@@ -314,14 +325,14 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
     }
   } catch (error) {
     if (!signal.aborted) throw error;
-    timeoutCause ??= error;
   } finally {
     shutdown.abort();
   }
   const outcome = attempt?.outcome;
-  throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, {
-    cause: typeof outcome === "object" ? outcome.error : timeoutCause,
-  });
+  const cause = typeof outcome === "object" ? outcome.error : httpRefusal ?? discoveryError;
+  const message = `Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms`;
+  const detail = cause instanceof Error && cause.message;
+  throw new Error(detail ? `${message}: ${detail}` : `${message}.`, { cause });
 }
 
 export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {
