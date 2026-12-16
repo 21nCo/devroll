@@ -9,6 +9,7 @@ export {
   installControlsApi,
   MAX_DEV_CONTROLS,
   MAX_SELECT_OPTIONS,
+  MAX_TIME_PRESETS,
   registerDevControl,
   validateDevControlDefinition,
   type ActionControlDefinition,
@@ -25,11 +26,24 @@ export {
   type DevControlsSnapshot,
   type SelectControlDefinition,
   type SelectHandler,
+  type TimeControlDefinition,
+  type TimeControlState,
+  type TimeHandler,
+  type TimePreset,
   type ToggleControlDefinition,
   type ToggleHandler,
   type ValueControlDefinition,
   type ValueSource,
 } from "./registry.js";
+export {
+  DevClock,
+  getDevClock,
+  now,
+  resolveDevClockTime,
+  type DevClockOptions,
+  type DevClockState,
+  type DevClockTime,
+} from "./clock.js";
 export { isJsonValue, type JsonValue } from "./json.js";
 export {
   DEV_CONTROLS_CONFIG_KEY,

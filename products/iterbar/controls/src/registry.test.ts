@@ -58,7 +58,7 @@ describe("registering controls", () => {
     [{ id: "", label: "x", kind: "action" }, /id must be/],
     [{ id: "bad id", label: "x", kind: "action" }, /id must be/],
     [{ id: "a", label: " ", kind: "action" }, /label must be/],
-    [{ id: "a", label: "x", kind: "time" }, /kind must be one of/],
+    [{ id: "a", label: "x", kind: "clock" }, /kind must be one of/],
     [{ id: "a", label: "x", kind: "select", options: [] }, /options must list/],
     [{ id: "a", label: "x", kind: "select", options: [{ id: "o", label: "O" }, { id: "o", label: "P" }] }, /declared twice/],
     [{ id: "a", label: "x", kind: "select", options: roleOptions, initial: "admin" }, /initial must be/],
