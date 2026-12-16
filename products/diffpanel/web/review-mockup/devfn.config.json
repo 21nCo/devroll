@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "project": { "id": "diffpanel-review-mockup", "name": "@diffpanel/review-mockup" },
+  "defaultProfile": "review",
+  "runtimeDir": ".devfn",
+  "ports": {
+    "web": { "preferred": 5300, "range": [5300, 5399], "env": "PORT" }
+  },
+  "processes": {
+    "web": {
+      "adapter": "npm",
+      "script": "dev",
+      "ports": ["web"],
+      "health": { "type": "http", "port": "web", "path": "/" }
+    }
+  },
+  "hostnames": {
+    "diffpanel-review-mockup": { "target": "web", "tls": "internal" }
+  },
+  "profiles": {
+    "review": { "processes": ["web"], "services": [], "proxy": true }
+  }
+}
