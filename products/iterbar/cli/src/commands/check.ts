@@ -6,8 +6,9 @@ export const CHECK_USAGE = `Usage: iterbar check [--root <directory>] [--config 
 
 Builds the app as "vite build" does, with the Iterbar Vite plugin recording every Variants slot, and
 fails (exit code 1) while any slot still has more than one variant, so CI can block it. A slot whose
-variants are not written out as an object literal counts as more than one. The build writes its usual
-output.
+variants are not written out as an object literal counts as more than one. It also fails, naming the
+file, while any output file still contains the @iterbar/controls dev controls registry. The build
+writes its usual output.
 
 Options:
   --root <directory>  The app's directory, where @iterbar/vite is installed and its Vite config is

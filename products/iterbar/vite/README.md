@@ -159,6 +159,21 @@ whose own `root` applies), `--config` and `--mode` choose the app, its Vite
 config and the mode. A plain `vite build --watch` warns about a slot again
 each time it goes back to more than one variant. Programs can call `runCheck()` from `@iterbar/vite/check`.
 
+## Dev controls in production builds
+
+In `vite build` the plugin resolves every import of `@iterbar/controls` to the
+package's production module: the same exports, with no registry.
+`registerDevControl` registers nothing and returns an unregister function that
+does nothing, so the bundler drops each handler with the call that passes it.
+Other bundlers reach the same module through the package's `production` export
+condition. `vite dev` keeps the real registry.
+
+`iterbar check` also reads every output file of the builds it covers (chunks,
+assets and source maps) and fails, naming the file and its build, while any of
+them contains the registry's fixed marker string, as it does when a module
+reaches the registry by a path that bypasses the package name (a file path into
+the package's `dist`, a `resolve.alias`). A file it cannot read fails too.
+
 ## The daemon
 
 On the first page load, the plugin finds the project's daemon:

@@ -117,3 +117,14 @@ keeps the last 50 runs.
 `createDevControlsRegistry()` makes a registry that is not installed
 anywhere, for tests; `installControlsApi(registry, pageApi)` installs one by
 hand.
+
+## Production builds
+
+Production output has no dev controls. The package's `production` export
+condition, and `iterbar()` from `@iterbar/vite` in every `vite build`, resolve
+`@iterbar/controls` to a module with the same exports and no registry:
+`registerDevControl` keeps and calls nothing and returns an unregister function
+that does nothing, `getDevControlsRegistry()` lists no controls and installs no
+page global, and `installControlsApi` returns false. With nothing passed on,
+the bundler drops each handler. `iterbar check` fails a build whose output
+still contains the registry.

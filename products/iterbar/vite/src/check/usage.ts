@@ -53,6 +53,8 @@ export interface OutputFile {
   readonly isEntry?: boolean;
   /** A chunk's rendered code. */
   readonly code?: string;
+  /** An asset's content. */
+  readonly source?: string | Uint8Array;
   /** An asset's source files, when it is a file copied into the output (none for a bundled worker's files). */
   readonly originalFileName?: string | null;
   readonly originalFileNames?: readonly string[];

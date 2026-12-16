@@ -1,0 +1,218 @@
+import type { JsonValue } from "./json.js";
+
+/** The control kinds this version supports. */
+export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value"] as const;
+export type DevControlKind = (typeof DEV_CONTROL_KINDS)[number];
+
+/** Most controls one page may register. */
+export const MAX_DEV_CONTROLS = 256;
+/** Most options one select control may declare. */
+export const MAX_SELECT_OPTIONS = 100;
+/** Runs the action log keeps; older ones are dropped first. */
+export const ACTION_LOG_LIMIT = 50;
+/** The group a control without one is listed in. */
+export const DEFAULT_GROUP = "General";
+
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const MAX_LABEL_LENGTH = 120;
+
+/** One choice of a select control. `id` is the control's state when the option is chosen. */
+export interface DevControlOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+interface DevControlDefinitionBase {
+  /** Unique on the page: letters, digits, `.`, `_`, `:` and `-`, starting with a letter or digit, at most 64 characters. */
+  readonly id: string;
+  readonly label: string;
+  /** The section the control is listed under; {@link DEFAULT_GROUP} when left out. */
+  readonly group?: string;
+}
+
+/** Runs its handler with the run's input, if any. Its state is always `null`. */
+export interface ActionControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "action";
+}
+
+/** Chooses one of `options`; its state is the chosen option's id, `initial` (default: the first option) until a run. */
+export interface SelectControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "select";
+  readonly options: readonly DevControlOption[];
+  readonly initial?: string;
+}
+
+/** On or off; its state is the boolean, `initial` (default `false`) until a run. A run without input flips it. */
+export interface ToggleControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "toggle";
+  readonly initial?: boolean;
+}
+
+/** A read-only readout of a value source; its state is the value the source last emitted, `null` before that. */
+export interface ValueControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "value";
+}
+
+export type DevControlDefinition =
+  | ActionControlDefinition
+  | SelectControlDefinition
+  | ToggleControlDefinition
+  | ValueControlDefinition;
+
+/** Runs an action. A JSON return value (or the value a returned promise resolves to) is recorded as the run's result. */
+export type ActionHandler = (input: JsonValue | undefined) => unknown;
+/** Applies the chosen option. The control's state changes only when it returns (or its promise resolves). */
+export type SelectHandler = (option: string) => unknown;
+/** Applies the new setting. The control's state changes only when it returns (or its promise resolves). */
+export type ToggleHandler = (on: boolean) => unknown;
+/**
+ * Starts a value source: called once when the control registers, it calls `emit` with each new value (JSON) and may
+ * return a function that stops it, called when the control is unregistered or replaced.
+ */
+export type ValueSource = (emit: (value: JsonValue) => void) => (() => void) | void;
+
+export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource;
+
+/** How a control is listed: its definition without the handler, and its current state. */
+export interface DevControlInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly group: string;
+  readonly kind: DevControlKind;
+  /** A select control's options; absent for other kinds. */
+  readonly options?: readonly DevControlOption[];
+  readonly state: JsonValue;
+}
+
+/** One entry of the action log. */
+export interface DevControlRun {
+  /** Increases by one with each run on the page. */
+  readonly seq: number;
+  readonly id: string;
+  /** The value the handler was called with: the run's input, or for a toggle run without input the flipped setting. */
+  readonly input?: JsonValue;
+  /** When the run started, as an ISO 8601 timestamp. */
+  readonly time: string;
+  readonly ok: boolean;
+  /** The handler's JSON return value, when it returned one. */
+  readonly result?: JsonValue;
+  /** The message of the error the handler threw, when `ok` is false. */
+  readonly error?: string;
+}
+
+export interface DevControlsSnapshot {
+  readonly controls: readonly DevControlInfo[];
+  /** The last {@link ACTION_LOG_LIMIT} runs, oldest first. */
+  readonly log: readonly DevControlRun[];
+}
+
+/** The `window.__ITERBAR__.controls` object: what the bar and the daemon use to list, run and read controls. */
+export interface DevControlsApi {
+  list(): DevControlInfo[];
+  /**
+   * Runs a control. Resolves with the run's log entry, including when the handler throws (`ok: false`). Rejects
+   * with a {@link DevControlError} without running anything for an unknown id, a kind that cannot run (`value`),
+   * an option a select does not declare, or input of the wrong type.
+   */
+  run(id: string, input?: JsonValue): Promise<DevControlRun>;
+  /** A control's current state; throws `unknown_control` for an id that is not registered. */
+  state(id: string): JsonValue;
+  log(): DevControlRun[];
+  /** Calls `listener` with a new snapshot after every change; returns the unsubscribe function. */
+  subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void;
+}
+
+export type DevControlErrorCode =
+  | "invalid_definition"
+  | "too_many_controls"
+  | "unknown_control"
+  | "not_runnable"
+  | "invalid_option"
+  | "invalid_input";
+
+export class DevControlError extends Error {
+  readonly code: DevControlErrorCode;
+
+  constructor(code: DevControlErrorCode, message: string) {
+    super(message);
+    this.name = "DevControlError";
+    this.code = code;
+  }
+}
+
+export interface DevControlsRegistryOptions {
+  /** The clock run times are read from; defaults to `Date.now`. */
+  readonly now?: () => number;
+}
+
+/** A definition as the registry keeps it, normalised by {@link validateDevControlDefinition}. */
+export interface ValidDefinition {
+  readonly id: string;
+  readonly label: string;
+  readonly group: string;
+  readonly kind: DevControlKind;
+  readonly options?: readonly DevControlOption[];
+  readonly initial: JsonValue;
+}
+
+/**
+ * Checks a control definition and returns the normalised copy the registry keeps. Throws `invalid_definition` with
+ * the first problem found.
+ */
+export function validateDevControlDefinition(definition: DevControlDefinition): ValidDefinition {
+  const invalid = (problem: string): never => {
+    throw new DevControlError("invalid_definition", `Iterbar dev control${describeId(definition)}: ${problem}`);
+  };
+  if (typeof definition !== "object" || definition === null) return invalid("the definition must be an object");
+  const { id, label, group, kind } = definition as unknown as Record<string, unknown>;
+  if (typeof id !== "string" || !ID_PATTERN.test(id)) {
+    return invalid("id must be 1 to 64 letters, digits, '.', '_', ':' or '-', starting with a letter or digit");
+  }
+  if (!isText(label)) return invalid(`label must be a non-empty string of at most ${MAX_LABEL_LENGTH} characters`);
+  if (group !== undefined && !isText(group)) {
+    return invalid(`group must be a non-empty string of at most ${MAX_LABEL_LENGTH} characters`);
+  }
+  if (!DEV_CONTROL_KINDS.includes(kind as DevControlKind)) return invalid(`kind must be one of ${DEV_CONTROL_KINDS.join(", ")}`);
+  const raw = definition as unknown as Record<string, unknown>;
+  if (kind !== "select" && raw.options !== undefined) return invalid("options are only for select controls");
+  if (kind !== "select" && kind !== "toggle" && raw.initial !== undefined) {
+    return invalid("initial is only for select and toggle controls");
+  }
+  const base = { id, label, group: (group as string | undefined) ?? DEFAULT_GROUP, kind: kind as DevControlKind };
+  if (kind === "select") {
+    const options = raw.options;
+    if (!Array.isArray(options) || options.length === 0 || options.length > MAX_SELECT_OPTIONS) {
+      return invalid(`options must list 1 to ${MAX_SELECT_OPTIONS} options`);
+    }
+    const seen = new Set<string>();
+    const copies: DevControlOption[] = [];
+    for (const option of options as unknown[]) {
+      const { id: optionId, label: optionLabel } = (typeof option === "object" && option !== null ? option : {}) as Record<string, unknown>;
+      if (typeof optionId !== "string" || !ID_PATTERN.test(optionId)) {
+        return invalid("each option id must be 1 to 64 letters, digits, '.', '_', ':' or '-', starting with a letter or digit");
+      }
+      if (seen.has(optionId)) return invalid(`option "${optionId}" is declared twice`);
+      if (!isText(optionLabel)) return invalid(`option "${optionId}" needs a non-empty label of at most ${MAX_LABEL_LENGTH} characters`);
+      seen.add(optionId);
+      copies.push(Object.freeze({ id: optionId, label: optionLabel }));
+    }
+    const initial = raw.initial ?? copies[0]!.id;
+    if (typeof initial !== "string" || !seen.has(initial)) return invalid("initial must be the id of one of its options");
+    return { ...base, options: Object.freeze(copies), initial };
+  }
+  if (kind === "toggle") {
+    const initial = raw.initial ?? false;
+    if (typeof initial !== "boolean") return invalid("initial must be a boolean");
+    return { ...base, initial };
+  }
+  return { ...base, initial: null };
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= MAX_LABEL_LENGTH;
+}
+
+function describeId(definition: unknown): string {
+  const id = typeof definition === "object" && definition !== null ? (definition as { id?: unknown }).id : undefined;
+  return typeof id === "string" && id ? ` "${id.slice(0, 64)}"` : "";
+}
