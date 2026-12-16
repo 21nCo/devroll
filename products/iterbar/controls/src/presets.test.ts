@@ -149,6 +149,24 @@ describe("the page's config", () => {
     expect(getDevControlsConfig().groups).toEqual(["Session"]);
   });
 
+  it.each([false, "config", 3])("ignores a page config that is not an object (%j), reporting it once", async (raw) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    (globalThis as Record<symbol, unknown>)[DEV_CONTROLS_CONFIG_KEY] = raw;
+    const { api } = getDevControlsRegistry();
+    expect(api.presets()).toEqual([]);
+    expect(api.shortcut()).toBeNull();
+    expect(api.groups()).toEqual([]);
+    expect((await api.runPreset("p").catch((reason: DevControlError) => reason) as DevControlError).code).toBe("unknown_preset");
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses holes in a hand-set config", () => {
+    expect(() => setDevControlsConfig({ presets: [{ id: "p", label: "P", steps: new Array(1) }] })).toThrow(/step 0 needs a control/);
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => setDevControlsConfig({ presets: [, { id: "p", label: "P", steps: [] }] as never })).toThrow(/presets\[0\] needs an id/);
+    expect(() => setDevControlsConfig({ groups: new Array(1) })).toThrow(/groups must be an array of strings/);
+  });
+
   it("ignores a malformed page config with one console error", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     (globalThis as Record<symbol, unknown>)[DEV_CONTROLS_CONFIG_KEY] = { presets: "nope" };

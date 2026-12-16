@@ -5,7 +5,7 @@ import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
 import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
-import { checkControlsOption, controlsConfigStatement, type ControlsConfig, type ControlsOption } from "./controls-config.js";
+import { checkControlsOption, controlsConfigStatement, type ControlsOption } from "./controls-config.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -44,6 +44,12 @@ export interface IterbarPluginOptions {
 /** What a page imports to show the bar where Vite does not serve the HTML (SvelteKit's `src/hooks.client.ts`). */
 export const CLIENT_ID = "@iterbar/vite/client";
 const RESOLVED_CLIENT_ID = "\0iterbar:client";
+/**
+ * The module that sets the project's dev controls config on the page. Each HTML page loads it at the top of its
+ * `<head>`, so it runs before the app's entry module, and the client module imports it for pages Vite does not serve.
+ */
+export const CONTROLS_CONFIG_ID = "@iterbar/vite/controls-config";
+const RESOLVED_CONTROLS_CONFIG_ID = "\0iterbar:controls-config";
 const BAR_ID = "@iterbar/bar";
 /** This file, so the bar resolves from the plugin's own dependencies rather than the app's. */
 const PLUGIN_FILE = fileURLToPath(import.meta.url);
@@ -72,12 +78,12 @@ function withBase(base: string, path: string): string {
  */
 function clientModule(
   configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
-  controls: ControlsConfig | null,
+  controls: boolean,
 ): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
   const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence},`;
-  return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
-${controls ? `\n// The project's dev controls config, which @iterbar/controls reads for presets, group order and the shortcut.\n${controlsConfigStatement(controls)}` : ""}
+  return `${controls ? `import ${JSON.stringify(CONTROLS_CONFIG_ID)};\n` : ""}import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
+
 async function readConfig() {
   try {
     const response = await fetch(${JSON.stringify(configUrl)}, { cache: "no-store", credentials: "same-origin" });
@@ -262,6 +268,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         // A server render gets the package's empty module: the bar lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
       }
+      if (source === CONTROLS_CONFIG_ID || source === RESOLVED_CONTROLS_CONFIG_ID) {
+        return resolveOptions?.ssr ? null : RESOLVED_CONTROLS_CONFIG_ID;
+      }
       if (source === BAR_ID && importer === RESOLVED_CLIENT_ID) {
         return this.resolve(source, PLUGIN_FILE, { ...resolveOptions, skipSelf: true });
       }
@@ -274,10 +283,14 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       async handler(id) {
         const config = this.environment.getTopLevelConfig();
         if (building(config)) return null;
+        if (id === RESOLVED_CONTROLS_CONFIG_ID) {
+          // The project's dev controls config, which @iterbar/controls reads for presets, group order and the shortcut.
+          return controls ? controlsConfigStatement(controls) : "export {};\n";
+        }
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
             withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
-            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence, controls,
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence, controls !== null,
           );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {
@@ -311,7 +324,14 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         attrs: { type: "module", src: withBase(server.config.base, `@id/${CLIENT_ID}`) },
         injectTo: "body",
       };
-      return [tag];
+      if (!controls) return [tag];
+      // First in <head>: module scripts run in document order, so the config is set before the app's entry runs.
+      const config: HtmlTagDescriptor = {
+        tag: "script",
+        attrs: { type: "module", src: withBase(server.config.base, `@id/${CONTROLS_CONFIG_ID}`) },
+        injectTo: "head-prepend",
+      };
+      return [config, tag];
     },
 
     configureServer(server) {

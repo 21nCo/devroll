@@ -265,7 +265,14 @@ iterbar({
   their controls were registered.
 - `shortcut`: one or more modifiers (`Mod`, `Ctrl`, `Alt`, `Shift`, `Meta`;
   `Mod` is Cmd on macOS and Ctrl elsewhere), at least one of them other than
-  `Shift`, and one key, joined by `+`.
+  `Shift`, and one key, joined by `+`. The key is a letter (A to Z), a digit,
+  an ASCII punctuation character, F1 to F12, or one of `Escape`, `Enter`,
+  `Space`, `Tab`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`,
+  `PageDown` and the arrow keys (`ArrowUp` ...).
+
+Each HTML page loads the config first in its `<head>`, so it is set before the
+app's entry runs. Apps that render their own HTML (SvelteKit) get it through
+`@iterbar/vite/client`, ahead of the bar.
 
 The plugin checks the option when it is created and throws on an unknown key,
 a step without `control`, input that is not JSON, or a shortcut that is not a

@@ -50,10 +50,14 @@ const MAX_LABEL_LENGTH = 120;
 
 /** Modifiers in the order a shortcut is written back; `Mod` is Cmd on macOS and Ctrl elsewhere. */
 const MODIFIERS = ["Mod", "Ctrl", "Alt", "Shift", "Meta"] as const;
-const MODIFIER_ALIASES: Record<string, (typeof MODIFIERS)[number]> = {
-  mod: "Mod", ctrl: "Ctrl", control: "Ctrl", alt: "Alt", option: "Alt", shift: "Shift", meta: "Meta", cmd: "Meta", command: "Meta",
-};
-const NAMED_KEYS = ["Escape", "Enter", "Space", "Tab", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+const MODIFIER_ALIASES = new Map<string, (typeof MODIFIERS)[number]>([
+  ["mod", "Mod"], ["ctrl", "Ctrl"], ["control", "Ctrl"], ["alt", "Alt"], ["option", "Alt"], ["shift", "Shift"],
+  ["meta", "Meta"], ["cmd", "Meta"], ["command", "Meta"],
+]);
+const NAMED_KEYS = [
+  "Escape", "Enter", "Space", "Tab", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+];
 
 /**
  * Checks the plugin's `controls` option and returns the frozen config the page gets. Throws a TypeError naming the
@@ -71,7 +75,8 @@ export function checkControlsOption(option: unknown): ControlsConfig {
   if (!Array.isArray(presets)) return fail("controls.presets", "must be an array");
   if (presets.length > MAX_PRESETS) return fail("controls.presets", `may list at most ${MAX_PRESETS} presets`);
   const ids = new Set<string>();
-  const checkedPresets = presets.map((preset: unknown, index) => {
+  // Array.from visits every position, so a hole in a sparse array is checked (and refused) like `undefined`.
+  const checkedPresets = Array.from(presets as unknown[], (preset, index) => {
     const path = `controls.presets[${index}]`;
     if (!isPlainObject(preset)) return fail(path, "must be an object");
     checkKeys(preset, path, ["id", "label", "steps"], fail);
@@ -85,7 +90,7 @@ export function checkControlsOption(option: unknown): ControlsConfig {
     if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_PRESET_STEPS) {
       return fail(`${path}.steps`, `must list 1 to ${MAX_PRESET_STEPS} steps`);
     }
-    const checkedSteps = steps.map((step: unknown, stepIndex) => {
+    const checkedSteps = Array.from(steps as unknown[], (step, stepIndex) => {
       const stepPath = `${path}.steps[${stepIndex}]`;
       if (!isPlainObject(step)) return fail(stepPath, "must be an object");
       checkKeys(step, stepPath, ["control", "input"], fail);
@@ -95,8 +100,9 @@ export function checkControlsOption(option: unknown): ControlsConfig {
         return fail(`${stepPath}.control`, "must be a control id: 1 to 64 letters, digits, '.', '_', ':' or '-'");
       }
       if (input === undefined) return Object.freeze({ control });
-      if (!isJson(input, new Set())) return fail(`${stepPath}.input`, "must be JSON");
-      return Object.freeze({ control, input: JSON.parse(JSON.stringify(input)) as ControlsJson });
+      const copy = jsonCopy(input, new Set());
+      if (copy === NOT_JSON) return fail(`${stepPath}.input`, "must be JSON");
+      return Object.freeze({ control, input: copy });
     });
     return Object.freeze({ id, label, steps: Object.freeze(checkedSteps) });
   });
@@ -104,7 +110,7 @@ export function checkControlsOption(option: unknown): ControlsConfig {
   if (!Array.isArray(groups)) return fail("controls.groups", "must be an array of group names");
   if (groups.length > MAX_GROUPS) return fail("controls.groups", `may list at most ${MAX_GROUPS} groups`);
   const seenGroups = new Set<string>();
-  for (const [index, group] of groups.entries()) {
+  for (const [index, group] of Array.from(groups as unknown[]).entries()) {
     if (!isText(group)) return fail(`controls.groups[${index}]`, `must be a non-empty string of at most ${MAX_LABEL_LENGTH} characters`);
     if (seenGroups.has(group)) return fail(`controls.groups[${index}]`, `repeats the group "${group}"`);
     seenGroups.add(group);
@@ -133,7 +139,7 @@ function checkShortcut(shortcut: unknown, fail: (path: string, problem: string) 
   const key = normalizeKey(parts.pop()!.trim());
   const modifiers = new Set<(typeof MODIFIERS)[number]>();
   for (const part of parts) {
-    const modifier = MODIFIER_ALIASES[part.trim().toLowerCase()];
+    const modifier = MODIFIER_ALIASES.get(part.trim().toLowerCase());
     if (!modifier || modifiers.has(modifier)) return notCombination();
     modifiers.add(modifier);
   }
@@ -167,17 +173,35 @@ function isText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= MAX_LABEL_LENGTH;
 }
 
-/** True for null, booleans, finite numbers, strings, and arrays and plain objects of those, without cycles. */
-function isJson(value: unknown, seen: Set<object>): boolean {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value !== "object" || seen.has(value)) return false;
-  seen.add(value);
-  const ok = Array.isArray(value)
-    ? Object.keys(value).length === value.length && value.every((item) => isJson(item, seen))
-    : isPlainObject(value) && Object.values(value).every((item) => isJson(item, seen));
-  seen.delete(value);
-  return ok;
+const NOT_JSON = Symbol("not JSON");
+
+/**
+ * A copy of `value` when it is JSON: null, booleans, finite numbers, strings, and arrays and plain objects of those,
+ * without cycles, holes, symbol keys or accessors. Each property is read once, from its descriptor, so what is checked
+ * is what is copied. An own `__proto__` key stays an own key.
+ */
+function jsonCopy(value: unknown, path: Set<object>): ControlsJson | typeof NOT_JSON {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : NOT_JSON;
+  if (typeof value !== "object" || path.has(value)) return NOT_JSON;
+  if (!Array.isArray(value) && !isPlainObject(value)) return NOT_JSON;
+  if (Object.getOwnPropertySymbols(value).length) return NOT_JSON;
+  path.add(value);
+  try {
+    const keys = Array.isArray(value) ? Array.from(value, (_item, index) => String(index)) : Object.keys(value);
+    const copy: Record<string, ControlsJson> = {};
+    const items: ControlsJson[] = [];
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      const item = descriptor && "value" in descriptor ? jsonCopy(descriptor.value, path) : NOT_JSON;
+      if (item === NOT_JSON) return NOT_JSON;
+      if (Array.isArray(value)) items.push(item);
+      else Object.defineProperty(copy, key, { value: item, enumerable: true, writable: true, configurable: true });
+    }
+    return Array.isArray(value) ? items : copy;
+  } finally {
+    path.delete(value);
+  }
 }
 
 /**
@@ -185,7 +209,8 @@ function isJson(value: unknown, seen: Set<object>): boolean {
  * `@iterbar/controls` reads it (its `DEV_CONTROLS_CONFIG_KEY`).
  */
 export function controlsConfigStatement(config: ControlsConfig): string {
-  // `<` is escaped so the module stays safe if a server ever inlines it in a <script> element.
-  const json = JSON.stringify(config).replace(/</g, "\\u003c");
-  return `Object.defineProperty(globalThis, Symbol.for("iterbar.controls.config.v1"), { value: ${json}, configurable: true, writable: true });\n`;
+  // The JSON goes in as a string that JSON.parse reads, not as an object literal, where a `"__proto__"` key would set
+  // the prototype instead of a key. `<` is escaped so the module stays safe if it is ever inlined in a <script> element.
+  const literal = JSON.stringify(JSON.stringify(config)).replace(/</g, "\\u003c");
+  return `Object.defineProperty(globalThis, Symbol.for("iterbar.controls.config.v1"), { value: JSON.parse(${literal}), configurable: true, writable: true });\n`;
 }

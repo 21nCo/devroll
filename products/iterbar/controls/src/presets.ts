@@ -67,19 +67,20 @@ export function normalizeDevControlsConfig(raw: unknown): DevControlsConfig {
   if (typeof raw !== "object" || Array.isArray(raw)) return problem("it must be an object");
   const { presets = [], groups = [], shortcut = null } = raw as Record<string, unknown>;
   if (!Array.isArray(presets)) return problem("presets must be an array");
-  if (!Array.isArray(groups) || !groups.every((group) => typeof group === "string")) {
+  // Array.from visits every position, so a hole in a sparse array is refused like `undefined`.
+  if (!Array.isArray(groups) || !Array.from(groups as unknown[]).every((group) => typeof group === "string")) {
     return problem("groups must be an array of strings");
   }
   if (shortcut !== null && typeof shortcut !== "string") return problem("shortcut must be a string");
   const ids = new Set<string>();
-  const copies = presets.map((preset: unknown, index): DevControlPreset => {
+  const copies = Array.from(presets as unknown[], (preset, index): DevControlPreset => {
     const { id, label, steps } = (typeof preset === "object" && preset !== null ? preset : {}) as Record<string, unknown>;
     if (typeof id !== "string" || !id) return problem(`presets[${index}] needs an id`);
     if (ids.has(id)) return problem(`preset "${id}" is listed twice`);
     ids.add(id);
     if (typeof label !== "string" || !label) return problem(`preset "${id}" needs a label`);
     if (!Array.isArray(steps)) return problem(`preset "${id}" needs a steps array`);
-    const stepCopies = steps.map((step: unknown, stepIndex): DevControlPresetStep => {
+    const stepCopies = Array.from(steps as unknown[], (step, stepIndex): DevControlPresetStep => {
       const { control, input } = (typeof step === "object" && step !== null ? step : {}) as Record<string, unknown>;
       if (typeof control !== "string" || !control) return problem(`preset "${id}" step ${stepIndex} needs a control`);
       if (input === undefined) return Object.freeze({ control });
@@ -103,18 +104,29 @@ export function normalizeDevControlsConfig(raw: unknown): DevControlsConfig {
  */
 export function getDevControlsConfig(): DevControlsConfig {
   const raw = (globalThis as Record<symbol, unknown>)[DEV_CONTROLS_CONFIG_KEY];
-  if (typeof raw !== "object" || raw === null) return normalizeDevControlsConfig(raw);
+  if (raw === undefined || raw === null) return EMPTY_CONFIG;
+  if (typeof raw !== "object") return ignored(raw, new TypeError("Iterbar controls config: it must be an object"));
   const known = checked.get(raw);
   if (known) return known;
   let config: DevControlsConfig;
   try {
     config = normalizeDevControlsConfig(raw);
   } catch (error) {
-    console.error("Iterbar: the dev controls config is ignored:", error);
-    config = EMPTY_CONFIG;
+    config = ignored(raw, error);
   }
   checked.set(raw, config);
   return config;
+}
+
+/** The last malformed primitive config reported, so each one is reported once. */
+let reportedPrimitive: { value: unknown } | null = null;
+
+function ignored(raw: unknown, error: unknown): DevControlsConfig {
+  if (typeof raw === "object" || !reportedPrimitive || !Object.is(reportedPrimitive.value, raw)) {
+    console.error("Iterbar: the dev controls config is ignored:", error);
+    if (typeof raw !== "object") reportedPrimitive = { value: raw };
+  }
+  return EMPTY_CONFIG;
 }
 
 /**
