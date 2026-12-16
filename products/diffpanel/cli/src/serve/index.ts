@@ -220,7 +220,7 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
     // A transport failure may occur before the daemon receives the request.
     const failure = error as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | null;
     const code = failure?.cause?.code ?? failure?.code;
-    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "retry";
+    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET") return "retry";
     throw error;
   }
 }
@@ -232,6 +232,7 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
     const contents = await readOptional(ownerPath, signal);
     return contents === null ? null : parseLockOwner(contents) ?? "unresolved";
   };
+  let timeoutCause: unknown;
 
   try {
     let owner = await readOwner();
@@ -263,31 +264,35 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
 
     let waitingForRelease = false;
     for (;;) {
-      const info: Discovery | { error: unknown } | null = waitingForRelease
+      const info: Discovery | null = waitingForRelease
         ? null
-        : await readDiscovery(home, signal).catch((error: unknown) => ({ error }));
+        : await readDiscovery(home, signal).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          // The new owner may still be replacing a leftover daemon file.
+          timeoutCause = error;
+          return null;
+        });
       const ownsLock = await stillOwnsLock();
       if (ownsLock === false) return true;
-      if (ownsLock === true && info) {
-        if ("error" in info) throw info.error;
-        if (info.lockOwnerToken === ownerToken) {
-          const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
-            .catch((error: unknown) => ({ error }));
-          // A response can come from a replacement that bound the same port during the request.
-          const ownsLockAfterResponse = await stillOwnsLock();
-          if (ownsLockAfterResponse === false) return true;
-          if (ownsLockAfterResponse === true) {
-            if (typeof outcome === "object") throw outcome.error;
-            waitingForRelease = outcome === "wait";
-          }
+      if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
+        timeoutCause = undefined;
+        const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
+          .catch((error: unknown) => ({ error }));
+        // A response can come from a replacement that bound the same port during the request.
+        const ownsLockAfterResponse = await stillOwnsLock();
+        if (ownsLockAfterResponse === false) return true;
+        if (ownsLockAfterResponse === true) {
+          if (typeof outcome === "object") throw outcome.error;
+          waitingForRelease = outcome === "wait";
         }
       }
       await sleep(STOP_POLL_MS, undefined, { signal });
     }
   } catch (error) {
-    if (signal.aborted) throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, { cause: error });
-    throw error;
+    if (!signal.aborted) throw error;
+    timeoutCause ??= error;
   }
+  throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, { cause: timeoutCause });
 }
 
 export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {

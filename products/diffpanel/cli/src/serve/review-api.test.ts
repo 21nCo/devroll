@@ -16,6 +16,7 @@ const reviewerPath = `/r/${encodeURIComponent(reviewId)}`;
 const collection = "/api/reviews";
 const review = `${collection}${reviewerPath.slice(2)}`;
 const events = `${review}/events`;
+const stopTimeoutMessage = "Timed out stopping the Diffpanel daemon after 5000 ms.";
 
 async function expectLifetimeLockReleased(home: string) {
   await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -23,6 +24,10 @@ async function expectLifetimeLockReleased(home: string) {
 
 async function expectStopPending(...stops: Promise<unknown>[]) {
   await expect(Promise.race([...stops, sleep(150, "pending")])).resolves.toBe("pending");
+}
+
+function settlesWithin(...promises: Promise<unknown>[]) {
+  return Promise.race([...promises, sleep(1_000, "pending", { ref: false })]);
 }
 
 function fixture(revision = 1, id = reviewId): ReviewRequest {
@@ -70,6 +75,23 @@ describe("Diffpanel review HTTP contract", () => {
     const headers = new Headers(init.headers);
     if (native) headers.set("authorization", `Bearer ${daemon.info.token}`);
     return fetch(`${daemon.url}${path}`, { signal: AbortSignal.timeout(8_000), ...init, headers });
+  }
+
+  async function expectNoReviews(init?: RequestInit, native = true) {
+    const response = await call(collection, init, native);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+  }
+
+  async function expectStopWaitsFor(release: () => Promise<void>): Promise<boolean> {
+    const stopping = stopReviewDaemon(home);
+    try {
+      await expectStopPending(stopping);
+    } finally {
+      await release();
+      await stopping;
+    }
+    return stopping;
   }
 
   // Node's fetch owns Sec-Fetch-Mode and normalizes Host.
@@ -249,7 +271,7 @@ describe("Diffpanel review HTTP contract", () => {
     const response = await post(collection, fixture(1, id + "c"));
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { message: "Encoded review ID exceeds the URL length limit" } });
-    expect(await (await call(collection)).json()).toEqual([]);
+    await expectNoReviews();
     const segment = encodeURIComponent(id);
     const receipt = await seed(1, id, `/r/${segment}`, `${collection}/${segment}`);
     expect((await call(new URL(receipt.apiUrl).pathname)).status).toBe(200);
@@ -271,7 +293,7 @@ describe("Diffpanel review HTTP contract", () => {
       headers: { origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
       body: JSON.stringify(fixture()),
     }, false)).status).toBe(401);
-    expect(await (await call(collection)).json()).toEqual([]);
+    await expectNoReviews();
   });
 
   it("opens a posted page and serves packaged assets and the API to its own origin", async () => {
@@ -294,7 +316,7 @@ describe("Diffpanel review HTTP contract", () => {
     await writeFile(privateFile, "// Outside the web directory");
     await symlink(privateFile, join(build, "assets", "outside.js"));
     expect((await call("/assets/outside.js")).status).toBe(404);
-    expect(await (await call(collection, { headers: pageHeaders }, false)).json()).toEqual([]);
+    await expectNoReviews({ headers: pageHeaders }, false);
     const published = await call(collection, {
       method: "POST", headers: { ...pageHeaders, origin: daemon.url, "content-type": "application/json" },
       body: JSON.stringify(fixture()),
@@ -356,7 +378,7 @@ describe("Diffpanel review HTTP contract", () => {
       expect(response.status).toBe(503);
       expect(JSON.parse(response.body)).toMatchObject({ error: { code: "starting" } });
     });
-    expect(await (await call(collection)).json()).toEqual([]);
+    await expectNoReviews();
   }, 12_000);
 
   it("waits for the lifetime lock on both the first and concurrent stop", async () => {
@@ -374,7 +396,7 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, true]);
     await expectLifetimeLockReleased(home);
     daemon = await startReviewDaemon({ home, port: 0 });
-    expect(await (await call(collection)).json()).toEqual([]);
+    await expectNoReviews();
   }, 12_000);
 
   it.each([
@@ -400,8 +422,7 @@ describe("Diffpanel review HTTP contract", () => {
         createdAt: new Date().toISOString(),
       }));
     }
-    await expect(Promise.race([stopReviewDaemon(home), sleep(1_000, "pending", { ref: false })]))
-      .resolves.toBe(false);
+    await expect(settlesWithin(stopReviewDaemon(home))).resolves.toBe(false);
   });
 
   it.each(["ownerless", "malformed"])("waits for an unresolved %s lock directory to clear", async (state) => {
@@ -414,18 +435,13 @@ describe("Diffpanel review HTTP contract", () => {
       const old = new Date(Date.now() - 301_000);
       await utimes(lock, old, old);
     }
-    const stopping = stopReviewDaemon(home);
-    try {
-      await expectStopPending(stopping);
-    } finally {
-      await rm(lock, { recursive: true });
-      await stopping;
-    }
-    await expect(stopping).resolves.toBe(false);
+    expect(await expectStopWaitsFor(() => rm(lock, { recursive: true }))).toBe(false);
     await expectLifetimeLockReleased(home);
   });
 
-  it.each(["absent discovery", "stale discovery", "unpublished owner"])("stops once startup publishes a matching owner and discovery (%s)", async (state) => {
+  it.each([
+    "absent discovery", "stale discovery", "corrupt discovery", "unreadable discovery", "unpublished owner",
+  ])("stops once startup publishes a matching owner and discovery (%s)", async (state) => {
     const discovery = join(home, "daemon.json");
     const owner = join(home, "daemon.lock", "owner.json");
     const publication = state === "unpublished owner" ? owner : discovery;
@@ -434,15 +450,12 @@ describe("Diffpanel review HTTP contract", () => {
     await rename(publication, staged);
     if (state === "stale discovery") {
       await writeFile(discovery, JSON.stringify({ ...daemon.info, lockOwnerToken: "test-previous-lock-owner" }));
+    } else if (state === "corrupt discovery") {
+      await writeFile(discovery, "{");
+    } else if (state === "unreadable discovery") {
+      await symlink(discovery, discovery);
     }
-    const stopping = stopReviewDaemon(home);
-    try {
-      await expectStopPending(stopping);
-    } finally {
-      await rename(staged, publication);
-      await stopping;
-    }
-    expect(await stopping).toBe(true);
+    expect(await expectStopWaitsFor(() => rename(staged, publication))).toBe(true);
     await expectLifetimeLockReleased(home);
   });
 
@@ -462,7 +475,7 @@ describe("Diffpanel review HTTP contract", () => {
     try {
       expect(await stopReviewDaemon(home)).toBe(true);
       expect(send).toHaveBeenCalledTimes(1);
-      expect(await (await call(collection)).json()).toEqual([]);
+      await expectNoReviews();
     } finally {
       send.mockRestore();
     }
@@ -498,7 +511,7 @@ describe("Diffpanel review HTTP contract", () => {
       await finishing?.catch(() => undefined);
     }
     daemon = await startReviewDaemon({ home, port: 0 });
-    expect(await (await call(collection)).json()).toEqual([]);
+    await expectNoReviews();
   }, 12_000);
 
   it("finishes if the observed owner exits and leaves its lock behind", async () => {
@@ -516,11 +529,10 @@ describe("Diffpanel review HTTP contract", () => {
       await once(child, "spawn");
       await writeFile(ownerPath, JSON.stringify({ token: owner.token, pid: child.pid, createdAt: new Date().toISOString() }));
       const stopping = stopReviewDaemon(home);
-      await expect(Promise.race([shutdown, stopping, sleep(1_000, "pending", { ref: false })]))
-        .resolves.toBeUndefined();
+      await expect(settlesWithin(shutdown, stopping)).resolves.toBeUndefined();
       child.stdin.end();
       await exited;
-      await expect(Promise.race([stopping, sleep(1_000, "pending", { ref: false })])).resolves.toBe(true);
+      await expect(settlesWithin(stopping)).resolves.toBe(true);
       await expect(access(ownerPath)).resolves.toBeUndefined();
     } finally {
       child.stdin.end();
@@ -529,7 +541,7 @@ describe("Diffpanel review HTTP contract", () => {
     }
   });
 
-  it.each(["starting", "ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"])("retries %s before completing shutdown", async (outcome) => {
+  it.each(["starting", "ECONNREFUSED", "ECONNRESET", "EPIPE", "UND_ERR_SOCKET"])("retries %s before completing shutdown", async (outcome) => {
     const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
       if (outcome === "starting") return Response.json({ error: { code: "starting" } }, { status: 503 });
       throw new TypeError("Test request failed before delivery", { cause: { code: outcome } });
@@ -545,7 +557,15 @@ describe("Diffpanel review HTTP contract", () => {
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
     await withPausedStore(async () => {
-      await expect(stopReviewDaemon(home)).rejects.toThrow("Timed out stopping the Diffpanel daemon after 5000 ms.");
+      await expect(stopReviewDaemon(home)).rejects.toThrow(stopTimeoutMessage);
+    });
+  }, 12_000);
+
+  it("reports the discovery error as the cause if shutdown times out before valid discovery", async () => {
+    await writeFile(join(home, "daemon.json"), "{}");
+    await expect(stopReviewDaemon(home)).rejects.toMatchObject({
+      message: stopTimeoutMessage,
+      cause: { message: "Invalid Diffpanel daemon file" },
     });
   }, 12_000);
 });
