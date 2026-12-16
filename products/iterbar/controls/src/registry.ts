@@ -1,6 +1,6 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
-import { getDevClock, resolveDevClockTime, type DevClock } from "./clock.js";
+import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import { frozenJsonCopy, type JsonValue } from "./json.js";
 
 /** The control kinds this version supports. */
@@ -247,12 +247,13 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
     return { ...base, options: Object.freeze(copies), initial };
   }
   if (kind === "time") {
-    const options = raw.options ?? {};
+    const options = raw.options === undefined ? {} : raw.options;
     if (typeof options !== "object" || options === null || Array.isArray(options)
       || Object.keys(options).some((key) => key !== "presets")) {
       return invalid("options must be an object with only presets");
     }
-    const presets = (options as { presets?: unknown }).presets ?? [];
+    const given = (options as { presets?: unknown }).presets;
+    const presets = given === undefined ? [] : given;
     if (!Array.isArray(presets) || presets.length > MAX_TIME_PRESETS) return invalid(`presets must list at most ${MAX_TIME_PRESETS} presets`);
     const copies: TimePreset[] = [];
     for (const preset of presets as unknown[]) {
@@ -284,6 +285,8 @@ export class DevControlsRegistry {
   readonly #now: () => number;
   #clock: DevClock | undefined;
   #clockWatchers = 0;
+  /** The clock state a clock-change snapshot is built from, while it is being built. */
+  #clockState: DevClockState | undefined;
   #stopClockWatch: (() => void) | undefined;
   /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
@@ -515,7 +518,20 @@ export class DevControlsRegistry {
    * list. The registry listens once while it has time controls; returns the function that releases this control's hold.
    */
   #watchClock(): () => void {
-    if (this.#clockWatchers++ === 0) this.#stopClockWatch = this.#devClock().onChange(() => this.#notify());
+    if (this.#clockWatchers++ === 0) {
+      this.#stopClockWatch = this.#devClock().onChange((state) => {
+        // The snapshot shows this change's state, even when a listener has already moved the clock on.
+        if (!this.#listeners.size) return;
+        this.#clockState = state;
+        let snapshot: DevControlsSnapshot;
+        try {
+          snapshot = this.getSnapshot();
+        } finally {
+          this.#clockState = undefined;
+        }
+        this.#notify(snapshot);
+      });
+    }
     return () => {
       if (--this.#clockWatchers > 0) return;
       const stop = this.#stopClockWatch;
@@ -530,7 +546,7 @@ export class DevControlsRegistry {
 
   #stateOf(record: ControlRecord): JsonValue {
     if (record.definition.kind !== "time") return record.state;
-    const { time, offset, frozen } = this.#devClock().state();
+    const { time, offset, frozen } = this.#clockState ?? this.#devClock().state();
     return Object.freeze({ time: new Date(time).toISOString(), offset, frozen });
   }
 
@@ -580,11 +596,11 @@ export class DevControlsRegistry {
     if (stop) callSafely(stop);
   }
 
-  #notify(): void {
+  #notify(snapshot?: DevControlsSnapshot): void {
     if (!this.#listeners.size) return;
     // One snapshot per change, delivered in order: a change a listener makes is delivered after the current snapshot
     // has reached every listener, so every listener sees every change and never an older snapshot after a newer one.
-    this.#pending.push(this.getSnapshot());
+    this.#pending.push(snapshot ?? this.getSnapshot());
     if (this.#notifying) return;
     this.#notifying = true;
     try {

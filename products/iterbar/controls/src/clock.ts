@@ -24,7 +24,8 @@ export interface DevClockOptions {
 /** The largest time a `Date` can hold, in either direction from the epoch. */
 const MAX_TIME = 8.64e15;
 const TIME_OF_DAY = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
-const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/;
+/** A date-time, with a four-digit year or the signed six-digit one `Date.toISOString()` gives far from today. */
+const DATE_TIME = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T\d{2}:\d{2}/;
 
 /**
  * A dev clock: the real time plus an offset, or a frozen time. Each method that changes it calls the
@@ -71,7 +72,7 @@ export class DevClock {
    * one keeps running from it. Throws a `RangeError` for a time it cannot read.
    */
   setTime(time: DevClockTime): void {
-    this.update({ time });
+    this.update({ time: resolveDevClockTime(time, this.now()) });
   }
 
   /**
@@ -83,6 +84,8 @@ export class DevClock {
     const { time, frozen } = changes;
     if (frozen !== undefined && typeof frozen !== "boolean") throw new TypeError("frozen must be true or false");
     const target = time === undefined ? undefined : resolveDevClockTime(time, this.now());
+    // Without a time, a clock already frozen or running as asked is left alone (re-reading it could move it by a tick).
+    if (target === undefined && (frozen === undefined || frozen === (this.#frozenAt !== undefined))) return;
     this.#change(() => {
       const at = target ?? this.now();
       if (frozen ?? this.#frozenAt !== undefined) {
@@ -168,9 +171,11 @@ export class DevClock {
  * hour a daylight-saving change jumps over) lands where `Date` puts it, after the jump.
  */
 export function resolveDevClockTime(time: DevClockTime, reference: number): number {
-  let result = Number.NaN;
-  if (isDate(time)) {
-    result = Date.prototype.getTime.call(time);
+  // A Date, from this realm or another (an iframe), gives its own time.
+  const date = dateTime(time);
+  let result = date ?? Number.NaN;
+  if (date !== undefined) {
+    // Already read.
   } else if (typeof time === "number") {
     result = time;
   } else if (typeof time === "string") {
@@ -210,9 +215,14 @@ export function now(): number {
   return getDevClock().now();
 }
 
-function isDate(value: unknown): value is Date {
-  // Also true for a Date from another realm (an iframe), which instanceof misses.
-  return Object.prototype.toString.call(value) === "[object Date]";
+/** A Date's time (`NaN` for an invalid one), from any realm; `undefined` for anything that is not a Date. */
+function dateTime(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    return Date.prototype.getTime.call(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function isCalendarDate(year: number, month: number, day: number): boolean {
@@ -233,7 +243,7 @@ function clampTime(time: number): number {
 function describe(time: unknown): string {
   if (typeof time === "string") return JSON.stringify(time.slice(0, 64));
   if (typeof time === "number") return String(time);
-  return isDate(time) ? "Invalid Date" : typeof time;
+  return dateTime(time) !== undefined ? "Invalid Date" : time === null ? "null" : typeof time;
 }
 
 function isClockLike(value: unknown): boolean {

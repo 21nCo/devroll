@@ -149,11 +149,33 @@ describe("the dev clock", () => {
     [9e15],
     [new Date(Number.NaN)],
     [{}],
-  ])("refuses to read %s and leaves the clock alone", (time) => {
+    [undefined],
+    [null],
+    [{ [Symbol.toStringTag]: "Date" }],
+  ])("refuses to read case %# and leaves the clock alone", (time) => {
     const clock = new DevClock();
     clock.setOffset(HOUR);
     expect(() => clock.setTime(time as never)).toThrow(RangeError);
     expect(clock.now()).toBe(START + HOUR);
+  });
+
+  it("reads the signed six-digit years toISOString gives, and a Date with a custom tag", () => {
+    const far = Date.UTC(10_000, 0, 1);
+    expect(resolveDevClockTime(new Date(far).toISOString(), START)).toBe(far);
+    expect(() => resolveDevClockTime("+010000-02-30T00:00:00.000Z", START)).toThrow(RangeError);
+    const tagged = Object.assign(new Date(far), { [Symbol.toStringTag]: "Moment" });
+    expect(resolveDevClockTime(tagged, START)).toBe(far);
+  });
+
+  it("leaves a clock alone when asked to freeze or run as it already does", () => {
+    let real = START;
+    const clock = new DevClock({ realNow: () => real++ });
+    const listener = vi.fn();
+    clock.onChange(listener);
+    clock.update({ frozen: false });
+    clock.update({});
+    expect(listener).not.toHaveBeenCalled();
+    expect(clock.state().offset).toBe(0);
   });
 
   it("reads the leap day of a leap year", () => {
@@ -443,6 +465,19 @@ describe("the time control", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it("builds each snapshot from its own clock change when an app listener moves the clock on", () => {
+    const { clock, registry, api } = setup();
+    clock.onChange((state) => {
+      if (state.offset === 1) clock.setOffset(2);
+    });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const offsets: unknown[] = [];
+    api.subscribe((snapshot) => offsets.push((snapshot.controls[0]!.state as { offset: number }).offset));
+    clock.setOffset(1);
+    expect(offsets).toEqual([1, 2]);
+    expect(api.state("clock")).toMatchObject({ offset: 2 });
+  });
+
   it("sends one snapshot for a run that sets the time and freezes the clock", async () => {
     const { registry, api } = setup();
     registry.register({ id: "clock", label: "App time", kind: "time" });
@@ -468,6 +503,8 @@ describe("the time control", () => {
 
   it.each([
     [{ options: [] }, /options must be an object/],
+    [{ options: null }, /options must be an object/],
+    [{ options: { presets: null } }, /presets must list/],
     [{ options: { presets: [], other: 1 } }, /options must be an object/],
     [{ options: { presets: "17:00" } }, /presets must list/],
     [{ options: { presets: Array.from({ length: 21 }, () => ({ label: "x", time: "17:00" })) } }, /presets must list/],
