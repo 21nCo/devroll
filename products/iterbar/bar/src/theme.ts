@@ -770,6 +770,25 @@ button.link {
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .copy[data-copied] { color: var(--ib-success-text); border-color: var(--ib-success); }
 
+/* The Dev sheet: presets first, then a section per group of the page's dev controls. */
+.dev { display: grid; gap: 16px; }
+.dev-groups { display: grid; gap: 16px; }
+.dev-section { display: grid; gap: 8px; }
+.dev-section .section-title { margin: 0; }
+.dev-presets, .dev-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dev-control { display: grid; gap: 4px; }
+.dev-control > button { justify-self: start; }
+.dev-field { display: flex; align-items: center; gap: 8px; }
+.dev-field > label, .dev-label { flex: 1; min-width: 0; font-weight: 500; }
+.dev-field select { max-width: 60%; }
+.dev-field input[type="datetime-local"] { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--ib-surface);
+  border: 1px solid var(--ib-border); border-radius: 6px; padding: 3px 8px; min-height: var(--ib-hit); }
+.dev-toggle { align-items: center; }
+.dev-time { display: grid; gap: 6px; }
+.dev-value { font: var(--ib-text-xs)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; color: var(--ib-fg2); }
+.dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow-wrap: anywhere; }
+.dev-status[data-ok="false"] { color: var(--ib-danger-text); }
+
 /* The settings sheet. */
 .settings { display: grid; gap: 16px; }
 .settings-status { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--ib-surface); border: 1px solid var(--ib-border); font-size: var(--ib-text-xs); }
