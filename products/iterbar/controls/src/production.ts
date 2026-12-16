@@ -4,7 +4,7 @@
 // drop each control's handler with the call that passes it. This module must never contain the registry's marker
 // string: `iterbar check` fails a build whose output does.
 import {
-  DevControlError, type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlRun, type DevControlsApi,
+  DevControlError, type DevControlInfo, type DevControlRun, type DevControlsApi,
   type DevControlsRegistryOptions, type DevControlsSnapshot,
 } from "./definition.js";
 import type { JsonValue } from "./json.js";
@@ -56,7 +56,6 @@ export {
   DEV_CONTROLS_CONFIG_KEY,
   getDevControlsConfig,
   normalizeDevControlsConfig,
-  setDevControlsConfig,
   type DevControlPreset,
   type DevControlPresetRun,
   type DevControlPresetStep,
@@ -73,7 +72,7 @@ function unknown(id: string): DevControlError {
 
 /** In production, a registry that keeps nothing: it lists no controls, and every run or state read is of an unknown control. */
 export class DevControlsRegistry {
-  readonly register: (definition: DevControlDefinition, handler: DevControlHandler) => () => void = () => unregistered;
+  readonly register: import("./registry.js").DevControlsRegistry["register"] = () => unregistered;
   readonly list: () => DevControlInfo[] = () => [];
   readonly run: (id: string, input?: JsonValue) => Promise<DevControlRun> = (id) => Promise.reject(unknown(id));
   readonly state: (id: string) => JsonValue = (id) => {
@@ -113,3 +112,9 @@ export function getDevControlsRegistry(): DevControlsRegistry {
  * nothing. The calls a page makes to it can be dropped from the bundle.
  */
 export const registerDevControl: typeof import("./registry.js").registerDevControl = /* @__NO_SIDE_EFFECTS__ */ () => unregistered;
+
+/**
+ * In production, sets nothing: no config is kept and no page global is installed, so a page's presets are left out of
+ * the bundle with the call that passes them.
+ */
+export const setDevControlsConfig: typeof import("./presets.js").setDevControlsConfig = /* @__NO_SIDE_EFFECTS__ */ () => {};

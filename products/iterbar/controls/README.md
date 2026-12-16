@@ -205,7 +205,9 @@ condition, and `iterbar()` from `@iterbar/vite` in every `vite build`, resolve
 `@iterbar/controls` to a module with the same exports and no registry:
 `registerDevControl` keeps and calls nothing and returns an unregister function
 that does nothing, `getDevControlsRegistry()` lists no controls and installs no
-page global, and `installControlsApi` returns false. The bundler drops a
+page global, `setDevControlsConfig` keeps nothing (so presets list empty), and
+`installControlsApi` returns false. The dev clock stays: `now()` reads the
+real time unless code moves the clock itself. The bundler drops a
 handler written inline in the `registerDevControl` call with the call. A
 handler kept elsewhere (in an object of handlers, or passed through a dynamic
 `import()` of the package) never runs but can stay in the bundle as unused

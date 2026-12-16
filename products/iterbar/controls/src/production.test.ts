@@ -42,6 +42,23 @@ describe("the production module", () => {
     expect(production.getDevControlsRegistry().getSnapshot()).toEqual({ controls: [], log: [] });
   });
 
+  it("takes a time control without a handler, as the development registry does", () => {
+    const unregister = production.getDevControlsRegistry().register({ id: "clock", label: "Clock", kind: "time" });
+    unregister();
+    expect(production.registerDevControl({ id: "clock", label: "Clock", kind: "time" })()).toBeUndefined();
+    expect(production.getDevControlsRegistry().api.list()).toEqual([]);
+  });
+
+  it("keeps no controls config and installs no config global", async () => {
+    production.setDevControlsConfig({ presets: [{ id: "busy", label: "Busy", steps: [{ control: "a" }] }], groups: ["Inbox"], shortcut: "Alt+D" });
+    expect(Object.getOwnPropertySymbols(globalThis)).not.toContain(production.DEV_CONTROLS_CONFIG_KEY);
+    const registry = production.getDevControlsRegistry();
+    expect(registry.api.presets()).toEqual([]);
+    expect(registry.api.groups()).toEqual([]);
+    expect(registry.api.shortcut()).toBeNull();
+    await expect(registry.api.runPreset("busy")).rejects.toMatchObject({ code: "unknown_preset" });
+  });
+
   it("gives a registry that keeps nothing", async () => {
     const registry = production.getDevControlsRegistry();
     expect(production.getDevControlsRegistry()).toBe(registry);
