@@ -41,7 +41,7 @@ export interface ToolContext {
   readonly onError: (error: unknown) => void;
 }
 
-function success(structured: Record<string, unknown>, extra: readonly ContentBlock[] = []): CallToolResult {
+export function success(structured: Record<string, unknown>, extra: readonly ContentBlock[] = []): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }, ...extra], structuredContent: structured };
 }
 
@@ -52,7 +52,7 @@ function failure(error: IterbarToolError): CallToolResult {
 }
 
 /** Runs a tool body, turning every failure into a typed tool error; unexpected ones are also reported. */
-async function run(context: ToolContext, body: () => Promise<CallToolResult>): Promise<CallToolResult> {
+export async function run(context: ToolContext, body: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
     return await body();
   } catch (error) {
@@ -63,7 +63,7 @@ async function run(context: ToolContext, body: () => Promise<CallToolResult>): P
 }
 
 /** The reply author for this connection: the agent, named after the MCP client when it says who it is. */
-function agentAuthor(server: McpServer): ReplyAuthor {
+export function agentAuthor(server: McpServer): ReplyAuthor {
   const name = server.server.getClientVersion()?.name?.trim().slice(0, 100);
   return { kind: "agent", name: name || null };
 }
@@ -174,15 +174,18 @@ export function registerTools(context: ToolContext): void {
     // Lists every item updated at or after `since`; observe() uses it to keep a cursor small enough to issue.
     const relist = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since });
     if (!filtered) {
-      const items = await client.listFeedback();
+      // The control runs agents made on the dev page are listed next to the feedback; they are not events.
+      const { items, controlRuns } = await client.listFeedbackAndRuns();
       if (cursor) {
         // Every listed event is shown to the agent, so the cursor may move past all of them.
         const observed = await observe(cursor, items, relist);
-        return success({ items: observed.items, events: describeEvents(observed.events), cursor: encodeCursor(observed.cursor) });
+        return success({
+          items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor),
+        });
       }
       // A second listing proves when the first was committed, so the cursor keeps only the newest events by key.
       const observed = await observe(cursorProvenBy(items), await client.listFeedback(), relist);
-      return success({ items: observed.items, cursor: encodeCursor(observed.cursor) });
+      return success({ items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor) });
     }
     // The agent sees only the filtered items, so the cursor must not count anything else as seen: an agent's cursor
     // comes back unchanged. Without one, the cursor starts now; it is taken before the filtered listing, so an item

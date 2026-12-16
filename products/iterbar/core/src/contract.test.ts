@@ -121,6 +121,15 @@ interface Case {
   readonly message?: RegExp;
 }
 
+const controlInfo = {
+  id: "theme", label: "Theme", group: "Look", kind: "select",
+  options: [{ id: "light", label: "Light" }, { id: "dark", label: "Dark" }], state: "light",
+};
+const controlRun = {
+  schemaVersion: 2, id: "cr_mj1abc_1_a1b2c3", kind: "control_run", pageUrl: "http://localhost:5173/inbox", controlId: "theme",
+  input: "dark", ok: true, state: "dark", agent: "test-agent", createdAt,
+};
+
 const cases: Case[] = [
   // primitives
   { schema: "schemaVersionSchema", valid: 2, invalid: "2", path: "" },
@@ -391,6 +400,98 @@ const cases: Case[] = [
     invalid: { schemaVersion: 2, type: "slots.reported", report: { ...slotReport, slots: [{ ...slotState, mounts: 0 }] } },
     path: "report.slots.0.mounts",
   },
+  {
+    schema: "controlIdSchema",
+    valid: "seed.urgent:v2",
+    invalid: "-seed",
+    path: "",
+  },
+  {
+    schema: "controlInfoSchema",
+    valid: controlInfo,
+    invalid: { ...controlInfo, id: "has space" },
+    path: "id",
+  },
+  {
+    schema: "controlsListSchema",
+    valid: { controls: [controlInfo], groups: ["Look"], presets: [{ id: "dark-mode", label: "Dark mode" }] },
+    invalid: { controls: [{ ...controlInfo, state: undefined }] },
+    path: "controls.0.state",
+  },
+  {
+    schema: "controlStatesSchema",
+    valid: { states: [{ id: "theme", state: "dark" }] },
+    invalid: { states: [{ id: "", state: "dark" }] },
+    path: "states.0.id",
+  },
+  {
+    schema: "pageControlRunSchema",
+    valid: { ok: true, input: "dark", result: { applied: true }, state: "dark" },
+    invalid: { ok: "yes" },
+    path: "ok",
+  },
+  {
+    schema: "controlRunEntrySchema",
+    valid: controlRun,
+    invalid: { ...controlRun, agent: undefined },
+    path: "agent",
+  },
+  {
+    schema: "controlRunResponseSchema",
+    valid: { schemaVersion: 2, run: controlRun },
+    invalid: { schemaVersion: 2, run: { ...controlRun, kind: "comment" } },
+    path: "run.kind",
+  },
+  {
+    schema: "controlRunListResponseSchema",
+    valid: { schemaVersion: 2, runs: [controlRun] },
+    invalid: { schemaVersion: 2, runs: [{ ...controlRun, pageUrl: "file:///x" }] },
+    path: "runs.0.pageUrl",
+  },
+  {
+    schema: "controlRunRequestSchema",
+    valid: { schemaVersion: 2, controlId: "theme", input: "dark", pageUrl: "http://localhost:5173/inbox", agent: "test-agent" },
+    invalid: { schemaVersion: 2, controlId: "theme", agent: 7 },
+    path: "agent",
+  },
+  {
+    schema: "controlsQuerySchema",
+    valid: { pageUrl: "http://localhost:5173/inbox", controlId: "theme" },
+    invalid: { controlId: "../theme" },
+    path: "controlId",
+  },
+  {
+    schema: "controlsListResponseSchema",
+    valid: { schemaVersion: 2, pageUrl: "http://localhost:5173/inbox", controls: [controlInfo] },
+    invalid: { schemaVersion: 2, controls: [controlInfo] },
+    path: "pageUrl",
+  },
+  {
+    schema: "controlStateResponseSchema",
+    valid: { schemaVersion: 2, pageUrl: "http://localhost:5173/inbox", states: [{ id: "theme", state: "dark" }] },
+    invalid: { schemaVersion: 2, pageUrl: "http://localhost:5173/inbox", states: "dark" },
+    path: "states",
+  },
+  {
+    schema: "controlsRequestSchema",
+    valid: { schemaVersion: 2, type: "controls.request", requestId: "cq_1", op: "run", controlId: "theme", input: "dark" },
+    invalid: { schemaVersion: 2, type: "controls.request", requestId: "cq_1", op: "eval" },
+    path: "op",
+  },
+  {
+    schema: "pageMessageSchema",
+    variant: "controls.page",
+    valid: { schemaVersion: 2, type: "controls.page", pageUrl: "http://localhost:5173/inbox" },
+    invalid: { schemaVersion: 2, type: "controls.page", pageUrl: "javascript:alert(1)" },
+    path: "pageUrl",
+  },
+  {
+    schema: "pageMessageSchema",
+    variant: "controls.response",
+    valid: { schemaVersion: 2, type: "controls.response", requestId: "cq_1", error: { code: "unknown_control", message: "No such control" } },
+    invalid: { schemaVersion: 2, type: "controls.response", requestId: "" },
+    path: "requestId",
+  },
 ];
 
 const label = "msg";
@@ -445,7 +546,7 @@ describe("fixture coverage", () => {
     const unions = Object.entries(api).flatMap(([name, value]): [string, z.ZodDiscriminatedUnion][] =>
       value instanceof z.ZodDiscriminatedUnion ? [[name, value]] : []);
     expect(unions.map(([name]) => name).sort())
-      .toEqual(["attachmentRefSchema", "daemonEventSchema", "feedbackDraftSchema", "feedbackSchema"]);
+      .toEqual(["attachmentRefSchema", "daemonEventSchema", "feedbackDraftSchema", "feedbackSchema", "pageMessageSchema"]);
     for (const [name, union] of unions) {
       const key = union.def.discriminator;
       const unionCases = cases.filter((testCase) => testCase.schema === name);

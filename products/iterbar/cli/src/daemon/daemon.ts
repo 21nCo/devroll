@@ -12,6 +12,7 @@ import {
 } from "@iterbar/core";
 import { removeFile, syncDirectory, temporaryPath, writeNewFile } from "../store/files.js";
 import { openFeedbackStore } from "../store/index.js";
+import { ControlPages, ControlRunLog } from "./controls.js";
 import { EventHub } from "./events.js";
 import { toHttpError } from "./http.js";
 import { handleRoute, KeyedSerializer, matchRoute, SlotRegistry } from "./routes.js";
@@ -28,6 +29,8 @@ export interface StartDaemonOptions {
   readonly onError?: (error: unknown) => void;
   /** Wall clock in epoch milliseconds for the store's timestamps; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** How long a dev page gets to answer a control request; defaults to 10 seconds. */
+  readonly controlTimeoutMs?: number;
 }
 
 export interface RunningDaemon {
@@ -52,7 +55,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const store = await openFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
   const slots = new SlotRegistry();
   const statusChanges = new KeyedSerializer();
-  const events = new EventHub();
+  const controls = new ControlPages(options.controlTimeoutMs === undefined ? {} : { timeoutMs: options.controlTimeoutMs });
+  const controlRuns = new ControlRunLog(store.paths.directory, store.paths.tmpDirectory, options.now);
+  const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
 
   return startOwnedLocalDaemon({
     name: "iterbar",
@@ -71,7 +76,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     onClose: () => store.close(),
     routes: {
       match: matchRoute,
-      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges }),
+      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns }),
     },
     upgrade: {
       readToken: (request) => tokenFromWebSocketProtocols(request.headers["sec-websocket-protocol"]),
@@ -80,7 +85,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
         events.accept(request, socket, head);
         return true;
       },
-      close: () => events.close(),
+      close: () => {
+        controls.close();
+        return events.close();
+      },
     },
   }, {
     async stage(data, mode) {

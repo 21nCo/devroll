@@ -39,6 +39,7 @@ import {
   type SlotReport,
 } from "@iterbar/core";
 import type { FeedbackFiles, FeedbackStore } from "../store/index.js";
+import { controlHandlers, LISTED_CONTROL_RUNS, type ControlPages, type ControlRunLog } from "./controls.js";
 import type { EventHub } from "./events.js";
 import { readJson } from "./http.js";
 
@@ -101,6 +102,9 @@ export interface RouteContext extends LocalRouteContext<DaemonInfo> {
   readonly events: EventHub;
   /** Serializes status changes per feedback id. */
   readonly statusChanges: KeyedSerializer;
+  /** The dev pages with controls, connected on `/events`. */
+  readonly controls: ControlPages;
+  readonly controlRuns: ControlRunLog;
 }
 
 type RouteHandler = (context: RouteContext) => Promise<void>;
@@ -232,7 +236,11 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
   },
 
   async listFeedback(context) {
-    const body: FeedbackListResponse = { schemaVersion: SCHEMA_VERSION, items: await context.store.list(listQuery(context.url)) };
+    const query = listQuery(context.url);
+    const items = await context.store.list(query);
+    // Control runs are listed with the feedback; a filtered listing is a lookup of items only.
+    const controlRuns = Object.keys(query).length === 0 ? await context.controlRuns.list(LISTED_CONTROL_RUNS) : undefined;
+    const body: FeedbackListResponse = { schemaVersion: SCHEMA_VERSION, items, ...(controlRuns ? { controlRuns } : {}) };
     sendJson(context.response, 200, body, context.headers);
   },
 
@@ -338,6 +346,8 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
       return Promise.reject(error);
     }
   },
+
+  ...controlHandlers,
 
   /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
   events() {

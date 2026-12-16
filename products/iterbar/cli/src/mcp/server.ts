@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { packageVersion } from "../version.js";
+import { registerControlTools } from "./controls.js";
 import { DaemonClient } from "./daemon-client.js";
 import { HANDLED_EVENT_RULE, registerTools, SESSION_RULE } from "./tools.js";
 
@@ -62,13 +63,15 @@ export function createIterbarMcpServer(options: IterbarMcpServerOptions): Iterba
   const server = new McpServer(ITERBAR_MCP_SERVER_INFO, { instructions: ITERBAR_MCP_INSTRUCTIONS });
   const closing = new AbortController();
   server.server.onclose = () => closing.abort(new Error("The MCP server closed"));
-  registerTools({
+  const context = {
     server,
     client,
     closing: closing.signal,
     heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
     onError: options.onError ?? defaultOnError,
-  });
+  };
+  registerTools(context);
+  registerControlTools(context);
   let closed: Promise<void> | undefined;
   return {
     server,
