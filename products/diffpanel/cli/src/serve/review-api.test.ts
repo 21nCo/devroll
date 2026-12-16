@@ -18,8 +18,12 @@ const review = `${collection}${reviewerPath.slice(2)}`;
 const events = `${review}/events`;
 const stopTimeoutMessage = "Timed out stopping the Diffpanel daemon after 5000 ms.";
 
-async function expectLifetimeLockReleased(home: string) {
-  await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+async function expectMissing(path: string) {
+  await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+}
+
+function expectLifetimeLockReleased(home: string) {
+  return expectMissing(join(home, "daemon.lock"));
 }
 
 async function expectStopPending(...stops: Promise<unknown>[]) {
@@ -330,7 +334,7 @@ describe("Diffpanel review HTTP contract", () => {
     const collisionHome = join(home, "second");
     await expect(startReviewDaemon({ home: collisionHome, port: daemon.info.port }))
       .rejects.toThrow(`port ${daemon.info.port} is already in use`);
-    await expect(access(join(collisionHome, "daemon.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expectMissing(join(collisionHome, "daemon.json"));
     const discovery = join(home, "daemon.json");
     expect(JSON.parse(await readFile(discovery, "utf8"))).toMatchObject({
       host: "127.0.0.1", port: daemon.info.port, token: daemon.info.token,
@@ -341,7 +345,7 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await stopReviewDaemon(home)).toBe(true);
     expect((await stream.read()).done).toBe(true);
     await daemon.closed;
-    await expect(access(discovery)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectMissing(discovery);
     expect(await stopReviewDaemon(home)).toBe(false);
   }, 12_000);
 
@@ -386,9 +390,7 @@ describe("Diffpanel review HTTP contract", () => {
     let stoppingAgain!: Promise<boolean>;
     await withPausedStore(async () => {
       stopping = stopReviewDaemon(home);
-      await vi.waitFor(async () => {
-        await expect(access(join(home, "daemon.json"))).rejects.toMatchObject({ code: "ENOENT" });
-      });
+      await vi.waitFor(() => expectMissing(join(home, "daemon.json")));
       await expect(access(join(home, "daemon.lock", "owner.json"))).resolves.toBeUndefined();
       stoppingAgain = stopReviewDaemon(home);
       await expectStopPending(stopping, stoppingAgain);
