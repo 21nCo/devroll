@@ -474,6 +474,7 @@ export class IterbarBarElement extends ElementBase {
     this.#agentRuns = new AgentRuns({
       send: (message) => this.#connection?.sendPageMessage(message) ?? false,
       pageUrl: () => (/^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null),
+      location: () => location.href,
       onRun: () => this.#dev.refresh(),
     });
     this.#dev = new DevSheet({

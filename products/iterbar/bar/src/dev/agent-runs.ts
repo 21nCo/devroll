@@ -1,6 +1,6 @@
 import { SCHEMA_VERSION, type ControlsRequest, type PageMessage } from "@iterbar/core";
 import { h } from "../dom.js";
-import { readControlsApi, type DevControlsPageApi, type DevControlView } from "./dev-sheet.js";
+import { jsonText, readControlsApi, runStatus, type DevControlsPageApi, type DevControlView } from "./dev-sheet.js";
 
 /** Agent runs the Dev sheet lists, newest first. */
 export const RECENT_AGENT_RUNS = 10;
@@ -8,8 +8,17 @@ export const RECENT_AGENT_RUNS = 10;
 /** Longest error message an answer carries, as the daemon's schema allows. */
 const MAX_ERROR_LENGTH = 2000;
 
-/** Longest result or error text a listed run shows. */
-const MAX_TEXT_LENGTH = 200;
+/** Largest serialized `input`, `result` or `state` a run's answer carries, as much as the daemon stores of one. */
+export const MAX_ANSWER_VALUE_BYTES = 8 * 1024;
+
+/** Largest answer sent; the daemon closes a socket whose message passes 32 MiB, so a larger one is refused here. */
+export const MAX_ANSWER_BYTES = 30 * 1024 * 1024;
+
+/** Longest id or label the daemon's control list takes; longer presets and groups are left out of the list. */
+const MAX_WIRE_TEXT = 200;
+
+/** Most controls, groups or presets the daemon's control list takes. */
+const MAX_WIRE_ITEMS = 256;
 
 /** A control run an agent asked for through the daemon, as the Dev sheet lists it. */
 export interface AgentRun {
@@ -32,6 +41,11 @@ export interface AgentRunsOptions {
   readonly send: (message: PageMessage) => boolean;
   /** The page's URL as the daemon knows it, or `null` when it is not http or https. */
   readonly pageUrl: () => string | null;
+  /**
+   * The page's full location, fragment included; a change registers the page anew even where `pageUrl` stays the same
+   * (a hash route). Defaults to `pageUrl`.
+   */
+  readonly location?: () => string | null;
   /** Called after each agent run, so the sheet shows it. */
   readonly onRun?: (run: AgentRun) => void;
   /** The page's controls API; the default reads `window.__ITERBAR__.controls`. */
@@ -58,15 +72,16 @@ function errorCode(error: unknown): string {
   return typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "internal";
 }
 
-function shortText(value: unknown): string {
-  let text: string;
-  try {
-    text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
-  } catch {
-    text = String(value);
-  }
-  return text.length > MAX_TEXT_LENGTH ? `${text.slice(0, MAX_TEXT_LENGTH - 1)}…` : text;
+const utf8 = new TextEncoder();
+
+/** A run's value as the answer carries it: a larger one is replaced by the marker the daemon stores in its place. */
+function bounded(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  const bytes = utf8.encode(JSON.stringify(value)).length;
+  return bytes <= MAX_ANSWER_VALUE_BYTES ? value : { "iterbar.truncated": true, bytes };
 }
+
+const fits = (text: string) => text.length > 0 && text.length <= MAX_WIRE_TEXT;
 
 /** A new registration id: random, since the page may not be a secure context (no `crypto.randomUUID`). */
 function newPageId(): string {
@@ -93,6 +108,19 @@ function controlInfo(control: DevControlView) {
 }
 
 /**
+ * The page's controls, groups and presets as the daemon's list takes them. The registry bounds controls itself; the
+ * config's groups and presets are not bounded there, so one the list cannot carry is left out rather than making the
+ * daemon refuse the whole list (agents do not run presets).
+ */
+function controlsList(api: DevControlsPageApi) {
+  return {
+    controls: api.list().slice(0, MAX_WIRE_ITEMS).map(controlInfo),
+    groups: api.groups().filter(fits).slice(0, MAX_WIRE_ITEMS),
+    presets: api.presets().filter(({ id, label }) => fits(id) && fits(label)).slice(0, MAX_WIRE_ITEMS).map(({ id, label }) => ({ id, label })),
+  };
+}
+
+/**
  * Agents' control requests on the daemon connection. The page says hello once it has controls (again after each
  * reconnect or navigation), then answers the list, run and state requests the daemon relays through the page's
  * controls registry. A request for an earlier registration of the page, or for a control the page does not declare,
@@ -104,8 +132,14 @@ export class AgentRuns {
   readonly #options: AgentRunsOptions;
   readonly #list = h("ol", { class: "dev-agent-runs", "data-role": "agent-runs-list" });
   /** The registration the daemon knows this page by; `null` until a hello went out on the current connection. */
-  #registration: { readonly pageId: string; readonly pageUrl: string } | null = null;
+  #registration: { readonly pageId: string; readonly pageUrl: string; readonly location: string } | null = null;
   #runs: AgentRun[] = [];
+  /** Agent runs whose answer has not gone out; a new hello waits for them, or the daemon would drop their answers. */
+  #running = 0;
+  /** A hello was asked for while runs were going; it goes out once they end. */
+  #announceLater = false;
+  /** The latest agent run of each control, so the next one starts only once it ended. */
+  readonly #chains = new Map<string, Promise<unknown>>();
   /** The latest agent run of each control that reached its handler, by control id. */
   readonly #marks = new Map<string, { readonly seq: number; readonly agent: string | null }>();
 
@@ -123,24 +157,55 @@ export class AgentRuns {
   /** The connection (re)opened: the daemon knows no registration of this page on it yet. */
   connected(): void {
     this.#registration = null;
+    this.#announceLater = false;
     this.announce();
   }
 
   /** The connection closed or changed: requests made on it are no longer this page's to answer. */
   disconnected(): void {
     this.#registration = null;
+    this.#announceLater = false;
   }
 
   /**
-   * Tells the daemon this page has controls, unless it already knows this page at its current URL. Called when the
-   * connection opens, when the page's controls appear and when the page navigates.
+   * Tells the daemon this page has controls, unless it already knows this page at its current location. Called when
+   * the connection opens, when the page's controls appear and when the page navigates. While an agent run is going
+   * (its handler may itself change the URL) the hello waits until the run's answer is sent: a hello ends the requests
+   * the daemon has pending on this page. Requests arriving meanwhile for a page that moved are refused.
    */
   announce(): void {
+    if (this.#running > 0) {
+      this.#announceLater = true;
+      return;
+    }
     const pageUrl = this.#options.pageUrl();
-    if (pageUrl === null || pageUrl === this.#registration?.pageUrl || !this.#api()) return;
+    const location = this.#location();
+    if (pageUrl === null || location === null || location === this.#registration?.location || !this.#hasControls()) return;
     const pageId = newPageId();
     if (this.#options.send({ schemaVersion: SCHEMA_VERSION, type: "controls.page", pageUrl, pageId })) {
-      this.#registration = { pageId, pageUrl };
+      this.#registration = { pageId, pageUrl, location };
+    }
+  }
+
+  #location(): string | null {
+    return (this.#options.location ?? this.#options.pageUrl)();
+  }
+
+  /** Whether the page has controls now: an API left with none does not make the page the agents' default. */
+  #hasControls(): boolean {
+    try {
+      return (this.#api()?.list().length ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Refuses a request for a registration the page no longer has: it navigated, reloaded or reconnected since. */
+  #checkRegistration(request: ControlsRequest): void {
+    const registration = this.#registration;
+    if (!registration || request.pageId !== registration.pageId || request.pageUrl !== registration.pageUrl
+      || this.#options.pageUrl() !== registration.pageUrl || this.#location() !== registration.location) {
+      throw new Refusal("page_changed", "The page navigated or reloaded since the request was made");
     }
   }
 
@@ -152,8 +217,24 @@ export class AgentRuns {
 
   /** Answers one request from the daemon. */
   async handle(request: ControlsRequest): Promise<void> {
-    const answer = await this.#answer(request);
-    this.#options.send({ schemaVersion: SCHEMA_VERSION, type: "controls.response", requestId: request.requestId, ...answer });
+    const run = request.op === "run";
+    if (run) this.#running += 1;
+    try {
+      let message = JSON.stringify({ schemaVersion: SCHEMA_VERSION, type: "controls.response", requestId: request.requestId, ...await this.#answer(request) });
+      if (utf8.encode(message).length > MAX_ANSWER_BYTES) {
+        message = JSON.stringify({
+          schemaVersion: SCHEMA_VERSION, type: "controls.response", requestId: request.requestId,
+          error: { code: "too_large", message: `The page's answer to the ${request.op} request is larger than the daemon takes` },
+        });
+      }
+      this.#options.send(JSON.parse(message) as PageMessage);
+    } finally {
+      if (run) this.#running -= 1;
+      if (this.#running === 0 && this.#announceLater) {
+        this.#announceLater = false;
+        this.announce();
+      }
+    }
   }
 
   #api(): DevControlsPageApi | null {
@@ -166,17 +247,12 @@ export class AgentRuns {
 
   async #answer(request: ControlsRequest): Promise<Answer> {
     try {
-      const registration = this.#registration;
-      // A request made before the page navigated (or reconnected) names a registration it no longer has.
-      if (!registration || request.pageId !== registration.pageId || request.pageUrl !== registration.pageUrl
-        || this.#options.pageUrl() !== registration.pageUrl) {
-        throw new Refusal("page_changed", "The page navigated or reloaded since the request was made");
-      }
+      this.#checkRegistration(request);
       const api = this.#api();
       if (!api) throw new Refusal("no_controls", "The page has no dev controls");
       switch (request.op) {
         case "list":
-          return { result: { controls: api.list().map(controlInfo), groups: [...api.groups()], presets: api.presets().map(({ id, label }) => ({ id, label })) } };
+          return { result: controlsList(api) };
         case "state": {
           const controls = api.list();
           if (request.controlId === undefined) return { result: { states: controls.map(({ id, state }) => ({ id, state: state ?? null })) } };
@@ -201,11 +277,24 @@ export class AgentRuns {
   async #run(api: DevControlsPageApi, request: ControlsRequest): Promise<unknown> {
     if (request.controlId === undefined) throw new Refusal("invalid_input", "A run request names no control");
     const id = request.controlId;
-    const control = this.#declared(api.list(), id);
+    // Agent runs of one control take turns, and each checks the page is still the one the request was for right
+    // before its handler is called: an earlier run may have navigated.
+    const previous = this.#chains.get(id) ?? Promise.resolve();
+    const turn = previous.then(() => {
+      this.#checkRegistration(request);
+      const control = this.#declared(api.list(), id);
+      return { control, run: request.input === undefined ? api.run(id) : api.run(id, request.input) };
+    });
+    const settled = turn.then(({ run }) => run).then(() => undefined, () => undefined);
+    this.#chains.set(id, settled);
+    void settled.then(() => {
+      if (this.#chains.get(id) === settled) this.#chains.delete(id);
+    });
+    const { control, run: running } = await turn;
     const agent = request.agent ?? null;
     let run;
     try {
-      run = request.input === undefined ? await api.run(id) : await api.run(id, request.input);
+      run = await running;
     } catch (error) {
       // Refused by the registry before anything ran (wrong input, a control replaced meanwhile).
       this.#remember({ controlId: id, label: control.label, agent, ok: false, text: errorMessage(error), seq: null });
@@ -217,22 +306,20 @@ export class AgentRuns {
     } catch {
       // The run happened; its answer goes without the state.
     }
-    this.#marks.set(id, { seq: run.seq, agent });
-    this.#remember({
-      controlId: id, label: control.label, agent, ok: run.ok, seq: run.seq,
-      text: run.ok ? (run.result === undefined || run.result === null ? "Done." : `Done: ${shortText(run.result)}`) : run.error || "The control failed.",
-    });
+    // Runs can finish out of order (a replaced control's): only a later run takes the mark.
+    if ((this.#marks.get(id)?.seq ?? 0) < run.seq) this.#marks.set(id, { seq: run.seq, agent });
+    this.#remember({ controlId: id, label: control.label, agent, ok: run.ok, seq: run.seq, text: runStatus(run).text });
     return {
       ok: run.ok,
-      ...(run.input === undefined ? {} : { input: run.input }),
-      ...(run.result === undefined ? {} : { result: run.result }),
+      ...(run.input === undefined ? {} : { input: bounded(run.input) }),
+      ...(run.result === undefined ? {} : { result: bounded(run.result) }),
       ...(run.error === undefined ? {} : { error: run.error.slice(0, MAX_ERROR_LENGTH) }),
-      ...(state === undefined ? {} : { state }),
+      ...(state === undefined ? {} : { state: bounded(state) }),
     };
   }
 
   #remember(run: Omit<AgentRun, "time">): void {
-    const entry: AgentRun = { ...run, text: shortText(run.text), time: new Date((this.#options.now ?? Date.now)()).toISOString() };
+    const entry: AgentRun = { ...run, text: jsonText(run.text), time: new Date((this.#options.now ?? Date.now)()).toISOString() };
     this.#runs = [entry, ...this.#runs].slice(0, RECENT_AGENT_RUNS);
     this.#render();
     try {
@@ -250,7 +337,8 @@ export class AgentRuns {
         h("span", { class: "dev-label" }, run.label),
         h("span", { class: "muted", "data-role": "agent-run-by" }, ` Run by ${agentLabel(run.agent)} `),
         h("time", { class: "muted", datetime: run.time }, time.toLocaleTimeString()),
-        h("p", { class: "dev-status", "data-ok": String(run.ok) }, run.text));
+        // The outcome is said in words, not only by color: a handler's error may read like a success.
+        h("p", { class: "dev-status", "data-ok": String(run.ok) }, run.ok ? run.text : `Failed: ${run.text}`));
     }));
   }
 }

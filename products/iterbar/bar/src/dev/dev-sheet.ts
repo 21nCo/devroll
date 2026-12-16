@@ -78,7 +78,7 @@ export interface DevSheetOptions {
   };
 }
 
-interface Status {
+export interface Status {
   readonly ok: boolean;
   readonly text: string;
   /** The action log entry it came from, or for a refused run the last entry seen when it was refused. */
@@ -96,7 +96,8 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function jsonText(value: unknown): string {
+/** A value as short text: a string as it is, anything else as JSON, cut off past 200 characters. */
+export function jsonText(value: unknown): string {
   let text: string;
   try {
     text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
@@ -107,7 +108,7 @@ function jsonText(value: unknown): string {
 }
 
 /** What a finished run shows under its control. */
-function runStatus(run: DevControlRunView): Status {
+export function runStatus(run: DevControlRunView): Status {
   if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
   return { ok: true, text: run.result === undefined || run.result === null ? "Done." : `Done: ${jsonText(run.result)}`, seq: run.seq };
 }

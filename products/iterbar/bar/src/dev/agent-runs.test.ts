@@ -136,6 +136,78 @@ describe("AgentRuns", () => {
     expect(calls).toEqual([]);
   });
 
+  it("holds a new hello until a run whose handler changed the URL has answered, so the daemon takes the answer", async () => {
+    registry.register({ id: "route", label: "Go to settings", group: "Data", kind: "action" }, () => {
+      url = "http://localhost:3000/settings";
+      runs.announce();
+      return "moved";
+    });
+    const response = await ask("run", { controlId: "route", agent: "test-agent" });
+    expect(response.result).toMatchObject({ ok: true, result: "moved" });
+    const order = link.sent.map((message) => message.type);
+    expect(order.slice(-2)).toEqual(["controls.response", "controls.page"]);
+    expect(link.hello()).toMatchObject({ pageUrl: "http://localhost:3000/settings" });
+  });
+
+  it("refuses an agent run queued behind one that navigated, before its handler is called", async () => {
+    let release!: () => void;
+    registry.register({ id: "slow", label: "Slow", group: "Data", kind: "action" }, () => new Promise<void>((resolve) => {
+      release = () => {
+        url = "http://localhost:3000/settings";
+        resolve();
+      };
+    }));
+    const first = link.request("run", { controlId: "slow" });
+    const second = link.request("run", { controlId: "slow" });
+    const answered = Promise.all([runs.handle(first), runs.handle(second)]);
+    await settle();
+    release();
+    await answered;
+    expect(link.answer(first.requestId)!.result).toMatchObject({ ok: true });
+    expect(link.answer(second.requestId)!.error).toMatchObject({ code: "page_changed" });
+    expect(registry.log().filter((run) => run.id === "slow")).toHaveLength(1);
+  });
+
+  it("registers anew when only the fragment changes, and never for a page left without controls", async () => {
+    let href = "http://localhost:3000/#/inbox";
+    const sent: PageMessage[] = [];
+    const hashRuns = new AgentRuns({ send: (message) => (sent.push(message), true), pageUrl: () => "http://localhost:3000/", location: () => href });
+    hashRuns.connected();
+    href = "http://localhost:3000/#/settings";
+    hashRuns.announce();
+    const hellos = sent.filter((message) => message.type === "controls.page") as { pageId: string }[];
+    expect(hellos).toHaveLength(2);
+    expect(hellos[0]!.pageId).not.toBe(hellos[1]!.pageId);
+
+    const empty = createDevControlsRegistry({ now: () => 0 });
+    const pageApi = { schemaVersion: 2, getSnapshot: () => ({ schemaVersion: 2, slots: [], warnings: [] }), select: () => {}, subscribe: () => () => {} };
+    installControlsApi(empty, pageApi);
+    (window as unknown as Record<string, unknown>)[PAGE_API] = pageApi;
+    const before = link.sent.length;
+    runs.connected();
+    expect(link.sent).toHaveLength(before);
+  });
+
+  it("keeps answers within what the daemon takes", async () => {
+    registry.register({ id: "big", label: "Big", group: "Data", kind: "action" }, () => "x".repeat(20_000));
+    expect((await ask("run", { controlId: "big" })).result).toMatchObject({ ok: true, result: { "iterbar.truncated": true, bytes: 20_002 } });
+    expect(runs.runs[0]!.text.length).toBeLessThanOrEqual(200);
+  });
+
+  it("leaves out of the list a configured preset or group the daemon's list cannot carry", async () => {
+    const long = "L".repeat(201);
+    const wide = createDevControlsRegistry({ now: () => 0, config: () => normalizeDevControlsConfig({
+      presets: [{ id: "ok", label: "Fine", steps: [] }, { id: "long", label: long, steps: [] }], groups: [long, "Data"],
+    }) });
+    wide.register({ id: "seed", label: "Seed", group: "Data", kind: "action" }, () => {});
+    const pageApi = { schemaVersion: 2, getSnapshot: () => ({ schemaVersion: 2, slots: [], warnings: [] }), select: () => {}, subscribe: () => () => {} };
+    installControlsApi(wide, pageApi);
+    (window as unknown as Record<string, unknown>)[PAGE_API] = pageApi;
+    const listed = (await ask("list")).result as { presets: unknown[]; groups: string[] };
+    expect(listed.presets).toEqual([{ id: "ok", label: "Fine" }]);
+    expect(listed.groups).toEqual(["Data"]);
+  });
+
   it("answers a state request from the registry, for one control or all", async () => {
     await registry.run("theme", "dark");
     expect((await ask("state", { controlId: "theme" })).result).toEqual({ states: [{ id: "theme", state: "dark" }] });
@@ -185,6 +257,8 @@ describe("AgentRuns", () => {
     shared.refresh();
     expect(mark("theme").textContent).toBe("Run by an agent");
     expect(list().map((item) => item.dataset.control)).toEqual(["theme", "seed"]);
+    await ask("run", { controlId: "boom", agent: "test-agent" });
+    expect(list()[0]!.querySelector(".dev-status")!.textContent).toBe("Failed: test failure");
 
     // A run from the page itself takes the control's latest run, so the mark goes.
     shared.element.querySelector<HTMLButtonElement>('[data-control="seed"] [data-role=control-run]')!.click();

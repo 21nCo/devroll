@@ -94,7 +94,8 @@ rather than `event.target` (the bar itself).
   shortcut.
 - **Agent runs**: once the page has controls and the bar is connected, the
   bar registers the page with the daemon (again after each reconnect or
-  navigation) and answers the agents' `list_controls`, `run_control` and
+  navigation, hash routes included, once any agent run in progress has
+  answered) and answers the agents' `list_controls`, `run_control` and
   `get_control_state` requests the daemon relays, through the same
   `window.__ITERBAR__.controls`. A run of a control the page does not
   declare is answered `unknown_control`, and a request made before the page
