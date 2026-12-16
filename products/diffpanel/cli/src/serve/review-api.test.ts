@@ -659,8 +659,11 @@ describe("Diffpanel review HTTP contract", () => {
     await expectLifetimeLockReleased(home);
   }, 12_000);
 
-  it("reports a timeout with the refusal as its cause if the daemon stays running", async () => {
-    const send = interceptShutdownFetch(async () => new Response(null, { status: 401 }));
+  it.each([0, 3_750])("reports a timeout with the refusal as its cause after a %i ms refusal delay", async (delay) => {
+    const send = interceptShutdownFetch(async (_url, init) => {
+      await sleep(delay, undefined, { signal: init?.signal ?? undefined });
+      return new Response(null, { status: 401 });
+    });
     await expect(stopReviewDaemon(home)).rejects.toMatchObject({
       message: stopTimeoutMessage,
       cause: { message: "Diffpanel daemon refused to stop (HTTP 401)." },
