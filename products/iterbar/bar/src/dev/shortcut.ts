@@ -22,6 +22,20 @@ const NAMED_KEYS = [
   "Escape", "Enter", "Space", "Tab", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
 ];
+/**
+ * Punctuation by its key on a US keyboard: the key's `code`, and whether the character needs Shift there. Shift and
+ * Alt (Option on macOS) change the character a key types, so `event.key` alone misses `Mod+Shift+/` or `Alt+.`.
+ */
+const PUNCTUATION: Readonly<Record<string, readonly [code: string, shifted: boolean]>> = {
+  "`": ["Backquote", false], "~": ["Backquote", true], "-": ["Minus", false], "_": ["Minus", true],
+  "=": ["Equal", false], "+": ["Equal", true], "[": ["BracketLeft", false], "{": ["BracketLeft", true],
+  "]": ["BracketRight", false], "}": ["BracketRight", true], "\\": ["Backslash", false], "|": ["Backslash", true],
+  ";": ["Semicolon", false], ":": ["Semicolon", true], "'": ["Quote", false], "\"": ["Quote", true],
+  ",": ["Comma", false], "<": ["Comma", true], ".": ["Period", false], ">": ["Period", true],
+  "/": ["Slash", false], "?": ["Slash", true], "!": ["Digit1", true], "@": ["Digit2", true], "#": ["Digit3", true],
+  "$": ["Digit4", true], "%": ["Digit5", true], "^": ["Digit6", true], "&": ["Digit7", true], "*": ["Digit8", true],
+  "(": ["Digit9", true], ")": ["Digit0", true],
+};
 const ORDER: readonly Modifier[] = ["ctrl", "alt", "shift", "meta"];
 const ARIA: Readonly<Record<Modifier, string>> = { ctrl: "Control", alt: "Alt", shift: "Shift", meta: "Meta" };
 const MAC_LABEL: Readonly<Record<Modifier, string>> = { ctrl: "⌃", alt: "⌥", shift: "⇧", meta: "⌘" };
@@ -62,8 +76,14 @@ export function parseDevShortcut(text: unknown, apple: boolean): DevShortcut | n
     aria: [...modifiers.map((modifier) => ARIA[modifier]), keyName === "+" ? "Plus" : keyName].join("+"),
     label: [...modifiers.map((modifier) => (apple ? MAC_LABEL : LABEL)[modifier]), keyName].join(" "),
     command: held.has("ctrl") || held.has("meta"),
-    matches: (event) => event.ctrlKey === held.has("ctrl") && event.altKey === held.has("alt")
-      && event.shiftKey === held.has("shift") && event.metaKey === held.has("meta") && matchKey.test(event),
+    matches: (event) => {
+      if (event.ctrlKey !== held.has("ctrl") || event.altKey !== held.has("alt") || event.metaKey !== held.has("meta")) return false;
+      // The key's place on a US keyboard, with Shift as the combination and the character need it.
+      if (matchKey.code && event.code === matchKey.code) return event.shiftKey === (held.has("shift") || matchKey.shifted);
+      // Elsewhere the character itself, typed with or without Shift as the layout needs.
+      if (matchKey.character) return event.key === matchKey.character && (held.has("shift") ? event.shiftKey : true);
+      return event.shiftKey === held.has("shift") && matchKey.test(event);
+    },
   };
 }
 
@@ -71,7 +91,17 @@ export function parseDevShortcut(text: unknown, apple: boolean): DevShortcut | n
  * How a key is recognised. Letters and digits go by `code`, the key's place on the keyboard, since Alt (Option on
  * macOS) and Shift change the character they type; other keys go by `key`.
  */
-function keyMatcher(key: string): { name: string; test: (event: KeyboardEvent) => boolean } | null {
+interface KeyMatcher {
+  readonly name: string;
+  readonly test: (event: KeyboardEvent) => boolean;
+  /** A punctuation key's `code` on a US keyboard, and whether its character needs Shift there. */
+  readonly code?: string;
+  readonly shifted?: boolean;
+  /** A punctuation character, matched by `key` on other layouts. */
+  readonly character?: string;
+}
+
+function keyMatcher(key: string): KeyMatcher | null {
   if (/^[A-Za-z]$/.test(key)) {
     const code = `Key${key.toUpperCase()}`;
     return { name: key.toUpperCase(), test: (event) => event.code === code };
@@ -80,7 +110,10 @@ function keyMatcher(key: string): { name: string; test: (event: KeyboardEvent) =
     const code = `Digit${key}`;
     return { name: key, test: (event) => event.code === code };
   }
-  if (/^[!-/:-@[-`{-~]$/.test(key)) return { name: key, test: (event) => event.key === key };
+  if (/^[!-/:-@[-`{-~]$/.test(key)) {
+    const [code, shifted] = PUNCTUATION[key]!;
+    return { name: key, code, shifted, character: key, test: () => false };
+  }
   const fKey = /^[Ff]([1-9]|1[0-2])$/.exec(key);
   if (fKey) {
     const name = `F${fKey[1]}`;

@@ -20,6 +20,8 @@ export interface DevControlView {
 
 /** A control run's action log entry. */
 export interface DevControlRunView {
+  readonly seq: number;
+  readonly id: string;
   readonly ok: boolean;
   readonly result?: unknown;
   readonly error?: string;
@@ -36,14 +38,15 @@ export interface DevPresetRunView {
 export interface DevControlsPageApi {
   list(): readonly DevControlView[];
   run(id: string, input?: unknown): Promise<DevControlRunView>;
-  subscribe(listener: (snapshot: { readonly controls: readonly DevControlView[] }) => void): () => void;
+  log(): readonly DevControlRunView[];
+  subscribe(listener: (snapshot: { readonly controls: readonly DevControlView[]; readonly log: readonly DevControlRunView[] }) => void): () => void;
   presets(): readonly { readonly id: string; readonly label: string }[];
   runPreset(id: string): Promise<DevPresetRunView>;
   groups(): readonly string[];
   shortcut(): string | null;
 }
 
-const API_METHODS = ["list", "run", "subscribe", "presets", "runPreset", "groups", "shortcut"] as const;
+const API_METHODS = ["list", "run", "log", "subscribe", "presets", "runPreset", "groups", "shortcut"] as const;
 
 /** The page's dev controls API, `window.__ITERBAR__.controls`, or `null` while the page has none. */
 export function readControlsApi(target: unknown = globalThis): DevControlsPageApi | null {
@@ -57,8 +60,12 @@ export function readControlsApi(target: unknown = globalThis): DevControlsPageAp
 }
 
 export interface DevSheetOptions {
-  /** Called with the number of controls whenever it changes, and once the API is found. */
-  readonly onCount: (count: number) => void;
+  /** Called once the API is found, and whenever the number of controls or the config's shortcut changes. */
+  readonly onChange: (count: number) => void;
+  /** Says a run's outcome to screen readers. */
+  readonly announce?: (text: string) => void;
+  /** Takes focus when the focused control goes (a hot update unregistered it); returns the element that took it. */
+  readonly focusFallback?: () => HTMLElement | null;
   /** The page's controls API; the default reads `window.__ITERBAR__.controls`. */
   readonly readApi?: () => DevControlsPageApi | null;
 }
@@ -66,6 +73,8 @@ export interface DevSheetOptions {
 interface Status {
   readonly ok: boolean;
   readonly text: string;
+  /** The action log entry it came from, or for a refused run the last entry seen when it was refused. */
+  readonly seq: number;
 }
 
 interface ControlRow {
@@ -89,8 +98,8 @@ function jsonText(value: unknown): string {
 
 /** What a finished run shows under its control. */
 function runStatus(run: DevControlRunView): Status {
-  if (!run.ok) return { ok: false, text: run.error || "The control failed." };
-  return { ok: true, text: run.result === undefined || run.result === null ? "Done." : `Done: ${jsonText(run.result)}` };
+  if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
+  return { ok: true, text: run.result === undefined || run.result === null ? "Done." : `Done: ${jsonText(run.result)}`, seq: run.seq };
 }
 
 /** `YYYY-MM-DDTHH:mm` in the page's time zone, for a `datetime-local` field. */
@@ -108,6 +117,11 @@ function timeState(state: unknown): { time: number; offset: number; frozen: bool
   return { time: parsed, offset, frozen };
 }
 
+/** A key that names one focusable part of the sheet across rebuilds; ids may contain any separator, so it is JSON. */
+function focusKey(...parts: string[]): string {
+  return JSON.stringify(parts);
+}
+
 /**
  * The Dev sheet: the page's dev controls, read from and run through `window.__ITERBAR__.controls`. The project's
  * presets come first, then a section per group in the configured order. Each control shows the result or error of
@@ -118,7 +132,7 @@ export class DevSheet {
   readonly #options: DevSheetOptions;
   readonly #message = h("p", { class: "muted", "data-role": "dev-message" }, "No dev controls on this page.");
   readonly #presetsList = h("div", { class: "dev-presets" });
-  readonly #presetsStatus = h("p", { class: "dev-status", "data-role": "preset-status", role: "status", hidden: true });
+  readonly #presetsStatus = h("p", { class: "dev-status", "data-role": "preset-status", hidden: true });
   readonly #presets = h("section", { class: "dev-section", "data-role": "dev-presets", "aria-labelledby": "iterbar-dev-presets", hidden: true },
     h("h3", { class: "section-title", id: "iterbar-dev-presets" }, "Presets"), this.#presetsList, this.#presetsStatus);
   readonly #groups = h("div", { class: "dev-groups", "data-role": "dev-groups" });
@@ -132,8 +146,14 @@ export class DevSheet {
   readonly #rows = new Map<string, ControlRow>();
   /** The last run's result or error, per control id; kept across rebuilds. */
   readonly #statuses = new Map<string, Status>();
-  /** Runs still going, per control id. */
-  readonly #pending = new Map<string, number>();
+  /** The highest action log entry seen. */
+  #lastSeq = 0;
+  /** Runs the sheet started and still going, per control id, with the input of the latest. */
+  readonly #pending = new Map<string, { count: number; value: unknown }>();
+  /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
+  readonly #timeDrafts = new Map<string, string>();
+  /** A focused part a rebuild removed, and the element that took focus instead: it comes back if the part does. */
+  #lostFocus: { key: string; holder: HTMLElement | null } | null = null;
   #nextId = 0;
 
   constructor(options: DevSheetOptions) {
@@ -182,13 +202,8 @@ export class DevSheet {
     if (!api) return false;
     this.#api = api;
     try {
-      this.#shortcut = api.shortcut();
-    } catch {
-      this.#shortcut = null;
-    }
-    try {
-      this.#unsubscribe = api.subscribe((snapshot) => this.#render(snapshot.controls));
-      this.#render(api.list());
+      this.#unsubscribe = api.subscribe((snapshot) => this.#render(snapshot.controls, snapshot.log));
+      this.#render(api.list(), api.log());
     } catch (error) {
       this.#showMessage(`The page's dev controls failed: ${message(error)}`);
     }
@@ -200,21 +215,30 @@ export class DevSheet {
     this.#message.hidden = false;
   }
 
-  #render(controls: readonly DevControlView[]): void {
+  #render(controls: readonly DevControlView[], log: readonly DevControlRunView[]): void {
     const api = this.#api;
     if (!api) return;
     let presets: readonly { id: string; label: string }[];
     let order: readonly string[];
+    let shortcut: string | null;
     try {
       presets = api.presets();
       order = api.groups();
+      shortcut = api.shortcut();
     } catch (error) {
       this.#showMessage(`The page's dev controls failed: ${message(error)}`);
       return;
     }
-    if (controls.length !== this.#count) {
+    // The latest run of each control in the log is its status, including runs made by a preset or the daemon.
+    for (const run of log) {
+      if (run.seq <= this.#lastSeq) continue;
+      this.#lastSeq = run.seq;
+      this.#statuses.set(run.id, runStatus(run));
+    }
+    if (controls.length !== this.#count || shortcut !== this.#shortcut) {
       this.#count = controls.length;
-      this.#options.onCount(controls.length);
+      this.#shortcut = shortcut;
+      this.#options.onChange(controls.length);
     }
     this.#message.hidden = controls.length > 0;
     if (controls.length === 0) this.#message.textContent = "No dev controls on this page.";
@@ -232,13 +256,16 @@ export class DevSheet {
     for (const control of controls) this.#rows.get(control.id)?.update(control);
   }
 
-  /** Builds the sheet again, keeping focus on the same control when it is still there. */
+  /** Builds the sheet again, keeping focus on the same part when it is still there. */
   #build(presets: readonly { id: string; label: string }[], groups: readonly string[], controls: readonly DevControlView[]): void {
-    const focused = (this.element.getRootNode() as Document | ShadowRoot).activeElement;
-    const focusKey = focused instanceof HTMLElement && this.element.contains(focused) ? focused.dataset.focusKey : undefined;
+    const root = this.element.getRootNode() as Document | ShadowRoot;
+    const focused = root.activeElement;
+    let restore: string | undefined;
+    if (focused instanceof HTMLElement && this.element.contains(focused)) restore = focused.dataset.focusKey;
+    else if (this.#lostFocus && focused === this.#lostFocus.holder) restore = this.#lostFocus.key;
     this.#presets.hidden = presets.length === 0;
     this.#presetsList.replaceChildren(...presets.map((preset) => {
-      const button = h("button", { type: "button", "data-role": "preset", "data-preset": preset.id, "data-focus-key": `preset:${preset.id}` }, preset.label);
+      const button = h("button", { type: "button", "data-role": "preset", "data-preset": preset.id, "data-focus-key": focusKey("preset", preset.id) }, preset.label);
       button.addEventListener("click", () => void this.#runPreset(preset.id, preset.label));
       return button;
     }));
@@ -253,24 +280,36 @@ export class DevSheet {
       return h("section", { class: "dev-section dev-group", "data-role": "dev-group", "data-group": group, "aria-labelledby": headingId },
         h("h3", { class: "section-title", id: headingId }, group), ...rows);
     }));
-    if (focusKey) {
-      const target = [...this.element.querySelectorAll<HTMLElement>("[data-focus-key]")].find((element) => element.dataset.focusKey === focusKey);
-      target?.focus();
+    if (restore === undefined) return;
+    const target = [...this.element.querySelectorAll<HTMLElement>("[data-focus-key]")].find((element) => element.dataset.focusKey === restore);
+    if (target) {
+      target.focus();
+      this.#lostFocus = null;
+    } else if (!this.#lostFocus || this.#lostFocus.key !== restore) {
+      // The focused part went (a hot update unregistered its control): focus waits on the fallback, and comes back
+      // to the part if it is registered again before focus moves on.
+      this.#lostFocus = { key: restore, holder: this.#options.focusFallback?.() ?? null };
     }
   }
 
   #row(control: DevControlView): ControlRow {
     const id = `iterbar-dev-control-${this.#nextId++}`;
-    const status = h("p", { class: "dev-status", "data-role": "control-status", role: "status", hidden: true });
+    const status = h("p", { class: "dev-status", "data-role": "control-status", hidden: true });
+    let shown: Status | undefined;
     const showStatus = () => {
       const last = this.#statuses.get(control.id);
+      // Written only when it changes, so unrelated snapshots leave its text (and a selection in it) alone.
+      if (last?.text === shown?.text && last?.ok === shown?.ok) return;
+      shown = last;
       status.hidden = !last;
       status.textContent = last?.text ?? "";
       status.dataset.ok = String(last?.ok ?? true);
     };
     showStatus();
-    const run = (input: { value: unknown } | null) => void this.#run(control.id, input, showStatus);
-    const focusKey = (part: string) => `${control.id}:${part}`;
+    const run = (input: { value: unknown } | null) => void this.#run(control.id, control.label, input);
+    const key = (part: string) => focusKey("control", control.id, part);
+    /** The input of the latest run still going, which a select or toggle shows until it ends. */
+    const pending = () => this.#pending.get(control.id);
     const row = (body: Node, update: ControlRow["update"]): ControlRow => {
       const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status);
       return { element, update: (next) => { showStatus(); update(next); } };
@@ -278,26 +317,27 @@ export class DevSheet {
 
     switch (control.kind) {
       case "action": {
-        const button = h("button", { type: "button", "data-role": "control-run", "data-focus-key": focusKey("run") }, control.label);
+        const button = h("button", { type: "button", "data-role": "control-run", "data-focus-key": key("run") }, control.label);
         button.addEventListener("click", () => run(null));
         return row(button, () => {});
       }
       case "select": {
-        const select = h("select", { id, "data-role": "control-select", "data-focus-key": focusKey("select") },
+        const select = h("select", { id, "data-role": "control-select", "data-focus-key": key("select") },
           ...(control.options ?? []).map((option) => h("option", { value: option.id }, option.label)));
         select.addEventListener("change", () => run({ value: select.value }));
         const update = (next: DevControlView) => {
-          // A choice still being applied stays shown until its run ends.
-          if (!this.#pending.get(control.id) && typeof next.state === "string") select.value = next.state;
+          const value = pending()?.value ?? next.state;
+          if (typeof value === "string") select.value = value;
         };
         update(control);
         return row(h("div", { class: "dev-field" }, h("label", { for: id }, control.label), select), update);
       }
       case "toggle": {
-        const input = h("input", { type: "checkbox", role: "switch", id, "data-role": "control-toggle", "data-focus-key": focusKey("toggle") });
+        const input = h("input", { type: "checkbox", role: "switch", id, "data-role": "control-toggle", "data-focus-key": key("toggle") });
         input.addEventListener("change", () => run({ value: input.checked }));
         const update = (next: DevControlView) => {
-          if (!this.#pending.get(control.id)) input.checked = next.state === true;
+          const waiting = pending();
+          input.checked = (waiting ? waiting.value : next.state) === true;
         };
         update(control);
         return row(h("label", { class: "settings-toggle dev-toggle", for: id }, input, h("span", {}, control.label)), update);
@@ -311,7 +351,7 @@ export class DevSheet {
         return row(h("div", { class: "dev-field" }, h("label", { for: id }, control.label), output), update);
       }
       case "time":
-        return row(...this.#timeControl(control, id, run, focusKey));
+        return row(...this.#timeControl(control, id, run, key));
       default:
         return row(h("p", { class: "muted" }, `${control.label}: this bar cannot show a "${control.kind}" control.`), () => {});
     }
@@ -319,37 +359,46 @@ export class DevSheet {
 
   /** A time control: the dev clock's state, its presets, a date-time to move to, freeze or run on, and reset. */
   #timeControl(
-    control: DevControlView, id: string, run: (input: { value: unknown } | null) => void, focusKey: (part: string) => string,
+    control: DevControlView, id: string, run: (input: { value: unknown } | null) => void, key: (part: string) => string,
   ): [Node, ControlRow["update"]] {
     const headingId = `${id}-label`;
     const clock = h("output", { class: "dev-value", "data-role": "control-time", "aria-labelledby": headingId });
-    const field = h("input", { type: "datetime-local", id: `${id}-at`, "data-role": "control-time-input", "data-focus-key": focusKey("at") });
-    const set = h("button", { type: "button", "data-role": "control-time-set", "data-focus-key": focusKey("set") }, "Move");
-    const freeze = h("button", { type: "button", "data-role": "control-time-freeze", "data-focus-key": focusKey("freeze") }, "Freeze");
-    const reset = h("button", { type: "button", "data-role": "control-time-reset", "data-focus-key": focusKey("reset") }, "Reset");
+    const field = h("input", { type: "datetime-local", id: `${id}-at`, "data-role": "control-time-input", "data-focus-key": key("at") });
+    const set = h("button", { type: "button", "data-role": "control-time-set", "data-focus-key": key("set") }, "Move");
+    const freeze = h("button", { type: "button", "data-role": "control-time-freeze", "data-focus-key": key("freeze") }, "Freeze");
+    const reset = h("button", { type: "button", "data-role": "control-time-reset", "data-focus-key": key("reset") }, "Reset");
     const presets = (control.presets ?? []).map((preset, index) => {
-      const button = h("button", { type: "button", "data-role": "control-time-preset", "data-focus-key": focusKey(`preset-${index}`) }, preset.label);
+      const button = h("button", { type: "button", "data-role": "control-time-preset", "data-focus-key": key(`preset-${index}`) }, preset.label);
       button.addEventListener("click", () => run({ value: preset.time }));
       return button;
     });
     let frozen = false;
+    // A date-time being typed is kept until it is moved to, so snapshots and rebuilds meanwhile leave it alone.
+    field.addEventListener("input", () => this.#timeDrafts.set(control.id, field.value));
     set.addEventListener("click", () => {
-      if (field.value) run({ value: field.value });
+      if (!field.value) return;
+      this.#timeDrafts.delete(control.id);
+      run({ value: field.value });
     });
     freeze.addEventListener("click", () => run({ value: { frozen: !frozen } }));
-    reset.addEventListener("click", () => run(null));
+    reset.addEventListener("click", () => {
+      this.#timeDrafts.delete(control.id);
+      run(null);
+    });
     const update = (next: DevControlView) => {
       const state = timeState(next.state);
       frozen = state?.frozen ?? false;
+      // The label says what pressing it does, so it carries no pressed state.
       freeze.textContent = frozen ? "Run on" : "Freeze";
-      freeze.setAttribute("aria-pressed", String(frozen));
+      const draft = this.#timeDrafts.get(control.id);
+      if (draft !== undefined) field.value = draft;
       if (!state) {
         clock.textContent = "—";
         return;
       }
       const at = new Date(state.time).toLocaleString();
       clock.textContent = state.frozen ? `Frozen at ${at}` : state.offset === 0 ? "Real time" : `Moved to ${at}, running`;
-      if (!field.matches(":focus")) field.value = localInputValue(state.time);
+      if (draft === undefined) field.value = localInputValue(state.time);
     };
     update(control);
     const body = h("div", { class: "dev-time", role: "group", "aria-labelledby": headingId },
@@ -361,37 +410,40 @@ export class DevSheet {
   }
 
   /** Runs a control (with `input.value`, or no input) and shows its result or error under it. */
-  async #run(id: string, input: { value: unknown } | null, show: () => void): Promise<void> {
+  async #run(id: string, label: string, input: { value: unknown } | null): Promise<void> {
     const api = this.#api;
     if (!api) return;
-    this.#pending.set(id, (this.#pending.get(id) ?? 0) + 1);
+    const waiting = this.#pending.get(id);
+    this.#pending.set(id, { count: (waiting?.count ?? 0) + 1, value: input?.value });
     let status: Status;
     try {
       status = runStatus(input ? await api.run(id, input.value) : await api.run(id));
     } catch (error) {
-      status = { ok: false, text: message(error) };
+      // Refused before it ran, so the log has no entry: it shows until the control runs again.
+      status = { ok: false, text: message(error), seq: this.#lastSeq };
     } finally {
-      const left = (this.#pending.get(id) ?? 1) - 1;
-      if (left > 0) this.#pending.set(id, left);
+      const left = this.#pending.get(id);
+      if (left && left.count > 1) this.#pending.set(id, { ...left, count: left.count - 1 });
       else this.#pending.delete(id);
     }
-    this.#statuses.set(id, status);
-    show();
+    const current = this.#statuses.get(id);
+    // A later run (a preset's, or this control's next) already reported keeps its place.
+    if (!current || current.seq <= status.seq) this.#statuses.set(id, status);
+    this.#options.announce?.(`${label}: ${status.text}`);
+    if (this.#api !== api) return;
     // The registry's state wins once no run is left: a refused or failed choice goes back to the current one.
-    if (!this.#pending.get(id) && this.#api === api) {
-      try {
-        const control = api.list().find((entry) => entry.id === id);
-        if (control) this.#rows.get(id)?.update(control);
-      } catch {
-        // The next snapshot brings the state.
-      }
+    try {
+      const control = api.list().find((entry) => entry.id === id);
+      if (control) this.#rows.get(id)?.update(control);
+    } catch {
+      // The next snapshot brings the state.
     }
   }
 
   async #runPreset(id: string, label: string): Promise<void> {
     const api = this.#api;
     if (!api) return;
-    let status: Status;
+    let status: { ok: boolean; text: string };
     try {
       const result = await api.runPreset(id);
       const stop = result.stoppedAt;
@@ -404,5 +456,6 @@ export class DevSheet {
     this.#presetsStatus.hidden = false;
     this.#presetsStatus.textContent = status.text;
     this.#presetsStatus.dataset.ok = String(status.ok);
+    this.#options.announce?.(status.text);
   }
 }

@@ -17,8 +17,8 @@ const PAGE_API = "__ITERBAR__";
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function setup(config: Partial<DevControlsConfig> = {}, clock = new DevClock({ realNow: () => Date.UTC(2026, 11, 16, 9) })) {
-  const normalized = normalizeDevControlsConfig(config);
-  const registry = createDevControlsRegistry({ now: () => 0, clock, config: () => normalized });
+  const current = { config: normalizeDevControlsConfig(config) };
+  const registry = createDevControlsRegistry({ now: () => 0, clock, config: () => current.config });
   // The variants part of the page API: a page without slots.
   const pageApi = {
     schemaVersion: 2,
@@ -28,7 +28,11 @@ function setup(config: Partial<DevControlsConfig> = {}, clock = new DevClock({ r
   };
   installControlsApi(registry, pageApi);
   (window as unknown as Record<string, unknown>)[PAGE_API] = pageApi;
-  return { registry, clock };
+  /** Replaces the page's config, as `setDevControlsConfig()` would. */
+  const setConfig = (next: Partial<DevControlsConfig>) => {
+    current.config = normalizeDevControlsConfig(next);
+  };
+  return { registry, clock, setConfig };
 }
 
 function mount(): { bar: IterbarBarElement; root: ShadowRoot } {
@@ -399,5 +403,203 @@ describe("parseDevShortcut", () => {
     // Option+D types "∂" on a Mac.
     expect(shortcut.matches(new KeyboardEvent("keydown", { key: "∂", code: "KeyD", altKey: true }))).toBe(true);
     expect(shortcut.matches(new KeyboardEvent("keydown", { key: "∂", code: "KeyD", altKey: true, shiftKey: true }))).toBe(false);
+  });
+});
+
+describe("runs and rebuilds", () => {
+  /** A handler that waits until the test lets it finish. */
+  function gate() {
+    let open: () => void = () => {};
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { wait, open };
+  }
+
+  it("says each run's outcome to screen readers, a repeated one too", async () => {
+    const { registry } = setup();
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    const announcer = q(root, "[data-role=announce]");
+    for (let time = 0; time < 2; time += 1) {
+      q<HTMLButtonElement>(control(root, "inbox.add"), "button").click();
+      await settle();
+      expect(announcer.textContent).toBe("");
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(announcer.textContent).toBe("Add: Done.");
+    }
+  });
+
+  it("keeps a choice being applied when the sheet is rebuilt meanwhile", async () => {
+    const { registry } = setup();
+    const toggleGate = gate();
+    const selectGate = gate();
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => toggleGate.wait);
+    registry.register({
+      id: "role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }],
+    }, () => selectGate.wait);
+    const { root } = mount();
+    q<HTMLInputElement>(control(root, "offline"), "input").click();
+    const select = q<HTMLSelectElement>(control(root, "role"), "select");
+    select.value = "viewer";
+    select.dispatchEvent(new Event("change"));
+    await settle();
+    // Another control registers (a hot update): the rows are built again while both runs are still going.
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    expect(q<HTMLInputElement>(control(root, "offline"), "input").checked).toBe(true);
+    expect(q<HTMLSelectElement>(control(root, "role"), "select").value).toBe("viewer");
+    toggleGate.open();
+    selectGate.open();
+    await settle();
+    await settle();
+    expect(registry.api.state("offline")).toBe(true);
+    expect(q<HTMLInputElement>(control(root, "offline"), "input").checked).toBe(true);
+    expect(q<HTMLSelectElement>(control(root, "role"), "select").value).toBe("viewer");
+  });
+
+  it("keeps a date-time being typed across snapshots and rebuilds until it is moved to", async () => {
+    const clock = new DevClock({ realNow: () => Date.UTC(2026, 11, 16, 9) });
+    const { registry } = setup({}, clock);
+    let emit: (value: number) => void = () => {};
+    registry.register({ id: "app.time", label: "App time", kind: "time" });
+    registry.register({ id: "ticks", label: "Ticks", kind: "value" }, (send) => {
+      emit = send;
+    });
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "app.time"), "[data-role=control-time-input]");
+    field.value = "2026-12-24T08:30";
+    field.dispatchEvent(new Event("input"));
+    emit(1);
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    const rebuilt = q<HTMLInputElement>(control(root, "app.time"), "[data-role=control-time-input]");
+    expect(rebuilt.value).toBe("2026-12-24T08:30");
+    q<HTMLButtonElement>(control(root, "app.time"), "[data-role=control-time-set]").click();
+    await settle();
+    expect(clock.state().time).toBe(new Date(2026, 11, 24, 8, 30).getTime());
+  });
+
+  it("moves focus to the sheet's Close button when the focused control goes, and back when it returns", () => {
+    const { registry } = setup();
+    registry.register({ id: "keep", label: "Keep", kind: "action" }, () => {});
+    const definition = { id: "inbox.add", label: "Add", kind: "action" } as const;
+    const unregister = registry.register(definition, () => {});
+    const { root } = mount();
+    devButton(root).click();
+    q<HTMLButtonElement>(control(root, "inbox.add"), "button").focus();
+    unregister();
+    expect(root.activeElement).toBe(q(root, "[data-role=panel-close]"));
+    registry.register(definition, () => {});
+    expect(root.activeElement).toBe(q(control(root, "inbox.add"), "button"));
+  });
+
+  it("does not confuse a preset with a control whose id looks like its focus key", () => {
+    const { registry } = setup({ presets: [{ id: "a:run", label: "Scenario", steps: [] }] });
+    registry.register({ id: "preset:a", label: "Tricky", kind: "action" }, () => {});
+    const { root } = mount();
+    devButton(root).click();
+    const button = q<HTMLButtonElement>(control(root, "preset:a"), "button");
+    button.focus();
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    expect(root.activeElement).toBe(q(control(root, "preset:a"), "button"));
+  });
+
+  it("shows a control's latest run, including one a preset made", async () => {
+    let broken = true;
+    const { registry } = setup({ presets: [{ id: "fix", label: "Fixed", steps: [{ control: "inbox.add" }] }] });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {
+      if (broken) throw new Error("the mock inbox is down");
+    });
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "inbox.add"), "button").click();
+    await settle();
+    expect(status(root, "inbox.add").textContent).toBe("the mock inbox is down");
+    broken = false;
+    q<HTMLButtonElement>(root, "[data-role=preset]").click();
+    await settle();
+    expect(status(root, "inbox.add").textContent).toBe("Done.");
+    expect(status(root, "inbox.add").dataset.ok).toBe("true");
+  });
+});
+
+describe("the stored Dev sheet", () => {
+  it("stays closed on a page without controls, and opens once the page's controls register", () => {
+    const first = setup();
+    first.registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const before = mount();
+    devButton(before.root).click();
+    document.body.replaceChildren();
+
+    // Another page of the project, without controls yet.
+    const { registry } = setup();
+    const { root } = mount();
+    expect(panel(root).hidden).toBe(true);
+    expect(q(root, ".dock").hasAttribute("data-awake")).toBe(false);
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    expect(panel(root).hidden).toBe(false);
+    expect(panel(root).dataset.panel).toBe("dev");
+  });
+
+  it("stays open while a hot update unregisters and registers the controls again", () => {
+    const { registry } = setup();
+    const definition = { id: "inbox.add", label: "Add", kind: "action" } as const;
+    const unregister = registry.register(definition, () => {});
+    const { root } = mount();
+    devButton(root).click();
+    unregister();
+    expect(panel(root).hidden).toBe(false);
+    expect(q(root, "[data-role=dev-message]").hidden).toBe(false);
+    registry.register(definition, () => {});
+    expect(panel(root).hidden).toBe(false);
+    expect(q(root, "[data-role=dev-message]").hidden).toBe(true);
+  });
+});
+
+describe("more shortcuts", () => {
+  it("follows a shortcut the config changes after the bar mounted", () => {
+    const { registry, setConfig } = setup({ shortcut: "Mod+Shift+D" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    setConfig({ shortcut: "Alt+K" });
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    expect(devButton(root).getAttribute("aria-keyshortcuts")).toBe("Alt+K");
+    expect(press("D", "KeyD", { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+    expect(press("k", "KeyK", { altKey: true }).defaultPrevented).toBe(true);
+    expect(panel(root).hidden).toBe(false);
+  });
+
+  it("opens with an Escape-based shortcut without Escape closing it again", () => {
+    const { registry } = setup({ shortcut: "Alt+Escape" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    const logo = q<HTMLButtonElement>(root, "[data-role=logo]");
+    logo.focus();
+    press("Escape", "Escape", { altKey: true }, logo);
+    expect(panel(root).hidden).toBe(false);
+  });
+
+  it("leaves AltGr typing in a text field alone", () => {
+    const { registry } = setup({ shortcut: "Ctrl+Alt+Q" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const event = new KeyboardEvent("keydown", { key: "@", code: "KeyQ", ctrlKey: true, altKey: true, bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(event, "getModifierState", { value: (name: string) => name === "AltGraph" });
+    field.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(panel(root).hidden).toBe(true);
+  });
+
+  it("matches punctuation by its key, with the Shift its character needs", () => {
+    const slash = parseDevShortcut("Mod+Shift+/", false)!;
+    expect(slash.matches(new KeyboardEvent("keydown", { key: "?", code: "Slash", ctrlKey: true, shiftKey: true }))).toBe(true);
+    const plus = parseDevShortcut("Mod++", false)!;
+    expect(plus.matches(new KeyboardEvent("keydown", { key: "+", code: "Equal", ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(plus.matches(new KeyboardEvent("keydown", { key: "+", code: "NumpadAdd", ctrlKey: true }))).toBe(true);
+    expect(plus.matches(new KeyboardEvent("keydown", { key: "=", code: "Equal", ctrlKey: true }))).toBe(false);
+    // Option+. types "≥" on a Mac.
+    const period = parseDevShortcut("Alt+.", true)!;
+    expect(period.matches(new KeyboardEvent("keydown", { key: "≥", code: "Period", altKey: true }))).toBe(true);
   });
 });

@@ -85,7 +85,10 @@ rather than `event.target` (the bar itself).
   its presets, a date-time to move to, Freeze (or Run on) and Reset. Labels
   show as the page wrote them, "(mock)" included. Each control shows the
   result or error of its last run under it, and the presets their outcome,
-  naming the step a preset stopped at. The config's `shortcut` (such as
+  naming the step a preset stopped at; outcomes are also announced to screen
+  readers. A Dev sheet left open on a page without controls stays closed
+  until that page registers some, and an open sheet stays open while a hot
+  update registers its controls again. The config's `shortcut` (such as
   `Mod+Shift+D`; `Mod` is Cmd on macOS and Ctrl elsewhere) opens and closes
   the sheet while the page has controls; without one the sheet has no
   shortcut.
@@ -415,8 +418,9 @@ Removing the element closes the stream and cancels every timer.
   button.
 - The Dev sheet's shortcut comes from the project's controls config. It
   follows the keyboard shortcuts setting, and a combination with Ctrl or Cmd
-  also works in a text field. Letters and digits are matched by their place
-  on the keyboard, so Alt (Option) combinations work on macOS. Closing the
+  also works in a text field (except with AltGr, which is typing). Letters,
+  digits and punctuation are matched by their place on the keyboard, so Alt
+  (Option) and Shift combinations such as `Mod+Shift+/` or `Mod++` work. Closing the
   sheet with it returns focus to the Dev button when focus was in the bar.
 - Set the `commentShortcut` mount option or element property, or the
   `comment-shortcut` attribute, to a single letter to replace **C**. An empty
