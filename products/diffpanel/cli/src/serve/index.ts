@@ -21,8 +21,6 @@ const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
-// The shared daemon keeps discovery published during its 2 s HTTP drain.
-const STOP_REFUSAL_CONFIRM_MS = 2_500;
 // The ownerless recovery threshold used by @devfn/ports withFileLock.
 const OWNERLESS_LOCK_STALE_MS = 300_000;
 const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
@@ -279,33 +277,29 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
     };
 
     let waitingForRelease = false;
-    let confirmRefusalAfter: number | undefined;
     for (;;) {
       // Take the outcome before rechecking discovery and ownership. While the
       // request is pending, continue polling so a hung peer cannot delay stop.
       const outcome = attempt?.outcome;
-      const info: Discovery | null = waitingForRelease
-        ? null
+      const info = waitingForRelease
+        ? undefined
         : await readDiscovery(home, signal).catch((error: unknown) => {
           if (signal.aborted) throw error;
-          // The new owner may still be replacing a leftover daemon file.
+          // An unreadable record does not prove that discovery was withdrawn.
           timeoutCause = error;
-          return null;
+          return undefined;
         });
       const ownsLock = await stillOwnsLock();
       if (ownsLock === false) return true;
-      if (ownsLock === "unresolved") confirmRefusalAfter = undefined;
-      if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
-        timeoutCause = undefined;
-        if (typeof outcome === "object") {
-          // The port can be rebound before discovery is removed. Observe the
-          // current generation for a full drain interval without resending its token.
-          const now = performance.now();
-          confirmRefusalAfter ??= now + STOP_REFUSAL_CONFIRM_MS;
-          if (now >= confirmRefusalAfter) throw outcome.error;
-        } else if (outcome === "wait") {
-          waitingForRelease = true;
-        } else if (!attempt || outcome === "retry") {
+      if (attempt && info !== undefined && info?.lockOwnerToken !== ownerToken) {
+        // The peer at the port can change before discovery is withdrawn.
+        // Once withdrawn, poll only for release of the original lock.
+        shutdown.abort();
+        waitingForRelease = true;
+      } else if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
+        if (outcome === "wait") waitingForRelease = true;
+        // Keep refusals as timeout evidence. Only retry outcomes permit another POST.
+        if (!attempt || outcome === "retry") {
           const next: ShutdownAttempt = {};
           attempt = next;
           void requestShutdown(info, requestSignal).then(
@@ -315,11 +309,6 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
             },
           );
         }
-      } else if (!waitingForRelease && attempt && info?.lockOwnerToken !== ownerToken) {
-        // Discovery has been withdrawn or replaced. Only the lock can now tell
-        // us when cleanup finishes. The port may already have another listener.
-        shutdown.abort();
-        waitingForRelease = true;
       }
       await sleep(STOP_POLL_MS, undefined, { signal });
     }

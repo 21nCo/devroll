@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest, Server, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,12 +69,33 @@ describe("Diffpanel review HTTP contract", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     try {
       await daemon?.close();
     } finally {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  function interceptShutdownFetch(
+    impl: (url: string, init: RequestInit | undefined, forward: typeof fetch) => Promise<Response>,
+    { repeat = false } = {},
+  ) {
+    const fetchRequest = globalThis.fetch;
+    const forward: typeof fetch = (url, init) =>
+      fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
+    const send = vi.fn((url: string, init?: RequestInit) => forward(url, init));
+    const intercept = (url: string, init?: RequestInit) => impl(url, init, forward);
+    if (repeat) send.mockImplementation(intercept);
+    else send.mockImplementationOnce(intercept);
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
+      typeof url === "string" && url.endsWith("/shutdown") ? send(url, init) : fetchRequest(url, init));
+    return send;
+  }
+
+  async function forwardAcceptedShutdown(forward: typeof fetch, url: string, init?: RequestInit) {
+    expect((await forward(url, init)).status).toBe(204);
+  }
 
   function call(path: string, init: RequestInit = {}, native = true): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -504,47 +525,41 @@ describe("Diffpanel review HTTP contract", () => {
 
   it.each(["ECONNREFUSED", "HTTP 401"])("leaves a replacement running after %s", async (outcome) => {
     const original = daemon;
-    const fetchRequest = globalThis.fetch;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
+    const send = interceptShutdownFetch(async (url, init, forward) => {
       await original.close();
       daemon = await startReviewDaemon({ home, port: original.info.port });
       if (outcome === "ECONNREFUSED") {
         throw new TypeError("test connection refused", { cause: { code: outcome } });
       }
-      return fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
+      return forward(url, init);
     });
-    try {
-      const [stopped] = await Promise.allSettled([stopReviewDaemon(home)]);
-      // The stop can finish as soon as the original releases its lock. Join the
-      // simulated replacement request separately before using the new daemon.
-      const request = send.mock.results[0]?.value as Promise<Response> | undefined;
-      if (outcome === "ECONNREFUSED") {
-        await expect(request).rejects.toMatchObject({ cause: { code: outcome } });
-      } else {
-        expect((await request)?.status).toBe(401);
-      }
-      expect(stopped).toEqual({ status: "fulfilled", value: true });
-      expect(send).toHaveBeenCalledTimes(1);
-      await expectNoReviews();
-    } finally {
-      send.mockRestore();
+    const [stopped] = await Promise.allSettled([stopReviewDaemon(home)]);
+    // The stop can finish as soon as the original releases its lock. Join the
+    // simulated replacement request separately before using the new daemon.
+    const request = send.mock.results[0]?.value;
+    if (outcome === "ECONNREFUSED") {
+      await expect(request).rejects.toMatchObject({ cause: { code: outcome } });
+    } else {
+      expect((await request)?.status).toBe(401);
     }
+    expect(stopped).toEqual({ status: "fulfilled", value: true });
+    expect(send).toHaveBeenCalledTimes(1);
+    await expectNoReviews();
   });
 
   it("waits for teardown after two overlapping shutdown requests", async () => {
-    const fetchRequest = globalThis.fetch;
     let releaseRequests!: () => void;
     const bothRequests = new Promise<void>((resolve) => { releaseRequests = resolve; });
     const responses: number[] = [];
     let requests = 0;
     let finishing!: Promise<boolean[]>;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    interceptShutdownFetch(async (url, init, forward) => {
       if (++requests === 2) releaseRequests();
       await bothRequests;
-      const response = await fetchRequest(url, init);
+      const response = await forward(url, init);
       responses.push(response.status);
       return response;
-    });
+    }, { repeat: true });
     try {
       await withStoppedStartup(async () => {
         finishing = Promise.all([stopReviewDaemon(home), stopReviewDaemon(home)]);
@@ -557,22 +572,19 @@ describe("Diffpanel review HTTP contract", () => {
       expect(await finishing).toEqual([true, true]);
     } finally {
       releaseRequests();
-      send.mockRestore();
       await finishing?.catch(() => undefined);
     }
     await expectEmptyReviewDaemonAfterRestart();
   }, 12_000);
 
   it.each(["refusal", "stalled request"])("waits for lock release after discovery disappears (%s)", async (outcome) => {
-    const fetchRequest = globalThis.fetch;
     let markDisappearance!: () => void;
     const discoveryGone = new Promise<void>((resolve) => { markDisappearance = resolve; });
     let requestSignal: AbortSignal | null | undefined;
     let stopping: Promise<boolean> | undefined;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
+    interceptShutdownFetch(async (url, init, forward) => {
       requestSignal = init?.signal;
-      const shutdown = await fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
-      expect(shutdown.status).toBe(204);
+      await forwardAcceptedShutdown(forward, url, init);
       await vi.waitFor(() => expectMissing(join(home, "daemon.json")));
       markDisappearance();
       // Model the outcome from a listener that reused the port during SQLite cleanup.
@@ -589,13 +601,11 @@ describe("Diffpanel review HTTP contract", () => {
       await expectLifetimeLockReleased(home);
       expect(requestSignal?.aborted).toBe(true);
     } finally {
-      send.mockRestore();
       await stopping?.catch(() => undefined);
     }
   }, 12_000);
 
   it("waits out a refusal received while the daemon is still draining HTTP connections", async () => {
-    const fetchRequest = globalThis.fetch;
     const blocker = httpRequest(`${daemon.url}${collection}`, {
       method: "POST",
       headers: {
@@ -610,9 +620,8 @@ describe("Diffpanel review HTTP contract", () => {
     // Cleanup can disconnect the still-incomplete request.
     blocker.on("error", () => undefined);
     blocker.flushHeaders();
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
-      const shutdown = await fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
-      expect(shutdown.status).toBe(204);
+    const send = interceptShutdownFetch(async (url, init, forward) => {
+      await forwardAcceptedShutdown(forward, url, init);
       // The listening socket is gone, but the upload above keeps discovery published.
       await access(join(home, "daemon.json"));
       return new Response(null, { status: 401 });
@@ -626,31 +635,38 @@ describe("Diffpanel review HTTP contract", () => {
       await expectStopPending(stopped);
     } finally {
       blocker.destroy();
-      send.mockRestore();
       await stopped;
     }
     expect(await stopped).toEqual([{ status: "fulfilled", value: true }]);
     await expectLifetimeLockReleased(home);
   }, 12_000);
 
-  it.each([
-    { delay: 0, expected: "the refusal" },
-    { delay: 3_750, expected: "a timeout with the late refusal as its cause" },
-  ])("reports $expected when the daemon still publishes discovery", async ({ delay }) => {
-    const refusal = "Diffpanel daemon refused to stop (HTTP 401).";
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
-      await sleep(delay, undefined, { signal: init?.signal ?? undefined });
+  it("waits for lock release after a refusal even when discovery remains for three seconds", async () => {
+    const send = interceptShutdownFetch(async () => {
+      await access(join(home, "daemon.json"));
       return new Response(null, { status: 401 });
     });
+    const stopping = stopReviewDaemon(home);
     try {
-      await expect(stopReviewDaemon(home)).rejects.toMatchObject(delay === 0
-        ? { message: refusal }
-        : { message: stopTimeoutMessage, cause: { message: refusal } });
-      expect(send).toHaveBeenCalledTimes(1);
-      await expectNoReviews();
+      await expect(Promise.race([stopping, sleep(3_100, "pending", { ref: false })])).resolves.toBe("pending");
+      await access(join(home, "daemon.json"));
     } finally {
-      send.mockRestore();
+      await daemon.close();
+      await stopping.catch(() => undefined);
     }
+    expect(await stopping).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    await expectLifetimeLockReleased(home);
+  }, 12_000);
+
+  it("reports a timeout with the refusal as its cause if the daemon stays running", async () => {
+    const send = interceptShutdownFetch(async () => new Response(null, { status: 401 }));
+    await expect(stopReviewDaemon(home)).rejects.toMatchObject({
+      message: stopTimeoutMessage,
+      cause: { message: "Diffpanel daemon refused to stop (HTTP 401)." },
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    await expectNoReviews();
   }, 12_000);
 
   it("finishes if the observed owner exits and leaves its lock behind", async () => {
@@ -660,7 +676,7 @@ describe("Diffpanel review HTTP contract", () => {
     const exited = once(child, "exit");
     let acknowledgeShutdown!: () => void;
     const shutdown = new Promise<void>((resolve) => { acknowledgeShutdown = resolve; });
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    interceptShutdownFetch(async () => {
       acknowledgeShutdown();
       return new Response(null, { status: 204 });
     });
@@ -676,22 +692,44 @@ describe("Diffpanel review HTTP contract", () => {
     } finally {
       child.stdin.end();
       await exited;
-      send.mockRestore();
     }
   });
 
   it.each(["starting", "ECONNREFUSED", "ECONNRESET", "EPIPE", "UND_ERR_SOCKET"])("retries %s before completing shutdown", async (outcome) => {
-    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    const send = interceptShutdownFetch(async () => {
       if (outcome === "starting") return Response.json({ error: { code: "starting" } }, { status: 503 });
       throw new TypeError("Test request failed before delivery", { cause: { code: outcome } });
     });
+    expect(await stopReviewDaemon(home)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    await expectLifetimeLockReleased(home);
+  }, 12_000);
+
+  it("retries the same daemon after a retryable transport failure and an unreadable discovery file", async () => {
+    const discovery = join(home, "daemon.json");
+    const backup = join(home, "backup-discovery.json");
+    const unreadable = join(home, "unreadable-discovery.json");
+    await link(discovery, backup);
+    await symlink(discovery, unreadable);
+    const send = interceptShutdownFetch(async () => {
+      // Replace discovery atomically so there is no ENOENT interval.
+      await rename(unreadable, discovery);
+      throw new TypeError("Test connection reset", { cause: { code: "ECONNRESET" } });
+    });
+    const stopping = stopReviewDaemon(home);
     try {
-      expect(await stopReviewDaemon(home)).toBe(true);
-      expect(send).toHaveBeenCalledTimes(2);
-      await expectLifetimeLockReleased(home);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      await expect(send.mock.results[0]?.value).rejects.toMatchObject({ cause: { code: "ECONNRESET" } });
+      await expectStopPending(stopping);
     } finally {
-      send.mockRestore();
+      await rename(backup, discovery);
+      await stopping.catch(() => undefined);
     }
+    expect(await stopping).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toBe(send.mock.calls[0]?.[0]);
+    expect(send.mock.calls[1]?.[1]?.headers).toEqual(send.mock.calls[0]?.[1]?.headers);
+    await expectLifetimeLockReleased(home);
   }, 12_000);
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
