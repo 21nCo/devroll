@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runProcess } from "@diffpanel/git";
 import type { ReviewManifest } from "diffpanel";
 
+// The test spawns about two dozen git and CLI processes in sequence. It took 3.4s on
+// a CI runner, close to Vitest's 5s default, so give it explicit headroom.
+const E2E_TIMEOUT_MS = 30_000;
+
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
@@ -138,5 +142,5 @@ describe("diffpanel CLI", () => {
       if (previousHome === undefined) delete process.env.DIFFPANEL_HOME;
       else process.env.DIFFPANEL_HOME = previousHome;
     }
-  });
+  }, E2E_TIMEOUT_MS);
 });
