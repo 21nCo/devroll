@@ -1,12 +1,17 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
-import { frozenJsonCopy, type JsonValue } from "./json.js";
+import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import {
   ACTION_LOG_LIMIT, DevControlError, MAX_DEV_CONTROLS, validateDevControlDefinition, type ActionControlDefinition, type ActionHandler,
   type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlKind, type DevControlRun, type DevControlsApi,
   type DevControlsRegistryOptions, type DevControlsSnapshot, type SelectControlDefinition, type SelectHandler,
-  type ToggleControlDefinition, type ToggleHandler, type ValidDefinition, type ValueControlDefinition, type ValueSource,
+  type TimeControlDefinition, type TimeHandler, type ToggleControlDefinition, type ToggleHandler, type ValidDefinition,
+  type ValueControlDefinition, type ValueSource,
 } from "./definition.js";
+import { frozenJsonCopy, type JsonValue } from "./json.js";
+import {
+  getDevControlsConfig, orderGroups, runPresetSteps, type DevControlPreset, type DevControlPresetRun, type DevControlsConfig,
+} from "./presets.js";
 
 export * from "./definition.js";
 
@@ -17,7 +22,6 @@ export * from "./definition.js";
  * contains it.
  */
 export const DEV_CONTROLS_REGISTRY_MARKER = "iterbar.controls.registry.v1";
-
 
 interface ControlRecord {
   readonly definition: ValidDefinition;
@@ -38,6 +42,12 @@ export class DevControlsRegistry {
   readonly #controls = new Map<string, ControlRecord>();
   readonly #listeners = new Set<(snapshot: DevControlsSnapshot) => void>();
   readonly #now: () => number;
+  #clock: DevClock | undefined;
+  #clockWatchers = 0;
+  /** The clock state a clock-change snapshot is built from, while it is being built. */
+  #clockState: DevClockState | undefined;
+  #stopClockWatch: (() => void) | undefined;
+  readonly #config: () => DevControlsConfig;
   /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
@@ -60,12 +70,18 @@ export class DevControlsRegistry {
 
   constructor(options: DevControlsRegistryOptions = {}) {
     this.#now = options.now ?? Date.now;
+    this.#clock = options.clock;
+    this.#config = options.config ?? getDevControlsConfig;
     this.api = Object.freeze({
       list: () => this.list(),
       run: (id: string, input?: JsonValue) => this.run(id, input),
       state: (id: string) => this.state(id),
       log: () => this.log(),
       subscribe: (listener: (snapshot: DevControlsSnapshot) => void) => this.subscribe(listener),
+      presets: () => this.presets(),
+      runPreset: (id: string) => this.runPreset(id),
+      groups: () => this.groups(),
+      shortcut: () => this.#config().shortcut,
     });
   }
 
@@ -78,9 +94,11 @@ export class DevControlsRegistry {
   register(definition: SelectControlDefinition, handler: SelectHandler): () => void;
   register(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
   register(definition: ValueControlDefinition, source: ValueSource): () => void;
+  register(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
   register(definition: DevControlDefinition, handler: DevControlHandler): () => void;
-  register(definition: DevControlDefinition, handler: DevControlHandler): () => void {
+  register(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
     const valid = validateDevControlDefinition(definition);
+    if (valid.kind === "time" && handler === undefined) handler = () => {};
     if (typeof handler !== "function") {
       throw new DevControlError("invalid_definition", `Iterbar dev control "${valid.id}": the handler must be a function`);
     }
@@ -98,6 +116,7 @@ export class DevControlsRegistry {
     this.#controls.set(valid.id, record);
     if (previous) this.#stop(previous);
     if (valid.kind === "value" && this.#controls.get(valid.id) === record) this.#start(record, handler as ValueSource);
+    if (valid.kind === "time" && this.#controls.get(valid.id) === record) record.stop = this.#watchClock();
     this.#notify();
     let done = false;
     return () => {
@@ -112,12 +131,19 @@ export class DevControlsRegistry {
   }
 
   list(): DevControlInfo[] {
-    return [...this.#controls.values()].map(info);
+    // Every time control in one listing shows the same instant of the clock.
+    const outer = this.#clockState;
+    if (outer === undefined && this.#clockWatchers > 0) this.#clockState = this.#devClock().state();
+    try {
+      return [...this.#controls.values()].map((record) => this.#info(record));
+    } finally {
+      this.#clockState = outer;
+    }
   }
 
   /** The control's state; it is frozen, so it never changes under the caller. */
   state(id: string): JsonValue {
-    return this.#record(id).state;
+    return this.#stateOf(this.#record(id));
   }
 
   log(): DevControlRun[] {
@@ -150,6 +176,10 @@ export class DevControlsRegistry {
         break;
       case "action":
         return this.#execute(record, frozenInput);
+      case "time": {
+        const move = this.#timeMove(id, frozenInput);
+        return this.#execute(record, frozenInput, move);
+      }
     }
     // Select and toggle runs on one control take turns, so each starts from the state the previous one left: two
     // quick flips of a toggle turn it on and off again, and the state ends at the last run's value.
@@ -172,6 +202,20 @@ export class DevControlsRegistry {
     return run;
   }
 
+  presets(): DevControlPreset[] {
+    return [...this.#config().presets];
+  }
+
+  async runPreset(id: string): Promise<DevControlPresetRun<DevControlRun>> {
+    const preset = this.#config().presets.find((candidate) => candidate.id === id);
+    if (!preset) throw new DevControlError("unknown_preset", `No Iterbar dev controls preset ${JSON.stringify(String(id))} is configured`);
+    return runPresetSteps(preset, (control, input) => this.run(control, input));
+  }
+
+  groups(): string[] {
+    return orderGroups([...this.#controls.values()].map((record) => record.definition.group), this.#config().groups);
+  }
+
   subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void {
     if (typeof listener !== "function") throw new TypeError("subscribe(listener) needs a function");
     this.#listeners.add(listener);
@@ -185,8 +229,8 @@ export class DevControlsRegistry {
     return Object.freeze({ controls: Object.freeze(this.list()), log: Object.freeze(this.log()) });
   }
 
-  /** Calls the handler and records the run; never rejects. */
-  async #execute(record: ControlRecord, argument: JsonValue | undefined): Promise<DevControlRun> {
+  /** Calls the handler and records the run; never rejects. A time run first moves the clock (`move`) and calls the handler with the new time. */
+  async #execute(record: ControlRecord, argument: JsonValue | undefined, move?: () => string): Promise<DevControlRun> {
     const { definition } = record;
     const id = definition.id;
     const time = new Date(this.#now()).toISOString();
@@ -194,7 +238,8 @@ export class DevControlsRegistry {
     if (argument !== undefined) entry.input = argument;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
-      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(thaw(argument));
+      const handlerArgument = move ? move() : thaw(argument);
+      const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (definition.kind === "select" || definition.kind === "toggle") this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
       if (result !== undefined) entry.result = result;
@@ -222,6 +267,85 @@ export class DevControlsRegistry {
     }
     const remembered = current ? undefined : this.#remembered.get(definition.id);
     if (remembered && remembered.kind === definition.kind) remembered.state = state;
+  }
+
+  /**
+   * Checks a time run's input and returns the function that applies it: no input resets the clock to the real time;
+   * a time (a string or milliseconds) sets it; `{ time?, frozen? }` sets the time and freezes or unfreezes it.
+   * Throws `invalid_input` without changing anything for any other input.
+   */
+  #timeMove(id: string, input: JsonValue | undefined): () => string {
+    const clock = this.#devClock();
+    const invalid = (problem: string): never => {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": ${problem}`);
+    };
+    const readTime = (time: JsonValue): number => {
+      if (typeof time !== "string" && typeof time !== "number") return invalid("the time must be a string or milliseconds");
+      try {
+        return resolveDevClockTime(time, clock.now());
+      } catch (error) {
+        return invalid(errorMessage(error));
+      }
+    };
+    const done = () => new Date(clock.now()).toISOString();
+    if (input === undefined) return () => (clock.reset(), done());
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      const target = readTime(input as JsonValue);
+      return () => (clock.setTime(target), done());
+    }
+    const keys = Object.keys(input);
+    if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
+      return invalid("input must be a time, nothing, or { time?, frozen? } with at least one of them");
+    }
+    const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
+    if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
+    const target = time === undefined ? undefined : readTime(time);
+    return () => (clock.update({ time: target, frozen: frozen as boolean | undefined }), done());
+  }
+
+  /**
+   * A time control's state is read from the clock, so each clock change, from a run or from the app, is a change to
+   * list. The registry listens once while it has time controls; returns the function that releases this control's hold.
+   */
+  #watchClock(): () => void {
+    if (this.#clockWatchers++ === 0) {
+      this.#stopClockWatch = this.#devClock().onChange((state) => {
+        // The snapshot shows this change's state, even when a listener has already moved the clock on.
+        if (!this.#listeners.size) return;
+        this.#clockState = state;
+        let snapshot: DevControlsSnapshot;
+        try {
+          snapshot = this.getSnapshot();
+        } finally {
+          this.#clockState = undefined;
+        }
+        this.#notify(snapshot);
+      });
+    }
+    return () => {
+      if (--this.#clockWatchers > 0) return;
+      const stop = this.#stopClockWatch;
+      this.#stopClockWatch = undefined;
+      stop?.();
+    };
+  }
+
+  #devClock(): DevClock {
+    return this.#clock ??= getDevClock();
+  }
+
+  #stateOf(record: ControlRecord): JsonValue {
+    if (record.definition.kind !== "time") return record.state;
+    const { time, offset, frozen } = this.#clockState ?? this.#devClock().state();
+    return Object.freeze({ time: new Date(time).toISOString(), offset, frozen });
+  }
+
+  #info(record: ControlRecord): DevControlInfo {
+    const { id, label, group, kind, options, presets } = record.definition;
+    const state = this.#stateOf(record);
+    if (options) return Object.freeze({ id, label, group, kind, options, state });
+    if (presets) return Object.freeze({ id, label, group, kind, presets, state });
+    return Object.freeze({ id, label, group, kind, state });
   }
 
   #remember(record: ControlRecord): void {
@@ -262,11 +386,11 @@ export class DevControlsRegistry {
     if (stop) callSafely(stop);
   }
 
-  #notify(): void {
+  #notify(snapshot?: DevControlsSnapshot): void {
     if (!this.#listeners.size) return;
     // One snapshot per change, delivered in order: a change a listener makes is delivered after the current snapshot
     // has reached every listener, so every listener sees every change and never an older snapshot after a newer one.
-    this.#pending.push(this.getSnapshot());
+    this.#pending.push(snapshot ?? this.getSnapshot());
     if (this.#notifying) return;
     this.#notifying = true;
     try {
@@ -338,15 +462,16 @@ export function registerDevControl(definition: ActionControlDefinition, handler:
 export function registerDevControl(definition: SelectControlDefinition, handler: SelectHandler): () => void;
 export function registerDevControl(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
 export function registerDevControl(definition: ValueControlDefinition, source: ValueSource): () => void;
+export function registerDevControl(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void;
-export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void {
+export function registerDevControl(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
   // On a server (server-side rendering, no window) nothing is registered: no page globals are installed in the server
   // process and no value source starts there. The definition is still checked, so mistakes show up either way.
   if (typeof window === "undefined") {
     validateDevControlDefinition(definition);
     return () => {};
   }
-  return getDevControlsRegistry().register(definition, handler);
+  return getDevControlsRegistry().register(definition, handler as DevControlHandler);
 }
 
 function keptState(previous: { kind: DevControlKind; state: JsonValue } | ControlRecord | undefined, definition: ValidDefinition): JsonValue {
@@ -362,17 +487,10 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
   }
 }
 
-function info(record: ControlRecord): DevControlInfo {
-  const { id, label, group, kind, options } = record.definition;
-  const { state } = record;
-  return Object.freeze(options ? { id, label, group, kind, options, state } : { id, label, group, kind, state });
-}
-
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */
 function thaw(value: JsonValue | undefined): JsonValue | undefined {
   return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
 }
-
 
 function errorMessage(error: unknown): string {
   try {

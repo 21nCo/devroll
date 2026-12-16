@@ -5,6 +5,7 @@ import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
 import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
+import { checkControlsOption, controlsConfigStatement, type ControlsOption } from "./controls-config.js";
 import { controlsWorkerPlugin, resolveControlsForBuild, resolveControlsForDev } from "./controls-strip.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
@@ -15,6 +16,7 @@ import {
 import { isLoadOfStore, STORE_DENY_PATTERN, storeGuard, type Store } from "./store.js";
 
 export type { BarConfigResponse } from "./endpoint.js";
+export type { ControlsOption, ControlsPresetOption, ControlsPresetStepOption } from "./controls-config.js";
 export type { IterbarAbout, PackageUpdate, UpdatesResponse } from "./about.js";
 
 export interface IterbarPluginOptions {
@@ -32,11 +34,25 @@ export interface IterbarPluginOptions {
    * to the URLs Vite prints and `server.origin`.
    */
   readonly origins?: readonly string[];
+  /**
+   * The project's dev controls config: presets (named scenarios whose steps run controls in order), the order of
+   * control groups, and the Dev sheet's shortcut. The controls themselves are registered in the page's code with
+   * `@iterbar/controls`.
+   */
+  readonly controls?: ControlsOption;
 }
 
 /** What a page imports to show the bar where Vite does not serve the HTML (SvelteKit's `src/hooks.client.ts`). */
 export const CLIENT_ID = "@iterbar/vite/client";
 const RESOLVED_CLIENT_ID = "\0iterbar:client";
+/**
+ * The module that sets the project's dev controls config on the page. Each HTML page loads it at the top of its
+ * `<head>`, so it runs before the app's entry module, and the client module imports it for pages Vite does not serve.
+ */
+export const CONTROLS_CONFIG_ID = "@iterbar/vite/controls-config";
+const RESOLVED_CONTROLS_CONFIG_ID = "\0iterbar:controls-config";
+/** Where Vite serves the resolved config module: `/@id/` and its id with the null byte written as `__x00__`. */
+const CONTROLS_CONFIG_URL = `@id/${RESOLVED_CONTROLS_CONFIG_ID.replace("\0", "__x00__")}`;
 const BAR_ID = "@iterbar/bar";
 /** This file, so the bar resolves from the plugin's own dependencies rather than the app's. */
 const PLUGIN_FILE = fileURLToPath(import.meta.url);
@@ -65,10 +81,11 @@ function withBase(base: string, path: string): string {
  */
 function clientModule(
   configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
+  controls: boolean,
 ): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
   const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence},`;
-  return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
+  return `${controls ? `import ${JSON.stringify(CONTROLS_CONFIG_ID)};\n` : ""}import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
 
 async function readConfig() {
   try {
@@ -146,6 +163,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     throw new TypeError("Iterbar: evidence must be a boolean.");
   }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
+  const controls = options.controls === undefined ? null : checkControlsOption(options.controls);
   /**
    * Each resolved config's own store: the dev server it belongs to, and the plugin hooks its environments run, decide
    * by that one store, never by the store of a server that a restart made later.
@@ -260,6 +278,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         // A server render gets the package's empty module: the bar lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
       }
+      if (source === CONTROLS_CONFIG_ID || source === RESOLVED_CONTROLS_CONFIG_ID) {
+        return resolveOptions?.ssr ? null : RESOLVED_CONTROLS_CONFIG_ID;
+      }
       if (source === BAR_ID && importer === RESOLVED_CLIENT_ID) {
         return this.resolve(source, PLUGIN_FILE, { ...resolveOptions, skipSelf: true });
       }
@@ -273,10 +294,14 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       async handler(id) {
         const config = this.environment.getTopLevelConfig();
         if (building(config)) return null;
+        if (id === RESOLVED_CONTROLS_CONFIG_ID) {
+          // The project's dev controls config, which @iterbar/controls reads for presets, group order and the shortcut.
+          return controls ? controlsConfigStatement(controls) : "export {};\n";
+        }
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
             withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
-            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence,
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence, controls !== null,
           );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {
@@ -310,7 +335,15 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         attrs: { type: "module", src: withBase(server.config.base, `@id/${CLIENT_ID}`) },
         injectTo: "body",
       };
-      return [tag];
+      if (!controls) return [tag];
+      // First in <head>: module scripts run in document order, so the config is set before the app's entry runs.
+      const config: HtmlTagDescriptor = {
+        tag: "script",
+        // The URL Vite rewrites the client module's import of the config to, so the page loads and runs it once.
+        attrs: { type: "module", src: withBase(server.config.base, CONTROLS_CONFIG_URL) },
+        injectTo: "head-prepend",
+      };
+      return [config, tag];
     },
 
     configureServer(server) {

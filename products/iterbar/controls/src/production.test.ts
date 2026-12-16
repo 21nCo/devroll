@@ -62,11 +62,11 @@ describe("the production module", () => {
 
   it("never contains the registry's marker, which the development registry carries", () => {
     // The production module's own sources: itself and the modules it imports.
-    for (const file of ["production.ts", "definition.ts", "json.ts"]) {
+    for (const file of ["production.ts", "definition.ts", "json.ts", "clock.ts", "presets.ts"]) {
       expect(readFileSync(join(PACKAGE_DIR, "src", file), "utf8")).not.toContain(DEV_CONTROLS_REGISTRY_MARKER);
     }
     const source = readFileSync(join(PACKAGE_DIR, "src/production.ts"), "utf8");
-    expect([...new Set([...source.matchAll(/from "\.\/([\w.-]+)\.js"/g)].map((match) => match[1]))].sort()).toEqual(["definition", "json"]);
+    expect([...new Set([...source.matchAll(/from "\.\/([\w.-]+)\.js"/g)].map((match) => match[1]))].sort()).toEqual(["clock", "definition", "json", "presets"]);
     // The only import of the registry module is a type.
     expect(source).toMatch(/typeof import\("\.\/registry\.js"\)/);
     expect(source).not.toMatch(/^import [^\n]*"\.\/registry\.js"/m);

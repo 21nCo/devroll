@@ -8,6 +8,7 @@ import {
   type DevControlsRegistryOptions, type DevControlsSnapshot,
 } from "./definition.js";
 import type { JsonValue } from "./json.js";
+import type { DevControlPreset, DevControlPresetRun } from "./presets.js";
 
 export {
   ACTION_LOG_LIMIT,
@@ -16,6 +17,7 @@ export {
   DevControlError,
   MAX_DEV_CONTROLS,
   MAX_SELECT_OPTIONS,
+  MAX_TIME_PRESETS,
   validateDevControlDefinition,
   type ActionControlDefinition,
   type ActionHandler,
@@ -31,12 +33,36 @@ export {
   type DevControlsSnapshot,
   type SelectControlDefinition,
   type SelectHandler,
+  type TimeControlDefinition,
+  type TimeControlState,
+  type TimeHandler,
+  type TimePreset,
   type ToggleControlDefinition,
   type ToggleHandler,
   type ValueControlDefinition,
   type ValueSource,
 } from "./definition.js";
+export {
+  DevClock,
+  getDevClock,
+  now,
+  resolveDevClockTime,
+  type DevClockOptions,
+  type DevClockState,
+  type DevClockTime,
+} from "./clock.js";
 export { isJsonValue, type JsonValue } from "./json.js";
+export {
+  DEV_CONTROLS_CONFIG_KEY,
+  getDevControlsConfig,
+  normalizeDevControlsConfig,
+  setDevControlsConfig,
+  type DevControlPreset,
+  type DevControlPresetRun,
+  type DevControlPresetStep,
+  type DevControlPresetStop,
+  type DevControlsConfig,
+} from "./presets.js";
 
 const unregistered = (): void => {};
 const EMPTY_SNAPSHOT: DevControlsSnapshot = Object.freeze({ controls: Object.freeze([]), log: Object.freeze([]) });
@@ -57,8 +83,15 @@ export class DevControlsRegistry {
   readonly log: () => DevControlRun[] = () => [];
   readonly subscribe: (listener: (snapshot: DevControlsSnapshot) => void) => () => void = () => unregistered;
   readonly getSnapshot: () => DevControlsSnapshot = () => EMPTY_SNAPSHOT;
+  readonly presets: () => DevControlPreset[] = () => [];
+  readonly runPreset: (id: string) => Promise<DevControlPresetRun<DevControlRun>> = (id) => Promise.reject(
+    new DevControlError("unknown_preset", `No Iterbar dev controls preset ${JSON.stringify(String(id))} is configured (dev controls are left out of production builds)`),
+  );
+
+  readonly groups: () => string[] = () => [];
   readonly api: DevControlsApi = Object.freeze({
     list: this.list, run: this.run, state: this.state, log: this.log, subscribe: this.subscribe,
+    presets: this.presets, runPreset: this.runPreset, groups: this.groups, shortcut: () => null,
   });
 }
 

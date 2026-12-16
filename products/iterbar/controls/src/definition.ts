@@ -1,13 +1,17 @@
+import { resolveDevClockTime, type DevClock } from "./clock.js";
 import type { JsonValue } from "./json.js";
+import type { DevControlPreset, DevControlPresetRun, DevControlsConfig } from "./presets.js";
 
 /** The control kinds this version supports. */
-export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value"] as const;
+export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value", "time"] as const;
 export type DevControlKind = (typeof DEV_CONTROL_KINDS)[number];
 
 /** Most controls one page may register. */
 export const MAX_DEV_CONTROLS = 256;
 /** Most options one select control may declare. */
 export const MAX_SELECT_OPTIONS = 100;
+/** Most presets one time control may declare. */
+export const MAX_TIME_PRESETS = 20;
 /** Runs the action log keeps; older ones are dropped first. */
 export const ACTION_LOG_LIMIT = 50;
 /** The group a control without one is listed in. */
@@ -53,11 +57,35 @@ export interface ValueControlDefinition extends DevControlDefinitionBase {
   readonly kind: "value";
 }
 
+/** A named time a time control offers, such as `{ label: "Jump to 17:00", time: "17:00" }`. */
+export interface TimePreset {
+  readonly label: string;
+  /** An ISO 8601 date-time or a time of day (`"17:00"`); see {@link DevClock.setTime}. */
+  readonly time: string;
+}
+
+/**
+ * Moves or freezes the page's dev clock; its state is the clock's {@link TimeControlState}. Its presets are the
+ * times the bar offers in one click; a run with a preset's `time` moves the clock there.
+ */
+export interface TimeControlDefinition extends DevControlDefinitionBase {
+  readonly kind: "time";
+  readonly options?: { readonly presets?: readonly TimePreset[] };
+}
+
+/** A time control's state: the dev clock's time as an ISO 8601 timestamp, its offset from the real time and whether it is frozen. */
+export interface TimeControlState {
+  readonly time: string;
+  readonly offset: number;
+  readonly frozen: boolean;
+}
+
 export type DevControlDefinition =
   | ActionControlDefinition
   | SelectControlDefinition
   | ToggleControlDefinition
-  | ValueControlDefinition;
+  | ValueControlDefinition
+  | TimeControlDefinition;
 
 /** Runs an action. A JSON return value (or the value a returned promise resolves to) is recorded as the run's result. */
 export type ActionHandler = (input: JsonValue | undefined) => unknown;
@@ -71,7 +99,10 @@ export type ToggleHandler = (on: boolean) => unknown;
  */
 export type ValueSource = (emit: (value: JsonValue) => void) => (() => void) | void;
 
-export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource;
+/** Called after a run has moved the dev clock, with the clock's new time as an ISO 8601 timestamp. */
+export type TimeHandler = (time: string) => unknown;
+
+export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource | TimeHandler;
 
 /** How a control is listed: its definition without the handler, and its current state. */
 export interface DevControlInfo {
@@ -81,6 +112,8 @@ export interface DevControlInfo {
   readonly kind: DevControlKind;
   /** A select control's options; absent for other kinds. */
   readonly options?: readonly DevControlOption[];
+  /** A time control's presets; absent for other kinds. */
+  readonly presets?: readonly TimePreset[];
   readonly state: JsonValue;
 }
 
@@ -120,6 +153,17 @@ export interface DevControlsApi {
   log(): DevControlRun[];
   /** Calls `listener` with a new snapshot after every change; returns the unsubscribe function. */
   subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void;
+  /** The project's presets, from its controls config. */
+  presets(): DevControlPreset[];
+  /**
+   * Runs a preset's steps in order and stops at the first one that is refused or fails, which the result names.
+   * Rejects with `unknown_preset` for an id the config does not list.
+   */
+  runPreset(id: string): Promise<DevControlPresetRun<DevControlRun>>;
+  /** The groups that have controls, in display order: the config's `groups` first, then the rest as registered. */
+  groups(): string[];
+  /** The key combination the config sets for the Dev sheet, or `null`. */
+  shortcut(): string | null;
 }
 
 export type DevControlErrorCode =
@@ -128,7 +172,8 @@ export type DevControlErrorCode =
   | "unknown_control"
   | "not_runnable"
   | "invalid_option"
-  | "invalid_input";
+  | "invalid_input"
+  | "unknown_preset";
 
 export class DevControlError extends Error {
   readonly code: DevControlErrorCode;
@@ -143,6 +188,10 @@ export class DevControlError extends Error {
 export interface DevControlsRegistryOptions {
   /** The clock run times are read from; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** The dev clock time controls move; defaults to the page's shared one (`getDevClock`). */
+  readonly clock?: DevClock;
+  /** Where presets, group order and the shortcut are read from; defaults to the page's config (`getDevControlsConfig`). */
+  readonly config?: () => DevControlsConfig;
 }
 
 /** A definition as the registry keeps it, normalised by {@link validateDevControlDefinition}. */
@@ -152,6 +201,7 @@ export interface ValidDefinition {
   readonly group: string;
   readonly kind: DevControlKind;
   readonly options?: readonly DevControlOption[];
+  readonly presets?: readonly TimePreset[];
   readonly initial: JsonValue;
 }
 
@@ -174,7 +224,7 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
   }
   if (!DEV_CONTROL_KINDS.includes(kind as DevControlKind)) return invalid(`kind must be one of ${DEV_CONTROL_KINDS.join(", ")}`);
   const raw = definition as unknown as Record<string, unknown>;
-  if (kind !== "select" && raw.options !== undefined) return invalid("options are only for select controls");
+  if (kind !== "select" && kind !== "time" && raw.options !== undefined) return invalid("options are only for select and time controls");
   if (kind !== "select" && kind !== "toggle" && raw.initial !== undefined) {
     return invalid("initial is only for select and toggle controls");
   }
@@ -200,12 +250,41 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
     if (typeof initial !== "string" || !seen.has(initial)) return invalid("initial must be the id of one of its options");
     return { ...base, options: Object.freeze(copies), initial };
   }
+  if (kind === "time") {
+    const options = raw.options === undefined ? {} : raw.options;
+    if (typeof options !== "object" || options === null || Array.isArray(options)
+      || Object.keys(options).some((key) => key !== "presets")) {
+      return invalid("options must be an object with only presets");
+    }
+    const given = (options as { presets?: unknown }).presets;
+    const presets = given === undefined ? [] : given;
+    if (!Array.isArray(presets) || presets.length > MAX_TIME_PRESETS) return invalid(`presets must list at most ${MAX_TIME_PRESETS} presets`);
+    const copies: TimePreset[] = [];
+    for (const preset of presets as unknown[]) {
+      const { label: presetLabel, time } = (typeof preset === "object" && preset !== null ? preset : {}) as Record<string, unknown>;
+      if (!isText(presetLabel)) return invalid(`each preset needs a non-empty label of at most ${MAX_LABEL_LENGTH} characters`);
+      if (typeof time !== "string" || !isReadableTime(time)) {
+        return invalid(`preset "${presetLabel}" needs a time: an ISO 8601 date-time or "HH:MM"`);
+      }
+      copies.push(Object.freeze({ label: presetLabel, time }));
+    }
+    return { ...base, presets: Object.freeze(copies), initial: null };
+  }
   if (kind === "toggle") {
     const initial = raw.initial ?? false;
     if (typeof initial !== "boolean") return invalid("initial must be a boolean");
     return { ...base, initial };
   }
   return { ...base, initial: null };
+}
+
+function isReadableTime(time: string): boolean {
+  try {
+    resolveDevClockTime(time, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isText(value: unknown): value is string {
