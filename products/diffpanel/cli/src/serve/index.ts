@@ -21,6 +21,8 @@ const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
+// The shared daemon keeps discovery published during its 2 s HTTP drain.
+const STOP_REFUSAL_CONFIRM_MS = 2_500;
 // The ownerless recovery threshold used by @devfn/ports withFileLock.
 const OWNERLESS_LOCK_STALE_MS = 300_000;
 const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
@@ -136,6 +138,7 @@ export async function startReviewDaemon({
   });
   try {
     await openingStore;
+    if (streams.signal.aborted) throw new Error("Diffpanel daemon stopped during startup.");
     return {
       ...daemon,
       close() {
@@ -245,6 +248,7 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
     return contents === null ? null : parseLockOwner(contents) ?? "unresolved";
   };
   let timeoutCause: unknown;
+  let attempt: ShutdownAttempt | undefined;
 
   try {
     let owner = await readOwner();
@@ -274,8 +278,8 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
       return current?.token === ownerToken && await isLive(current);
     };
 
-    let attempt: ShutdownAttempt | undefined;
     let waitingForRelease = false;
+    let confirmRefusalAfter: number | undefined;
     for (;;) {
       // Take the outcome before rechecking discovery and ownership. While the
       // request is pending, continue polling so a hung peer cannot delay stop.
@@ -290,17 +294,25 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
         });
       const ownsLock = await stillOwnsLock();
       if (ownsLock === false) return true;
+      if (ownsLock === "unresolved") confirmRefusalAfter = undefined;
       if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
         timeoutCause = undefined;
-        if (typeof outcome === "object") throw outcome.error;
-        if (outcome === "wait") {
+        if (typeof outcome === "object") {
+          // The port can be rebound before discovery is removed. Observe the
+          // current generation for a full drain interval without resending its token.
+          const now = performance.now();
+          confirmRefusalAfter ??= now + STOP_REFUSAL_CONFIRM_MS;
+          if (now >= confirmRefusalAfter) throw outcome.error;
+        } else if (outcome === "wait") {
           waitingForRelease = true;
         } else if (!attempt || outcome === "retry") {
           const next: ShutdownAttempt = {};
           attempt = next;
           void requestShutdown(info, requestSignal).then(
             (result) => { next.outcome = result; },
-            (error: unknown) => { next.outcome = { error }; },
+            (error: unknown) => {
+              if (!requestSignal.aborted) next.outcome = { error };
+            },
           );
         }
       } else if (!waitingForRelease && attempt && info?.lockOwnerToken !== ownerToken) {
@@ -317,7 +329,10 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
   } finally {
     shutdown.abort();
   }
-  throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, { cause: timeoutCause });
+  const outcome = attempt?.outcome;
+  throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, {
+    cause: typeof outcome === "object" ? outcome.error : timeoutCause,
+  });
 }
 
 export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {

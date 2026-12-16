@@ -17,6 +17,7 @@ const collection = "/api/reviews";
 const review = `${collection}${reviewerPath.slice(2)}`;
 const events = `${review}/events`;
 const stopTimeoutMessage = "Timed out stopping the Diffpanel daemon after 5000 ms.";
+const stoppedDuringStartup = "Diffpanel daemon stopped during startup.";
 
 async function expectMissing(path: string) {
   await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -87,6 +88,15 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await response.json()).toEqual([]);
   }
 
+  async function startOnEphemeralPort() {
+    daemon = await startReviewDaemon({ home, port: 0 });
+  }
+
+  async function expectEmptyReviewDaemonAfterRestart() {
+    await startOnEphemeralPort();
+    await expectNoReviews();
+  }
+
   async function expectStopWaitsFor(release: () => Promise<void>): Promise<boolean> {
     const stopping = stopReviewDaemon(home);
     try {
@@ -99,9 +109,9 @@ describe("Diffpanel review HTTP contract", () => {
   }
 
   // Node's fetch owns Sec-Fetch-Mode and normalizes Host.
-  function raw(path: string, headers: OutgoingHttpHeaders, url = daemon.url): Promise<{ status: number | undefined; body: string }> {
+  function raw(path: string, headers: OutgoingHttpHeaders, url = daemon.url, method = "GET"): Promise<{ status: number | undefined; body: string }> {
     return new Promise((resolve, reject) => {
-      const request = httpRequest(`${url}${path}`, { headers, signal: AbortSignal.timeout(3_000) }, (response) => {
+      const request = httpRequest(`${url}${path}`, { method, headers, signal: AbortSignal.timeout(3_000) }, (response) => {
         response.setEncoding("utf8");
         let body = "";
         response.on("data", (chunk: string) => { body += chunk; });
@@ -349,16 +359,23 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await stopReviewDaemon(home)).toBe(false);
   }, 12_000);
 
-  async function withPausedStore(check: (url: string, headers: OutgoingHttpHeaders) => Promise<void>) {
+  async function withPausedStore(
+    check: (url: string, headers: OutgoingHttpHeaders) => Promise<void>,
+    start = startOnEphemeralPort,
+  ) {
     await daemon.close();
     let resumeOpen!: () => void;
     const paused = new Promise<void>((resolve) => { resumeOpen = resolve; });
     const open = ReviewStore.open;
+    let checkPassed = false;
     const mockOpen = vi.spyOn(ReviewStore, "open").mockImplementationOnce(async (directory) => {
       await paused;
+      // Force startup cleanup if a failed assertion left a foreground serve running.
+      if (!checkPassed) throw new Error("Paused-store check failed");
       return open(directory);
     });
-    const starting = startReviewDaemon({ home, port: 0 });
+    const starting = start();
+    void starting.catch(() => undefined);
     try {
       const { host, port, token } = await vi.waitFor(async () =>
         JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as typeof daemon.info);
@@ -369,11 +386,22 @@ describe("Diffpanel review HTTP contract", () => {
         expect((await raw(reviewerPath, headers, url)).status).toBe(200);
       });
       await check(url, headers);
+      checkPassed = true;
     } finally {
       resumeOpen();
       mockOpen.mockRestore();
-      daemon = await starting;
+      if (checkPassed) await starting;
+      else await starting.catch(() => undefined);
     }
+  }
+
+  async function expectStartupStopped(starting: Promise<void>) {
+    await expect(starting).rejects.toThrow(stoppedDuringStartup);
+    await expectLifetimeLockReleased(home);
+  }
+
+  function withStoppedStartup(check: () => Promise<void>) {
+    return withPausedStore(check, () => expectStartupStopped(startOnEphemeralPort()));
   }
 
   it("returns a startup error for review API requests until the store opens", async () => {
@@ -388,7 +416,7 @@ describe("Diffpanel review HTTP contract", () => {
   it("waits for the lifetime lock on both the first and concurrent stop", async () => {
     let stopping!: Promise<boolean>;
     let stoppingAgain!: Promise<boolean>;
-    await withPausedStore(async () => {
+    await withStoppedStartup(async () => {
       stopping = stopReviewDaemon(home);
       await vi.waitFor(() => expectMissing(join(home, "daemon.json")));
       await expect(access(join(home, "daemon.lock", "owner.json"))).resolves.toBeUndefined();
@@ -396,9 +424,22 @@ describe("Diffpanel review HTTP contract", () => {
       await expectStopPending(stopping, stoppingAgain);
     });
     expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, true]);
-    await expectLifetimeLockReleased(home);
-    daemon = await startReviewDaemon({ home, port: 0 });
-    await expectNoReviews();
+    await expectEmptyReviewDaemonAfterRestart();
+  }, 12_000);
+
+  it("keeps stdout free of a review URL when serve stops before the store opens", async () => {
+    vi.stubEnv("DIFFPANEL_HOME", home);
+    const stdout = vi.spyOn(process.stdout, "write");
+    try {
+      await withPausedStore(async (url, headers) => {
+        expect((await raw("/shutdown", headers, url, "POST")).status).toBe(204);
+      }, () => expectStartupStopped(serve({ port: "0" })));
+      expect(stdout).not.toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/127\.0\.0\.1:/));
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    await expectEmptyReviewDaemonAfterRestart();
   }, 12_000);
 
   it.each([
@@ -505,7 +546,7 @@ describe("Diffpanel review HTTP contract", () => {
       return response;
     });
     try {
-      await withPausedStore(async () => {
+      await withStoppedStartup(async () => {
         finishing = Promise.all([stopReviewDaemon(home), stopReviewDaemon(home)]);
         await Promise.race([finishing, vi.waitFor(() => {
           expect(requests).toBe(2);
@@ -519,8 +560,7 @@ describe("Diffpanel review HTTP contract", () => {
       send.mockRestore();
       await finishing?.catch(() => undefined);
     }
-    daemon = await startReviewDaemon({ home, port: 0 });
-    await expectNoReviews();
+    await expectEmptyReviewDaemonAfterRestart();
   }, 12_000);
 
   it.each(["refusal", "stalled request"])("waits for lock release after discovery disappears (%s)", async (outcome) => {
@@ -540,7 +580,7 @@ describe("Diffpanel review HTTP contract", () => {
       return outcome === "refusal" ? refusal : sleep(10_000, refusal, { signal: requestSignal!, ref: false });
     });
     try {
-      await withPausedStore(async () => {
+      await withStoppedStartup(async () => {
         stopping = stopReviewDaemon(home);
         await expect(settlesWithin(discoveryGone, stopping)).resolves.toBeUndefined();
         await expectStopPending(stopping);
@@ -554,15 +594,64 @@ describe("Diffpanel review HTTP contract", () => {
     }
   }, 12_000);
 
-  it("reports a refusal while the observed daemon still publishes discovery", async () => {
-    const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 401 }));
+  it("waits out a refusal received while the daemon is still draining HTTP connections", async () => {
+    const fetchRequest = globalThis.fetch;
+    const blocker = httpRequest(`${daemon.url}${collection}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${daemon.info.token}`,
+        "content-type": "application/json",
+        "content-length": "2",
+        expect: "100-continue",
+      },
+      signal: AbortSignal.timeout(3_000),
+    });
+    const reading = once(blocker, "continue");
+    // Cleanup can disconnect the still-incomplete request.
+    blocker.on("error", () => undefined);
+    blocker.flushHeaders();
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
+      const shutdown = await fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
+      expect(shutdown.status).toBe(204);
+      // The listening socket is gone, but the upload above keeps discovery published.
+      await access(join(home, "daemon.json"));
+      return new Response(null, { status: 401 });
+    });
+    let stopped: Promise<PromiseSettledResult<boolean>[]> | undefined;
     try {
-      await expect(stopReviewDaemon(home)).rejects.toThrow("Diffpanel daemon refused to stop (HTTP 401).");
+      await reading;
+      stopped = Promise.allSettled([stopReviewDaemon(home)]);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect((await send.mock.results[0]!.value).status).toBe(401);
+      await expectStopPending(stopped);
+    } finally {
+      blocker.destroy();
+      send.mockRestore();
+      await stopped;
+    }
+    expect(await stopped).toEqual([{ status: "fulfilled", value: true }]);
+    await expectLifetimeLockReleased(home);
+  }, 12_000);
+
+  it.each([
+    { delay: 0, expected: "the refusal" },
+    { delay: 3_750, expected: "a timeout with the late refusal as its cause" },
+  ])("reports $expected when the daemon still publishes discovery", async ({ delay }) => {
+    const refusal = "Diffpanel daemon refused to stop (HTTP 401).";
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+      await sleep(delay, undefined, { signal: init?.signal ?? undefined });
+      return new Response(null, { status: 401 });
+    });
+    try {
+      await expect(stopReviewDaemon(home)).rejects.toMatchObject(delay === 0
+        ? { message: refusal }
+        : { message: stopTimeoutMessage, cause: { message: refusal } });
+      expect(send).toHaveBeenCalledTimes(1);
       await expectNoReviews();
     } finally {
       send.mockRestore();
     }
-  });
+  }, 12_000);
 
   it("finishes if the observed owner exits and leaves its lock behind", async () => {
     const ownerPath = join(home, "daemon.lock", "owner.json");
@@ -606,7 +695,7 @@ describe("Diffpanel review HTTP contract", () => {
   }, 12_000);
 
   it("reports a timeout if the lifetime lock remains held during shutdown", async () => {
-    await withPausedStore(async () => {
+    await withStoppedStartup(async () => {
       await expect(stopReviewDaemon(home)).rejects.toThrow(stopTimeoutMessage);
     });
   }, 12_000);
@@ -637,8 +726,7 @@ describe("Diffpanel review HTTP contract", () => {
     }
     await expectMissing(join(home, "daemon.json"));
     await expectLifetimeLockReleased(home);
-    daemon = await startReviewDaemon({ home, port: 0 });
-    await expectNoReviews();
+    await expectEmptyReviewDaemonAfterRestart();
   });
 });
 
