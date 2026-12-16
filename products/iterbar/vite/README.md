@@ -228,6 +228,56 @@ original host, add its `https` origin to `origins` (and the host to
 - `origins`: more origins the pages are opened from, such as a tunnel or a
   forwarded port (`["https://my-tunnel.example"]`). Each must be an origin,
   with no path.
+- `controls`: the project's dev controls config, served to the page with the
+  bar (see below).
+
+## Dev controls config
+
+Dev controls are registered in the page's code with `@iterbar/controls`. The
+plugin's `controls` option holds only what belongs to the project: presets
+(named scenarios), the order of control groups, and a shortcut for the Dev
+sheet. It defines no controls and holds no handlers.
+
+```ts
+iterbar({
+  controls: {
+    presets: [
+      {
+        id: "guest-offline",
+        label: "Guest, offline",
+        steps: [
+          { control: "session.role", input: "guest" },
+          { control: "network.offline", input: true },
+          { control: "inbox.add-urgent" },
+        ],
+      },
+    ],
+    groups: ["Session", "Inbox"],
+    shortcut: "Mod+Shift+D",
+  },
+});
+```
+
+- `presets`: each has an `id` (the control id format), a `label` and 1 to 50
+  `steps`. A step names a `control` and may give the run's `input` (JSON). At
+  most 100 presets.
+- `groups`: groups listed first, in this order; the others follow in the order
+  their controls were registered.
+- `shortcut`: one or more modifiers (`Mod`, `Ctrl`, `Alt`, `Shift`, `Meta`;
+  `Mod` is Cmd on macOS and Ctrl elsewhere), at least one of them other than
+  `Shift`, and one key, joined by `+`. The key is a letter (A to Z), a digit,
+  an ASCII punctuation character, F1 to F12, or one of `Escape`, `Enter`,
+  `Space`, `Tab`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`,
+  `PageDown` and the arrow keys (`ArrowUp` ...).
+
+Each HTML page loads the config first in its `<head>`, so it is set before the
+app's entry runs. Apps that render their own HTML (SvelteKit) get it through
+`@iterbar/vite/client`, ahead of the bar.
+
+The plugin checks the option when it is created and throws on an unknown key,
+a step without `control`, input that is not JSON, or a shortcut that is not a
+key combination. A preset that names a control the page has not registered
+fails when it runs, at that step.
 
 ## Tests
 

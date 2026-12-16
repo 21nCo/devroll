@@ -2,6 +2,9 @@ import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
 import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import { frozenJsonCopy, type JsonValue } from "./json.js";
+import {
+  getDevControlsConfig, orderGroups, runPresetSteps, type DevControlPreset, type DevControlPresetRun, type DevControlsConfig,
+} from "./presets.js";
 
 /** The control kinds this version supports. */
 export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value", "time"] as const;
@@ -154,6 +157,17 @@ export interface DevControlsApi {
   log(): DevControlRun[];
   /** Calls `listener` with a new snapshot after every change; returns the unsubscribe function. */
   subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void;
+  /** The project's presets, from its controls config. */
+  presets(): DevControlPreset[];
+  /**
+   * Runs a preset's steps in order and stops at the first one that is refused or fails, which the result names.
+   * Rejects with `unknown_preset` for an id the config does not list.
+   */
+  runPreset(id: string): Promise<DevControlPresetRun<DevControlRun>>;
+  /** The groups that have controls, in display order: the config's `groups` first, then the rest as registered. */
+  groups(): string[];
+  /** The key combination the config sets for the Dev sheet, or `null`. */
+  shortcut(): string | null;
 }
 
 export type DevControlErrorCode =
@@ -162,7 +176,8 @@ export type DevControlErrorCode =
   | "unknown_control"
   | "not_runnable"
   | "invalid_option"
-  | "invalid_input";
+  | "invalid_input"
+  | "unknown_preset";
 
 export class DevControlError extends Error {
   readonly code: DevControlErrorCode;
@@ -179,6 +194,8 @@ export interface DevControlsRegistryOptions {
   readonly now?: () => number;
   /** The dev clock time controls move; defaults to the page's shared one ({@link getDevClock}). */
   readonly clock?: DevClock;
+  /** Where presets, group order and the shortcut are read from; defaults to the page's config ({@link getDevControlsConfig}). */
+  readonly config?: () => DevControlsConfig;
 }
 
 interface ValidDefinition {
@@ -288,6 +305,7 @@ export class DevControlsRegistry {
   /** The clock state a clock-change snapshot is built from, while it is being built. */
   #clockState: DevClockState | undefined;
   #stopClockWatch: (() => void) | undefined;
+  readonly #config: () => DevControlsConfig;
   /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
@@ -307,12 +325,17 @@ export class DevControlsRegistry {
   constructor(options: DevControlsRegistryOptions = {}) {
     this.#now = options.now ?? Date.now;
     this.#clock = options.clock;
+    this.#config = options.config ?? getDevControlsConfig;
     this.api = Object.freeze({
       list: () => this.list(),
       run: (id: string, input?: JsonValue) => this.run(id, input),
       state: (id: string) => this.state(id),
       log: () => this.log(),
       subscribe: (listener: (snapshot: DevControlsSnapshot) => void) => this.subscribe(listener),
+      presets: () => this.presets(),
+      runPreset: (id: string) => this.runPreset(id),
+      groups: () => this.groups(),
+      shortcut: () => this.#config().shortcut,
     });
   }
 
@@ -431,6 +454,20 @@ export class DevControlsRegistry {
       if (this.#queues.get(id) === tail) this.#queues.delete(id);
     });
     return run;
+  }
+
+  presets(): DevControlPreset[] {
+    return [...this.#config().presets];
+  }
+
+  async runPreset(id: string): Promise<DevControlPresetRun<DevControlRun>> {
+    const preset = this.#config().presets.find((candidate) => candidate.id === id);
+    if (!preset) throw new DevControlError("unknown_preset", `No Iterbar dev controls preset ${JSON.stringify(String(id))} is configured`);
+    return runPresetSteps(preset, (control, input) => this.run(control, input));
+  }
+
+  groups(): string[] {
+    return orderGroups([...this.#controls.values()].map((record) => record.definition.group), this.#config().groups);
   }
 
   subscribe(listener: (snapshot: DevControlsSnapshot) => void): () => void {

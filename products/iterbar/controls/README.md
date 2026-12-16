@@ -165,6 +165,25 @@ first use if the page has no slots yet):
   current snapshot has reached every listener), and returns the unsubscribe
   function.
 
+- `presets()`: the project's presets, from its controls config.
+- `runPreset(id)`: runs a preset's steps in order, each once the previous one
+  has finished, and resolves with `{ preset, ok, runs, stoppedAt? }`. It stops
+  at the first step that is refused (an unregistered control, an option the
+  select does not declare) or whose handler throws; `stoppedAt` names that
+  step's `index` (from 0), `control`, `error` and, for a refusal, its `code`.
+  It rejects with `unknown_preset` for an id the config does not list.
+- `groups()`: the groups that have controls, in display order: the config's
+  `groups` first, then the others in the order they were registered.
+- `shortcut()`: the Dev sheet's key combination from the config, or `null`.
+
+## The project config
+
+Presets, group order and the shortcut come from the project's config, which
+the `@iterbar/vite` plugin's `controls` option serves to the page with the
+bar. A page the plugin does not serve can set it with
+`setDevControlsConfig({ presets, groups, shortcut })`. Without one, a page has
+no presets, groups keep their registration order, and there is no shortcut.
+
 ## The action log
 
 Each run is recorded with its `seq`, the control `id`, the `input` the
