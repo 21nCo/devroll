@@ -21,6 +21,10 @@ async function expectLifetimeLockReleased(home: string) {
   await expect(access(join(home, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
 }
 
+async function expectStopPending(...stops: Promise<unknown>[]) {
+  await expect(Promise.race([...stops, sleep(150, "pending")])).resolves.toBe("pending");
+}
+
 function fixture(revision = 1, id = reviewId): ReviewRequest {
   return {
     schema: "diffpanel.review/1",
@@ -365,8 +369,7 @@ describe("Diffpanel review HTTP contract", () => {
       });
       await expect(access(join(home, "daemon.lock", "owner.json"))).resolves.toBeUndefined();
       stoppingAgain = stopReviewDaemon(home);
-      await expect(Promise.race([stopping, stoppingAgain, sleep(150, "pending")]))
-        .resolves.toBe("pending");
+      await expectStopPending(stopping, stoppingAgain);
     });
     expect(await Promise.all([stopping, stoppingAgain])).toEqual([true, true]);
     await expectLifetimeLockReleased(home);
@@ -413,7 +416,7 @@ describe("Diffpanel review HTTP contract", () => {
     }
     const stopping = stopReviewDaemon(home);
     try {
-      await expect(Promise.race([stopping, sleep(150, "pending")])).resolves.toBe("pending");
+      await expectStopPending(stopping);
     } finally {
       await rm(lock, { recursive: true });
       await stopping;
@@ -434,7 +437,7 @@ describe("Diffpanel review HTTP contract", () => {
     }
     const stopping = stopReviewDaemon(home);
     try {
-      await expect(Promise.race([stopping, sleep(150, "pending")])).resolves.toBe("pending");
+      await expectStopPending(stopping);
     } finally {
       await rename(staged, publication);
       await stopping;
@@ -486,7 +489,7 @@ describe("Diffpanel review HTTP contract", () => {
           expect(requests).toBe(2);
           expect(responses).toContain(204);
         })]);
-        await expect(Promise.race([finishing, sleep(150, "pending")])).resolves.toBe("pending");
+        await expectStopPending(finishing);
       });
       expect(await finishing).toEqual([true, true]);
     } finally {
