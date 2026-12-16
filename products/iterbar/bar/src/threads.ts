@@ -103,6 +103,9 @@ function replyCount(feedback: Feedback): string {
   return count === 1 ? "1 reply" : `${count} replies`;
 }
 
+/** Starts the inbox's error for a reply that failed after its box left view. */
+const REPLY_ERROR_PREFIX = "Your reply: ";
+
 /** Whether a thread takes a reply from the inbox: only while the agent is waiting on the user's answer. */
 export function acceptsReply(status: FeedbackStatus): boolean {
   return status === "needs-info";
@@ -217,9 +220,9 @@ class ThreadItem {
     this.#renderReply();
   }
 
-  /** Whether the reply box is in view: an error from a send can be shown in it rather than in the inbox. */
+  /** Whether the reply box is in view (its thread listed and opened): an error from a send can be shown in it rather than in the inbox. */
   get replyShown(): boolean {
-    return !this.#reply.hidden && this.element.isConnected;
+    return !this.#reply.hidden && this.element.isConnected && this.element.querySelector("details")?.open === true;
   }
 
   #renderReply(): void {
@@ -581,11 +584,13 @@ export class ThreadsPanel {
    */
   async #sendReply(id: string, text: string): Promise<void> {
     const generation = this.#generation;
+    // A send starting again replaces what an earlier one showed in the inbox.
+    if (this.#error.textContent?.startsWith(REPLY_ERROR_PREFIX)) this.#showError(null);
     try {
       await this.#options.onReply!(id, text);
     } catch (error) {
       // An answer from the daemon the bar has since switched away from says nothing about this inbox.
-      if (generation === this.#generation && this.#rows.get(id)?.replyShown !== true) this.#showError(`Your reply: ${(error as Error).message}`);
+      if (generation === this.#generation && this.#rows.get(id)?.replyShown !== true) this.#showError(`${REPLY_ERROR_PREFIX}${(error as Error).message}`);
       throw error;
     }
     if (generation === this.#generation) this.#options.announce?.("Reply sent.");

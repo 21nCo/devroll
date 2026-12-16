@@ -448,6 +448,29 @@ test.describe("replying to a thread that needs info", () => {
     });
     await expect(thread.locator("[data-role=thread-reply]")).toBeVisible();
     await expect(thread.locator("[data-role=reply-error]")).toBeHidden();
+    // A send that starts again clears that inbox error.
+    daemon.holdReply = null;
+    daemon.items = [{ ...item, status: "needs-info", updatedAt: new Date(Date.parse(item.updatedAt) + 2000).toISOString() }];
+    await thread.locator("[data-role=reply-text]").press("ControlOrMeta+Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(2);
+    await expect(inBar(page, "[data-role=inbox-error]")).toBeHidden();
+  });
+
+  test("shows a failed send in the inbox when its thread was collapsed meanwhile", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Collapsed meanwhile", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+    await thread.locator("summary").click();
+    let release!: () => void;
+    daemon.holdReply = new Promise((resolve) => (release = resolve));
+    await thread.locator("[data-role=reply-text]").fill("Gone.");
+    await thread.locator("[data-role=reply-send]").click();
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    await thread.locator("summary").click();
+    await expect(thread.locator("details")).not.toHaveAttribute("open", "");
+    daemon.items = [];
+    release();
+    await expect(inBar(page, "[data-role=inbox-error]")).toContainText("Your reply:");
   });
 
   test("offers no reply box on open, in-progress, done, resolved or archived threads, which keep their actions", async ({ page, openFixture, fixtureServer }) => {
