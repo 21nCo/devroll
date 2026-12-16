@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Variants } from "@iterbar/svelte";
   import { tick } from "svelte";
   import type { Review } from "../lib/review.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
@@ -13,7 +12,6 @@
   import ReportStrip from "./ReportStrip.svelte";
   import ReportDetail from "./ReportDetail.svelte";
   import ExportSheet from "./ExportSheet.svelte";
-  import RenderScope from "./blocks/RenderScope.svelte";
   import Icon from "./Icon.svelte";
   import type { Link } from "../lib/schema";
   import { setRender } from "../lib/report";
@@ -110,72 +108,14 @@
   </section>
 {/snippet}
 
-<!-- Report reviews (Dx item 725, Dec 15): three Iterbar slots. Reviews with no report items render as approved. -->
-{#snippet reportSplit(rich: boolean)}
-  {#snippet decisionsFirst()}<ItemList {review} order="decisions-first" {rich} onpick={pick} />{/snippet}
-  {#snippet reportsFirst()}<ItemList {review} order="reports-first" {rich} onpick={pick} />{/snippet}
-  {#snippet besideSource()}<ItemList {review} order="beside-source" {rich} onpick={pick} />{/snippet}
-  {#snippet lightActions()}{@render detail("light")}{/snippet}
-  {#snippet readOnly()}{@render detail("read-only")}{/snippet}
-  <div class="split pin" class:pinned class:withjson={json} bind:this={pinEl}>
-    <div class="vslot">
-      <Variants
-        slot="report-order"
-        variants={{ "decisions-first": { snippet: decisionsFirst }, "reports-first": { snippet: reportsFirst }, "beside-source": { snippet: besideSource } }}
-        default="decisions-first"
-        descriptions={{
-          "decisions-first": "Needs your decision on top, then this week's reports",
-          "reports-first": "Reports first as a Monday briefing, then the decisions",
-          "beside-source": "Each report followed by the decisions it raised, indented under it",
-        }}
-      />
-    </div>
-    <div class="detailpane">
-      <Variants
-        slot="report-actions"
-        variants={{ light: { snippet: lightActions }, "read-only": { snippet: readOnly } }}
-        default="light"
-        descriptions={{
-          light: "Optional Acknowledge, and Ask for a decision on any attention line; both go back with the decisions",
-          "read-only": "No buttons on reports: opening one marks it read, and that is all the agent gets",
-        }}
-      />
-    </div>
-    {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
-  </div>
-{/snippet}
-{#snippet detail(mode: "light" | "read-only")}
-  <RenderScope actions={mode}>
-    {#if review.current.type === "report"}
-      <ReportDetail {review} item={review.current} onexport={(s) => (exportScope = s)} />
-    {:else}
-      <ItemDetail {review} item={review.current} />
-    {/if}
-  </RenderScope>
-{/snippet}
-{#snippet glanceCards()}
-  <ReportStrip {review} onpick={pick} />
-  {@render reportSplit(false)}
-{/snippet}
-{#snippet glanceRows()}{@render reportSplit(true)}{/snippet}
-
-{#snippet standaloneView()}
-  {#snippet sLight()}{@render detail("light")}{/snippet}
-  {#snippet sRead()}{@render detail("read-only")}{/snippet}
-  <div class="solo" class:withjson={json}>
-    <div class="solobody">
-      <Variants
-        slot="report-actions"
-        variants={{ light: { snippet: sLight }, "read-only": { snippet: sRead } }}
-        default="light"
-        descriptions={{
-          light: "Optional Acknowledge, and Ask for a decision on any attention line; both go back with the decisions",
-          "read-only": "No buttons on reports: opening one marks it read, and that is all the agent gets",
-        }}
-      />
-    </div>
-    {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
-  </div>
+<!-- Report reviews (Dx item 725): the owner's picks of Dec 16, collapsed: report cards above the list, reports
+     listed before decisions, and the optional light actions on reports. Reviews with no report items render as before. -->
+{#snippet detail()}
+  {#if review.current.type === "report"}
+    <ReportDetail {review} item={review.current} onexport={(s) => (exportScope = s)} />
+  {:else}
+    <ItemDetail {review} item={review.current} />
+  {/if}
 {/snippet}
 
 <div class="screen">
@@ -183,18 +123,16 @@
   {#if review.submitted}<SubmittedPanel {review} onjson={() => (json = true)} />{/if}
   {#if hasVisuals}{@render visualBand()}{/if}
   {#if standalone}
-    {@render standaloneView()}
+    <div class="solo" class:withjson={json}>
+      <div class="solobody">{@render detail()}</div>
+      {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
+    </div>
   {:else if hasReports}
-    <div class="vslot">
-      <Variants
-        slot="report-glance"
-        variants={{ cards: { snippet: glanceCards }, rows: { snippet: glanceRows } }}
-        default="cards"
-        descriptions={{
-          cards: "A strip of report cards above the list: headline number, change and what to look at, one card per routine",
-          rows: "No strip: each report row in the list carries its two headline numbers and changes",
-        }}
-      />
+    <ReportStrip {review} onpick={pick} />
+    <div class="split pin" class:pinned class:withjson={json} bind:this={pinEl}>
+      <ItemList {review} onpick={pick} />
+      <div class="detailpane">{@render detail()}</div>
+      {#if json}<JsonDrawer {review} onclose={() => (json = false)} />{/if}
     </div>
   {:else}
     <div class="split pin" class:pinned class:withjson={json} bind:this={pinEl}>
@@ -210,7 +148,6 @@
 </div>
 
 <style>
-  .vslot { display: contents; }
   .solo { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--dp-border); }
   .solo.withjson { grid-template-columns: minmax(0, 1fr) 420px; }
   .solobody { padding: 18px 28px 0; max-width: 1080px; width: 100%; margin: 0 auto; }

@@ -67,12 +67,9 @@ the rest; opening it marks it read. Decision items work inside a report (a `deci
   sorting, filtering and anchor targets inlined) plus its source JSON. `public/exports/` holds the Monday bundle
   (partly decided state) and the Vite report; their links between reports are in-page anchors and work offline.
 
-Iterbar slots (reviews without reports render as before):
-
-- `report-glance`: `cards` (a strip of report cards above the list) or `rows` (no strip; richer report rows).
-- `report-order`: `decisions-first`, `reports-first`, or `beside-source` (each report followed by its decisions).
-- `report-actions`: `light` (optional Acknowledge, and Ask for a decision on an attention line; both go back to the
-  agent as `reports[]` receipts) or `read-only`. On the standalone report this is the only slot.
+Picked Dec 16 (Iterbar slots collapsed): report cards in a strip above the list (`report-glance: cards`), reports listed
+before decisions (`report-order: reports-first`), and the optional light actions on reports (`report-actions: light`:
+Acknowledge, and Ask for a decision on an attention line, both sent back as `reports[]` receipts).
 
 Mobbin references for report items: GitHub Insights Pulse, Plausible, Tines Monitoring, Asana portfolio Progress,
 Superhuman Mail's Latest updates column. For linking and export: Wise Statements and reports (a report index whose

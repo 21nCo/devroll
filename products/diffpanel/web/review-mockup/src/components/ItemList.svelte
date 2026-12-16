@@ -2,9 +2,8 @@
   import type { Review } from "../lib/review.svelte";
   import type { ReviewItem } from "../lib/schema";
   import Icon from "./Icon.svelte";
-  import { afterNumber, attention, glance, reportIcon, runLabel, stats } from "../lib/report";
-  type Order = "decisions-first" | "reports-first" | "beside-source";
-  let { review, order = "decisions-first", rich = false, onpick }: { review: Review; order?: Order; rich?: boolean; onpick?: (id: string) => void } = $props();
+  import { afterNumber, attention, glance, reportIcon, runLabel } from "../lib/report";
+  let { review, onpick }: { review: Review; onpick?: (id: string) => void } = $props();
 
   const hasReports = $derived(review.reportItems.length > 0);
   let filter = $state<"all" | "open" | "decided" | "stale" | "reports">("all");
@@ -14,23 +13,14 @@
     (filter === "decided" && !!review.decisions[id]) ||
     (filter === "stale" && review.isStale(id)) ||
     (filter === "reports" && review.isReport(id));
-  type Group = { id: string; title: string; items: ReviewItem[]; nested?: Set<string> };
+  type Group = { id: string; title: string; items: ReviewItem[] };
+  // Reports come first, as a briefing, then the decisions (the owner's pick, Dec 16).
   const groups = $derived.by((): Group[] => {
     const base = (review.request.groups ?? [{ id: "", title: "Items" }]).map((g) => ({ ...g, items: review.items.filter((i) => (i.group ?? "") === g.id) }));
-    if (!hasReports || order === "decisions-first") return base;
-    if (order === "reports-first") return [...base].sort((a, b) => Number(b.items[0]?.type === "report") - Number(a.items[0]?.type === "report"));
-    // Beside the source: each report followed by the decisions it raised; anything else after.
-    const out: Group[] = review.reportItems.map((r) => {
-      const ds = review.decisionsFrom(r.id);
-      return { id: r.id, title: "", items: [r, ...ds], nested: new Set(ds.map((d) => d.id)) };
-    });
-    const rest = review.decisionItems.filter((d) => !d.fromReport);
-    if (rest.length) out.push({ id: "other", title: "Other decisions", items: rest });
-    return out;
+    return hasReports ? [...base].sort((a, b) => Number(b.items[0]?.type === "report") - Number(a.items[0]?.type === "report")) : base;
   });
   const kindOf = (id: string) => (review.isStale(id) && !review.decisions[id] ? "stale" : review.decisions[id]?.kind ?? "open");
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom" } as const;
-  const arrow = { up: "arrowUp", down: "arrowDown", flat: "arrowRight" } as const;
   const tabs = $derived([
     ["all", "All", review.items.length],
     ["open", hasReports ? "To decide" : "Open", review.openIds.length],
@@ -55,7 +45,7 @@
     {#each groups as g (g.id)}
       {@const shown = g.items.filter((i) => visible(i.id))}
       {#if shown.length}
-        <div class="group" class:src={!g.title}>
+        <div class="group">
           {#if g.title}<div class="ghead xs"><span>{g.title}</span><span class="faint">{ghead(g)}</span></div>{/if}
           {#each shown as it (it.id)}
             {#if it.type === "report"}
@@ -66,20 +56,8 @@
                 <span class="rmark"><Icon name={reportIcon(r.icon)} size={11} /></span>
                 <span class="txt">
                   <span class="t">{it.title}{#if !review.readAt[it.id]}<span class="udot" title="Not opened yet"></span>{/if}</span>
-                  {#if rich}
-                    <span class="metrics xs">
-                      {#if r.run?.status === "held"}<span class="held">{runLabel(r.run)}: {r.run.note?.toLowerCase()}</span>
-                      {:else}
-                        {#each stats(r).slice(0, 2) as mm}
-                          <span class="mm"><b>{mm.value}</b> <span class="muted">{afterNumber(mm.label)}</span>{#if mm.delta}<span class="d {mm.delta.good === true ? 'good' : mm.delta.good === false ? 'bad' : ''}"><Icon name={arrow[mm.delta.dir]} size={9} />{mm.delta.text}</span>{/if}</span>
-                        {/each}
-                      {/if}
-                    </span>
-                  {/if}
                   <span class="sub xs">
-                    {#if !rich}
-                      {#if r.run?.status === "held"}<span class="held">{runLabel(r.run)}</span>{:else if m}<span class="muted"><b class="v">{m.value}</b> {afterNumber(m.label)}</span>{/if}
-                    {/if}
+                    {#if r.run?.status === "held"}<span class="held">{runLabel(r.run)}</span>{:else if m}<span class="muted"><b class="v">{m.value}</b> {afterNumber(m.label)}</span>{/if}
                     {#if att.n}<span class="att {att.tone}"><Icon name="warning" size={10} /> {att.n} to look at</span>{/if}
                     {#if review.ackAt[it.id]}<span class="faint"><Icon name="check" size={10} /> acknowledged</span>{/if}
                     {#if review.askedOn(it.id)}<span class="asked"><Icon name="question" size={10} /> {review.askedOn(it.id)} asked</span>{/if}
@@ -89,7 +67,7 @@
             {:else}
               {@const d = review.decisions[it.id]}
               {@const k = kindOf(it.id)}
-              <button class="item k-{k}" class:nested={g.nested?.has(it.id)} class:sel={review.selected === it.id} onclick={() => pick(it.id)} aria-current={review.selected === it.id}>
+              <button class="item k-{k}" class:sel={review.selected === it.id} onclick={() => pick(it.id)} aria-current={review.selected === it.id}>
                 <span class="mark">{#if d}<Icon name={icon[d.kind]} size={11} />{:else if k === "stale"}<Icon name="warning" size={11} />{/if}</span>
                 <span class="txt">
                   <span class="t">{it.title}</span>
@@ -119,12 +97,9 @@
   .n { color: var(--dp-faint); margin-left: 2px; }
   .scroll { overflow: auto; padding: 4px 6px 16px; }
   .ghead { display: flex; justify-content: space-between; padding: 10px 8px 4px; font-weight: 500; color: var(--dp-muted); }
-  .group.src { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--dp-border); }
-  .group.src:first-child { border-top: 0; margin-top: 0; }
   .item { display: flex; gap: 9px; width: 100%; padding: 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; cursor: pointer; align-items: flex-start; }
   .item:hover { background: var(--dp-hover); }
   .item.sel { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
-  .item.nested { padding-left: 22px; }
   .mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--k); background: var(--k-soft); color: var(--k-text); }
   .k-accept .mark, .k-reject .mark, .k-later .mark, .k-custom .mark { background: var(--k); color: #fff; }
   .k-open .mark { border-style: dashed; }
@@ -137,12 +112,6 @@
   .sub { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; color: var(--dp-muted); }
   .sub span { display: inline-flex; align-items: center; gap: 3px; }
   .v { font-weight: 500; color: var(--dp-strong); }
-  .metrics { display: grid; gap: 1px; }
-  .mm { display: flex; gap: 4px; align-items: baseline; flex-wrap: wrap; }
-  .mm b { font-weight: 500; color: var(--dp-strong); }
-  .d { display: inline-flex; align-items: center; gap: 2px; color: var(--dp-muted); }
-  .d.good { color: var(--dp-ok-text); }
-  .d.bad { color: var(--dp-danger-text); }
   .held { color: var(--dp-later); }
   .att { color: var(--dp-info-text); }
   .att.warn { color: var(--dp-warn-text); }
