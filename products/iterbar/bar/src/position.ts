@@ -12,9 +12,9 @@ export function barStateStorageKey(project: string | null | undefined): string {
 }
 
 /** The panel that opens upward from the toolbar. */
-export type PanelName = "inbox" | "drafts" | "variants" | "settings" | "agent";
+export type PanelName = "inbox" | "drafts" | "variants" | "dev" | "settings" | "agent";
 
-export const PANELS: readonly PanelName[] = ["inbox", "drafts", "variants", "settings", "agent"];
+export const PANELS: readonly PanelName[] = ["inbox", "drafts", "variants", "dev", "settings", "agent"];
 
 /** Panel names stored by earlier bars, read as the panel they became. */
 const LEGACY_PANELS: Readonly<Record<string, PanelName>> = { versions: "variants" };

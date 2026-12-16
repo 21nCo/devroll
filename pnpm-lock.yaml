@@ -305,6 +305,9 @@ importers:
       '@iterbar/cli':
         specifier: workspace:*
         version: link:../cli
+      '@iterbar/controls':
+        specifier: workspace:*
+        version: link:../controls
       '@playwright/test':
         specifier: 1.64.1
         version: 1.64.1
@@ -317,6 +320,9 @@ importers:
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
+      jsdom:
+        specifier: ^27.4.0
+        version: 27.4.0(supports-color@7.2.0)
       modern-screenshot:
         specifier: 4.7.0
         version: 4.7.0(patch_hash=0dbcd8d2c1e960ad22c0bf056e8b497020f5efe0ddea2074f21c8f6cae667575)
@@ -487,6 +493,9 @@ importers:
 
   products/iterbar/examples/vite-react:
     dependencies:
+      '@iterbar/controls':
+        specifier: workspace:*
+        version: link:../../controls
       '@iterbar/react':
         specifier: workspace:*
         version: link:../../react

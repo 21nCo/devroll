@@ -12,7 +12,7 @@ const temporaryRoot = await mkdtemp(join(await realpath(tmpdir()), "iterbar-brow
 const run = (cwd, executable, args, options = {}) =>
   execFileSync(executable, args, { cwd, timeout: 240_000, stdio: "inherit", ...options });
 const json = async (file) => JSON.parse(await readFile(file, "utf8"));
-const packageNames = ["core", "cli", "variants", "bar", "vite", "react", "svelte"];
+const packageNames = ["core", "cli", "variants", "controls", "bar", "vite", "react", "svelte"];
 const withoutPeers = (version) => version.split("(")[0];
 
 function pinWorkspaceDependencies(manifest, workspace, entry, localPackages) {

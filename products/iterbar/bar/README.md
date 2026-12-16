@@ -21,14 +21,14 @@ attributes. The bar never writes the token to an attribute.
 The bar is a toolbar docked at the bottom of the page. Collapsed (the default)
 it shows only the Iterbar logo. Clicking the logo, or **Ctrl/Cmd+.**,
 expands it (Comment; Inbox, with its open count and, dashed, its draft count;
-Variants; and at its end Settings and Help); clicking it again collapses it. Hovering and focus
+Variants; Dev, when the page has dev controls; and at its end Settings and Help); clicking it again collapses it. Hovering and focus
 never expand it; a panel, the composer or comment mode show the whole toolbar
 while they last. The logo stays where it is when the toolbar expands, and
 dragging it (or the arrow keys, Home and End on it) moves the toolbar along
 the bottom edge. The place, the expanded state and the open panel are
 remembered per project. The inbox and the draft tray share one full-height
 sheet on the right of the screen, switched by Inbox | Drafts tabs at its top;
-Settings and Help open in the same kind of sheet (stopping above the toolbar
+Dev, Settings and Help open in the same kind of sheet (stopping above the toolbar
 when the toolbar is under it). Variants opens as a fixed-height popover above
 the toolbar, as wide as the toolbar, which widens to fit it while it is open.
 Counts are neutral (foreground on a muted fill), never the accent colour.
@@ -74,6 +74,21 @@ rather than `event.target` (the bar itself).
   `history.replaceState`, keeping every other parameter and the fragment. The
   bar also reports the page's slots to the daemon (`POST /slots`) under the
   page URL without its fragment or `iterbar` parameter.
+- **Dev**: the page's dev controls, read and run through
+  `window.__ITERBAR__.controls`, which `@iterbar/controls` installs when the
+  page registers its first control. The Dev button shows only while the page
+  has controls, and appears or goes as they register and unregister. Its sheet
+  lists the project's presets first, then a section per group in the order
+  the controls config gives (other groups follow in the order they were
+  registered). An action is a button, a select a dropdown, a toggle a switch,
+  a value a read-only readout, and a time control the dev clock's state with
+  its presets, a date-time to move to, Freeze (or Run on) and Reset. Labels
+  show as the page wrote them, "(mock)" included. Each control shows the
+  result or error of its last run under it, and the presets their outcome,
+  naming the step a preset stopped at. The config's `shortcut` (such as
+  `Mod+Shift+D`; `Mod` is Cmd on macOS and Ctrl elsewhere) opens and closes
+  the sheet while the page has controls; without one the sheet has no
+  shortcut.
 - **Comment mode**: the Comment button or the [configured shortcut](#layout-keyboard-and-styling)
   (**C** by default outside text fields) sets `commentMode` and dispatches
   the `iterbar-comment-mode` event (bubbling and composed).
@@ -398,6 +413,11 @@ Removing the element closes the stream and cancels every timer.
   a custom element. **Escape** leaves comment mode, cancels a draft being edited,
   clears an inbox selection, or closes the open panel and returns focus to its
   button.
+- The Dev sheet's shortcut comes from the project's controls config. It
+  follows the keyboard shortcuts setting, and a combination with Ctrl or Cmd
+  also works in a text field. Letters and digits are matched by their place
+  on the keyboard, so Alt (Option) combinations work on macOS. Closing the
+  sheet with it returns focus to the Dev button when focus was in the bar.
 - Set the `commentShortcut` mount option or element property, or the
   `comment-shortcut` attribute, to a single letter to replace **C**. An empty
   string disables the bare shortcut. The Comment button still toggles comment
