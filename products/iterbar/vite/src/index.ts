@@ -5,7 +5,7 @@ import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
 import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
-import { controlsWorkerPlugin, CONTROLS_BUILD_CONFIG, resolveControlsForBuild } from "./controls-strip.js";
+import { controlsWorkerPlugin, resolveControlsForBuild, resolveControlsForDev } from "./controls-strip.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -232,11 +232,11 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     config(user, env) {
       // A build that a build of a running `iterbar check` starts with its own config (SvelteKit's client build) gets
       // the check's worker probe, as the check's own builds do, so its workers are matched to its output.
-      // Every build also bundles `@iterbar/controls` (a server build too) and resolves it to its production module in
-      // its workers, which run only the worker plugins.
+      // Every build also resolves `@iterbar/controls` to its production module in its workers, which run only the
+      // worker plugins.
       if (env.command === "build") {
         const probe = checkScope() ? [workerProbe] : [];
-        return { ...CONTROLS_BUILD_CONFIG, worker: { plugins: () => [controlsWorkerPlugin(), ...probe] } };
+        return { worker: { plugins: () => [controlsWorkerPlugin(), ...probe] } };
       }
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
@@ -263,7 +263,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       if (source === BAR_ID && importer === RESOLVED_CLIENT_ID) {
         return this.resolve(source, PLUGIN_FILE, { ...resolveOptions, skipSelf: true });
       }
-      return null;
+      // `vite dev` keeps the registry even where the resolve conditions would select the production module.
+      return resolveControlsForDev(this, source, importer, resolveOptions);
     },
 
     load: {

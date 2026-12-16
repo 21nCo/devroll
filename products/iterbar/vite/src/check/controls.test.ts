@@ -120,11 +120,14 @@ describe("production builds with iterbar() also", () => {
     await cp(join(installed, "package.json"), join(root, "node_modules/@iterbar/controls/package.json"));
     await cp(join(installed, "dist"), join(root, "node_modules/@iterbar/controls/dist"), { recursive: true });
     await writeFixture(root, { "src/server.js": `${CONTROLS_MODULE}export const ok = setup;\n` });
-    const text = await builtText({ plugins: [iterbar()], build: { ssr: "src/server.js" } });
-    expect(text).toContain("ok");
-    expect(text).not.toContain("@iterbar/controls");
-    expect(text).not.toContain(DEV_CONTROLS_REGISTRY_MARKER);
-    for (const marker of HANDLER_MARKERS) expect(text).not.toContain(marker);
+    // `noExternal: false` is outside Vite's types but accepted from a JavaScript config.
+    for (const ssr of [{}, { noExternal: false } as unknown as InlineConfig["ssr"], { external: ["@iterbar/controls"] }]) {
+      const text = await builtText({ plugins: [iterbar()], ssr, build: { ssr: "src/server.js" } });
+      expect(text).toContain("ok");
+      expect(text).not.toContain("@iterbar/controls");
+      expect(text).not.toContain(DEV_CONTROLS_REGISTRY_MARKER);
+      for (const marker of HANDLER_MARKERS) expect(text).not.toContain(marker);
+    }
   });
 
   it("build with an older @iterbar/controls that has no production module, which the check then fails", async () => {
@@ -150,6 +153,11 @@ describe("iterbar check", () => {
     expect(result.passed).toBe(false);
     expect(result.controls).toEqual([expect.objectContaining({ reason: "external", build: "the client build" })]);
     expect(result.report).toContain("it imports @iterbar/controls at runtime");
+    const production = await runCheck({
+      root, configFile: false,
+      inlineConfig: { logLevel: "silent", plugins: [iterbar()], build: { ...BUILD, rollupOptions: { external: [/^@iterbar\/controls/] } } },
+    });
+    expect(production.passed).toBe(false);
   });
 
   it("passes on a production build of an app with dev controls", async () => {
@@ -183,7 +191,8 @@ registerDevControl({ id: "inbox.add", label: "Add", kind: "action" }, () => cons
 });
 
 describe("vite dev", () => {
-  it("still resolves @iterbar/controls to the registry", async () => {
+  it("still resolves @iterbar/controls to the registry, with NODE_ENV production too", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     await app(CONTROLS_APP);
     const server = await createServer({ root, configFile: false, logLevel: "silent", plugins: [iterbar()], server: { middlewareMode: true, ws: false } });
     try {
@@ -212,6 +221,8 @@ describe("findDevControls", () => {
           { type: "chunk", fileName: "assets/opaque.js" },
           { type: "chunk", fileName: "assets/external.js", code: "", imports: ["@iterbar/controls"] },
           { type: "chunk", fileName: "assets/stripped.js", code: "", imports: ["@iterbar/controls/production"] },
+          { type: "chunk", fileName: "assets/node_modules/@iterbar/controls/dist/chunk.js", code: "" },
+          { type: "chunk", fileName: "assets/internal.js", code: "", imports: ["assets/node_modules/@iterbar/controls/dist/chunk.js"] },
         ],
       },
       { label: "the ssr build", output: [{ type: "chunk", fileName: "assets/index.js", code: DEV_CONTROLS_REGISTRY_MARKER }] },
@@ -221,6 +232,7 @@ describe("findDevControls", () => {
       { file: "assets/index.js.map", build: "the client build", reason: "registry" },
       { file: "assets/opaque.js", build: "the client build", reason: "unreadable" },
       { file: "assets/external.js", build: "the client build", reason: "external" },
+      { file: "assets/stripped.js", build: "the client build", reason: "external" },
       { file: "assets/index.js", build: "the ssr build", reason: "registry" },
     ]);
   });
