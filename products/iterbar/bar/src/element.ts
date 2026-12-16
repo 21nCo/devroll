@@ -594,7 +594,8 @@ export class IterbarBarElement extends ElementBase {
     this.#inboxTab.addEventListener("click", () => this.#openPanel("inbox", false));
     this.#draftsTab.addEventListener("click", () => this.#openPanel("drafts", false));
     this.#tabs.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      // An arrow key a bar shortcut already took (a Dev shortcut such as Ctrl+ArrowRight) does not switch tabs.
+      if ((event.key !== "ArrowLeft" && event.key !== "ArrowRight") || event.defaultPrevented) return;
       event.preventDefault();
       const next = this.#state.panel === "drafts" ? "inbox" : "drafts";
       this.#openPanel(next, false);
@@ -912,6 +913,8 @@ export class IterbarBarElement extends ElementBase {
    * never typing. Returns whether it took the key.
    */
   #onDevShortcut(event: KeyboardEvent): boolean {
+    // A config set by hand after the bar mounted announces nothing: its shortcut is read again here.
+    this.#dev.refreshShortcut();
     const shortcut = this.#devShortcut;
     const open = this.#shownPanel === "dev" && !this.#panel.hidden;
     if (!shortcut || (this.#dev.count === 0 && !open) || !this.#state.shortcuts || event.isComposing || !shortcut.matches(event)) return false;
@@ -1750,6 +1753,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #openPanel(panel: PanelName, focus: boolean): void {
+    if (panel === "dev") this.#dev.refresh();
     this.#saveState({ ...this.#state, panel });
     if (focus && !this.#panel.hidden) this.#panelClose.focus();
   }

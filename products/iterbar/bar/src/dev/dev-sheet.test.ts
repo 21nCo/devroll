@@ -603,3 +603,82 @@ describe("more shortcuts", () => {
     expect(period.matches(new KeyboardEvent("keydown", { key: "≥", code: "Period", altKey: true }))).toBe(true);
   });
 });
+
+describe("edge cases", () => {
+  it("leaves the Inbox tabs alone for an arrow-key Dev shortcut", () => {
+    const { registry } = setup({ shortcut: "Ctrl+ArrowRight" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(root, "[data-role=inbox-toggle]").click();
+    const tab = q<HTMLButtonElement>(root, "[data-role=inbox-tab]");
+    tab.focus();
+    press("ArrowRight", "ArrowRight", { ctrlKey: true }, tab);
+    expect(panel(root).dataset.panel).toBe("dev");
+  });
+
+  it("shows the registry's choice when a hot update drops the option being applied", async () => {
+    const { registry } = setup();
+    let release: () => void = () => {};
+    const definition = (options: string[]) => ({
+      id: "role", label: "Role", kind: "select" as const, options: options.map((option) => ({ id: option, label: option })),
+    });
+    registry.register(definition(["owner", "viewer"]), () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const { root } = mount();
+    const select = q<HTMLSelectElement>(control(root, "role"), "select");
+    select.value = "viewer";
+    select.dispatchEvent(new Event("change"));
+    await settle();
+    registry.register(definition(["owner", "admin"]), () => {});
+    expect(q<HTMLSelectElement>(control(root, "role"), "select").value).toBe("owner");
+    release();
+    await settle();
+  });
+
+  it("keeps focus on the same clock preset when a hot update reorders them", () => {
+    const { registry } = setup();
+    const presets = [{ label: "Morning", time: "08:00" }, { label: "Evening", time: "18:00" }];
+    registry.register({ id: "app.time", label: "App time", kind: "time", options: { presets } });
+    const { root } = mount();
+    devButton(root).click();
+    q<HTMLButtonElement>(control(root, "app.time"), "[data-role=control-time-preset]").focus();
+    registry.register({ id: "app.time", label: "App time", kind: "time", options: { presets: [...presets].reverse() } });
+    expect((root.activeElement as HTMLElement).textContent).toBe("Morning");
+  });
+
+  it("does not pull focus back once the user has moved on from the Close button", () => {
+    const { registry } = setup();
+    registry.register({ id: "keep", label: "Keep", kind: "action" }, () => {});
+    const definition = { id: "inbox.add", label: "Add", kind: "action" } as const;
+    const unregister = registry.register(definition, () => {});
+    const { root } = mount();
+    devButton(root).click();
+    q<HTMLButtonElement>(control(root, "inbox.add"), "button").focus();
+    unregister();
+    const close = q<HTMLButtonElement>(root, "[data-role=panel-close]");
+    expect(root.activeElement).toBe(close);
+    q<HTMLButtonElement>(control(root, "keep"), "button").focus();
+    close.focus();
+    registry.register(definition, () => {});
+    expect(root.activeElement).toBe(close);
+  });
+
+  it("follows a config set by hand on an idle page", () => {
+    const { registry, setConfig } = setup({ shortcut: "Mod+Shift+D" });
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    setConfig({ shortcut: "Alt+K" });
+    expect(press("k", "KeyK", { altKey: true }).defaultPrevented).toBe(true);
+    expect(panel(root).hidden).toBe(false);
+    expect(devButton(root).getAttribute("aria-keyshortcuts")).toBe("Alt+K");
+  });
+
+  it("writes early years with four digits in the date-time field", async () => {
+    const { registry } = setup();
+    registry.register({ id: "app.time", label: "App time", kind: "time" });
+    const { root } = mount();
+    await registry.api.run("app.time", "0099-02-03T09:00");
+    expect(q<HTMLInputElement>(control(root, "app.time"), "[data-role=control-time-input]").value).toBe("0099-02-03T09:00");
+  });
+});

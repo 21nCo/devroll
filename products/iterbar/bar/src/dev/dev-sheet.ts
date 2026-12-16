@@ -106,7 +106,10 @@ function runStatus(run: DevControlRunView): Status {
 function localInputValue(time: number): string {
   const date = new Date(time);
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const year = date.getFullYear();
+  // The field takes years from 0001 written with at least four digits; it cannot show an earlier one.
+  if (year < 1) return "";
+  return `${String(year).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function timeState(state: unknown): { time: number; offset: number; frozen: boolean } | null {
@@ -170,6 +173,32 @@ export class DevSheet {
   /** The config's key combination for the sheet, or `null`. */
   get shortcut(): string | null {
     return this.#shortcut;
+  }
+
+  /** Reads the page's controls and config again, for a config set by hand, which announces nothing. */
+  refresh(): void {
+    const api = this.#api;
+    if (!api) return;
+    try {
+      this.#render(api.list(), api.log());
+    } catch (error) {
+      this.#showMessage(`The page's dev controls failed: ${message(error)}`);
+    }
+  }
+
+  /** Reads the config's shortcut again, telling the bar when it changed. */
+  refreshShortcut(): void {
+    const api = this.#api;
+    if (!api) return;
+    let shortcut: string | null;
+    try {
+      shortcut = api.shortcut();
+    } catch {
+      return;
+    }
+    if (shortcut === this.#shortcut) return;
+    this.#shortcut = shortcut;
+    this.#options.onChange(this.count);
   }
 
   /** Starts following the page's controls, waiting for them when the page has none yet. */
@@ -288,7 +317,12 @@ export class DevSheet {
     } else if (!this.#lostFocus || this.#lostFocus.key !== restore) {
       // The focused part went (a hot update unregistered its control): focus waits on the fallback, and comes back
       // to the part if it is registered again before focus moves on.
-      this.#lostFocus = { key: restore, holder: this.#options.focusFallback?.() ?? null };
+      const holder = this.#options.focusFallback?.() ?? null;
+      const lost = { key: restore, holder };
+      this.#lostFocus = lost;
+      holder?.addEventListener("blur", () => {
+        if (this.#lostFocus === lost) this.#lostFocus = null;
+      }, { once: true });
     }
   }
 
@@ -307,7 +341,7 @@ export class DevSheet {
     };
     showStatus();
     const run = (input: { value: unknown } | null) => void this.#run(control.id, control.label, input);
-    const key = (part: string) => focusKey("control", control.id, part);
+    const key = (...parts: string[]) => focusKey("control", control.id, ...parts);
     /** The input of the latest run still going, which a select or toggle shows until it ends. */
     const pending = () => this.#pending.get(control.id);
     const row = (body: Node, update: ControlRow["update"]): ControlRow => {
@@ -326,7 +360,10 @@ export class DevSheet {
           ...(control.options ?? []).map((option) => h("option", { value: option.id }, option.label)));
         select.addEventListener("change", () => run({ value: select.value }));
         const update = (next: DevControlView) => {
-          const value = pending()?.value ?? next.state;
+          const waiting = pending()?.value;
+          // A choice still being applied shows while the options have it; otherwise the registry's state.
+          const offered = (value: unknown): value is string => typeof value === "string" && (next.options ?? []).some((option) => option.id === value);
+          const value = offered(waiting) ? waiting : next.state;
           if (typeof value === "string") select.value = value;
         };
         update(control);
@@ -359,7 +396,7 @@ export class DevSheet {
 
   /** A time control: the dev clock's state, its presets, a date-time to move to, freeze or run on, and reset. */
   #timeControl(
-    control: DevControlView, id: string, run: (input: { value: unknown } | null) => void, key: (part: string) => string,
+    control: DevControlView, id: string, run: (input: { value: unknown } | null) => void, key: (...parts: string[]) => string,
   ): [Node, ControlRow["update"]] {
     const headingId = `${id}-label`;
     const clock = h("output", { class: "dev-value", "data-role": "control-time", "aria-labelledby": headingId });
@@ -367,8 +404,9 @@ export class DevSheet {
     const set = h("button", { type: "button", "data-role": "control-time-set", "data-focus-key": key("set") }, "Move");
     const freeze = h("button", { type: "button", "data-role": "control-time-freeze", "data-focus-key": key("freeze") }, "Freeze");
     const reset = h("button", { type: "button", "data-role": "control-time-reset", "data-focus-key": key("reset") }, "Reset");
-    const presets = (control.presets ?? []).map((preset, index) => {
-      const button = h("button", { type: "button", "data-role": "control-time-preset", "data-focus-key": key(`preset-${index}`) }, preset.label);
+    const presets = (control.presets ?? []).map((preset) => {
+      // Keyed by the preset itself, so focus stays on it when a hot update reorders the presets.
+      const button = h("button", { type: "button", "data-role": "control-time-preset", "data-focus-key": key("preset", preset.label, preset.time) }, preset.label);
       button.addEventListener("click", () => run({ value: preset.time }));
       return button;
     });
