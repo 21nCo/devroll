@@ -310,6 +310,17 @@ export class DaemonConnection {
   }
 
   /**
+   * Posts the user's reply on an item from the inbox (`POST /feedback/:feedbackId/replies`); the item keeps its status.
+   * Resolves with the updated item.
+   */
+  async reply(feedbackId: string, text: string): Promise<Feedback> {
+    const body = JSON.stringify({ schemaVersion: SCHEMA_VERSION, author: { kind: "user", name: null }, text });
+    const feedback = feedbackSchema.safeParse(await this.#userRequest("reply", { feedbackId }, body));
+    if (!feedback.success) throw new DaemonRequestError("The daemon's answer was not a feedback item.");
+    return feedback.data;
+  }
+
+  /**
    * Records that batch `batchId` holds `size` comments on its stored comments (`POST /batches/:batchId/size`): a Send
    * all that ends a batch without posting anything says how many it holds after all. Resolves with the comments changed.
    */
@@ -378,7 +389,7 @@ export class DaemonConnection {
 
   /** A request the user started from the inbox: refused while stopped, and a `401` stops the connection. */
   async #userRequest(
-    endpoint: "setStatus" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
+    endpoint: "setStatus" | "reply" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
     params: Readonly<Record<string, string>>, body?: string, detached = false,
   ): Promise<unknown> {
     if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");
@@ -567,7 +578,7 @@ export class DaemonConnection {
    * answering leads to the usual retry instead of a hang. A `FormData` body sets its own multipart content type.
    */
   async #request(
-    endpoint: Exclude<DaemonEndpointName, "registerOrigins" | "events" | "getFeedback" | "getAttachment" | "reply">,
+    endpoint: Exclude<DaemonEndpointName, "registerOrigins" | "events" | "getFeedback" | "getAttachment">,
     body?: string | FormData,
     params: Readonly<Record<string, string>> = {},
     /** Sent with `keepalive` and not aborted when the connection stops, so it outlives the bar and the page. */

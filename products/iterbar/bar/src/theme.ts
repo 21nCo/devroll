@@ -646,6 +646,9 @@ label.thread-gutter { width: var(--ib-hit); min-height: var(--ib-hit); margin: -
 .thread details[open] .thread-text { display: block; -webkit-line-clamp: none; overflow: visible; }
 .thread-count { margin-left: auto; color: var(--ib-muted); font-size: var(--ib-text-xs); white-space: nowrap; }
 .thread-body { padding: 0 10px 8px; display: grid; gap: 8px; }
+.thread-reply { display: grid; gap: 6px; }
+.thread-reply .composer-text { min-height: 3em; }
+.thread[data-replying] .thread-reply { opacity: 0.6; }
 .thread-content { display: grid; gap: 6px; }
 .thread-meta { margin: 0; font-size: var(--ib-text-xs); overflow-wrap: anywhere; }
 .replies { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

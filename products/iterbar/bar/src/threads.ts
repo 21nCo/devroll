@@ -1,4 +1,5 @@
 import type { Feedback, FeedbackStatus } from "@iterbar/core";
+import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
 import { threadEvidenceText } from "./evidence/view.js";
 import { icon, type IconName } from "./icons.js";
@@ -102,6 +103,11 @@ function replyCount(feedback: Feedback): string {
   return count === 1 ? "1 reply" : `${count} replies`;
 }
 
+/** Whether a thread takes a reply from the inbox: only while the agent is waiting on the user's answer. */
+export function acceptsReply(status: FeedbackStatus): boolean {
+  return status === "needs-info";
+}
+
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -116,19 +122,39 @@ class ThreadItem {
   readonly #content = h("div", { class: "thread-content" });
   readonly #actions = h("div", { class: "thread-actions", role: "group", "aria-label": "Thread actions" });
   readonly #onAction: (action: ThreadAction, id: string) => void;
+  readonly #onReply: ((id: string, text: string) => Promise<void>) | undefined;
+  readonly #replyText = h("textarea", {
+    class: "composer-text", "data-role": "reply-text", rows: "2", maxlength: String(MAX_COMMENT_LENGTH),
+    "aria-label": "Reply to the agent", placeholder: "Answer the agent",
+  });
+  readonly #replySend = h("button", {
+    type: "button", class: "primary", "data-role": "reply-send", disabled: true, title: "Send this reply (Ctrl/⌘+Enter)",
+  }, "Reply");
+  readonly #replyError = h("p", { class: "composer-error", role: "alert", "data-role": "reply-error", hidden: true });
+  readonly #reply = h("div", { class: "thread-reply", "data-role": "thread-reply", hidden: true },
+    this.#replyText, this.#replyError, h("div", { class: "composer-actions" }, h("span", { class: "spacer" }), this.#replySend));
+  #replying = false;
   #rendered = "";
   readonly id: string;
   status: FeedbackStatus = "open";
 
-  constructor(feedback: Feedback, onAction: (action: ThreadAction, id: string) => void) {
+  constructor(feedback: Feedback, onAction: (action: ThreadAction, id: string) => void, onReply?: (id: string, text: string) => Promise<void>) {
     this.id = feedback.id;
     this.#onAction = onAction;
+    this.#onReply = onReply;
+    this.#replyText.addEventListener("input", () => this.#renderReply());
+    this.#replyText.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
+      event.preventDefault();
+      void this.#submitReply();
+    });
+    this.#replySend.addEventListener("click", () => void this.#submitReply());
     this.checkbox = h("input", { type: "checkbox", class: "thread-check", "data-role": "thread-select" });
     this.element = h("li", { class: "thread", "data-feedback-id": feedback.id },
       h("label", { class: "thread-gutter" }, this.checkbox),
       h("details", {},
         h("summary", {}, h("span", { class: "thread-head" }, this.#badge, this.#count), this.#summary),
-        h("div", { class: "thread-body" }, this.#content, this.#actions)));
+        h("div", { class: "thread-body" }, this.#content, this.#reply, this.#actions)));
     this.update(feedback);
   }
 
@@ -140,6 +166,7 @@ class ThreadItem {
     this.element.dataset.status = feedback.status;
     this.#badge.textContent = STATUS_LABELS[feedback.status];
     this.#badge.dataset.status = feedback.status;
+    this.#showReply(this.#onReply !== undefined && acceptsReply(feedback.status));
     const summary = summaryText(feedback);
     this.#summary.textContent = summary;
     this.checkbox.setAttribute("aria-label", `Select: ${summary.slice(0, 80)}`);
@@ -177,6 +204,46 @@ class ThreadItem {
     }
   }
 
+  /** Shows or hides the reply box; focus in a box that hides moves to the thread's summary, so it stays on the row. */
+  #showReply(show: boolean): void {
+    if (this.#reply.hidden === !show) return;
+    const root = this.element.getRootNode();
+    const active = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+    const hadFocus = active !== null && this.#reply.contains(active);
+    this.#reply.hidden = !show;
+    if (!show) {
+      this.#replyError.hidden = true;
+      if (hadFocus) this.element.querySelector<HTMLElement>("summary")?.focus();
+    }
+    this.#renderReply();
+  }
+
+  #renderReply(): void {
+    this.#replyText.readOnly = this.#replying;
+    this.#replySend.disabled = this.#replying || this.#replyText.value.trim().length === 0;
+    this.element.toggleAttribute("data-replying", this.#replying);
+  }
+
+  /** Sends the typed reply; blank text is never sent. The box keeps the text and shows why when the send failed. */
+  async #submitReply(): Promise<void> {
+    const text = this.#replyText.value.trim();
+    const onReply = this.#onReply;
+    if (!onReply || this.#replying || this.#reply.hidden || text.length === 0) return;
+    this.#replying = true;
+    this.#replyError.hidden = true;
+    this.#renderReply();
+    try {
+      await onReply(this.id, text);
+      this.#replyText.value = "";
+    } catch (error) {
+      this.#replyError.textContent = (error as Error).message;
+      this.#replyError.hidden = false;
+    } finally {
+      this.#replying = false;
+      this.#renderReply();
+    }
+  }
+
   set selected(value: boolean) {
     this.checkbox.checked = value;
     this.element.toggleAttribute("data-selected", value);
@@ -190,6 +257,8 @@ export interface ThreadsPanelOptions {
   readonly onFilter?: (filter: InboxFilter) => void;
   /** Sets `status` on every thread in `ids`; rejects with a message for the user when any failed. */
   readonly onStatus?: (ids: readonly string[], status: FeedbackStatus) => Promise<void>;
+  /** Posts the user's reply `text` on thread `id` (shown only while it needs info); rejects with a message for the user. */
+  readonly onReply?: (id: string, text: string) => Promise<void>;
   /** Deletes the threads in `ids` for good, once their undo has run out; rejects with a message when any failed. */
   readonly onDelete?: (ids: readonly string[]) => Promise<{ readonly failed: readonly string[]; readonly message: string | null }>;
   /** Says `text` to screen readers. */
@@ -495,6 +564,13 @@ export class ThreadsPanel {
     });
   }
 
+  /** Posts a reply from a thread's reply box; the stream (or the listing that follows) brings the reply into the thread. */
+  async #sendReply(id: string, text: string): Promise<void> {
+    const generation = this.#generation;
+    await this.#options.onReply!(id, text);
+    if (generation === this.#generation) this.#options.announce?.("Reply sent.");
+  }
+
   #deleteWithUndo(ids: readonly string[]): void {
     // A second delete sends the first one's at once, so there is only ever one Undo.
     this.flushDeletes();
@@ -761,7 +837,7 @@ export class ThreadsPanel {
       let row = this.#rows.get(item.id);
       if (row) row.update(item);
       else {
-        row = new ThreadItem(item, (action, id) => this.#act(action, [id]));
+        row = new ThreadItem(item, (action, id) => this.#act(action, [id]), this.#options.onReply && ((id, text) => this.#sendReply(id, text)));
         this.#rows.set(item.id, row);
       }
       row.selected = this.#selected.has(item.id);

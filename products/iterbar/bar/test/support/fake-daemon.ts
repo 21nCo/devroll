@@ -36,6 +36,8 @@ export interface FakeDaemon {
   readonly attempts: (string | null)[];
   /** The item each stored attempt became: a later post of the same attempt is answered with it, as the daemon does. */
   readonly attempted: Map<string, Feedback>;
+  /** Every `POST /feedback/:feedbackId/replies` body, in order, refused ones included. */
+  readonly replyPosts: { feedbackId: string; body: unknown }[];
   /** Every `POST /batches/:batchId/size`, in order. */
   readonly batchSizes: { batchId: string; size: number }[];
   readonly slotReports: SlotReport[];
@@ -86,7 +88,7 @@ const FEEDBACK_ERRORS: Readonly<Record<number, { code: string; message: string }
 };
 
 /**
- * A daemon answered by Playwright routes: `GET` and `DELETE /feedback`, `POST /feedback`, `POST /feedback/:id/status`, `POST /batches/:id/size`,
+ * A daemon answered by Playwright routes: `GET` and `DELETE /feedback`, `POST /feedback`, `POST /feedback/:id/status`, `POST /feedback/:id/replies`, `POST /batches/:id/size`,
  * `DELETE /feedback/:id`, `GET /info`, `POST /shutdown`, `GET` and `POST /slots`, and the `/events` WebSocket.
  */
 export async function fakeDaemon(
@@ -106,6 +108,7 @@ export async function fakeDaemon(
     requests: [],
     attempts: [],
     attempted: new Map(),
+    replyPosts: [],
     batchSizes: [],
     slotReports: [],
     shutdowns: 0,
@@ -220,6 +223,27 @@ export async function fakeDaemon(
       }
       const { status } = request.postDataJSON() as { status: Feedback["status"] };
       const updated = { ...item, status, updatedAt: new Date(Date.parse(item.updatedAt) + 1000).toISOString() };
+      daemon.items = daemon.items.map((each) => (each.id === item.id ? updated : each));
+      await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updated) });
+      return;
+    }
+    const replyPath = /^\/feedback\/([^/]+)\/replies$/.exec(path);
+    if (request.method() === "POST" && replyPath) {
+      const body = request.postDataJSON() as { author?: { kind?: string; name?: string | null }; text?: unknown };
+      daemon.replyPosts.push({ feedbackId: replyPath[1]!, body });
+      const item = daemon.items.find((each) => each.id === replyPath[1]);
+      if (!item) {
+        await route.fulfill({ status: 404, headers: cors });
+        return;
+      }
+      // Refused like the daemon's reply schema: blank text is an invalid request, and nothing is stored.
+      if (typeof body.text !== "string" || body.text.trim().length === 0 || (body.author?.kind !== "user" && body.author?.kind !== "agent")) {
+        await route.fulfill({ status: 400, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: "invalid_request", message: "Invalid reply request" } }) });
+        return;
+      }
+      const updatedAt = new Date(Date.parse(item.updatedAt) + 1000).toISOString();
+      const reply = { id: `reply-${item.replies.length + 1}`, author: { kind: body.author!.kind as "user" | "agent", name: body.author!.name ?? null }, text: body.text, createdAt: updatedAt };
+      const updated: Feedback = { ...item, replies: [...item.replies, reply], updatedAt };
       daemon.items = daemon.items.map((each) => (each.id === item.id ? updated : each));
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updated) });
       return;
