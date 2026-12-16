@@ -5,6 +5,7 @@ import { checkUpdates, readAbout, type IterbarAbout } from "./about.js";
 import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
 import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
+import { checkControlsOption, controlsConfigStatement, type ControlsConfig, type ControlsOption } from "./controls-config.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -14,6 +15,7 @@ import {
 import { isLoadOfStore, STORE_DENY_PATTERN, storeGuard, type Store } from "./store.js";
 
 export type { BarConfigResponse } from "./endpoint.js";
+export type { ControlsOption, ControlsPresetOption, ControlsPresetStepOption } from "./controls-config.js";
 export type { IterbarAbout, PackageUpdate, UpdatesResponse } from "./about.js";
 
 export interface IterbarPluginOptions {
@@ -31,6 +33,12 @@ export interface IterbarPluginOptions {
    * to the URLs Vite prints and `server.origin`.
    */
   readonly origins?: readonly string[];
+  /**
+   * The project's dev controls config: presets (named scenarios whose steps run controls in order), the order of
+   * control groups, and the Dev sheet's shortcut. The controls themselves are registered in the page's code with
+   * `@iterbar/controls`.
+   */
+  readonly controls?: ControlsOption;
 }
 
 /** What a page imports to show the bar where Vite does not serve the HTML (SvelteKit's `src/hooks.client.ts`). */
@@ -64,11 +72,12 @@ function withBase(base: string, path: string): string {
  */
 function clientModule(
   configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
+  controls: ControlsConfig | null,
 ): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
   const evidenceOption = evidence === undefined ? "" : ` evidence: ${evidence},`;
   return `import { mountIterbarBar } from ${JSON.stringify(BAR_ID)};
-
+${controls ? `\n// The project's dev controls config, which @iterbar/controls reads for presets, group order and the shortcut.\n${controlsConfigStatement(controls)}` : ""}
 async function readConfig() {
   try {
     const response = await fetch(${JSON.stringify(configUrl)}, { cache: "no-store", credentials: "same-origin" });
@@ -144,6 +153,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     throw new TypeError("Iterbar: evidence must be a boolean.");
   }
   const extraOrigins = checkExtraOrigins(options.origins ?? []);
+  const controls = options.controls === undefined ? null : checkControlsOption(options.controls);
   /**
    * Each resolved config's own store: the dev server it belongs to, and the plugin hooks its environments run, decide
    * by that one store, never by the store of a server that a restart made later.
@@ -267,7 +277,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
             withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
-            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence,
+            resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence, controls,
           );
         }
         if (await isLoadOfStore(id, { publicDir: config.publicDir, store: storeOf(config) })) {
