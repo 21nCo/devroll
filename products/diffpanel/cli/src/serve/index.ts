@@ -62,15 +62,19 @@ function starting(): DaemonHttpError {
   return new DaemonHttpError(503, "starting", "Diffpanel is starting");
 }
 
-export async function startReviewDaemon({
-  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
-} = {}) {
+function assertUsablePort(port: number): void {
   if (port === 80) {
     throw new Error("Diffpanel cannot use port 80 because HTTP clients omit it from the Host header.");
   }
   if (isFetchBlockedPort(port)) {
     throw new Error(`Diffpanel cannot use port ${port} because browsers and fetch block it.`);
   }
+}
+
+export async function startReviewDaemon({
+  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
+} = {}) {
+  assertUsablePort(port);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();
@@ -83,6 +87,7 @@ export async function startReviewDaemon({
     port,
     describe(address) {
       // The shared daemon calls describe under the lifetime lock, before publishing discovery.
+      assertUsablePort(address.port);
       const owner = parseLockOwner(readFileSync(lockOwnerPath(home), "utf8"));
       if (owner?.pid !== process.pid) throw new Error("Invalid Diffpanel daemon lock owner");
       info = address;
@@ -145,6 +150,7 @@ export async function startReviewDaemon({
 }
 
 type Discovery = Pick<ReviewDaemonInfo, "host" | "port" | "token" | "lockOwnerToken">;
+type ShutdownAttempt = { outcome?: "retry" | "wait" | { error: unknown } };
 
 interface LockOwner {
   token: string;
@@ -231,6 +237,8 @@ async function requestShutdown(info: Discovery, signal: AbortSignal): Promise<"r
 
 export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
   const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
+  const shutdown = new AbortController();
+  const requestSignal = AbortSignal.any([signal, shutdown.signal]);
   const ownerPath = lockOwnerPath(home);
   const readOwner = async (): Promise<LockOwner | "unresolved" | null> => {
     const contents = await readOptional(ownerPath, signal);
@@ -266,8 +274,12 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
       return current?.token === ownerToken && await isLive(current);
     };
 
+    let attempt: ShutdownAttempt | undefined;
     let waitingForRelease = false;
     for (;;) {
+      // Take the outcome before rechecking discovery and ownership. While the
+      // request is pending, continue polling so a hung peer cannot delay stop.
+      const outcome = attempt?.outcome;
       const info: Discovery | null = waitingForRelease
         ? null
         : await readDiscovery(home, signal).catch((error: unknown) => {
@@ -280,21 +292,30 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
       if (ownsLock === false) return true;
       if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
         timeoutCause = undefined;
-        const outcome: "retry" | "wait" | { error: unknown } = await requestShutdown(info, signal)
-          .catch((error: unknown) => ({ error }));
-        // A response can come from a replacement that bound the same port during the request.
-        const ownsLockAfterResponse = await stillOwnsLock();
-        if (ownsLockAfterResponse === false) return true;
-        if (ownsLockAfterResponse === true) {
-          if (typeof outcome === "object") throw outcome.error;
-          waitingForRelease = outcome === "wait";
+        if (typeof outcome === "object") throw outcome.error;
+        if (outcome === "wait") {
+          waitingForRelease = true;
+        } else if (!attempt || outcome === "retry") {
+          const next: ShutdownAttempt = {};
+          attempt = next;
+          void requestShutdown(info, requestSignal).then(
+            (result) => { next.outcome = result; },
+            (error: unknown) => { next.outcome = { error }; },
+          );
         }
+      } else if (!waitingForRelease && attempt && info?.lockOwnerToken !== ownerToken) {
+        // Discovery has been withdrawn or replaced. Only the lock can now tell
+        // us when cleanup finishes. The port may already have another listener.
+        shutdown.abort();
+        waitingForRelease = true;
       }
       await sleep(STOP_POLL_MS, undefined, { signal });
     }
   } catch (error) {
     if (!signal.aborted) throw error;
     timeoutCause ??= error;
+  } finally {
+    shutdown.abort();
   }
   throw new Error(`Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms.`, { cause: timeoutCause });
 }

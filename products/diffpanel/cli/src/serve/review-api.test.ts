@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
-import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
+import { request as httpRequest, Server, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -470,12 +470,19 @@ describe("Diffpanel review HTTP contract", () => {
       if (outcome === "ECONNREFUSED") {
         throw new TypeError("test connection refused", { cause: { code: outcome } });
       }
-      const response = await fetchRequest(url, init);
-      expect(response.status).toBe(401);
-      return response;
+      return fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
     });
     try {
-      expect(await stopReviewDaemon(home)).toBe(true);
+      const [stopped] = await Promise.allSettled([stopReviewDaemon(home)]);
+      // The stop can finish as soon as the original releases its lock. Join the
+      // simulated replacement request separately before using the new daemon.
+      const request = send.mock.results[0]?.value as Promise<Response> | undefined;
+      if (outcome === "ECONNREFUSED") {
+        await expect(request).rejects.toMatchObject({ cause: { code: outcome } });
+      } else {
+        expect((await request)?.status).toBe(401);
+      }
+      expect(stopped).toEqual({ status: "fulfilled", value: true });
       expect(send).toHaveBeenCalledTimes(1);
       await expectNoReviews();
     } finally {
@@ -515,6 +522,47 @@ describe("Diffpanel review HTTP contract", () => {
     daemon = await startReviewDaemon({ home, port: 0 });
     await expectNoReviews();
   }, 12_000);
+
+  it.each(["refusal", "stalled request"])("waits for lock release after discovery disappears (%s)", async (outcome) => {
+    const fetchRequest = globalThis.fetch;
+    let markDisappearance!: () => void;
+    const discoveryGone = new Promise<void>((resolve) => { markDisappearance = resolve; });
+    let requestSignal: AbortSignal | null | undefined;
+    let stopping: Promise<boolean> | undefined;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (url, init) => {
+      requestSignal = init?.signal;
+      const shutdown = await fetchRequest(url, { ...init, signal: AbortSignal.timeout(3_000) });
+      expect(shutdown.status).toBe(204);
+      await vi.waitFor(() => expectMissing(join(home, "daemon.json")));
+      markDisappearance();
+      // Model the outcome from a listener that reused the port during SQLite cleanup.
+      const refusal = new Response(null, { status: 401 });
+      return outcome === "refusal" ? refusal : sleep(10_000, refusal, { signal: requestSignal!, ref: false });
+    });
+    try {
+      await withPausedStore(async () => {
+        stopping = stopReviewDaemon(home);
+        await expect(settlesWithin(discoveryGone, stopping)).resolves.toBeUndefined();
+        await expectStopPending(stopping);
+      });
+      await expect(settlesWithin(stopping!)).resolves.toBe(true);
+      await expectLifetimeLockReleased(home);
+      expect(requestSignal?.aborted).toBe(true);
+    } finally {
+      send.mockRestore();
+      await stopping?.catch(() => undefined);
+    }
+  }, 12_000);
+
+  it("reports a refusal while the observed daemon still publishes discovery", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 401 }));
+    try {
+      await expect(stopReviewDaemon(home)).rejects.toThrow("Diffpanel daemon refused to stop (HTTP 401).");
+      await expectNoReviews();
+    } finally {
+      send.mockRestore();
+    }
+  });
 
   it("finishes if the observed owner exits and leaves its lock behind", async () => {
     const ownerPath = join(home, "daemon.lock", "owner.json");
@@ -570,6 +618,28 @@ describe("Diffpanel review HTTP contract", () => {
       cause: { message: "Invalid Diffpanel daemon file" },
     });
   }, 12_000);
+
+  it("releases the listener and lock without opening the store if the assigned port is blocked", async () => {
+    await daemon.close();
+    const address = vi.spyOn(Server.prototype, "address").mockReturnValueOnce({
+      address: "127.0.0.1", family: "IPv4", port: 6000,
+    });
+    const open = vi.spyOn(ReviewStore, "open");
+    try {
+      // Clean up the real listener even if startup unexpectedly succeeds.
+      const start = startReviewDaemon({ home, port: 0 }).then((running) => running.close());
+      await expect(start).rejects.toThrow("cannot use port 6000");
+      expect(open).not.toHaveBeenCalled();
+      expect(address.mock.contexts[0]).toMatchObject({ listening: false });
+    } finally {
+      address.mockRestore();
+      open.mockRestore();
+    }
+    await expectMissing(join(home, "daemon.json"));
+    await expectLifetimeLockReleased(home);
+    daemon = await startReviewDaemon({ home, port: 0 });
+    await expectNoReviews();
+  });
 });
 
 it.each([
