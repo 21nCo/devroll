@@ -1,6 +1,6 @@
 {
   "name": "@diffpanel/cli",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Diffpanel command line: prepare immutable review snapshots, validate and publish agent-generated review chapters, and inspect the local review library. `npx diffpanel` runs it.",
   "type": "module",
   "license": "MIT",
