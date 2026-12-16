@@ -67,6 +67,8 @@ function pageRefusal(error: { readonly code: string; readonly message: string })
 interface ControlPage {
   readonly socket: WebSocket;
   readonly pageUrl: string;
+  /** The page's id for this registration, sent with every request so the page runs nothing meant for another. */
+  readonly pageId: string;
   /** Increases with each page that says hello, so the newest page is the one with the largest. */
   readonly order: number;
 }
@@ -111,8 +113,8 @@ export class ControlPages {
       } catch {
         return;
       }
-      const parsed = safeParseMessage(pageMessageSchema, json, "page message");
-      if (!parsed.success) return;
+      const parsed = safeParse(() => safeParseMessage(pageMessageSchema, json, "page message"));
+      if (!parsed?.success) return;
       const message = parsed.data;
       if (message.type === "controls.page") {
         // An agent's or tool's socket (no Origin) is never a page; a page names a URL on the origin it came from.
@@ -120,7 +122,7 @@ export class ControlPages {
         // A page that navigated starts a new registration: requests made of the old one end, never run on the new URL.
         this.#endRequests(socket, "The page navigated before it answered");
         this.#order += 1;
-        this.#pages.set(socket, { socket, pageUrl: message.pageUrl, order: this.#order });
+        this.#pages.set(socket, { socket, pageUrl: message.pageUrl, pageId: message.pageId, order: this.#order });
         return;
       }
       const pending = this.#pending.get(message.requestId);
@@ -176,7 +178,9 @@ export class ControlPages {
     }
     this.#requests += 1;
     const requestId = `cq_${this.#requests}_${randomBytes(4).toString("hex")}`;
-    const message: ControlsRequest = { schemaVersion: SCHEMA_VERSION, type: "controls.request", requestId, ...request };
+    const message: ControlsRequest = {
+      schemaVersion: SCHEMA_VERSION, type: "controls.request", requestId, pageId: page.pageId, pageUrl: page.pageUrl, ...request,
+    };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#settle(requestId);
@@ -208,8 +212,8 @@ export class ControlPages {
 
 /** A page's answer checked against its schema; a malformed one is the page's fault, reported as `internal`. */
 function parsePage<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) throw controlError(502, "internal", `The page sent a malformed ${label}`);
+  const parsed = safeParse(() => schema.safeParse(value));
+  if (!parsed?.success) throw controlError(502, "internal", `The page sent a malformed ${label}`);
   return parsed.data;
 }
 
@@ -229,6 +233,18 @@ function truncated(value: unknown): unknown {
 type NewControlRun = Omit<ControlRunEntry, "schemaVersion" | "id" | "kind" | "createdAt">;
 
 /**
+ * Runs a validation that may throw on input too deeply nested for the recursive schema (a `RangeError`); `undefined`
+ * then, as for any other value that can't be validated.
+ */
+function safeParse<T>(validate: () => T): T | undefined {
+  try {
+    return validate();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The stored control runs: one JSON line per run in `.iterbar/control-runs.jsonl` (mode 0600), appended in order, and
  * the newest {@link MAX_CONTROL_RUNS} kept in memory, so listings never read the file. Values are capped in size before
  * they are stored. A line cut short by a crash is skipped when read, and the next append starts on a new line. Past
@@ -243,6 +259,8 @@ export class ControlRunLog {
   #tail: Promise<unknown> = Promise.resolve();
   #loaded: Promise<void> | undefined;
   #runs: ControlRunEntry[] = [];
+  /** The newest runs already in the file, in file order: what a compaction rewrites. */
+  #written: ControlRunEntry[] = [];
   #lines = 0;
   #needsNewline = false;
   #closed = false;
@@ -275,10 +293,11 @@ export class ControlRunLog {
         } catch {
           continue;
         }
-        const parsed = safeParseMessage(controlRunEntrySchema, json, "control run");
-        if (parsed.success) this.#runs.push(parsed.data);
+        const parsed = safeParse(() => safeParseMessage(controlRunEntrySchema, json, "control run"));
+        if (parsed?.success) this.#runs.push(parsed.data);
       }
       this.#runs = this.#runs.slice(-MAX_CONTROL_RUNS);
+      this.#written = [...this.#runs];
     })();
     return this.#loaded;
   }
@@ -312,14 +331,20 @@ export class ControlRunLog {
 
   async #write(entry: ControlRunEntry): Promise<void> {
     if (this.#closed) return;
-    await appendFile(this.#file, `${this.#needsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    const separator = this.#needsNewline ? "\n" : "";
+    // A failed append may leave part of a line behind; the next one then starts on a new line.
+    this.#needsNewline = true;
+    await appendFile(this.#file, `${separator}${JSON.stringify(entry)}\n`, { mode: 0o600 });
     this.#needsNewline = false;
     this.#lines += 1;
+    this.#written.push(entry);
+    if (this.#written.length > MAX_CONTROL_RUNS) this.#written.shift();
     if (this.#lines <= 2 * MAX_CONTROL_RUNS) return;
-    // Rewritten from memory, which holds the newest runs; a failed rewrite is tried again after as many runs again.
-    this.#lines = MAX_CONTROL_RUNS;
+    // Rewritten from the runs already written (one still queued is appended after); a failed rewrite is tried again
+    // after as many runs again.
+    this.#lines = this.#written.length;
     const temporary = temporaryPath(this.#tmpDirectory, "control-runs");
-    await writeNewFile(temporary, this.#runs.map((kept) => `${JSON.stringify(kept)}\n`).join(""), 0o600);
+    await writeNewFile(temporary, this.#written.map((kept) => `${JSON.stringify(kept)}\n`).join(""), 0o600);
     try {
       await rename(temporary, this.#file);
     } catch (error) {
@@ -414,8 +439,8 @@ export const controlHandlers = {
       }
       throw error;
     }
-    const parsed = pageControlRunSchema.safeParse(answer);
-    if (!parsed.success) {
+    const parsed = safeParse(() => pageControlRunSchema.safeParse(answer));
+    if (!parsed?.success) {
       // The handler may have run: the run is recorded as not confirmed.
       await context.controlRuns.append({ ...base, ok: false, error: "internal: the page sent a malformed run answer" });
       throw controlError(502, "internal", "The page sent a malformed control run");

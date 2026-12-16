@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -7,7 +7,7 @@ import { webSocketProtocols, type ControlRunEntry, type ControlsRequest } from "
 import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { CONTROL_RUNS_FILE, CONTROL_TIMEOUT_MS } from "../daemon/controls.js";
+import { CONTROL_RUNS_FILE, CONTROL_TIMEOUT_MS, ControlRunLog, MAX_CONTROL_RUNS } from "../daemon/controls.js";
 import { startDaemon, type RunningDaemon } from "../daemon/index.js";
 import { bearer, json, send } from "../daemon/test-support/client.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
@@ -75,7 +75,7 @@ async function errorCode(client: Client, name: string, args: Record<string, unkn
   return (result.structuredContent as { error: { code: string } }).error.code;
 }
 
-type Behaviour = "answer" | "silent" | "disconnect" | "malformed" | "throw-long" | "huge-result";
+type Behaviour = "answer" | "silent" | "disconnect" | "malformed" | "throw-long" | "huge-result" | "deep";
 
 /** A synthetic dev page: it connects from the dev server's origin and answers control requests like the bar's registry. */
 class FakePage {
@@ -100,7 +100,7 @@ class FakePage {
     });
     const page = new FakePage(socket);
     teardown.push(() => page.close());
-    socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl }));
+    socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl, pageId: "page-1" }));
     // The hello is handled before any later request the test sends over HTTP.
     await new Promise((resolve) => setTimeout(resolve, 50));
     return page;
@@ -118,7 +118,7 @@ class FakePage {
     this.requests.push(request);
     if (request.op === "list") {
       if (this.navigateOnList) {
-        this.socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl: this.navigateOnList }));
+        this.socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl: this.navigateOnList, pageId: "page-2" }));
         this.navigateOnList = null;
       }
       this.#reply(request, {
@@ -151,6 +151,10 @@ class FakePage {
     }
     if (this.onRun === "throw-long") {
       this.#reply(request, { result: { ok: false, error: "x".repeat(5000) } });
+      return;
+    }
+    if (this.onRun === "deep") {
+      this.socket.send(`{"schemaVersion":2,"type":"controls.response","requestId":"${request.requestId}","result":{"ok":true,"result":${"[".repeat(5000)}${"]".repeat(5000)}}}`);
       return;
     }
     if (this.onRun === "huge-result") {
@@ -205,6 +209,7 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     expect(select.run).toMatchObject({ ok: true, state: "dark" });
     const toggle = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "offline" });
     expect(toggle.run).toMatchObject({ ok: true, state: true });
+    expect(page.requests.every((request) => request.pageId === "page-1" && request.pageUrl === PAGE_URL)).toBe(true);
     expect(page.runs.map((run) => [run.controlId, run.input])).toEqual([["seed.urgent", { count: 1 }], ["theme", "dark"], ["offline", undefined]]);
 
     expect(await ok(client, "get_control_state", { controlId: "theme" })).toEqual({ pageUrl: PAGE_URL, states: [{ id: "theme", state: "dark" }] });
@@ -314,11 +319,13 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     const failed = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "seed.urgent" });
     expect(failed.run).toMatchObject({ ok: false });
     expect(failed.run.error).toHaveLength(2000);
+    page.onRun = "deep";
+    expect(await errorCode(client, "run_control", { controlId: "seed.urgent" })).toBe("internal");
     page.onRun = "huge-result";
     const huge = await ok<{ run: ControlRunEntry }>(client, "run_control", { controlId: "seed.urgent" });
     expect(huge.run.result).toEqual({ "iterbar.truncated": true, bytes: 20_002 });
     const listed = await ok<{ controlRuns: ControlRunEntry[] }>(client, "list_feedback");
-    expect(listed.controlRuns.map((run) => run.ok)).toEqual([false, false, true]);
+    expect(listed.controlRuns.map((run) => run.ok)).toEqual([false, false, false, true]);
     expect(listed.controlRuns[0]?.error).toContain("malformed");
   });
 
@@ -334,5 +341,20 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
     const restarted = await start();
     const response = await send(restarted.info, { path: "/feedback", headers: bearer(restarted.info.token) });
     expect((JSON.parse(response.text) as { controlRuns: ControlRunEntry[] }).controlRuns).toEqual([run]);
+  });
+
+  it("compacts the run log without losing or repeating runs appended while it rewrites", async () => {
+    const { directory, tmpDirectory } = iterbarPaths(root);
+    await mkdir(tmpDirectory, { recursive: true });
+    const log = new ControlRunLog(directory, tmpDirectory, { onError: (error) => unexpected.push(error) });
+    const run = { pageUrl: PAGE_URL, controlId: "seed.urgent", ok: true, agent: AGENT.name };
+    const total = 2 * MAX_CONTROL_RUNS + 50;
+    const appended = await Promise.all(Array.from({ length: total }, () => log.append(run)));
+    await log.close();
+    const reloaded = await new ControlRunLog(directory, tmpDirectory).list();
+    expect(reloaded.map((entry) => entry.id)).toEqual(appended.slice(-MAX_CONTROL_RUNS).map((entry) => entry.id));
+    const lines = (await readFile(join(directory, CONTROL_RUNS_FILE), "utf8")).trim().split("\n");
+    expect(new Set(lines).size).toBe(lines.length);
+    expect(lines.length).toBeLessThanOrEqual(2 * MAX_CONTROL_RUNS);
   });
 });

@@ -78,6 +78,8 @@ const controlsPageHelloSchema = z.object({
   schemaVersion: schemaVersionSchema,
   type: z.literal("controls.page"),
   pageUrl: pageUrlSchema,
+  /** New for each registration (each page load or navigation); requests carry it back. */
+  pageId: z.string().min(1).max(64),
 });
 
 /** Daemon -> page on `/events`: list the controls, run one, or read their state. */
@@ -85,6 +87,12 @@ export const controlsRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
   type: z.literal("controls.request"),
   requestId: z.string().min(1).max(64),
+  /**
+   * The registration and URL the request is meant for. A page runs nothing for a request whose `pageId` is not its
+   * current one: the request was made before it navigated.
+   */
+  pageId: z.string().min(1).max(64),
+  pageUrl: pageUrlSchema,
   op: z.enum(["list", "run", "state"]),
   /** The control to run, or whose state to read; a state request without it reads every control. */
   controlId: controlIdSchema.optional(),

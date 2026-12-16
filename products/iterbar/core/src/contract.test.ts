@@ -474,15 +474,18 @@ const cases: Case[] = [
   },
   {
     schema: "controlsRequestSchema",
-    valid: { schemaVersion: 2, type: "controls.request", requestId: "cq_1", op: "run", controlId: "theme", input: "dark" },
-    invalid: { schemaVersion: 2, type: "controls.request", requestId: "cq_1", op: "eval" },
+    valid: {
+      schemaVersion: 2, type: "controls.request", requestId: "cq_1", pageId: "page-1", pageUrl: "http://localhost:5173/inbox",
+      op: "run", controlId: "theme", input: "dark",
+    },
+    invalid: { schemaVersion: 2, type: "controls.request", requestId: "cq_1", pageId: "page-1", pageUrl: "http://localhost:5173/inbox", op: "eval" },
     path: "op",
   },
   {
     schema: "pageMessageSchema",
     variant: "controls.page",
-    valid: { schemaVersion: 2, type: "controls.page", pageUrl: "http://localhost:5173/inbox" },
-    invalid: { schemaVersion: 2, type: "controls.page", pageUrl: "javascript:alert(1)" },
+    valid: { schemaVersion: 2, type: "controls.page", pageUrl: "http://localhost:5173/inbox", pageId: "page-1" },
+    invalid: { schemaVersion: 2, type: "controls.page", pageUrl: "javascript:alert(1)", pageId: "page-1" },
     path: "pageUrl",
   },
   {
