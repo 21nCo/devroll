@@ -7,17 +7,18 @@ import { defineConfig } from "vite";
 //
 // Under `devfn up` the port is leased by DevFn (PORT) and the page is served at the route
 // `diffpanel-review-mockup-o-<owner>.localhost`, where <owner> is the first 20 hex characters of
-// the SHA-256 of DEVFN_INSTANCE_ID. Without DevFn the server keeps the fixed :5185 start.
-const port = Number(process.env.PORT) || 5185;
+// the SHA-256 of DEVFN_INSTANCE_ID. DevFn's Caddy serves it on :8443 on macOS, or on 443 when that port
+// is forwarded, so both origins are registered with Iterbar. Without DevFn the server starts as it always did (the :5185 start passes --port itself).
+const port = process.env.PORT ? Number(process.env.PORT) : undefined;
 const instance = process.env.DEVFN_INSTANCE_ID;
 const routeHost = instance
   ? `diffpanel-review-mockup-o-${createHash("sha256").update(instance).digest("hex").slice(0, 20)}.localhost`
   : undefined;
 
 export default defineConfig({
-  plugins: [svelte(), iterbar({ origins: routeHost ? [`https://${routeHost}`] : [] })],
+  plugins: [svelte(), iterbar({ origins: routeHost ? [`https://${routeHost}`, `https://${routeHost}:8443`] : [] })],
   server: {
-    port,
+    ...(port ? { port } : {}),
     strictPort: true,
     allowedHosts: routeHost ? [routeHost] : [],
   },
