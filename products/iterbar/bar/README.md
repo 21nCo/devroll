@@ -111,7 +111,9 @@ rather than `event.target` (the bar itself).
   Ctrl/Cmd+Enter) posts the answer as the user
   (`POST /feedback/:id/replies`), which reaches the agent as a `user_reply`
   event; the thread keeps its status until the agent sets another. Blank
-  answers are not sent, and when the outcome of a send is unknown the bar
+  answers are not sent. A refused answer stays in the box with the daemon's
+  reason; a failure for a thread no longer opened or listed shows in the
+  inbox's alert instead. When the outcome of a send is unknown the bar
   lists the threads again and says to check the thread before sending it
   again. A delete waits six seconds with an Undo
   before it is sent (at once if the page goes away). Escape clears a

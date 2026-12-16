@@ -390,7 +390,7 @@ test.describe("replying to a thread that needs info", () => {
     await inBar(page, ".thread [data-role=reply-text]").fill("Keep this text");
     await inBar(page, ".thread [data-role=reply-send]").click();
     await expect(inBar(page, ".thread [data-role=reply-error]")).toBeVisible();
-    await expect(inBar(page, ".thread [data-role=reply-error]")).not.toBeEmpty();
+    await expect(inBar(page, ".thread [data-role=reply-error]")).toHaveText("The daemon answered 404.");
     await expect(inBar(page, ".thread [data-role=reply-text]")).toHaveValue("Keep this text");
   });
 
