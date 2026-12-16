@@ -211,11 +211,15 @@ class ThreadItem {
     const active = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
     const hadFocus = active !== null && this.#reply.contains(active);
     this.#reply.hidden = !show;
-    if (!show) {
-      this.#replyError.hidden = true;
-      if (hadFocus) this.element.querySelector<HTMLElement>("summary")?.focus();
-    }
+    // An error belongs to the send it came from: a box shown again starts without one.
+    this.#replyError.hidden = true;
+    if (!show && hadFocus) this.element.querySelector<HTMLElement>("summary")?.focus();
     this.#renderReply();
+  }
+
+  /** Whether the reply box is in view: an error from a send can be shown in it rather than in the inbox. */
+  get replyShown(): boolean {
+    return !this.#reply.hidden && this.element.isConnected;
   }
 
   #renderReply(): void {
@@ -231,13 +235,20 @@ class ThreadItem {
     if (!onReply || this.#replying || this.#reply.hidden || text.length === 0) return;
     this.#replying = true;
     this.#replyError.hidden = true;
+    // The Reply button is disabled while the reply is sent (and stays so once the box is emptied): focus on it moves to
+    // the text, so it stays in the box and goes to the summary if the box hides meanwhile.
+    const root = this.element.getRootNode();
+    if ((root instanceof ShadowRoot ? root.activeElement : document.activeElement) === this.#replySend) this.#replyText.focus();
     this.#renderReply();
     try {
       await onReply(this.id, text);
       this.#replyText.value = "";
     } catch (error) {
-      this.#replyError.textContent = (error as Error).message;
-      this.#replyError.hidden = false;
+      // A box hidden meanwhile (the thread left needs-info, or went) cannot show it: the inbox does instead.
+      if (this.replyShown) {
+        this.#replyError.textContent = (error as Error).message;
+        this.#replyError.hidden = false;
+      }
     } finally {
       this.#replying = false;
       this.#renderReply();
@@ -564,10 +575,19 @@ export class ThreadsPanel {
     });
   }
 
-  /** Posts a reply from a thread's reply box; the stream (or the listing that follows) brings the reply into the thread. */
+  /**
+   * Posts a reply from a thread's reply box; the stream (or the listing that follows) brings the reply into the thread.
+   * A failure shows in the box, or in the inbox when the box is no longer in view.
+   */
   async #sendReply(id: string, text: string): Promise<void> {
     const generation = this.#generation;
-    await this.#options.onReply!(id, text);
+    try {
+      await this.#options.onReply!(id, text);
+    } catch (error) {
+      // An answer from the daemon the bar has since switched away from says nothing about this inbox.
+      if (generation === this.#generation && this.#rows.get(id)?.replyShown !== true) this.#showError(`Your reply: ${(error as Error).message}`);
+      throw error;
+    }
     if (generation === this.#generation) this.#options.announce?.("Reply sent.");
   }
 

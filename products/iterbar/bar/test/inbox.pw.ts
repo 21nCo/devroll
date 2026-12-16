@@ -394,6 +394,62 @@ test.describe("replying to a thread that needs info", () => {
     await expect(inBar(page, ".thread [data-role=reply-text]")).toHaveValue("Keep this text");
   });
 
+  test("keeps keyboard focus in the box when Reply is pressed from the keyboard", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Keyboard answer", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    await inBar(page, ".thread [data-role=reply-text]").fill("From the keyboard.");
+    await inBar(page, ".thread [data-role=reply-send]").focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    await expect(inBar(page, ".thread [data-role=reply-text]")).toHaveValue("");
+    await expect(inBar(page, ".thread [data-role=reply-text]")).toBeFocused();
+  });
+
+  test("says the reply may be stored and lists again when the daemon fails after storing it", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Late failure", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    await inBar(page, ".thread summary").click();
+    daemon.failReplyAfterStore = 500;
+    const listings = daemon.requests.filter((request) => request.path === "/feedback").length;
+    await inBar(page, ".thread [data-role=reply-text]").fill("Maybe stored.");
+    await inBar(page, ".thread [data-role=reply-send]").click();
+    await expect(inBar(page, ".thread [data-role=reply-error]")).toContainText("the reply may already be stored. Check the thread before sending it again.");
+    // The listing that follows shows the stored reply, so the user can see it before sending again.
+    await expect.poll(() => daemon.requests.filter((request) => request.path === "/feedback").length).toBeGreaterThan(listings);
+    await expect(inBar(page, ".thread .reply")).toHaveText(["YouMaybe stored."]);
+  });
+
+  test("shows a failed send in the inbox when the thread left needs-info while it was sent", async ({ page, openFixture, fixtureServer }) => {
+    const item = comment("Claimed meanwhile", { status: "needs-info" });
+    const daemon = await openInbox(page, openFixture, [item], fixtureServer.origin);
+    const thread = inBar(page, `[data-feedback-id="${item.id}"]`);
+    await thread.locator("summary").click();
+    let release!: () => void;
+    daemon.holdReply = new Promise((resolve) => (release = resolve));
+    await thread.locator("[data-role=reply-text]").fill("Too late.");
+    await thread.locator("[data-role=reply-text]").press("ControlOrMeta+Enter");
+    await expect.poll(() => daemon.replyPosts.length).toBe(1);
+    // The agent claims the thread, then the thread is deleted elsewhere, so the held send is answered 404.
+    daemon.send({
+      schemaVersion: SCHEMA_VERSION, type: "feedback.updated",
+      feedback: { ...item, status: "working", updatedAt: new Date(Date.parse(item.updatedAt) + 1000).toISOString() },
+    });
+    await expect(thread.locator("[data-role=thread-reply]")).toBeHidden();
+    await expect(thread.locator("summary")).toBeFocused();
+    daemon.items = [];
+    release();
+    await expect(inBar(page, "[data-role=inbox-error]")).toBeVisible();
+    await expect(inBar(page, "[data-role=inbox-error]")).toContainText("Your reply:");
+    // Back in needs-info later, the box shows no stale error.
+    daemon.send({
+      schemaVersion: SCHEMA_VERSION, type: "feedback.updated",
+      feedback: { ...item, status: "needs-info", updatedAt: new Date(Date.parse(item.updatedAt) + 2000).toISOString() },
+    });
+    await expect(thread.locator("[data-role=thread-reply]")).toBeVisible();
+    await expect(thread.locator("[data-role=reply-error]")).toBeHidden();
+  });
+
   test("offers no reply box on open, in-progress, done, resolved or archived threads, which keep their actions", async ({ page, openFixture, fixtureServer }) => {
     const items = [
       comment("Open one"), comment("Working one", { status: "working" }), comment("Done one", { status: "done" }),

@@ -244,30 +244,7 @@ export class DaemonConnection {
     try {
       response = await this.#request("createFeedback", form);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        this.#reject();
-        throw new DaemonRequestError("The daemon rejected the token. Restart the dev server to get a new one.");
-      }
-      if (error instanceof DaemonRequestError) {
-        // A 4xx refusal stores nothing. The daemon stores a comment before steps that can still fail with a 5xx, so
-        // after one the comment may be stored.
-        if (error.status === null || error.status < 500) throw error;
-        const why = `The daemon failed (${error.status})${error.reason === null ? "" : `: ${error.reason}`}`;
-        this.#refreshThreads();
-        throw new DaemonRequestError(`${why}, so the comment may already be stored. Check the threads before sending it again.`, error.status, error.reason, true);
-      }
-      // No answer (a lost connection or the deadline): the daemon stores a comment before it answers, so the outcome
-      // is unknown and sending again could file it twice.
-      // A success whose body cannot be read was stored.
-      if (error instanceof SyntaxError) {
-        this.#refreshThreads();
-        throw new DaemonRequestError("The daemon accepted the comment, but its answer could not be read. Check the threads before sending it again.", null, null, true);
-      }
-      let why = `The daemon did not answer (${(error as Error).message})`;
-      if (error instanceof DeadlineError) why = `The daemon did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds`;
-      if (this.#stopped) why = "The bar was disconnected from the daemon before it answered";
-      this.#refreshThreads();
-      throw new DaemonRequestError(`${why}, so the comment may already be stored. Check the threads before sending it again.`, null, null, true);
+      throw this.#writeError(error, "comment", "the threads");
     }
     const feedback = feedbackSchema.safeParse(response);
     if (!feedback.success) {
@@ -314,10 +291,51 @@ export class DaemonConnection {
    * Resolves with the updated item.
    */
   async reply(feedbackId: string, text: string): Promise<Feedback> {
+    if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");
     const body = JSON.stringify({ schemaVersion: SCHEMA_VERSION, author: { kind: "user", name: null }, text });
-    const feedback = feedbackSchema.safeParse(await this.#userRequest("reply", { feedbackId }, body));
-    if (!feedback.success) throw new DaemonRequestError("The daemon's answer was not a feedback item.");
+    let response: unknown;
+    try {
+      response = await this.#request("reply", body, { feedbackId });
+    } catch (error) {
+      throw this.#writeError(error, "reply", "the thread");
+    }
+    const feedback = feedbackSchema.safeParse(response);
+    if (!feedback.success) {
+      this.#refreshThreads();
+      throw new DaemonRequestError("The daemon accepted the reply, but its answer was not a feedback item. Check the thread before sending it again.", null, null, true);
+    }
     return feedback.data;
+  }
+
+  /**
+   * The error for a write (a comment or a reply) whose request failed. A refusal (4xx) stored nothing and is passed on.
+   * Otherwise the daemon may have stored it (it stores before steps that can still fail with a 5xx, and before it
+   * answers), so the threads are listed again and the error says to check `where` before sending it again, since a
+   * second send could file it twice.
+   */
+  #writeError(error: unknown, what: "comment" | "reply", where: string): DaemonRequestError {
+    if (error instanceof UnauthorizedError) {
+      this.#reject();
+      return new DaemonRequestError("The daemon rejected the token. Restart the dev server to get a new one.");
+    }
+    const check = `Check ${where} before sending it again.`;
+    if (error instanceof DaemonRequestError) {
+      if (error.status === null || error.status < 500) return error;
+      const why = `The daemon failed (${error.status})${error.reason === null ? "" : `: ${error.reason}`}`;
+      this.#refreshThreads();
+      return new DaemonRequestError(`${why}, so the ${what} may already be stored. ${check}`, error.status, error.reason, true);
+    }
+    // A success whose body cannot be read was stored.
+    if (error instanceof SyntaxError) {
+      this.#refreshThreads();
+      return new DaemonRequestError(`The daemon accepted the ${what}, but its answer could not be read. ${check}`, null, null, true);
+    }
+    // No answer (a lost connection or the deadline): the outcome is unknown.
+    let why = `The daemon did not answer (${(error as Error).message})`;
+    if (error instanceof DeadlineError) why = `The daemon did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds`;
+    if (this.#stopped) why = "The bar was disconnected from the daemon before it answered";
+    this.#refreshThreads();
+    return new DaemonRequestError(`${why}, so the ${what} may already be stored. ${check}`, null, null, true);
   }
 
   /**
@@ -389,7 +407,7 @@ export class DaemonConnection {
 
   /** A request the user started from the inbox: refused while stopped, and a `401` stops the connection. */
   async #userRequest(
-    endpoint: "setStatus" | "reply" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
+    endpoint: "setStatus" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
     params: Readonly<Record<string, string>>, body?: string, detached = false,
   ): Promise<unknown> {
     if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");

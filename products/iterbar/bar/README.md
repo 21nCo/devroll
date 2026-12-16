@@ -106,7 +106,14 @@ rather than `event.target` (the bar itself).
   selected with their checkbox (Shift for a range), Ctrl/Cmd-click, or by
   dragging across rows, then marked done, reopened, archived or deleted
   together (`POST /feedback/:id/status`, `DELETE /feedback/:id`); each opened
-  thread offers the same actions. A delete waits six seconds with an Undo
+  thread offers the same actions. An opened thread that needs info (the
+  agent asked a question) also offers a reply box: **Reply** (or
+  Ctrl/Cmd+Enter) posts the answer as the user
+  (`POST /feedback/:id/replies`), which reaches the agent as a `user_reply`
+  event; the thread keeps its status until the agent sets another. Blank
+  answers are not sent, and when the outcome of a send is unknown the bar
+  lists the threads again and says to check the thread before sending it
+  again. A delete waits six seconds with an Undo
   before it is sent (at once if the page goes away). Escape clears a
   selection, then closes the panel. Long comments and replies wrap.
   The bar keeps the newest 500 threads; older ones are counted as not loaded.

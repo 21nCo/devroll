@@ -38,6 +38,10 @@ export interface FakeDaemon {
   readonly attempted: Map<string, Feedback>;
   /** Every `POST /feedback/:feedbackId/replies` body, in order, refused ones included. */
   readonly replyPosts: { feedbackId: string; body: unknown }[];
+  /** A status to answer `POST /feedback/:feedbackId/replies` with after storing the reply, as when the daemon fails late. */
+  failReplyAfterStore: number | null;
+  /** While set, `POST /feedback/:feedbackId/replies` (already in `replyPosts`) waits for it before it is answered. */
+  holdReply: Promise<void> | null;
   /** Every `POST /batches/:batchId/size`, in order. */
   readonly batchSizes: { batchId: string; size: number }[];
   readonly slotReports: SlotReport[];
@@ -109,6 +113,8 @@ export async function fakeDaemon(
     attempts: [],
     attempted: new Map(),
     replyPosts: [],
+    failReplyAfterStore: null,
+    holdReply: null,
     batchSizes: [],
     slotReports: [],
     shutdowns: 0,
@@ -231,6 +237,7 @@ export async function fakeDaemon(
     if (request.method() === "POST" && replyPath) {
       const body = request.postDataJSON() as { author?: { kind?: string; name?: string | null }; text?: unknown };
       daemon.replyPosts.push({ feedbackId: replyPath[1]!, body });
+      if (daemon.holdReply) await daemon.holdReply;
       const item = daemon.items.find((each) => each.id === replyPath[1]);
       if (!item) {
         await route.fulfill({ status: 404, headers: cors });
@@ -245,6 +252,10 @@ export async function fakeDaemon(
       const reply = { id: `reply-${item.replies.length + 1}`, author: { kind: body.author!.kind as "user" | "agent", name: body.author!.name ?? null }, text: body.text, createdAt: updatedAt };
       const updated: Feedback = { ...item, replies: [...item.replies, reply], updatedAt };
       daemon.items = daemon.items.map((each) => (each.id === item.id ? updated : each));
+      if (daemon.failReplyAfterStore !== null) {
+        await route.fulfill({ status: daemon.failReplyAfterStore, headers: cors, contentType: "application/json", body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code: "internal", message: "The store is unavailable" } }) });
+        return;
+      }
       await route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(updated) });
       return;
     }
