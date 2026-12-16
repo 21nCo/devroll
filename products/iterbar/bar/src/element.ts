@@ -5,6 +5,8 @@ import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
 import { h, isRendered } from "./dom.js";
 import { AgentHelp } from "./agent-help.js";
+import { DevSheet } from "./dev/dev-sheet.js";
+import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -86,7 +88,7 @@ const STATUS_DETAIL: Readonly<Record<ConnectionStatus["kind"], string>> = {
 };
 
 const PANEL_TITLES: Readonly<Record<PanelName, string>> = {
-  inbox: "Inbox", drafts: "Drafts", variants: "Variants", settings: "Iterbar settings", agent: "Set up your agent",
+  inbox: "Inbox", drafts: "Drafts", variants: "Variants", dev: "Dev controls", settings: "Iterbar settings", agent: "Set up your agent",
 };
 
 /** The Variants popover's smallest width; the toolbar widens to it while the popover is open. */
@@ -357,6 +359,16 @@ export class IterbarBarElement extends ElementBase {
     "aria-label": "Variants",
   }, icon("layers"), h("span", { class: "tool-label", "aria-hidden": "true" }, "Variants"));
   readonly #slotCount = h("span", { class: "count", "data-role": "slot-count", hidden: true });
+  /** The page's dev controls: shown only while the page has some. */
+  readonly #devButton = h("button", {
+    type: "button", class: "tool", "data-role": "dev-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
+    "aria-label": "Dev controls", hidden: true,
+  }, icon("dev"), h("span", { class: "tool-label", "aria-hidden": "true" }, "Dev"));
+  readonly #dev: DevSheet;
+  /** The Dev sheet's key combination from the project's controls config, read once the page's controls are found. */
+  #devShortcut: DevShortcut | null = null;
+  /** Whether the page has had dev controls since the bar was mounted. */
+  #devSeen = false;
   /** Inherits the page's effective `zoom`, which the bar cancels; see {@link #fitZoom}. */
   readonly #zoomProbe = h("span", { class: "zoom-probe", "aria-hidden": "true" });
   #zoomObserver: ResizeObserver | null = null;
@@ -456,6 +468,14 @@ export class IterbarBarElement extends ElementBase {
       onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
       onAgentHelp: () => this.#openPanel("agent", true),
     });
+    this.#dev = new DevSheet({
+      onChange: (count) => this.#onDevControls(count),
+      announce: (text) => this.#announce(text),
+      focusFallback: () => {
+        this.#panelClose.focus();
+        return this.#panelClose;
+      },
+    });
     this.#agentHelp = new AgentHelp({
       copy: (text) => copyText(text, this.#root, this.#panel),
       onAgent: (agent) => this.#saveState({ ...this.#state, agent }),
@@ -492,13 +512,13 @@ export class IterbarBarElement extends ElementBase {
       class: "panel", id: "iterbar-panel", role: "region", "aria-labelledby": "iterbar-panel-title", "data-role": "panel", hidden: true,
     },
     h("div", { class: "panel-header" }, this.#panelTitle, this.#tabs, this.#panelClose),
-    h("div", { class: "panel-body", id: "iterbar-panel-body" }, this.#connectionBox, this.#tray.element, this.#threads.element, this.#slots.element, this.#settings.element, this.#agentHelp.element));
+    h("div", { class: "panel-body", id: "iterbar-panel-body" }, this.#connectionBox, this.#tray.element, this.#threads.element, this.#slots.element, this.#dev.element, this.#settings.element, this.#agentHelp.element));
     this.#connectionBox.append(this.#detail);
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
       this.#logo, this.#comment, this.#inboxButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
-      this.#variantsButton, this.#settingsButton, this.#helpButton);
+      this.#variantsButton, this.#devButton, this.#settingsButton, this.#helpButton);
     this.#dock = h("div", { class: "dock bar", role: "region", "aria-label": "Iterbar", popover: "manual" }, toolbar, this.#panel, this.#tooltip);
     const mod = modKey();
     this.#updateCommentShortcut();
@@ -575,17 +595,20 @@ export class IterbarBarElement extends ElementBase {
     this.#inboxTab.addEventListener("click", () => this.#openPanel("inbox", false));
     this.#draftsTab.addEventListener("click", () => this.#openPanel("drafts", false));
     this.#tabs.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      // An arrow key a bar shortcut already took (a Dev shortcut such as Ctrl+ArrowRight) does not switch tabs.
+      if ((event.key !== "ArrowLeft" && event.key !== "ArrowRight") || event.defaultPrevented) return;
       event.preventDefault();
       const next = this.#state.panel === "drafts" ? "inbox" : "drafts";
       this.#openPanel(next, false);
       (next === "drafts" ? this.#draftsTab : this.#inboxTab).focus();
     });
     this.#variantsButton.addEventListener("click", () => this.#togglePanel("variants"));
+    this.#devButton.addEventListener("click", () => this.#togglePanel("dev"));
     this.#panelClose.addEventListener("click", () => this.#closePanel(true));
     this.#dock.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.#tooltipFor) this.#hideTooltip();
-      if (event.key !== "Escape" || event.isComposing || this.#state.panel === null || this.#commentMode) return;
+      // A key the bar's own shortcut already took (an Escape-based Dev shortcut) is not Escape here.
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || this.#shownPanel === null || this.#commentMode) return;
       event.preventDefault();
       // Escape first clears an inbox selection, then closes the panel.
       if (this.#state.panel === "inbox" && this.#threads.selectionSize > 0) {
@@ -797,6 +820,7 @@ export class IterbarBarElement extends ElementBase {
     this.#layout();
     this.#watchUrl(true);
     this.#slots.attach();
+    this.#dev.attach();
     this.#pins.update(this.#threads.threads);
     this.#reconnect();
   }
@@ -834,6 +858,7 @@ export class IterbarBarElement extends ElementBase {
     this.#zoomObserver?.disconnect();
     this.#zoomObserver = null;
     this.#slots.detach();
+    this.#dev.detach();
     this.#connection?.stop();
     this.#connection = null;
     this.#releaseEvidence?.();
@@ -861,7 +886,10 @@ export class IterbarBarElement extends ElementBase {
   };
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
-    if (event.repeat || event.defaultPrevented) return;
+    if (event.defaultPrevented) return;
+    // Before the repeat check: a held Dev shortcut keeps its key from the bar's other handlers.
+    if (this.#onDevShortcut(event)) return;
+    if (event.repeat) return;
     // Text fields keep both shortcuts: Ctrl/Cmd+. is an editor command in some (Quick Fix), and the comment key is a letter.
     if (isTextEntry(event.composedPath()[0])) return;
     // Turned off in the settings: the page keeps both keys.
@@ -881,6 +909,54 @@ export class IterbarBarElement extends ElementBase {
     event.preventDefault();
     this.commentMode = !this.#commentMode;
   };
+
+  /**
+   * The Dev sheet's shortcut opens the sheet, or closes it when it is open. It works while the page has controls and
+   * the settings leave the bar's shortcuts on; a combination with Ctrl or Cmd also works in a text field, since it is
+   * never typing. Returns whether it took the key.
+   */
+  #onDevShortcut(event: KeyboardEvent): boolean {
+    // A config set by hand after the bar mounted announces nothing: its shortcut is read again here.
+    this.#dev.refreshShortcut();
+    const shortcut = this.#devShortcut;
+    const open = this.#shownPanel === "dev" && !this.#panel.hidden;
+    if (!shortcut || (this.#dev.count === 0 && !open) || !this.#state.shortcuts || event.isComposing || !shortcut.matches(event)) return false;
+    // AltGr reports Ctrl and Alt on Windows: in a text field it is typing a character, not a shortcut.
+    const altGraph = typeof event.getModifierState === "function" && event.getModifierState("AltGraph");
+    if ((!shortcut.command || altGraph) && isTextEntry(event.composedPath()[0])) return false;
+    // The key belongs to the Dev sheet alone: a combination the bar also uses (Ctrl+Enter in the composer, an arrow
+    // in a list) must not act there too. This listener runs first, on the window in the capture phase.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    // Holding the keys down repeats them: only the first press opens or closes the sheet.
+    if (event.repeat) return true;
+    if (open) {
+      // Focus goes back to the Dev button only when it was in the bar; a page that had it keeps it.
+      this.#closePanel(this.#root.activeElement !== null);
+    } else {
+      this.#openPanel("dev", true);
+    }
+    return true;
+  }
+
+  /** The page's controls or its shortcut changed: the Dev button shows while there are controls. */
+  #onDevControls(count: number): void {
+    this.#devShortcut = parseDevShortcut(this.#dev.shortcut, isApplePlatform());
+    if (this.#devShortcut) this.#devButton.setAttribute("aria-keyshortcuts", this.#devShortcut.aria);
+    else this.#devButton.removeAttribute("aria-keyshortcuts");
+    tip(this.#devButton, "Dev controls", this.#devShortcut?.label ?? null, "Run this page's dev controls and presets");
+    const hidden = count === 0;
+    const firstSeen = !hidden && !this.#devSeen;
+    if (firstSeen) this.#devSeen = true;
+    if (this.#devButton.hidden === hidden && !firstSeen) return;
+    const hadFocus = this.#root.activeElement === this.#devButton;
+    this.#devButton.hidden = hidden;
+    if (hidden && hadFocus) this.#logo.focus();
+    if (hidden && this.#tooltipFor === this.#devButton) this.#hideTooltip();
+    // A stored Dev sheet shows once the page has its first controls.
+    if (firstSeen && this.#state.panel === "dev") this.#applyState();
+    else this.#layout();
+  }
 
   #updateCommentShortcut(): void {
     this.#commentShortcutPattern = this.#commentShortcut ? new RegExp(`^${this.#commentShortcut}$`, "iu") : null;
@@ -957,7 +1033,7 @@ export class IterbarBarElement extends ElementBase {
     const focused = this.#root.activeElement;
     this.#composer.close();
     this.#followComposer(false);
-    this.#setVisiblePanel(this.#state.panel);
+    this.#setVisiblePanel(this.#shownPanel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
     this.#applyAwake();
     this.#revealPendingPin();
@@ -986,7 +1062,7 @@ export class IterbarBarElement extends ElementBase {
     const gap = 8;
     let minLeft = BAR_MARGIN_PX;
     let barTop = this.#logo.parentElement!.getBoundingClientRect().top;
-    const selected = this.#state.panel;
+    const selected = this.#shownPanel;
     if (selected) {
       // Measure a temporarily hidden panel again. It can reappear if the viewport grows or the composer shrinks.
       const wasHidden = this.#panel.hidden;
@@ -1682,19 +1758,30 @@ export class IterbarBarElement extends ElementBase {
     }, 50);
   }
 
+  /**
+   * The panel to show: the stored one, except a stored Dev sheet before the page has had any dev controls (it was left
+   * open on another page of the project), which shows once the page's controls register. Once shown it stays while a
+   * hot update unregisters and registers the controls again.
+   */
+  get #shownPanel(): PanelName | null {
+    const { panel } = this.#state;
+    return panel === "dev" && !this.#devSeen ? null : panel;
+  }
+
   #togglePanel(panel: PanelName): void {
     if (this.#state.panel === panel && !this.#panel.hidden) this.#closePanel(false);
     else this.#openPanel(panel, false);
   }
 
   #openPanel(panel: PanelName, focus: boolean): void {
+    if (panel === "dev") this.#dev.refresh();
     this.#saveState({ ...this.#state, panel });
     if (focus && !this.#panel.hidden) this.#panelClose.focus();
   }
 
   /** Closes the panel; with `refocus`, focus goes back to the toolbar button that opens it. */
   #closePanel(refocus: boolean): void {
-    const panel = this.#state.panel;
+    const panel = this.#shownPanel;
     if (panel === null) return;
     this.#saveState({ ...this.#state, panel: null });
     if (!refocus) return;
@@ -1708,6 +1795,7 @@ export class IterbarBarElement extends ElementBase {
       case "drafts":
       case "inbox": return this.#inboxButton;
       case "variants": return this.#variantsButton;
+      case "dev": return this.#devButton;
       case "settings": return this.#settingsButton;
       case "agent": return this.#helpButton;
     }
@@ -1899,7 +1987,7 @@ export class IterbarBarElement extends ElementBase {
 
   #setVisiblePanel(panel: PanelName | null): void {
     this.#panel.hidden = panel === null;
-    for (const name of ["inbox", "variants", "settings", "agent"] as const) {
+    for (const name of ["inbox", "variants", "dev", "settings", "agent"] as const) {
       const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
       this.#panelButton(name).setAttribute("aria-expanded", String(open));
     }
@@ -1921,7 +2009,8 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #applyState(): void {
-    const { x, expanded, panel } = this.#state;
+    const { x, expanded } = this.#state;
+    const panel = this.#shownPanel;
     this.#setPosition(x);
     this.#dock.toggleAttribute("data-expanded", expanded);
     this.#renderLogoTip();
@@ -1939,6 +2028,7 @@ export class IterbarBarElement extends ElementBase {
     this.#tray.element.hidden = panel !== "drafts";
     this.#threads.element.hidden = panel !== "inbox";
     this.#slots.element.hidden = panel !== "variants";
+    this.#dev.element.hidden = panel !== "dev";
     this.#agentHelp.element.hidden = panel !== "agent";
     this.#settings.element.hidden = panel !== "settings";
     if (panel === "settings") this.#renderSettings(this.#settingsWasOpen !== true);
@@ -1947,7 +2037,7 @@ export class IterbarBarElement extends ElementBase {
     for (const box of [this.#dock, this.#composer.element]) box.dataset.theme = this.#state.theme;
     this.#pins.theme = this.#state.theme;
     this.#pins.visible = this.#state.pins;
-    // Inbox, drafts and setup open as a full-height sheet on the right; variants as a popover above the toolbar.
+    // Inbox, drafts, dev controls and setup open as a full-height sheet on the right; variants as a popover above the toolbar.
     this.#panel.dataset.panel = panel ?? "";
     this.#panel.dataset.mode = panel === "variants" ? "popover" : "sheet";
     this.#connectionBox.hidden = panel !== "agent";
@@ -2175,7 +2265,7 @@ export class IterbarBarElement extends ElementBase {
 
   /** The toolbar shows in full when expanded, with a panel or the composer open, or in comment mode. */
   #applyAwake(): void {
-    const awake = this.#state.expanded || this.#state.panel !== null || this.#commentMode || this.#composer.open;
+    const awake = this.#state.expanded || this.#shownPanel !== null || this.#commentMode || this.#composer.open;
     this.#dock.toggleAttribute("data-awake", awake);
     this.#layout();
   }

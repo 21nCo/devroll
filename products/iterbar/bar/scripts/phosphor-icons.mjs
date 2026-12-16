@@ -22,6 +22,7 @@ const ICONS = {
   caret: "caret-down-light",
   help: "question-light",
   settings: "gear-six-light",
+  dev: "sliders-horizontal-light",
 };
 
 const lines = Object.entries(ICONS).map(([name, id]) => {

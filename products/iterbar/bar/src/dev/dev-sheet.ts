@@ -1,0 +1,500 @@
+import { PAGE_API_GLOBAL } from "@iterbar/core";
+import { h } from "../dom.js";
+
+/** How often the sheet looks for `window.__ITERBAR__.controls` until a page registers its first control. */
+const CONTROLS_POLL_MS = 500;
+
+/** Longest result text shown under a control; the rest is cut off. */
+const MAX_RESULT_LENGTH = 200;
+
+/** One control as `window.__ITERBAR__.controls.list()` describes it (see `@iterbar/controls`). */
+export interface DevControlView {
+  readonly id: string;
+  readonly label: string;
+  readonly group: string;
+  readonly kind: string;
+  readonly options?: readonly { readonly id: string; readonly label: string }[];
+  readonly presets?: readonly { readonly label: string; readonly time: string }[];
+  readonly state: unknown;
+}
+
+/** A control run's action log entry. */
+export interface DevControlRunView {
+  readonly seq: number;
+  readonly id: string;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: string;
+}
+
+/** A preset run's outcome. */
+export interface DevPresetRunView {
+  readonly ok: boolean;
+  readonly runs: readonly unknown[];
+  readonly stoppedAt?: { readonly index: number; readonly control: string; readonly error: string };
+}
+
+/** The part of the page's controls API the sheet uses. */
+export interface DevControlsPageApi {
+  list(): readonly DevControlView[];
+  run(id: string, input?: unknown): Promise<DevControlRunView>;
+  log(): readonly DevControlRunView[];
+  subscribe(listener: (snapshot: { readonly controls: readonly DevControlView[]; readonly log: readonly DevControlRunView[] }) => void): () => void;
+  presets(): readonly { readonly id: string; readonly label: string }[];
+  runPreset(id: string): Promise<DevPresetRunView>;
+  groups(): readonly string[];
+  shortcut(): string | null;
+}
+
+const API_METHODS = ["list", "run", "log", "subscribe", "presets", "runPreset", "groups", "shortcut"] as const;
+
+/** The page's dev controls API, `window.__ITERBAR__.controls`, or `null` while the page has none. */
+export function readControlsApi(target: unknown = globalThis): DevControlsPageApi | null {
+  if (typeof target !== "object" || target === null) return null;
+  const pageApi = (target as Record<string, unknown>)[PAGE_API_GLOBAL];
+  if (typeof pageApi !== "object" || pageApi === null) return null;
+  const controls = (pageApi as Record<string, unknown>).controls;
+  if (typeof controls !== "object" || controls === null) return null;
+  const record = controls as Record<string, unknown>;
+  return API_METHODS.every((method) => typeof record[method] === "function") ? (controls as DevControlsPageApi) : null;
+}
+
+export interface DevSheetOptions {
+  /** Called once the API is found, and whenever the number of controls or the config's shortcut changes. */
+  readonly onChange: (count: number) => void;
+  /** Says a run's outcome to screen readers. */
+  readonly announce?: (text: string) => void;
+  /** Takes focus when the focused control goes (a hot update unregistered it); returns the element that took it. */
+  readonly focusFallback?: () => HTMLElement | null;
+  /** The page's controls API; the default reads `window.__ITERBAR__.controls`. */
+  readonly readApi?: () => DevControlsPageApi | null;
+}
+
+interface Status {
+  readonly ok: boolean;
+  readonly text: string;
+  /** The action log entry it came from, or for a refused run the last entry seen when it was refused. */
+  readonly seq: number;
+}
+
+interface ControlRow {
+  readonly element: HTMLElement;
+  update(control: DevControlView): void;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function jsonText(value: unknown): string {
+  let text: string;
+  try {
+    text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+  } catch {
+    text = String(value);
+  }
+  return text.length > MAX_RESULT_LENGTH ? `${text.slice(0, MAX_RESULT_LENGTH - 1)}…` : text;
+}
+
+/** What a finished run shows under its control. */
+function runStatus(run: DevControlRunView): Status {
+  if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
+  return { ok: true, text: run.result === undefined || run.result === null ? "Done." : `Done: ${jsonText(run.result)}`, seq: run.seq };
+}
+
+/** `YYYY-MM-DDTHH:mm` in the page's time zone, for a `datetime-local` field. */
+function localInputValue(time: number): string {
+  const date = new Date(time);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const year = date.getFullYear();
+  // The field takes years from 0001 written with at least four digits; it cannot show an earlier one.
+  if (year < 1) return "";
+  return `${String(year).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function timeState(state: unknown): { time: number; offset: number; frozen: boolean } | null {
+  if (typeof state !== "object" || state === null) return null;
+  const { time, offset, frozen } = state as Record<string, unknown>;
+  const parsed = typeof time === "string" ? Date.parse(time) : Number.NaN;
+  if (!Number.isFinite(parsed) || typeof offset !== "number" || typeof frozen !== "boolean") return null;
+  return { time: parsed, offset, frozen };
+}
+
+/** A key that names one focusable part of the sheet across rebuilds; ids may contain any separator, so it is JSON. */
+function focusKey(...parts: string[]): string {
+  return JSON.stringify(parts);
+}
+
+/**
+ * The Dev sheet: the page's dev controls, read from and run through `window.__ITERBAR__.controls`. The project's
+ * presets come first, then a section per group in the configured order. Each control shows the result or error of
+ * its last run under it.
+ */
+export class DevSheet {
+  readonly element: HTMLElement;
+  readonly #options: DevSheetOptions;
+  readonly #message = h("p", { class: "muted", "data-role": "dev-message" }, "No dev controls on this page.");
+  readonly #presetsList = h("div", { class: "dev-presets" });
+  readonly #presetsStatus = h("p", { class: "dev-status", "data-role": "preset-status", hidden: true });
+  readonly #presets = h("section", { class: "dev-section", "data-role": "dev-presets", "aria-labelledby": "iterbar-dev-presets", hidden: true },
+    h("h3", { class: "section-title", id: "iterbar-dev-presets" }, "Presets"), this.#presetsList, this.#presetsStatus);
+  readonly #groups = h("div", { class: "dev-groups", "data-role": "dev-groups" });
+  #api: DevControlsPageApi | null = null;
+  #unsubscribe: (() => void) | null = null;
+  #poll: ReturnType<typeof setInterval> | null = null;
+  #count = -1;
+  #shortcut: string | null = null;
+  /** The layout last built: presets, groups and each control's definition; a change of state alone keeps it. */
+  #layoutKey = "";
+  readonly #rows = new Map<string, ControlRow>();
+  /** The last run's result or error, per control id; kept across rebuilds. */
+  readonly #statuses = new Map<string, Status>();
+  /** The highest action log entry seen. */
+  #lastSeq = 0;
+  /** Runs the sheet started and still going, per control id, with the input of the latest. */
+  readonly #pending = new Map<string, { count: number; value: unknown }>();
+  /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
+  readonly #timeDrafts = new Map<string, string>();
+  /** A focused part a rebuild removed, and the element that took focus instead: it comes back if the part does. */
+  #lostFocus: { key: string; holder: HTMLElement | null } | null = null;
+  #nextId = 0;
+
+  constructor(options: DevSheetOptions) {
+    this.#options = options;
+    this.element = h("section", { class: "section dev", "data-section": "dev", "aria-label": "Dev controls" },
+      this.#message, this.#presets, this.#groups);
+  }
+
+  /** How many controls the page has (0 until its controls API is found). */
+  get count(): number {
+    return Math.max(0, this.#count);
+  }
+
+  /** The config's key combination for the sheet, or `null`. */
+  get shortcut(): string | null {
+    return this.#shortcut;
+  }
+
+  /** Reads the page's controls and config again, for a config set by hand, which announces nothing. */
+  refresh(): void {
+    const api = this.#api;
+    if (!api) return;
+    try {
+      this.#render(api.list(), api.log());
+    } catch (error) {
+      this.#showMessage(`The page's dev controls failed: ${message(error)}`);
+    }
+  }
+
+  /** Reads the config's shortcut again, telling the bar when it changed. */
+  refreshShortcut(): void {
+    const api = this.#api;
+    if (!api) return;
+    let shortcut: string | null;
+    try {
+      shortcut = api.shortcut();
+    } catch {
+      return;
+    }
+    if (shortcut === this.#shortcut) return;
+    this.#shortcut = shortcut;
+    this.#options.onChange(this.count);
+  }
+
+  /** Starts following the page's controls, waiting for them when the page has none yet. */
+  attach(): void {
+    if (this.#api || this.#poll) return;
+    if (this.#connect()) return;
+    this.#poll = setInterval(() => {
+      if (this.#connect() && this.#poll) {
+        clearInterval(this.#poll);
+        this.#poll = null;
+      }
+    }, CONTROLS_POLL_MS);
+  }
+
+  detach(): void {
+    if (this.#poll) clearInterval(this.#poll);
+    this.#poll = null;
+    this.#unsubscribe?.();
+    this.#unsubscribe = null;
+    this.#api = null;
+  }
+
+  #connect(): boolean {
+    let api: DevControlsPageApi | null;
+    try {
+      api = (this.#options.readApi ?? readControlsApi)();
+    } catch {
+      api = null;
+    }
+    if (!api) return false;
+    this.#api = api;
+    try {
+      this.#unsubscribe = api.subscribe((snapshot) => this.#render(snapshot.controls, snapshot.log));
+      this.#render(api.list(), api.log());
+    } catch (error) {
+      this.#showMessage(`The page's dev controls failed: ${message(error)}`);
+    }
+    return true;
+  }
+
+  #showMessage(text: string): void {
+    this.#message.textContent = text;
+    this.#message.hidden = false;
+  }
+
+  #render(controls: readonly DevControlView[], log: readonly DevControlRunView[]): void {
+    const api = this.#api;
+    if (!api) return;
+    let presets: readonly { id: string; label: string }[];
+    let order: readonly string[];
+    let shortcut: string | null;
+    try {
+      presets = api.presets();
+      order = api.groups();
+      shortcut = api.shortcut();
+    } catch (error) {
+      this.#showMessage(`The page's dev controls failed: ${message(error)}`);
+      return;
+    }
+    // The latest run of each control in the log is its status, including runs made by a preset or the daemon.
+    for (const run of log) {
+      if (run.seq <= this.#lastSeq) continue;
+      this.#lastSeq = run.seq;
+      this.#statuses.set(run.id, runStatus(run));
+    }
+    if (controls.length !== this.#count || shortcut !== this.#shortcut) {
+      this.#count = controls.length;
+      this.#shortcut = shortcut;
+      this.#options.onChange(controls.length);
+    }
+    this.#message.hidden = controls.length > 0;
+    if (controls.length === 0) this.#message.textContent = "No dev controls on this page.";
+    const groups = [...order.filter((group) => controls.some((control) => control.group === group)),
+      ...controls.map((control) => control.group).filter((group, index, all) => !order.includes(group) && all.indexOf(group) === index)];
+    const key = JSON.stringify([
+      presets.map((preset) => [preset.id, preset.label]),
+      groups,
+      controls.map((control) => [control.id, control.kind, control.label, control.group, control.options ?? null, control.presets ?? null]),
+    ]);
+    if (key !== this.#layoutKey) {
+      this.#layoutKey = key;
+      this.#build(presets, groups, controls);
+    }
+    for (const control of controls) this.#rows.get(control.id)?.update(control);
+  }
+
+  /** Builds the sheet again, keeping focus on the same part when it is still there. */
+  #build(presets: readonly { id: string; label: string }[], groups: readonly string[], controls: readonly DevControlView[]): void {
+    const root = this.element.getRootNode() as Document | ShadowRoot;
+    const focused = root.activeElement;
+    let restore: string | undefined;
+    if (focused instanceof HTMLElement && this.element.contains(focused)) restore = focused.dataset.focusKey;
+    else if (this.#lostFocus && focused === this.#lostFocus.holder) restore = this.#lostFocus.key;
+    this.#presets.hidden = presets.length === 0;
+    this.#presetsList.replaceChildren(...presets.map((preset) => {
+      const button = h("button", { type: "button", "data-role": "preset", "data-preset": preset.id, "data-focus-key": focusKey("preset", preset.id) }, preset.label);
+      button.addEventListener("click", () => void this.#runPreset(preset.id, preset.label));
+      return button;
+    }));
+    this.#rows.clear();
+    this.#groups.replaceChildren(...groups.map((group) => {
+      const headingId = `iterbar-dev-group-${this.#nextId++}`;
+      const rows = controls.filter((control) => control.group === group).map((control) => {
+        const row = this.#row(control);
+        this.#rows.set(control.id, row);
+        return row.element;
+      });
+      return h("section", { class: "dev-section dev-group", "data-role": "dev-group", "data-group": group, "aria-labelledby": headingId },
+        h("h3", { class: "section-title", id: headingId }, group), ...rows);
+    }));
+    if (restore === undefined) return;
+    const target = [...this.element.querySelectorAll<HTMLElement>("[data-focus-key]")].find((element) => element.dataset.focusKey === restore);
+    if (target) {
+      target.focus();
+      this.#lostFocus = null;
+    } else if (!this.#lostFocus || this.#lostFocus.key !== restore) {
+      // The focused part went (a hot update unregistered its control): focus waits on the fallback, and comes back
+      // to the part if it is registered again before focus moves on.
+      const holder = this.#options.focusFallback?.() ?? null;
+      const lost = { key: restore, holder };
+      this.#lostFocus = lost;
+      holder?.addEventListener("blur", () => {
+        if (this.#lostFocus === lost) this.#lostFocus = null;
+      }, { once: true });
+    }
+  }
+
+  #row(control: DevControlView): ControlRow {
+    const id = `iterbar-dev-control-${this.#nextId++}`;
+    const status = h("p", { class: "dev-status", "data-role": "control-status", hidden: true });
+    let shown: Status | undefined;
+    const showStatus = () => {
+      const last = this.#statuses.get(control.id);
+      // Written only when it changes, so unrelated snapshots leave its text (and a selection in it) alone.
+      if (last?.text === shown?.text && last?.ok === shown?.ok) return;
+      shown = last;
+      status.hidden = !last;
+      status.textContent = last?.text ?? "";
+      status.dataset.ok = String(last?.ok ?? true);
+    };
+    showStatus();
+    const run = (input: { value: unknown } | null) => void this.#run(control.id, control.label, input);
+    const key = (...parts: string[]) => focusKey("control", control.id, ...parts);
+    /** The input of the latest run still going, which a select or toggle shows until it ends. */
+    const pending = () => this.#pending.get(control.id);
+    const row = (body: Node, update: ControlRow["update"]): ControlRow => {
+      const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status);
+      return { element, update: (next) => { showStatus(); update(next); } };
+    };
+
+    switch (control.kind) {
+      case "action": {
+        const button = h("button", { type: "button", "data-role": "control-run", "data-focus-key": key("run") }, control.label);
+        button.addEventListener("click", () => run(null));
+        return row(button, () => {});
+      }
+      case "select": {
+        const select = h("select", { id, "data-role": "control-select", "data-focus-key": key("select") },
+          ...(control.options ?? []).map((option) => h("option", { value: option.id }, option.label)));
+        select.addEventListener("change", () => run({ value: select.value }));
+        const update = (next: DevControlView) => {
+          const waiting = pending()?.value;
+          // A choice still being applied shows while the options have it; otherwise the registry's state.
+          const offered = (value: unknown): value is string => typeof value === "string" && (next.options ?? []).some((option) => option.id === value);
+          const value = offered(waiting) ? waiting : next.state;
+          if (typeof value === "string") select.value = value;
+        };
+        update(control);
+        return row(h("div", { class: "dev-field" }, h("label", { for: id }, control.label), select), update);
+      }
+      case "toggle": {
+        const input = h("input", { type: "checkbox", role: "switch", id, "data-role": "control-toggle", "data-focus-key": key("toggle") });
+        input.addEventListener("change", () => run({ value: input.checked }));
+        const update = (next: DevControlView) => {
+          const waiting = pending()?.value;
+          // Only a toggle run's setting counts: a run of an earlier control under this id carries other input.
+          input.checked = (typeof waiting === "boolean" ? waiting : next.state) === true;
+        };
+        update(control);
+        return row(h("label", { class: "settings-toggle dev-toggle", for: id }, input, h("span", {}, control.label)), update);
+      }
+      case "value": {
+        const output = h("output", { id, class: "dev-value", "data-role": "control-value" });
+        const update = (next: DevControlView) => {
+          output.textContent = next.state === null || next.state === undefined ? "—" : jsonText(next.state);
+        };
+        update(control);
+        return row(h("div", { class: "dev-field" }, h("label", { for: id }, control.label), output), update);
+      }
+      case "time":
+        return row(...this.#timeControl(control, id, run, key));
+      default:
+        return row(h("p", { class: "muted" }, `${control.label}: this bar cannot show a "${control.kind}" control.`), () => {});
+    }
+  }
+
+  /** A time control: the dev clock's state, its presets, a date-time to move to, freeze or run on, and reset. */
+  #timeControl(
+    control: DevControlView, id: string, run: (input: { value: unknown } | null) => void, key: (...parts: string[]) => string,
+  ): [Node, ControlRow["update"]] {
+    const headingId = `${id}-label`;
+    const clock = h("output", { class: "dev-value", "data-role": "control-time", "aria-labelledby": headingId });
+    const field = h("input", { type: "datetime-local", id: `${id}-at`, "data-role": "control-time-input", "data-focus-key": key("at") });
+    const set = h("button", { type: "button", "data-role": "control-time-set", "data-focus-key": key("set") }, "Move");
+    const freeze = h("button", { type: "button", "data-role": "control-time-freeze", "data-focus-key": key("freeze") }, "Freeze");
+    const reset = h("button", { type: "button", "data-role": "control-time-reset", "data-focus-key": key("reset") }, "Reset");
+    const presets = (control.presets ?? []).map((preset) => {
+      // Keyed by the preset itself, so focus stays on it when a hot update reorders the presets.
+      const button = h("button", { type: "button", "data-role": "control-time-preset", "data-focus-key": key("preset", preset.label, preset.time) }, preset.label);
+      button.addEventListener("click", () => run({ value: preset.time }));
+      return button;
+    });
+    let frozen = false;
+    // A date-time being typed is kept until it is moved to, so snapshots and rebuilds meanwhile leave it alone.
+    field.addEventListener("input", () => this.#timeDrafts.set(control.id, field.value));
+    set.addEventListener("click", () => {
+      if (!field.value) return;
+      this.#timeDrafts.delete(control.id);
+      run({ value: field.value });
+    });
+    freeze.addEventListener("click", () => run({ value: { frozen: !frozen } }));
+    reset.addEventListener("click", () => {
+      this.#timeDrafts.delete(control.id);
+      run(null);
+    });
+    const update = (next: DevControlView) => {
+      const state = timeState(next.state);
+      frozen = state?.frozen ?? false;
+      // The label says what pressing it does, so it carries no pressed state.
+      freeze.textContent = frozen ? "Run on" : "Freeze";
+      const draft = this.#timeDrafts.get(control.id);
+      if (draft !== undefined) field.value = draft;
+      if (!state) {
+        clock.textContent = "—";
+        return;
+      }
+      const at = new Date(state.time).toLocaleString();
+      clock.textContent = state.frozen ? `Frozen at ${at}` : state.offset === 0 ? "Real time" : `Moved to ${at}, running`;
+      if (draft === undefined) field.value = localInputValue(state.time);
+    };
+    update(control);
+    const body = h("div", { class: "dev-time", role: "group", "aria-labelledby": headingId },
+      h("div", { class: "dev-field" }, h("span", { class: "dev-label", id: headingId }, control.label), clock),
+      presets.length ? h("div", { class: "dev-actions", "data-role": "control-time-presets" }, ...presets) : null,
+      h("div", { class: "dev-field" }, h("label", { class: "sr-only", for: `${id}-at` }, `${control.label}: move to`), field, set),
+      h("div", { class: "dev-actions" }, freeze, reset));
+    return [body, update];
+  }
+
+  /** Runs a control (with `input.value`, or no input) and shows its result or error under it. */
+  async #run(id: string, label: string, input: { value: unknown } | null): Promise<void> {
+    const api = this.#api;
+    if (!api) return;
+    const waiting = this.#pending.get(id);
+    this.#pending.set(id, { count: (waiting?.count ?? 0) + 1, value: input?.value });
+    let status: Status;
+    try {
+      status = runStatus(input ? await api.run(id, input.value) : await api.run(id));
+    } catch (error) {
+      // Refused before it ran, so the log has no entry: it shows until the control runs again.
+      status = { ok: false, text: message(error), seq: this.#lastSeq };
+    } finally {
+      const left = this.#pending.get(id);
+      if (left && left.count > 1) this.#pending.set(id, { ...left, count: left.count - 1 });
+      else this.#pending.delete(id);
+    }
+    const current = this.#statuses.get(id);
+    // A later run (a preset's, or this control's next) already reported keeps its place.
+    if (!current || current.seq <= status.seq) this.#statuses.set(id, status);
+    this.#options.announce?.(`${label}: ${status.text}`);
+    if (this.#api !== api) return;
+    // The registry's state wins once no run is left: a refused or failed choice goes back to the current one.
+    try {
+      const control = api.list().find((entry) => entry.id === id);
+      if (control) this.#rows.get(id)?.update(control);
+    } catch {
+      // The next snapshot brings the state.
+    }
+  }
+
+  async #runPreset(id: string, label: string): Promise<void> {
+    const api = this.#api;
+    if (!api) return;
+    let status: { ok: boolean; text: string };
+    try {
+      const result = await api.runPreset(id);
+      const stop = result.stoppedAt;
+      status = result.ok || !stop
+        ? { ok: result.ok, text: result.ok ? `${label}: ran ${result.runs.length} ${result.runs.length === 1 ? "step" : "steps"}.` : `${label} failed.` }
+        : { ok: false, text: `${label} stopped at step ${stop.index + 1} (${stop.control}): ${stop.error}` };
+    } catch (error) {
+      status = { ok: false, text: `${label}: ${message(error)}` };
+    }
+    this.#presetsStatus.hidden = false;
+    this.#presetsStatus.textContent = status.text;
+    this.#presetsStatus.dataset.ok = String(status.ok);
+    this.#options.announce?.(status.text);
+  }
+}
