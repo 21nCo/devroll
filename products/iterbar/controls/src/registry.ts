@@ -283,6 +283,8 @@ export class DevControlsRegistry {
   readonly #listeners = new Set<(snapshot: DevControlsSnapshot) => void>();
   readonly #now: () => number;
   #clock: DevClock | undefined;
+  #clockWatchers = 0;
+  #stopClockWatch: (() => void) | undefined;
   /** The last kind and state of unregistered controls, so a hot update that unregisters before registering keeps them. */
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
@@ -342,14 +344,7 @@ export class DevControlsRegistry {
     this.#controls.set(valid.id, record);
     if (previous) this.#stop(previous);
     if (valid.kind === "value" && this.#controls.get(valid.id) === record) this.#start(record, handler as ValueSource);
-    if (valid.kind === "time" && this.#controls.get(valid.id) === record) {
-      // The state is read from the clock; each clock change, from this control or the app, is a change to list.
-      const stop = this.#devClock().onChange(() => {
-        if (this.#controls.get(valid.id) === record) this.#notify();
-      });
-      if (this.#controls.get(valid.id) === record) record.stop = stop;
-      else stop();
-    }
+    if (valid.kind === "time" && this.#controls.get(valid.id) === record) record.stop = this.#watchClock();
     this.#notify();
     let done = false;
     return () => {
@@ -512,11 +507,20 @@ export class DevControlsRegistry {
     const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
     if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
     const target = time === undefined ? undefined : readTime(time);
+    return () => (clock.update({ time: target, frozen: frozen as boolean | undefined }), done());
+  }
+
+  /**
+   * A time control's state is read from the clock, so each clock change, from a run or from the app, is a change to
+   * list. The registry listens once while it has time controls; returns the function that releases this control's hold.
+   */
+  #watchClock(): () => void {
+    if (this.#clockWatchers++ === 0) this.#stopClockWatch = this.#devClock().onChange(() => this.#notify());
     return () => {
-      if (frozen === true) clock.freeze();
-      if (frozen === false) clock.unfreeze();
-      if (target !== undefined) clock.setTime(target);
-      return done();
+      if (--this.#clockWatchers > 0) return;
+      const stop = this.#stopClockWatch;
+      this.#stopClockWatch = undefined;
+      stop?.();
     };
   }
 

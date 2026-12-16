@@ -24,7 +24,7 @@ export interface DevClockOptions {
 /** The largest time a `Date` can hold, in either direction from the epoch. */
 const MAX_TIME = 8.64e15;
 const TIME_OF_DAY = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/;
 
 /**
  * A dev clock: the real time plus an offset, or a frozen time. Each method that changes it calls the
@@ -36,6 +36,9 @@ export class DevClock {
   /** The frozen time, or `undefined` while the clock runs. */
   #frozenAt: number | undefined;
   readonly #listeners = new Set<{ readonly listener: (state: DevClockState) => void }>();
+  /** States waiting to be delivered, one per change, in order. */
+  readonly #pending: DevClockState[] = [];
+  #notifying = false;
 
   constructor(options: DevClockOptions = {}) {
     this.#realNow = options.realNow ?? Date.now;
@@ -55,14 +58,10 @@ export class DevClock {
   /** Puts the dev time `ms` milliseconds from the real time. A frozen clock stays frozen, at the real time plus `ms`. */
   setOffset(ms: number): void {
     if (typeof ms !== "number" || !Number.isFinite(ms)) throw new TypeError("setOffset(ms) needs a finite number of milliseconds");
-    if (this.#frozenAt === undefined) {
-      this.#change(() => this.#offset = ms);
-    } else {
-      this.#change(() => {
-        this.#offset = ms;
-        this.#frozenAt = clampTime(this.#realNow() + ms);
-      });
-    }
+    this.#change(() => {
+      if (this.#frozenAt === undefined) this.#offset = ms;
+      else this.#frozenAt = clampTime(this.#realNow() + ms);
+    });
   }
 
   /**
@@ -72,27 +71,37 @@ export class DevClock {
    * one keeps running from it. Throws a `RangeError` for a time it cannot read.
    */
   setTime(time: DevClockTime): void {
-    const target = resolveDevClockTime(time, this.now());
+    this.update({ time });
+  }
+
+  /**
+   * Sets the time and freezes or unfreezes the clock in one change, so listeners hear only the end result. `time` is
+   * read as {@link setTime} reads it; with `frozen` alone it is {@link freeze} or {@link unfreeze}. Throws a
+   * `RangeError`, changing nothing, for a time it cannot read.
+   */
+  update(changes: { readonly time?: DevClockTime; readonly frozen?: boolean }): void {
+    const { time, frozen } = changes;
+    if (frozen !== undefined && typeof frozen !== "boolean") throw new TypeError("frozen must be true or false");
+    const target = time === undefined ? undefined : resolveDevClockTime(time, this.now());
     this.#change(() => {
-      if (this.#frozenAt === undefined) this.#offset = target - this.#realNow();
-      else this.#frozenAt = target;
+      const at = target ?? this.now();
+      if (frozen ?? this.#frozenAt !== undefined) {
+        this.#frozenAt = at;
+      } else {
+        this.#offset = at - this.#realNow();
+        this.#frozenAt = undefined;
+      }
     });
   }
 
   /** Stops the dev time where it is now. Does nothing when it is already frozen. */
   freeze(): void {
-    if (this.#frozenAt !== undefined) return;
-    this.#change(() => this.#frozenAt = this.now());
+    if (this.#frozenAt === undefined) this.update({ frozen: true });
   }
 
   /** Lets a frozen dev time run again from where it stopped. Does nothing when it is running. */
   unfreeze(): void {
-    const frozenAt = this.#frozenAt;
-    if (frozenAt === undefined) return;
-    this.#change(() => {
-      this.#offset = frozenAt - this.#realNow();
-      this.#frozenAt = undefined;
-    });
+    if (this.#frozenAt !== undefined) this.update({ frozen: false });
   }
 
   /** Back to the real time, running. */
@@ -116,20 +125,40 @@ export class DevClock {
     };
   }
 
-  /** Applies `update` and notifies the listeners when it changed the clock's settings. */
+  /**
+   * Applies `update` and notifies the listeners when it changed what the clock reads: the frozen time, or while
+   * running the offset. A running clock's offset left over from before a freeze does not count.
+   */
   #change(update: () => void): void {
-    const before = [this.#offset, this.#frozenAt];
+    const before = this.#setting();
     update();
-    if (before[0] === this.#offset && before[1] === this.#frozenAt) return;
+    if (before === this.#setting()) return;
     if (!this.#listeners.size) return;
-    const state = this.state();
-    for (const { listener } of [...this.#listeners]) {
-      try {
-        listener(state);
-      } catch (error) {
-        console.error("Iterbar dev clock: a listener threw", error);
+    // One state per change, delivered in order: a change a listener makes is delivered once the current state has
+    // reached every listener, so no listener sees an older state after a newer one.
+    this.#pending.push(this.state());
+    if (this.#notifying) return;
+    this.#notifying = true;
+    try {
+      for (let state = this.#pending.shift(); state; state = this.#pending.shift()) {
+        for (const { listener } of [...this.#listeners]) {
+          try {
+            const result: unknown = listener(state);
+            if (isThenable(result)) {
+              Promise.resolve(result).catch((error: unknown) => console.error("Iterbar dev clock: a listener failed", error));
+            }
+          } catch (error) {
+            console.error("Iterbar dev clock: a listener threw", error);
+          }
+        }
       }
+    } finally {
+      this.#notifying = false;
     }
+  }
+
+  #setting(): string {
+    return this.#frozenAt === undefined ? `running:${this.#offset}` : `frozen:${this.#frozenAt}`;
   }
 }
 
@@ -140,8 +169,8 @@ export class DevClock {
  */
 export function resolveDevClockTime(time: DevClockTime, reference: number): number {
   let result = Number.NaN;
-  if (time instanceof Date) {
-    result = time.getTime();
+  if (isDate(time)) {
+    result = Date.prototype.getTime.call(time);
   } else if (typeof time === "number") {
     result = time;
   } else if (typeof time === "string") {
@@ -149,11 +178,13 @@ export function resolveDevClockTime(time: DevClockTime, reference: number): numb
     if (clock) {
       const [hours, minutes, seconds, fraction = "0"] = [Number(clock[1]), Number(clock[2]), Number(clock[3] ?? 0), clock[4]];
       if (hours < 24 && minutes < 60 && seconds < 60) {
-        const day = new Date(reference);
-        result = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes, seconds, Number(fraction.padEnd(3, "0"))).getTime();
+        // setHours keeps the reference's date as it is (the Date constructor would read years 0 to 99 as 1900s).
+        result = new Date(reference).setHours(hours, minutes, seconds, Number(fraction.padEnd(3, "0")));
       }
-    } else if (DATE_TIME.test(time)) {
-      result = Date.parse(time);
+    } else {
+      const date = DATE_TIME.exec(time);
+      // Date.parse moves an impossible day (February 30) into the next month; refuse it instead.
+      if (date && isCalendarDate(Number(date[1]), Number(date[2]), Number(date[3]))) result = Date.parse(time);
     }
   }
   if (!Number.isFinite(result) || Math.abs(result) > MAX_TIME) {
@@ -179,6 +210,22 @@ export function now(): number {
   return getDevClock().now();
 }
 
+function isDate(value: unknown): value is Date {
+  // Also true for a Date from another realm (an iframe), which instanceof misses.
+  return Object.prototype.toString.call(value) === "[object Date]";
+}
+
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (typeof value === "object" || typeof value === "function") && value !== null
+    && typeof (value as { then?: unknown }).then === "function";
+}
+
 function clampTime(time: number): number {
   return Math.min(MAX_TIME, Math.max(-MAX_TIME, time));
 }
@@ -186,7 +233,7 @@ function clampTime(time: number): number {
 function describe(time: unknown): string {
   if (typeof time === "string") return JSON.stringify(time.slice(0, 64));
   if (typeof time === "number") return String(time);
-  return time instanceof Date ? "Invalid Date" : typeof time;
+  return isDate(time) ? "Invalid Date" : typeof time;
 }
 
 function isClockLike(value: unknown): boolean {

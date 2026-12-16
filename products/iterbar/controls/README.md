@@ -99,14 +99,21 @@ time plus the dev offset, or the frozen time. The page's clock,
   `Date` puts it.
 - `freeze()` and `unfreeze()`: stop the dev time, and run on from where it
   stopped.
+- `update({ time?, frozen? })`: sets the time and freezes or unfreezes the
+  clock in one change, so listeners hear only the result.
 - `reset()`: back to the real time, running.
 - `state()`: `{ time, offset, frozen }`.
 - `onChange(listener)`: calls `listener` with the state once per change (not
-  for a call that changes nothing) and returns the function that stops it.
+  for a call that changes nothing) and returns the function that stops it. A
+  change a listener makes is delivered after the current one has reached every
+  listener.
 
 The offset is elapsed time, so a moved clock stays the same distance from the
 real time across a daylight-saving change. Copies of the package loaded by
 different bundles share one clock.
+
+A date-time must name a real calendar day: February 30 is refused, not
+moved into March.
 
 A `time` control lists its `presets` and the clock's state, with `time` as an
 ISO 8601 timestamp. A run's input is a time (`"17:00"`, a date-time or

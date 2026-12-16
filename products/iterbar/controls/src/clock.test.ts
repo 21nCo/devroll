@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDevControlsRegistry,
@@ -139,6 +140,9 @@ describe("the dev clock", () => {
     ["5pm"],
     ["tomorrow"],
     ["2026-03-06"],
+    ["2026-02-30T17:00:00Z"],
+    ["2026-02-29T17:00"],
+    ["2026-13-01T17:00"],
     [""],
     [Number.NaN],
     [Number.POSITIVE_INFINITY],
@@ -150,6 +154,74 @@ describe("the dev clock", () => {
     clock.setOffset(HOUR);
     expect(() => clock.setTime(time as never)).toThrow(RangeError);
     expect(clock.now()).toBe(START + HOUR);
+  });
+
+  it("reads the leap day of a leap year", () => {
+    expect(resolveDevClockTime("2028-02-29T12:00Z", START)).toBe(Date.UTC(2028, 1, 29, 12));
+  });
+
+  it("keeps the year of a dev date in the years 0 to 99 when setting a time of day", () => {
+    const clock = new DevClock();
+    clock.setTime("0050-06-01T12:00");
+    clock.setTime("17:00");
+    const date = new Date(clock.now());
+    expect([date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours()]).toEqual([50, 6, 1, 17]);
+  });
+
+  it("reads a Date from another realm", () => {
+    const clock = new DevClock();
+    const foreign = runInNewContext(`new Date(${Date.UTC(2027, 0, 1)})`) as Date;
+    expect(foreign instanceof Date).toBe(false);
+    clock.setTime(foreign);
+    expect(clock.now()).toBe(Date.UTC(2027, 0, 1));
+  });
+
+  it("sets the time and the frozen flag in one change", () => {
+    const clock = new DevClock();
+    const listener = vi.fn();
+    clock.onChange(listener);
+    clock.update({ time: "17:00", frozen: true });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ time: Date.UTC(2026, 2, 6, 22), offset: Date.UTC(2026, 2, 6, 22) - START, frozen: true });
+    vi.advanceTimersByTime(1_000);
+    clock.update({ time: "18:00", frozen: false });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenLastCalledWith({ time: Date.UTC(2026, 2, 6, 23), offset: Date.UTC(2026, 2, 6, 23) - START - 1_000, frozen: false });
+    expect(() => clock.update({ time: "5pm", frozen: true })).toThrow(RangeError);
+    expect(clock.state().frozen).toBe(false);
+  });
+
+  it("does not notify when a frozen clock's offset is set to the time it already shows", () => {
+    const clock = new DevClock();
+    clock.setOffset(HOUR);
+    clock.freeze();
+    vi.advanceTimersByTime(HOUR);
+    const listener = vi.fn();
+    clock.onChange(listener);
+    clock.setOffset(0);
+    expect(listener).not.toHaveBeenCalled();
+    expect(clock.now()).toBe(START + HOUR);
+  });
+
+  it("delivers a change a listener makes after the current one, in order, to every listener", () => {
+    const clock = new DevClock();
+    const seen: number[] = [];
+    clock.onChange((state) => {
+      if (state.offset === 1) clock.setOffset(2);
+    });
+    clock.onChange((state) => seen.push(state.offset));
+    clock.setOffset(1);
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it("reports an async listener's rejection", async () => {
+    const clock = new DevClock();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    clock.onChange(async () => {
+      throw new Error("refresh failed");
+    });
+    clock.setOffset(1);
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith("Iterbar dev clock: a listener failed", expect.any(Error)));
+    errors.mockRestore();
   });
 
   it("refuses an offset that is not a finite number", () => {
@@ -356,14 +428,32 @@ describe("the time control", () => {
     expect(snapshots).toHaveLength(2);
   });
 
-  it("listens to the clock once per registration when replaced", () => {
+  it("sends one snapshot per clock change, however many time controls are registered", () => {
     const { clock, registry, api } = setup();
     registry.register({ id: "clock", label: "App time", kind: "time" });
     registry.register({ id: "clock", label: "App time (new)", kind: "time" });
+    const unregisterOther = registry.register({ id: "other", label: "Other time", kind: "time" });
     const listener = vi.fn();
     api.subscribe(listener);
     clock.setOffset(HOUR);
     expect(listener).toHaveBeenCalledTimes(1);
+    unregisterOther();
+    listener.mockClear();
+    clock.setOffset(2 * HOUR);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one snapshot for a run that sets the time and freezes the clock", async () => {
+    const { registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const states: unknown[] = [];
+    api.subscribe((snapshot) => states.push(snapshot.controls[0]!.state));
+    await api.run("clock", { time: "17:00", frozen: true });
+    // The clock change, then the run's log entry; never a frozen state at the old time.
+    expect(states).toEqual([
+      { time: "2026-03-06T22:00:00.000Z", offset: Date.UTC(2026, 2, 6, 22) - START, frozen: true },
+      { time: "2026-03-06T22:00:00.000Z", offset: Date.UTC(2026, 2, 6, 22) - START, frozen: true },
+    ]);
   });
 
   it("records a failing handler after the clock moved", async () => {
