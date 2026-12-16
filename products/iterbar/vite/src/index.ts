@@ -6,6 +6,7 @@ import { VariantsAnalysis, type ModuleGraph } from "./check/analysis.js";
 import { reactCompiles, reactParse } from "./check/babel.js";
 import { addOutput, buildOnce, checkScope, describeBuild, reportOf, workerProbe, type OutputFile } from "./check/usage.js";
 import { checkControlsOption, controlsConfigStatement, type ControlsOption } from "./controls-config.js";
+import { controlsWorkerPlugin, resolveControlsForBuild, resolveControlsForDev } from "./controls-strip.js";
 import { DaemonLink } from "./daemon.js";
 import { checkConfigRequest, CONFIG_PATH, sendJson, UPDATES_PATH, type BarConfigResponse } from "./endpoint.js";
 import { checkExtraOrigins, devServerOrigins, originOf } from "./origins.js";
@@ -148,7 +149,8 @@ interface ServerState {
  * its `.iterbar/daemon.json` names the same project root, or starts one in the dev server's process, and registers
  * the dev server's origins with it. It never serves a `.iterbar/` store. It stamps each element of a project's React
  * and Svelte source files with `data-iterbar-src`, its source location. In `vite build` it only analyses: it warns
- * about each `Variants` slot that still has more than one variant (`iterbar check` fails on them) and leaves the
+ * about each `Variants` slot that still has more than one variant (`iterbar check` fails on them), resolves
+ * `@iterbar/controls` to its production module so no dev control is registered or bundled, and otherwise leaves the
  * bundle as it is, with no Iterbar runtime and no stamps. `vite preview` does not use it.
  */
 export function iterbar(options: IterbarPluginOptions = {}): Plugin {
@@ -248,7 +250,12 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     config(user, env) {
       // A build that a build of a running `iterbar check` starts with its own config (SvelteKit's client build) gets
       // the check's worker probe, as the check's own builds do, so its workers are matched to its output.
-      if (env.command === "build") return checkScope() ? { worker: { plugins: () => [workerProbe] } } : null;
+      // Every build also resolves `@iterbar/controls` to its production module in its workers, which run only the
+      // worker plugins.
+      if (env.command === "build") {
+        const probe = checkScope() ? [workerProbe] : [];
+        return { worker: { plugins: () => [controlsWorkerPlugin(), ...probe] } };
+      }
       const deny = user.server?.fs?.deny ? [STORE_DENY_PATTERN] : [...VITE_DEFAULT_FS_DENY, STORE_DENY_PATTERN];
       return { server: { fs: { deny } } };
     },
@@ -264,8 +271,9 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
     },
 
     resolveId(source, importer, resolveOptions) {
-      // A build resolves the client import to the package's empty module, and the bar to nothing of the plugin's.
-      if (building(this.environment.getTopLevelConfig())) return null;
+      // A build resolves the client import to the package's empty module, the bar to nothing of the plugin's, and
+      // `@iterbar/controls` to its production module, which registers nothing.
+      if (building(this.environment.getTopLevelConfig())) return resolveControlsForBuild(this, source, importer, resolveOptions);
       if (source === CLIENT_ID || source === RESOLVED_CLIENT_ID) {
         // A server render gets the package's empty module: the bar lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
@@ -276,7 +284,8 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
       if (source === BAR_ID && importer === RESOLVED_CLIENT_ID) {
         return this.resolve(source, PLUGIN_FILE, { ...resolveOptions, skipSelf: true });
       }
-      return null;
+      // `vite dev` keeps the registry even where the resolve conditions would select the production module.
+      return resolveControlsForDev(this, source, importer, resolveOptions);
     },
 
     load: {

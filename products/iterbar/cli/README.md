@@ -11,7 +11,7 @@ command runs this CLI at the same version (fetching it on first use), or install
 npx iterbar init --agent claude   # or codex, cursor, all: installs the skill and registers the MCP server
 npx iterbar mcp                   # the MCP server (what init registers, as "npx -y iterbar mcp")
 npx iterbar dev                   # the daemon, when no Iterbar dev-server plugin starts it
-npx iterbar check                 # in CI: fails while any Variants slot still has more than one variant
+npx iterbar check                 # in CI: fails while any Variants slot still has more than one variant, or dev controls reach the build
 
 npm install --save-dev @iterbar/cli   # a project copy: the iterbar command, node_modules/@iterbar/cli/dist/cli.js
 ```
