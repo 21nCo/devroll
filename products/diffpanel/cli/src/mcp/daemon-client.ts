@@ -37,6 +37,13 @@ interface Discovery {
   readonly token: string;
 }
 
+/** An event of a review, as the daemon streams it. */
+export interface DaemonEvent {
+  readonly sequence: number;
+  readonly kind: string;
+  readonly [key: string]: unknown;
+}
+
 export interface DaemonResponse {
   readonly status: number;
   readonly body: unknown;
@@ -199,6 +206,78 @@ export class DaemonClient {
     throw new DiffpanelToolError("daemon_unavailable",
       `No Diffpanel daemon answered and \`diffpanel serve\` did not publish one${spawnError ? ` (${spawnError.message})` : ` within ${this.#startTimeoutMs} ms`}. Run \`diffpanel serve\` and call the tool again.`,
       {}, { cause: spawnError });
+  }
+
+  /**
+   * The review's event stream from `after` on, until `signal` aborts. It reconnects when the stream ends or the daemon
+   * goes away (starting one when none answers, as `request` does) and resumes after the last event it yielded, so none is
+   * lost or repeated. A daemon that cannot start, and an answer that retrying will not change, end it with an error.
+   */
+  async *events(path: string, after: number, signal: AbortSignal): AsyncGenerator<DaemonEvent> {
+    let cursor = after;
+    let stale = false;
+    const aborted = new Promise<undefined>((resolve) => signal.addEventListener("abort", () => resolve(undefined), { once: true }));
+    while (!signal.aborted) {
+      try {
+        // A record that no longer answers (refused, wrong token, not the daemon) is replaced by a started daemon.
+        const info = stale ? await Promise.race([this.#start(), aborted]) : await this.#discover() ?? await Promise.race([this.#start(), aborted]);
+        if (!info) return;
+        stale = true;
+        const response = await fetch(`http://${info.host}:${info.port}${path}/events?cursor=${cursor}`, {
+          headers: { authorization: `Bearer ${info.token}` }, signal, redirect: "manual",
+        });
+        const refusal = response.status === 200 ? null : await response.text().then((text) => {
+          try {
+            return (JSON.parse(text) as { error?: { code?: unknown; message?: unknown } } | null)?.error ?? null;
+          } catch {
+            return null;
+          }
+        }, () => null);
+        // A 200 that is not an event stream is another server on a stale port; so is a 401, a redirect or a reply without the daemon's error.
+        const notDaemon = response.status === 200 ? !(response.headers.get("content-type") ?? "").startsWith("text/event-stream")
+          : response.status === 401 || response.status >= 300 && response.status < 400 || typeof refusal?.code !== "string";
+        if (notDaemon) {
+          await response.body?.cancel().catch(() => undefined);
+          await sleep(RESPAWN_MS, undefined, { signal });
+          continue;
+        }
+        if (response.status === 404) throw new DiffpanelToolError("review_not_found", "The review no longer exists.");
+        // 503: a daemon that is starting or stopping; the next connection finds the new one.
+        if (response.status >= 400 && response.status !== 503) {
+          throw new DiffpanelToolError(refusal!.code as string, typeof refusal!.message === "string" ? refusal!.message : `The daemon answered HTTP ${response.status}.`, { status: response.status });
+        }
+        if (response.status === 200 && response.body) {
+          stale = false;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+                const block = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                const data = block.split("\n").filter((line) => line.startsWith("data: ")).map((line) => line.slice(6)).join("\n");
+                if (data === "") continue;
+                const event = JSON.parse(data) as DaemonEvent;
+                cursor = event.sequence;
+                yield event;
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => undefined);
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        // Only a lost or refused connection is retried; the daemon's own errors and a failed start are the caller's.
+        if (error instanceof DiffpanelToolError || !(error instanceof TypeError || causeCode(error) !== undefined)) throw error;
+        stale = true;
+      }
+      if (!signal.aborted) await sleep(RESPAWN_MS, undefined, { signal }).catch(() => undefined);
+    }
   }
 
   /** One request. A response with an error status becomes a tool error carrying the daemon's `error.code`. */
