@@ -41,7 +41,8 @@ const run = promisify(execFile);
 
 // A branch or tag name written as a plain path: never a refspec (`+`, `:`, `*`), option or revision expression.
 const plainRef = (ref: string) =>
-  /^[A-Za-z0-9._/-]+$/.test(ref) && !/^[-/]|\/\/|\.\.|\/$|\.lock(\/|$)|\/\.|^\./.test(ref);
+  ref !== "@" && !/\p{Cc}/u.test(ref) && !/[\s:+*^~?[\\]|@\{/.test(ref) &&
+  !/^[-/.]|\/\/|\.\.|[/.]$|\.lock(\/|$)|\/\./.test(ref);
 
 async function git(folder: string, args: string[], signal?: AbortSignal, timeout = GIT_TIMEOUT_MS): Promise<string> {
   const { stdout } = await run("git", ["-C", folder, ...args], {
@@ -93,7 +94,7 @@ async function changesOnPaths(root: string, from: string, to: string, paths: str
 async function fetchHead(root: string, ref: string, signal?: AbortSignal): Promise<string> {
   const target = `refs/diffpanel/recheck/${randomUUID()}`;
   try {
-    await git(root, ["fetch", "--no-tags", "--quiet", "--no-write-fetch-head", "origin", `+${ref}:${target}`], signal, FETCH_TIMEOUT_MS);
+    await git(root, ["fetch", "--no-tags", "--quiet", "--no-write-fetch-head", "--refmap=", "--no-prune", "--no-recurse-submodules", "origin", `+${ref}:${target}`], signal, FETCH_TIMEOUT_MS);
     return (await git(root, ["rev-parse", "--verify", `${target}^{commit}`], signal)).trim();
   } finally {
     await git(root, ["update-ref", "-d", target]).catch(() => undefined);
@@ -145,10 +146,12 @@ export async function checkGitBases(
       const headKey = `${top}\0${basis.ref}`;
       if (!heads.has(headKey)) heads.set(headKey, fetchHead(top, basis.ref, signal));
       const head = await heads.get(headKey)!;
-      if (head.startsWith(basis.commit.toLowerCase())) return { ...base, status: "current" };
+      // Abbreviations resolve against the fetched objects, and must be unique.
+      const basisCommit = (await git(top, ["rev-parse", "--verify", `${basis.commit}^{commit}`], signal)).trim();
+      if (head === basisCommit) return { ...base, status: "current" };
       // The item cites files, but none in this repository: nothing here can make it stale.
       if (scope.cited && scope.paths.length === 0) return { ...base, status: "current" };
-      const change = await changesOnPaths(top, basis.commit, head, scope.paths, signal);
+      const change = await changesOnPaths(top, basisCommit, head, scope.paths, signal);
       return scope.paths.length && change.files.length === 0 ? { ...base, status: "current" } : { ...base, status: "stale", change };
     } catch (error) {
       return notChecked(`Git failed: ${failure(error)}`);

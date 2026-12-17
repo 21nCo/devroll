@@ -229,16 +229,15 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     case "get":
     case "events":
       throw notFound();
-    case "recheck": {
+    case "recheck": return serialized(reviewId, async () => {
       const { freshness, items } = await recheck(store, host, reviewId, revision, shutdown, true);
       const result = await store.applyDecision(reviewId, revision, { type: "recheck", freshness });
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
-    }
-    default: {
+    });
+    case "submit": return serialized(reviewId, async () => {
       // Submit re-reads the git bases first. A failed check never blocks the submit.
-      const checked = route === "submit"
-        ? await recheck(store, host, reviewId, revision, shutdown).catch(() => null) : null;
+      const checked = await recheck(store, host, reviewId, revision, shutdown).catch(() => null);
       const result = await store.applyDecision(reviewId, revision, {
         ...operation(route, body), ...(checked && { freshness: checked.freshness }),
       });
@@ -246,6 +245,11 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
       return sendJson(response, 200, checked
         ? { ...result.decisions, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
         : result.decisions, headers);
+    });
+    default: {
+      const result = await store.applyDecision(reviewId, revision, operation(route, body));
+      if (!result.ok) throw reviewError(result.reason);
+      return sendJson(response, 200, result.decisions, headers);
     }
   }
 }
@@ -253,8 +257,10 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
 async function recheck(
   store: ReviewStore, host: HostServices, reviewId: string, revision: number, shutdown: AbortSignal, strict = false,
 ): Promise<{ freshness: { stale: string[]; current: string[] }; newlyStale: string[]; items: ItemBasisCheck[] }> {
-  const current = await store.getReview(reviewId, revision);
+  const current = await store.getReview(reviewId);
   if (!current) throw notFound();
+  // Only the latest revision takes decisions. Refuse others before any git work.
+  if (current.request.revision !== revision) throw reviewError("invalid-revision");
   // Refuse before any git work when the operation will be refused anyway.
   if (current.decisions.state === "submitted") {
     if (strict) throw reviewError("review-submitted");
@@ -266,4 +272,15 @@ async function recheck(
   const freshness = freshnessOf(items);
   const before = new Set(current.decisions.stale);
   return { freshness, newlyStale: freshness.stale.filter((id) => !before.has(id)), items };
+}
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** One freshness check at a time per review, from the first fetch to the stored result. */
+function serialized<T>(reviewId: string, task: () => Promise<T>): Promise<T> {
+  const run = (queues.get(reviewId) ?? Promise.resolve()).catch(() => undefined).then(task);
+  const tail = run.catch(() => undefined);
+  queues.set(reviewId, tail);
+  void tail.then(() => { if (queues.get(reviewId) === tail) queues.delete(reviewId); });
+  return run;
 }

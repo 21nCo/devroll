@@ -239,6 +239,8 @@ describe("Diffpanel review HTTP contract", () => {
   });
 
   it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));
     const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
     const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", env }).trim();
     const commit = (folder: string, text: string) => {
@@ -280,6 +282,10 @@ describe("Diffpanel review HTTP contract", () => {
     commit(remote, "three\n");
     const stale = await (await mutate("submit")).json() as typeof cleared;
     expect(stale).toMatchObject({ stale: ["east"], basisCheck: { newlyStale: ["east"] } });
+    // An outdated revision is refused before any git work.
+    expect((await mutate("reopen")).status).toBe(200);
+    expect((await post(collection, fixture(2))).status).toBe(200);
+    expect((await mutate("recheck")).status).toBe(409);
   });
 
   it("persists decisions and streams the review lifecycle in order, including on resume", async () => {

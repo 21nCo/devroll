@@ -48,6 +48,9 @@ describe("git basis check", () => {
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "diffpanel-basis-test-"));
+    // The code under test drops GIT_* variables, so keep a developer's own Git configuration out another way.
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("XDG_CONFIG_HOME", join(root, "xdg"));
     remote = join(root, "remote");
     checkout = join(root, "checkout");
     mkdirSync(remote);
@@ -55,7 +58,10 @@ describe("git basis check", () => {
     execFileSync("git", ["clone", "-q", remote, checkout], { env, stdio: "ignore" });
   });
 
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
 
   it("keeps an item current when the head has not moved", async () => {
     const base = commit(remote, "a.txt", "one\n");
@@ -142,6 +148,26 @@ describe("git basis check", () => {
     }
     expect(git(checkout, "rev-parse", "victim")).toBe(victim);
     expect(git(checkout, "for-each-ref", "refs/diffpanel")).toBe("");
+  });
+
+  it("leaves the checkout's tracking refs alone and reads refs with non-ASCII names", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    git(checkout, "pull", "-q");
+    git(remote, "branch", "release/café");
+    const tracking = git(checkout, "rev-parse", "origin/main");
+    commit(remote, "a.txt", "two\n");
+    expect((await check(base, ["a.txt"])).status).toBe("stale");
+    expect(git(checkout, "rev-parse", "origin/main")).toBe(tracking);
+    const accented = request(base, ["a.txt"]);
+    accented.items[0]!.basis = [{ kind: "git", repo: REPOSITORY, ref: "release/café", commit: base }];
+    expect((await checkGitBases(accented, () => checkout))[0]!.status).toBe("current");
+  });
+
+  it("resolves an abbreviated basis commit to the full commit", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    expect((await check(base.slice(0, 10), ["a.txt"])).status).toBe("current");
+    commit(remote, "a.txt", "two\n");
+    expect((await check(base.slice(0, 10), ["a.txt"])).status).toBe("stale");
   });
 
   it("is not redirected by an inherited GIT_DIR", async () => {
