@@ -36,9 +36,10 @@ Every tool that returns feedback returns full items:
   (`{ path, line, column }`, project relative, or `null`);
 - `screenshot` and `evidence` attachment references (or `null`), and `screenshotUnavailableReason`;
 - `devState`, only on comments sent from a page with dev controls: `controls` (`[{ id, kind, state }]`), `actions`
-  (the last 20 successful runs, oldest first: `[{ id, input?, at, by: "owner" | "agent" }]`) and `clock`
-  (`{ now, offset, frozen }`, when the page has a time control). Replay it with `run_control`, each action in order;
-  it holds control states and run inputs only, never handler code or page data;
+  (the last 20 successful runs and time runs, in the order they started: `[{ id, input?, at, by: "owner" | "agent" }]`)
+  and `clock` (`{ now, offset, frozen }`, when the page has a time control). Replay it with `run_control` on a freshly
+  loaded page, never the user's (actions already ran there), as the skill's step 2 says; it holds control states and
+  run inputs only, never handler code or page data;
 - `replies`: `[{ id, author: { kind: "user" | "agent", name }, text, createdAt }]`, oldest first;
 - `batchId`, `batchSize` and `batchIndex` (its place in the batch), only on items the user sent together from the bar's draft tray: the same id on every item
   of that batch, and how many items the batch holds once all are sent.

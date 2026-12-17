@@ -150,8 +150,9 @@ export const devStateClockSchema = z.object({
 });
 
 /**
- * The page's dev controls when a comment was made: every control's state and the latest successful runs, oldest first,
- * so an agent can replay them with `run_control` in order and reach the same state. Holds states and inputs only,
+ * The page's dev controls when a comment was made: every control's state and the latest successful runs (and time
+ * runs, which move the clock even when their handler fails), in the order they started, so an agent can replay them
+ * with `run_control` in order on a freshly loaded page and reach the same state. Holds states and inputs only,
  * never handler code or page data.
  */
 export const devStateSchema = z.object({

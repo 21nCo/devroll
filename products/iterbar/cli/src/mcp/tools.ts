@@ -208,7 +208,7 @@ export function registerTools(context: ToolContext): void {
     description:
       "Read one feedback item with its thread, target element, source location, active variants and, for a comment " +
       "made on a page with dev controls, its devState (control states and the latest runs, to replay in order with " +
-      "run_control). By default its " +
+      "run_control on a freshly loaded page, never the user's). By default its " +
       "attachments are included: the screenshot as an image and the runtime evidence (console, network and errors " +
       "around the moment it was sent) as JSON. Each attachment's file path is also given.",
     inputSchema: {

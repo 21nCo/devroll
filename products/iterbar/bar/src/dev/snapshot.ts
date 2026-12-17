@@ -51,7 +51,7 @@ export interface DevStateOptions {
 
 /**
  * The page's dev state for a comment: every control's id, kind and state, the last {@link DEV_STATE_ACTION_LIMIT}
- * successful runs (oldest first, each marked as the owner's or an agent's) and the dev clock when the page has a time
+ * successful runs and time runs (in the order they started, each marked as the owner's or an agent's) and the dev clock when the page has a time
  * control. `undefined` when the page has no controls, or when its controls cannot be read: the comment then goes
  * without it rather than failing. Never holds handler code or page data, only states and run inputs.
  */
@@ -61,8 +61,17 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     const views = api.list();
     if (views.length === 0) return undefined;
     const controls = views.slice(0, DEV_STATE_CONTROL_LIMIT).map(control).filter((each): each is DevStateControl => each !== null);
-    // A failed run changed no control's state and would fail again on replay, so only successful runs are kept.
-    const actions = api.log().filter((run) => run.ok).slice(-DEV_STATE_ACTION_LIMIT).flatMap((run): DevStateAction[] => {
+    // A failed run changed nothing and would fail again on replay, so it is left out, except a time run: the registry
+    // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
+    const kinds = new Map(views.map((view) => [view.id, view.kind]));
+    const kept = api.log().filter((run) => run.ok || kinds.get(run.id) === "time");
+    // The log is in the order runs finished; replay follows the order they started (a stable sort keeps ties in log order).
+    // A run without a valid start time cannot be placed, and the snapshot could not say when it ran, so it is left out.
+    const started = kept.map((run, index) => ({ run, index, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))
+      .filter(({ at }) => !Number.isNaN(at))
+      .sort((left, right) => left.at - right.at || left.index - right.index)
+      .map(({ run }) => run);
+    const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap((run): DevStateAction[] => {
       const input = run.input === undefined ? undefined : jsonValue(run.input);
       const parsed = devStateActionSchema.safeParse({
         id: run.id,

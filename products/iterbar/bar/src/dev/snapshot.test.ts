@@ -97,6 +97,26 @@ describe("captureDevState", () => {
     expect(feedbackDraftSchema.parse(draft).devState).toEqual(snapshot);
   });
 
+  it("keeps a failed time run, which still moved the clock, and lists runs in the order they started", async () => {
+    const { registry } = page();
+    let release!: () => void;
+    registry.register({ id: "travel", label: "Travel", group: "Time", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    registry.register({ id: "slow.clock", label: "Slow clock", group: "Time", kind: "time" }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    await registry.run("travel", { time: "2026-10-01T08:00:00.000Z", frozen: true });
+    // Started first, finished last: the seed in between sees the clock it moved.
+    const slow = registry.run("slow.clock", { time: "2026-09-01T08:00:00.000Z", frozen: true });
+    await registry.run("seed", { count: 1 });
+    release();
+    await slow;
+    expect(registry.log().map(({ id, ok }) => [id, ok])).toEqual([["travel", false], ["seed", true], ["slow.clock", true]]);
+    const snapshot = captureDevState(api(registry))!;
+    expect(snapshot.actions.map(({ id }) => id)).toEqual(["travel", "slow.clock", "seed"]);
+  });
+
   it("holds states and inputs only: no handler code, no page data and no oversized values", async () => {
     const { registry } = page();
     const big = "x".repeat(MAX_DEV_STATE_VALUE_BYTES + 10);
