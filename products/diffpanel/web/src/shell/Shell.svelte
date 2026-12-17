@@ -63,10 +63,7 @@
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
           if (latest) {
-            // The list may already show a newer revision than this response, for example one published while the
-            // request was in flight: load once more.
-            const listed = reviews.find((entry) => entry.reviewId === target.reviewId);
-            if (listed && listed.revision > latest.request.revision) target.again = true;
+            target.delay = RETRY_MIN_MS;
             openStream(target, latest.cursor);
           }
         } catch (error) {
@@ -100,8 +97,6 @@
       onstatus(status) {
         if (target.closed) return;
         stream = status;
-        // Back off until a stream actually connects, so a daemon that keeps dropping it is not asked every 2s.
-        if (status === "live") target.delay = RETRY_MIN_MS;
         // The browser gave up on the stream (for example a 503 while the daemon restarts): drop it and load
         // a fresh snapshot after a backoff, which opens a new stream from its cursor.
         if (status === "offline") {

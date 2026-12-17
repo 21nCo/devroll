@@ -25,9 +25,8 @@ const newestFirst = (a: number, b: number) => (Number.isNaN(b) ? -1 : Number.isN
 const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
 export function matchesFilter(review: ReviewSummary, filter: string): boolean {
-  // Locale-independent, so a Turkish or Azeri browser still matches "intro" in "Introduce".
-  const query = filter.trim().toLowerCase();
-  return !query || `${review.title}\n${review.reviewId}`.toLowerCase().includes(query);
+  const query = filter.trim().toLocaleLowerCase();
+  return !query || `${review.title}\n${review.reviewId}`.toLocaleLowerCase().includes(query);
 }
 
 export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {

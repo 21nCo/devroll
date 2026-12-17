@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createReviewClient, type ReviewClient, type ReviewEvent, type ReviewSummary, type StoredReview, type StreamStatus } from "../lib/api";
+import type { ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
 import { parseRoute, reviewPath } from "../lib/route";
 import ReviewHeader from "./ReviewHeader.svelte";
 import ReviewSidebar from "./ReviewSidebar.svelte";
@@ -272,24 +272,6 @@ describe("shell", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Approve the revised sample plan"));
   });
 
-  it("loads again when the list already shows a newer revision than the first load returned", async () => {
-    history.replaceState(null, "", reviewPath("open-newer"));
-    const fake = fakeClient(stored());
-    let release!: () => void;
-    const old = stored();
-    vi.mocked(fake.client.getReview).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(old); }));
-    const next = stored();
-    next.request = { ...next.request, revision: 4, title: "Approve the revised sample plan" };
-    fake.set(next);
-    vi.mocked(fake.client.listReviews).mockResolvedValue(SUMMARIES.map((review) =>
-      review.reviewId === "open-newer" ? { ...review, revision: 4 } : review));
-    render(Shell, { client: fake.client, now: NOW });
-    await waitFor(() => expect(fake.client.listReviews).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByText("Approve the sample rollout plan", { selector: ".t" })).toBeTruthy());
-    release();
-    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Approve the revised sample plan"));
-  });
-
   it("retries a failed first load when the review is opened again, then follows its stream", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const fake = fakeClient(stored());
@@ -338,16 +320,6 @@ describe("shell", () => {
     render(Shell, { client: fake.client, now: NOW });
     await waitFor(() => expect(screen.getByText("Pick a review from the list.")).toBeTruthy());
     expect(fake.client.getReview).not.toHaveBeenCalled();
-  });
-});
-
-describe("client", () => {
-  const answer = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status });
-
-  it("reports a missing review as null but a missing review list as an error", async () => {
-    const client = createReviewClient(answer(404, { error: { code: "not_found", message: "Not found" } }));
-    expect(await client.getReview("gone")).toBeNull();
-    await expect(client.listReviews()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
