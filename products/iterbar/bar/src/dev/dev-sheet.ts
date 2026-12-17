@@ -34,6 +34,8 @@ export interface DevControlRunView {
   readonly id: string;
   /** The value the handler was called with. */
   readonly input?: unknown;
+  /** When the run started, as an ISO 8601 timestamp. */
+  readonly time?: string;
   readonly ok: boolean;
   readonly result?: unknown;
   readonly error?: string;

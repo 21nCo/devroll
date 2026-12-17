@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION, type ActiveVariant, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
+import { SCHEMA_VERSION, type ActiveVariant, type DevState, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
 import { batchAnchor, BatchCheckError, planBatch, postedSize, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
@@ -6,7 +6,8 @@ import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type Connectio
 import { h, isRendered } from "./dom.js";
 import { AgentHelp } from "./agent-help.js";
 import { AgentRuns } from "./dev/agent-runs.js";
-import { DevSheet } from "./dev/dev-sheet.js";
+import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
+import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
@@ -217,6 +218,15 @@ async function copyText(text: string, root: ShadowRoot, container: Element): Pro
   if (!copied) throw new Error("The browser refused to copy");
 }
 
+/** The page's dev controls API, or `null` when it has none or reading it throws. */
+function safeControlsApi() {
+  try {
+    return readControlsApi();
+  } catch {
+    return null;
+  }
+}
+
 /** A lowercase id that is unique enough for a page's batches and drafts. */
 function localId(prefix: string): string {
   // getRandomValues works on plain http origins too, where randomUUID is missing.
@@ -237,6 +247,8 @@ interface Pick {
   /** The page URL as slot reports file it, or `null` for a page the contract cannot name (such as `file:`). */
   readonly pageUrl: string | null;
   readonly activeVariants: readonly ActiveVariant[];
+  /** The page's dev controls and latest runs at the pick; `undefined` when the page has none. */
+  readonly devState: DevState | undefined;
   /** Started at the pick, so it shows what was picked; it never rejects. */
   readonly screenshot: Promise<ScreenshotResult>;
   /**
@@ -995,6 +1007,7 @@ export class IterbarBarElement extends ElementBase {
       label: labelElement(element, target),
       pageUrl: /^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null,
       activeVariants: readActiveVariants(),
+      devState: captureDevState(safeControlsApi(), { ranByAgent: (seq) => this.#agentRuns.ranByAgent(seq) }),
       screenshot: this.#state.screenshots
         ? captureScreenshot(element, this, this.#renderSlot, withdraw.signal)
         : Promise.resolve({ ok: false, reason: "Screenshots are turned off in Iterbar's settings." }),
@@ -1289,6 +1302,7 @@ export class IterbarBarElement extends ElementBase {
       ...(batch ? { batchId: batch.id, batchSize: batch.size, batchIndex: batch.index } : {}),
       ...(batch?.continues ? { batchContinues: batch.continues } : {}),
       ...(attemptId === null ? {} : { attemptId }),
+      ...(pick.devState ? { devState: pick.devState } : {}),
     };
   }
 

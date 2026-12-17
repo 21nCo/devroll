@@ -130,6 +130,18 @@ const controlRun = {
   input: "dark", ok: true, state: "dark", agent: "test-agent", createdAt,
 };
 
+const devState = {
+  controls: [
+    { id: "theme", kind: "select", state: "dark" },
+    { id: "clock", kind: "time", state: { time: "2026-11-03T09:00:00.000Z", offset: -3_630_000, frozen: true } },
+  ],
+  actions: [
+    { id: "seed.inbox", input: { count: 3 }, at: "2026-11-03T09:59:00.000Z", by: "owner" },
+    { id: "theme", input: "dark", at: "2026-11-03T10:00:00.000Z", by: "agent" },
+  ],
+  clock: { now: "2026-11-03T09:00:00.000Z", offset: -3_630_000, frozen: true },
+};
+
 const cases: Case[] = [
   // primitives
   { schema: "schemaVersionSchema", valid: 2, invalid: "2", path: "" },
@@ -400,6 +412,16 @@ const cases: Case[] = [
     invalid: { schemaVersion: 2, type: "slots.reported", report: { ...slotReport, slots: [{ ...slotState, mounts: 0 }] } },
     path: "report.slots.0.mounts",
   },
+  { schema: "devStateControlKindSchema", valid: "number", invalid: "slider", path: "" },
+  { schema: "devStateControlSchema", valid: devState.controls[0], invalid: { ...devState.controls[0], kind: "slider" }, path: "kind" },
+  { schema: "devStateActionSchema", valid: devState.actions[0], invalid: { ...devState.actions[0], by: "page" }, path: "by" },
+  { schema: "devStateClockSchema", valid: devState.clock, invalid: { ...devState.clock, now: 0 }, path: "now" },
+  {
+    schema: "devStateSchema",
+    valid: devState,
+    invalid: { ...devState, controls: [{ id: "theme", kind: "slider", state: "dark" }] },
+    path: "controls.0.kind",
+  },
   {
     schema: "controlIdSchema",
     valid: "seed.urgent:v2",
@@ -669,6 +691,26 @@ describe("feedback invariants", () => {
     expect(api.feedbackDraftSchema.parse(draft)).not.toHaveProperty("attemptId");
     expect(() => parseMessage(api.feedbackDraftSchema, { ...draft, attemptId: "Attempt 1" })).toThrow(InvalidMessageError);
     expect(parseMessage(feedbackSchema, { ...comment, attemptId: "attempt-1" })).not.toHaveProperty("attemptId");
+  });
+
+  it("accepts and round-trips a dev-state snapshot on a draft and a stored comment, and keeps it optional", () => {
+    expect(parseMessage(api.feedbackDraftSchema, { ...draft, devState }).devState).toEqual(devState);
+    const stored = parseMessage(feedbackSchema, { ...comment, devState });
+    expect(stored.devState).toEqual(devState);
+    expect(parseMessage(feedbackSchema, JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    expect(parseMessage(feedbackSchema, comment)).not.toHaveProperty("devState");
+    expect(parseMessage(api.feedbackDraftSchema, { ...draft, devState: { controls: [], actions: [] } }).devState)
+      .toEqual({ controls: [], actions: [] });
+  });
+
+  it("rejects a dev-state snapshot with an unknown control kind, too many actions or a handler", () => {
+    const unknownKind = { ...devState, controls: [{ id: "speed", kind: "slider", state: 1 }] };
+    expect(() => parseMessage(api.feedbackDraftSchema, { ...draft, devState: unknownKind })).toThrow(/devState\.controls\.0\.kind/);
+    const tooMany = { ...devState, actions: Array.from({ length: api.DEV_STATE_ACTION_LIMIT + 1 }, () => devState.actions[0]) };
+    expect(() => parseMessage(feedbackSchema, { ...comment, devState: tooMany })).toThrow(/devState\.actions/);
+    // A function is not JSON, so handler code can never ride along as a control's state.
+    expect(safeParseMessage(feedbackSchema, { ...comment, devState: { ...devState, controls: [{ id: "x", kind: "action", state: () => 1 }] } }).success)
+      .toBe(false);
   });
 
   it("rejects a screenshot together with a reason it is unavailable", () => {

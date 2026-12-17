@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { legacyUpgrade, withLegacyUpgrade } from "./errors.js";
 import { activeVariantSchema, activeVariantsSchema } from "./registry.js";
+import { controlIdSchema } from "./controls.js";
 import { idSchema, pageUrlSchema, schemaVersionSchema, sha256Schema, timestampSchema } from "./primitives.js";
 
 /** Attribute stamped on rendered elements in dev: `data-iterbar-src="src/App.tsx:12:5"`. */
@@ -116,6 +117,49 @@ export const replySchema = z.object({
   createdAt: timestampSchema,
 });
 
+/** Most actions a {@link devStateSchema dev-state snapshot} keeps: the page's latest runs. */
+export const DEV_STATE_ACTION_LIMIT = 20;
+
+/** Most controls a dev-state snapshot lists, as many as a page may register. */
+export const DEV_STATE_CONTROL_LIMIT = 256;
+
+/** The control kinds a dev-state snapshot carries; a page's control of any other kind is left out of it. */
+export const devStateControlKindSchema = z.enum(["action", "select", "toggle", "value", "time", "number", "date"]);
+
+/** One control in a dev-state snapshot: its id, kind and JSON state, never its handler. */
+export const devStateControlSchema = z.object({
+  id: controlIdSchema,
+  kind: devStateControlKindSchema,
+  state: z.json(),
+});
+
+/** One control run in a dev-state snapshot: the control, the input it ran with, when, and who ran it. */
+export const devStateActionSchema = z.object({
+  id: controlIdSchema,
+  input: z.json().optional(),
+  at: timestampSchema,
+  /** `owner` for a run from the page or its Dev sheet, `agent` for one an agent asked for through the daemon. */
+  by: z.enum(["owner", "agent"]),
+});
+
+/** The page's dev clock when the snapshot was taken: the dev time, its offset from the real time (ms), and whether it is frozen. */
+export const devStateClockSchema = z.object({
+  now: timestampSchema,
+  offset: z.number(),
+  frozen: z.boolean(),
+});
+
+/**
+ * The page's dev controls when a comment was made: every control's state and the latest successful runs, oldest first,
+ * so an agent can replay them with `run_control` in order and reach the same state. Holds states and inputs only,
+ * never handler code or page data.
+ */
+export const devStateSchema = z.object({
+  controls: z.array(devStateControlSchema).max(DEV_STATE_CONTROL_LIMIT),
+  actions: z.array(devStateActionSchema).max(DEV_STATE_ACTION_LIMIT),
+  clock: devStateClockSchema.optional(),
+});
+
 const screenshotUnavailableReasonSchema = z.string().max(500).refine(isNotBlank, "must not be blank").nullable();
 
 /** Fields shared by a feedback draft and a stored feedback record. */
@@ -138,6 +182,8 @@ const contentFields = {
   batchSize: z.number().int().positive().max(1000).optional(),
   /** This comment's place in its batch, from 0; a retried comment keeps it, so a duplicate is not counted twice. */
   batchIndex: z.number().int().nonnegative().max(999).optional(),
+  /** The page's dev controls when the comment was made; absent when the page has none, and from older bars. */
+  devState: devStateSchema.optional(),
 };
 
 const commentFields = { kind: z.literal("comment"), text: nonBlankText };
@@ -225,6 +271,11 @@ export type EvidenceWindow = z.infer<typeof evidenceWindowSchema>;
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>;
 export type ReplyAuthor = z.infer<typeof replyAuthorSchema>;
 export type Reply = z.infer<typeof replySchema>;
+export type DevStateControlKind = z.infer<typeof devStateControlKindSchema>;
+export type DevStateControl = z.infer<typeof devStateControlSchema>;
+export type DevStateAction = z.infer<typeof devStateActionSchema>;
+export type DevStateClock = z.infer<typeof devStateClockSchema>;
+export type DevState = z.infer<typeof devStateSchema>;
 export type FeedbackDraft = z.infer<typeof feedbackDraftSchema>;
 export type Feedback = z.infer<typeof feedbackSchema>;
 

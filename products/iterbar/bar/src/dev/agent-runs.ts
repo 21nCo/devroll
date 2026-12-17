@@ -7,6 +7,9 @@ import {
 /** Agent runs the Dev sheet lists, newest first. */
 export const RECENT_AGENT_RUNS = 10;
 
+/** Most agent runs remembered by action log `seq`, as many as the page's action log keeps. */
+const AGENT_SEQ_LIMIT = 50;
+
 /** Longest error message an answer carries, as the daemon's schema allows. */
 const MAX_ERROR_LENGTH = 2000;
 
@@ -170,6 +173,8 @@ export class AgentRuns {
   readonly #chains = new Map<string, Promise<unknown>>();
   /** The latest agent run of each control that reached its handler, by control id. */
   readonly #marks = new Map<string, { readonly seq: number; readonly agent: string | null }>();
+  /** The action log `seq` of the latest agent runs that reached their handler, oldest first. */
+  readonly #agentSeqs = new Set<number>();
 
   constructor(options: AgentRunsOptions) {
     this.#options = options;
@@ -268,6 +273,11 @@ export class AgentRuns {
   mark(controlId: string, seq: number): string | null {
     const mark = this.#marks.get(controlId);
     return mark && mark.seq === seq ? `Run by ${agentLabel(mark.agent)}` : null;
+  }
+
+  /** Whether the run with action log entry `seq` was one an agent asked for, for a comment's dev-state snapshot. */
+  ranByAgent(seq: number): boolean {
+    return this.#agentSeqs.has(seq);
   }
 
   /** Answers one request from the daemon. */
@@ -371,6 +381,8 @@ export class AgentRuns {
     } catch {
       // The run happened; its answer goes without the state.
     }
+    this.#agentSeqs.add(run.seq);
+    if (this.#agentSeqs.size > AGENT_SEQ_LIMIT) this.#agentSeqs.delete(this.#agentSeqs.values().next().value!);
     // Runs can finish out of order (a replaced control's): only a later run takes the mark.
     if ((this.#marks.get(id)?.seq ?? 0) < run.seq) this.#marks.set(id, { seq: run.seq, agent });
     this.#remember({ controlId: id, label: control.label, agent, ok: run.ok, seq: run.seq, text: runStatus(run).text });

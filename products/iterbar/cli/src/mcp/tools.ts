@@ -206,7 +206,9 @@ export function registerTools(context: ToolContext): void {
   server.registerTool("get_feedback", {
     title: "Read Iterbar feedback",
     description:
-      "Read one feedback item with its thread, target element, source location and active variants. By default its " +
+      "Read one feedback item with its thread, target element, source location, active variants and, for a comment " +
+      "made on a page with dev controls, its devState (control states and the latest runs, to replay in order with " +
+      "run_control). By default its " +
       "attachments are included: the screenshot as an image and the runtime evidence (console, network and errors " +
       "around the moment it was sent) as JSON. Each attachment's file path is also given.",
     inputSchema: {
