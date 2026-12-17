@@ -61,37 +61,40 @@ async function post(body: unknown, options: LinearOptions, signal: AbortSignal |
 }
 
 interface Answer {
-  data: Record<string, { updatedAt?: unknown } | null>;
-  /** Alias names Linear reported an error for. */
-  failed: Set<string>;
-  /** True when Linear reported an error that names no alias. */
-  general: boolean;
+  /** Current `updatedAt` by upper-cased identifier and by id, for the issues the key can read. */
+  found: Map<string, number>;
 }
 
 interface GraphqlBody {
-  data?: Answer["data"] | null;
-  errors?: Array<{ path?: unknown[]; extensions?: { type?: unknown } }>;
+  data?: { issues?: { nodes?: Array<{ id?: unknown; identifier?: unknown; updatedAt?: unknown }> } } | null;
+  errors?: Array<{ extensions?: { type?: unknown } }>;
 }
 
-async function query(
-  aliases: string[], references: string[], options: LinearOptions, signal: AbortSignal | undefined,
-): Promise<Answer> {
-  const variables = Object.fromEntries(aliases.map((alias, index) => [alias, references[index]]));
-  const text = `query(${aliases.map((alias) => `$${alias}: String!`).join(", ")}) {${
-    aliases.map((alias) => ` ${alias}: issue(id: $${alias}) { updatedAt }`).join("")} }`;
-  const body = await post({ query: text, variables }, options, signal) as GraphqlBody | null;
+const reference = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/;
+
+/**
+ * One filtered list per batch. Issues the key cannot read are simply left out, so one bad
+ * reference never hides the others (a field that must exist would fail the whole answer).
+ */
+async function query(references: string[], options: LinearOptions, signal: AbortSignal | undefined): Promise<Answer> {
+  const filters = references.map((issue) => {
+    const match = reference.exec(issue);
+    return match ? { team: { key: { eqIgnoreCase: match[1] } }, number: { eq: Number(match[2]) } } : { id: { eq: issue.toLowerCase() } };
+  });
+  const text = "query($filter: IssueFilter, $first: Int) { issues(filter: $filter, first: $first, includeArchived: true) { nodes { id identifier updatedAt } } }";
+  const body = await post({ query: text, variables: { filter: { or: filters }, first: LINEAR_BATCH_SIZE } }, options, signal) as GraphqlBody | null;
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   if (errors.some((error) => error?.extensions?.type === "authentication error")) throw new LinearError("Linear refused the key.");
-  const failed = new Set<string>();
-  let general = false;
-  for (const error of errors) {
-    const alias = Array.isArray(error?.path) ? error.path[0] : undefined;
-    if (typeof alias === "string" && aliases.includes(alias)) failed.add(alias);
-    else general = true;
+  const nodes = body?.data?.issues?.nodes;
+  if (errors.length || !Array.isArray(nodes)) throw new LinearError("Linear reported an error.");
+  const found = new Map<string, number>();
+  for (const node of nodes) {
+    const time = typeof node?.updatedAt === "string" ? Date.parse(node.updatedAt) : Number.NaN;
+    if (Number.isNaN(time)) continue;
+    if (typeof node.identifier === "string") found.set(node.identifier.toUpperCase(), time);
+    if (typeof node.id === "string") found.set(node.id.toUpperCase(), time);
   }
-  const data = body?.data && typeof body.data === "object" ? body.data : null;
-  if (!data && !errors.length) throw new LinearError("Linear's answer had no data.");
-  return { data: data ?? {}, failed, general };
+  return { found };
 }
 
 /**
@@ -116,17 +119,13 @@ export async function checkLinearBases(
     const batches: Array<typeof wanted> = [];
     for (let start = 0; start < wanted.length; start += LINEAR_BATCH_SIZE) batches.push(wanted.slice(start, start + LINEAR_BATCH_SIZE));
     await Promise.all(batches.map(async (batch) => {
-      const aliases = batch.map((_, index) => `i${index}`);
       try {
-        const answer = await query(aliases, batch.map(([, issue]) => issue), options, signal);
-        batch.forEach(([id], index) => {
-          const alias = aliases[index]!;
-          const stamp = answer.data[alias]?.updatedAt;
-          const time = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
-          if (!Number.isNaN(time)) updated.set(id, time);
-          else if (answer.failed.has(alias) || answer.data[alias] === null) unreadable.set(id, "Linear has no issue by this name for this key.");
-          else unreadable.set(id, answer.general ? "Linear reported an error." : "Linear's answer did not include this issue.");
-        });
+        const { found } = await query(batch.map(([, issue]) => issue), options, signal);
+        for (const [id] of batch) {
+          const time = found.get(id);
+          if (time !== undefined) updated.set(id, time);
+          else unreadable.set(id, "Linear has no issue by this name for this key.");
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : "Linear could not be checked.";
         for (const [id] of batch) unreadable.set(id, reason);
@@ -145,7 +144,9 @@ export async function checkLinearBases(
       if (current === undefined) return notChecked(unreadable.get(id) ?? "Linear could not be checked.");
       const recorded = Date.parse(basis.updatedAt);
       if (Number.isNaN(recorded)) return notChecked("The recorded time is not a date.");
-      return current > recorded ? { ...base, status: "stale" } : { ...base, status: "current" };
+      // A recorded time without fractional seconds is compared at second precision: Linear answers in milliseconds.
+      const whole = !/\.\d/.test(basis.updatedAt);
+      return (whole ? Math.floor(current / 1000) * 1000 : current) > recorded ? { ...base, status: "stale" } : { ...base, status: "current" };
     });
     const status = checks.some((entry) => entry.status === "stale") ? "stale"
       : checks.some((entry) => entry.status === "not-rechecked") ? "not-rechecked" : "current";
@@ -163,7 +164,7 @@ export interface LinearProbe {
 export async function probeLinear(options: LinearOptions, signal?: AbortSignal): Promise<LinearProbe> {
   if (!options.apiKey) return { ok: false, reason: `${LINEAR_KEY_VARIABLE} is not set.` };
   try {
-    const body = await post({ query: "{ issues(first: 1) { nodes { identifier } } }" }, options, signal) as
+    const body = await post({ query: "{ issues(first: 1, includeArchived: true) { nodes { identifier } } }" }, options, signal) as
       { data?: { issues?: { nodes?: unknown } }; errors?: unknown[] } | null;
     if (body?.errors?.length || !Array.isArray(body?.data?.issues?.nodes)) {
       return { ok: false, reason: "Linear did not return an issue list." };

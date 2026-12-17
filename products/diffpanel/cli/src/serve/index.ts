@@ -16,7 +16,7 @@ import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
 import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
-import { linearKeyFromEnvironment } from "../basis/linear-basis.js";
+import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment } from "../basis/linear-basis.js";
 import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { servePage } from "./web.js";
@@ -75,6 +75,13 @@ function assertUsablePort(port: number): void {
   }
 }
 
+/** Reads the Linear key once and removes it from the environment, so no child process inherits it. */
+function takeLinearKey(): string | undefined {
+  const key = linearKeyFromEnvironment();
+  delete process.env[LINEAR_KEY_VARIABLE];
+  return key;
+}
+
 export async function startReviewDaemon({
   home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
 } = {}) {
@@ -85,7 +92,7 @@ export async function startReviewDaemon({
   const host: HostServices = {
     scanner: new HostScanner(),
     settings: new SettingsStore(home),
-    linear: { apiKey: linearKeyFromEnvironment() },
+    linear: { apiKey: takeLinearKey() },
     async capturedRoots() {
       // A busy or damaged run library must not stop the repository list.
       try {

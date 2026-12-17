@@ -53,7 +53,7 @@ npx diffpanel doctor --verify
 | `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `prune` | Delete expired runs and collect unreferenced blobs |
 | `serve` | Run the local review API daemon; the page it serves is a placeholder until web assets ship (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
-| `doctor` | Print the installation and storage configuration; `--verify` checks saved runs |
+| `doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
 

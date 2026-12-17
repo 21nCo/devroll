@@ -1,5 +1,6 @@
 import type { ReviewRequest } from "diffpanel";
 import { describe, expect, it, vi } from "vitest";
+import { cleanEnvironment } from "../host/repositories.js";
 import { checkBases } from "./combine.js";
 import { checkLinearBases, linearKeyFromEnvironment, probeLinear, LINEAR_BATCH_SIZE } from "./linear-basis.js";
 
@@ -26,18 +27,18 @@ function request(...bases: Basis[]): ReviewRequest {
 const linear = (issue: string, updatedAt = "2026-06-01T08:00:00Z"): Basis => [{ kind: "linear", issue, updatedAt }];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-/** Answers each aliased `issue` field from a table of current `updatedAt` values. */
+/** Answers a filtered issue list from a table of current `updatedAt` values; unreadable issues are left out. */
 function recorded(current: Record<string, string | null>) {
   return vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string> };
-    const data: Record<string, unknown> = {};
-    const errors: unknown[] = [];
-    for (const [alias, issue] of Object.entries(variables)) {
-      const updatedAt = current[issue.toUpperCase()];
-      data[alias] = updatedAt ? { updatedAt } : null;
-      if (!updatedAt) errors.push({ message: "Entity not found", path: [alias] });
-    }
-    return json({ data, ...(errors.length && { errors }) });
+    const { variables } = JSON.parse(String(init?.body)) as {
+      variables: { filter: { or: Array<{ team: { key: { eqIgnoreCase: string } }; number: { eq: number } }> } };
+    };
+    const nodes = variables.filter.or.flatMap(({ team, number }) => {
+      const identifier = `${team.key.eqIgnoreCase.toUpperCase()}-${number.eq}`;
+      const updatedAt = current[identifier];
+      return updatedAt ? [{ id: `id-${identifier}`, identifier, updatedAt }] : [];
+    });
+    return json({ data: { issues: { nodes } } });
   });
 }
 
@@ -63,7 +64,7 @@ describe("Linear basis check", () => {
     expect(result).toHaveLength(count + 1);
     expect(result.every(({ status }) => status === "current")).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
-    const sizes = fetch.mock.calls.map(([, init]) => Object.keys((JSON.parse(String(init?.body)) as { variables: object }).variables).length);
+    const sizes = fetch.mock.calls.map(([, init]) => (JSON.parse(String(init?.body)) as { variables: { filter: { or: unknown[] } } }).variables.filter.or.length);
     expect(sizes.sort()).toEqual([5, 50]);
   });
 
@@ -97,6 +98,12 @@ describe("Linear basis check", () => {
     expect(result.map(({ status }) => status)).toEqual(["not-rechecked", "stale"]);
   });
 
+  it("compares a second-precision basis time at second precision", async () => {
+    const fetch = recorded({ "ROLL-1": "2026-06-01T08:00:00.123Z", "ROLL-2": "2026-06-01T08:00:01.000Z" });
+    const result = await checkLinearBases(request(linear("ROLL-1"), linear("ROLL-2")), { apiKey: KEY, fetch: fetch as never });
+    expect(result.map(({ status }) => status)).toEqual(["current", "stale"]);
+  });
+
   it("does not send a malformed identifier to Linear", async () => {
     const fetch = recorded({});
     const [item] = await checkLinearBases(request(linear("ROLL-1) { id } query x(")), { apiKey: KEY, fetch: fetch as never });
@@ -116,6 +123,14 @@ describe("Linear basis check", () => {
     expect(linearKeyFromEnvironment({ DIFFPANEL_LINEAR_API_KEY: ` ${KEY}\n` })).toBe(KEY);
     expect(linearKeyFromEnvironment({ DIFFPANEL_LINEAR_API_KEY: "  " })).toBeUndefined();
     expect(linearKeyFromEnvironment({})).toBeUndefined();
+  });
+});
+
+describe("child processes", () => {
+  it("never inherit the Linear key", () => {
+    vi.stubEnv("DIFFPANEL_LINEAR_API_KEY", KEY);
+    expect(cleanEnvironment()).not.toHaveProperty("DIFFPANEL_LINEAR_API_KEY");
+    vi.unstubAllEnvs();
   });
 });
 
