@@ -104,6 +104,18 @@ describe("Linear basis check", () => {
     expect(result.map(({ status }) => status)).toEqual(["current", "stale"]);
   });
 
+  it("finds an issue that moved teams by looking it up on its own", async () => {
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const { variables } = JSON.parse(String(init?.body)) as { variables: { id?: string } };
+      return variables.id === "ROLL-12"
+        ? json({ data: { issue: { updatedAt: "2026-06-02T08:00:00Z" } } })
+        : json({ data: { issues: { nodes: [] } } });
+    });
+    const [moved, gone] = await checkLinearBases(request(linear("ROLL-12"), linear("ROLL-13")), { apiKey: KEY, fetch: fetch as never });
+    expect(moved!.status).toBe("stale");
+    expect(gone!.status).toBe("not-rechecked");
+  });
+
   it("does not send a malformed identifier to Linear", async () => {
     const fetch = recorded({});
     const [item] = await checkLinearBases(request(linear("ROLL-1) { id } query x(")), { apiKey: KEY, fetch: fetch as never });

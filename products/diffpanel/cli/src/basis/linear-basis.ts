@@ -97,6 +97,17 @@ async function query(references: string[], options: LinearOptions, signal: Abort
   return { found };
 }
 
+const MAX_MOVED_LOOKUPS = 10;
+
+/** One issue by identifier or id, including an identifier it had before moving teams. */
+async function lookup(issue: string, options: LinearOptions, signal: AbortSignal | undefined): Promise<number | undefined> {
+  const body = await post({ query: "query($id: String!) { issue(id: $id) { updatedAt } }", variables: { id: issue } }, options, signal) as
+    { data?: { issue?: { updatedAt?: unknown } | null }; errors?: unknown[] } | null;
+  const stamp = body?.data?.issue?.updatedAt;
+  const time = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
+  return Number.isNaN(time) ? undefined : time;
+}
+
 /**
  * Compares each Linear basis with the issue's current `updatedAt`. An item is stale when an issue
  * changed after its basis. With no key, or when Linear fails, the basis is "not re-checked", never stale.
@@ -120,12 +131,17 @@ export async function checkLinearBases(
     for (let start = 0; start < wanted.length; start += LINEAR_BATCH_SIZE) batches.push(wanted.slice(start, start + LINEAR_BATCH_SIZE));
     await Promise.all(batches.map(async (batch) => {
       try {
+        const started = Date.now();
         const { found } = await query(batch.map(([, issue]) => issue), options, signal);
-        for (const [id] of batch) {
-          const time = found.get(id);
+        // A moved issue no longer matches its old team and number; `issue(id:)` still resolves the old identifier.
+        // Lookups share what is left of the one time limit, and an unreadable issue fails only itself.
+        const left = { ...options, timeoutMs: Math.max(1, (options.timeoutMs ?? LINEAR_TIMEOUT_MS) - (Date.now() - started)) };
+        await Promise.all(batch.map(async ([id, issue], index) => {
+          let time = found.get(id);
+          if (time === undefined && index < MAX_MOVED_LOOKUPS) time = await lookup(issue, left, signal).catch(() => undefined);
           if (time !== undefined) updated.set(id, time);
           else unreadable.set(id, "Linear has no issue by this name for this key.");
-        }
+        }));
       } catch (error) {
         const reason = error instanceof Error ? error.message : "Linear could not be checked.";
         for (const [id] of batch) unreadable.set(id, reason);
