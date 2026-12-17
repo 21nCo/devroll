@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { editorLink } from "diffpanel";
@@ -46,9 +46,10 @@ describe("editor detection", () => {
   it("finds app bundles on macOS only, preferring PATH", async () => {
     const apps = join(root, "apps");
     const bin = join(root, "bin");
-    await mkdir(join(apps, "Cursor.app"), { recursive: true });
-    await mkdir(join(apps, "Windsurf.app"), { recursive: true });
-    await mkdir(join(apps, "IntelliJ IDEA CE.app"), { recursive: true });
+    for (const app of ["Cursor.app", "Windsurf.app", "IntelliJ IDEA CE.app"]) {
+      await command(join(apps, app, "Contents", "MacOS"), "launcher");
+    }
+    await mkdir(join(apps, "Zed.app"), { recursive: true });
     await command(bin, "windsurf");
     const mac = await scanEditors({ path: bin, platform: "darwin", applicationsDirectories: [apps] });
     expect(mac.editors.map((editor) => [editor.id, editor.found.via])).toEqual([
@@ -56,6 +57,16 @@ describe("editor detection", () => {
     ]);
     const linux = await scanEditors({ path: bin, platform: "linux", applicationsDirectories: [apps] });
     expect(linux.editors.map((editor) => editor.id)).toEqual(["windsurf"]);
+  });
+
+  it("does not report another editor's bundled launcher", async () => {
+    const real = await command(join(root, "apps", "Cursor.app", "Contents", "Resources", "app", "bin"), "code");
+    await mkdir(join(root, "bin"), { recursive: true });
+    await symlink(real, join(root, "bin", "code"));
+    await command(join(root, "bin"), "cursor");
+    const info = await scanEditors({ path: join(root, "bin"), platform: "linux" });
+    expect(info.editors.map((editor) => editor.id)).toEqual(["cursor"]);
+    expect(info.currentEditor).toBe("cursor");
   });
 
   it("rescan updates scannedAt", async () => {

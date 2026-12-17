@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { HOST_INFO_KIND, type DetectedEditor, type EditorId, type HostInfo } from "diffpanel";
@@ -38,20 +38,33 @@ async function isExecutable(path: string): Promise<boolean> {
   }
 }
 
-async function isDirectory(path: string): Promise<boolean> {
+// Some editors ship another editor's command name (Cursor bundles a `code` launcher).
+async function belongsToOtherEditor(candidate: string, own: EditorSpec): Promise<boolean> {
+  let resolved: string;
   try {
-    return (await stat(path)).isDirectory();
+    resolved = await realpath(candidate);
   } catch {
     return false;
   }
+  const segments = resolved.split("/");
+  return editors.some((other) => other.id !== own.id && other.bundles.some((bundle) => segments.includes(bundle)));
 }
 
-async function findCommand(command: string, directories: string[]): Promise<string | null> {
+async function findCommand(spec: EditorSpec, directories: string[]): Promise<string | null> {
   for (const directory of directories) {
-    const candidate = join(directory, command);
-    if (await isExecutable(candidate)) return candidate;
+    const candidate = join(directory, spec.command);
+    if (await isExecutable(candidate) && !await belongsToOtherEditor(candidate, spec)) return candidate;
   }
   return null;
+}
+
+// An interrupted install can leave an empty bundle folder.
+async function isBundle(path: string): Promise<boolean> {
+  try {
+    return (await readdir(join(path, "Contents", "MacOS"))).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function scanEditors(options: ScanOptions = {}): Promise<HostInfo> {
@@ -63,7 +76,7 @@ export async function scanEditors(options: ScanOptions = {}): Promise<HostInfo> 
   const found: DetectedEditor[] = [];
   for (const spec of editors) {
     const { id, name, command } = spec;
-    const onPath = await findCommand(command, directories);
+    const onPath = await findCommand(spec, directories);
     if (onPath) {
       found.push({ id, name, command, found: { via: "path", path: onPath } });
       continue;
@@ -71,7 +84,7 @@ export async function scanEditors(options: ScanOptions = {}): Promise<HostInfo> 
     bundles: for (const directory of applications) {
       for (const bundle of spec.bundles) {
         const candidate = join(directory, bundle);
-        if (await isDirectory(candidate)) {
+        if (await isBundle(candidate)) {
           found.push({ id, name, command, found: { via: "app", path: candidate } });
           break bundles;
         }
