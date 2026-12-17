@@ -12,6 +12,7 @@ Diffpanel turns repository changes and snapshots into persistent, agent-generate
 - `presentation` provides framework-neutral chapter navigation, change grouping, and diagram policy.
 - `storage` persists runs in the local Diffpanel library.
 - `skills/diffpanel-chapters` lets Codex, Claude, or Cursor Agent generate chapters.
+- `skills/diffpanel-review` tells an agent how to run a decision review over the MCP tools: publish, post the link, act on decisions, and report the summary.
 
 ## Development
 
