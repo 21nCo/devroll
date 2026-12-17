@@ -116,6 +116,18 @@ test("moves along the bottom edge by dragging the logo, kept in view, and rememb
   expect(Math.round(panel.x + panel.width)).toBe(viewport.width - 12);
   await expect(inBar(page, "[data-role=panel] h2").first()).toHaveText("Inbox");
 
+  // Dragged into the left half, the sheet follows it to the left, still stopping above the toolbar.
+  await dragLogo(page, 0, { to: 80 });
+  await expect.poll(async () => Math.round((await inBar(page, "[data-role=panel]").boundingBox())!.x)).toBe(12);
+  const leftPanel = (await inBar(page, "[data-role=panel]").boundingBox())!;
+  expect(leftPanel.y + leftPanel.height).toBeLessThanOrEqual((await toolbar.boundingBox())!.y);
+  // And back across the middle to the right edge, it returns to the right.
+  await dragLogo(page, 0, { to: viewport.width + 400 });
+  await expect.poll(async () => {
+    const box = (await inBar(page, "[data-role=panel]").boundingBox())!;
+    return Math.round(box.x + box.width);
+  }).toBe(viewport.width - 12);
+
   // Reloaded: the place, the expanded state and the open panel come back for the project.
   await openFixture();
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token, project, expanded: false });

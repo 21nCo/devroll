@@ -227,10 +227,11 @@ export const BAR_CSS = String.raw`
 /* Too narrow for the whole toolbar: icons only (names stay for assistive technology and in tooltips), and the
    counts sit on the icons. */
 .dock[data-narrow] .tool-label { display: none; }
-.dock[data-narrow] .tool { padding: 4px 7px; }
+.dock[data-narrow] .tool:not(.tool-icon) { padding: 4px 7px; }
 .dock[data-awake][data-align="end"] .logo { margin-right: 0; margin-left: 2px; }
 
-.divider { width: 1px; align-self: stretch; margin: 4px 4px; background: var(--ib-border); }
+/* Between the icon-only tools and the labelled ones. */
+.divider { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--ib-border); }
 /* Widened to the Variants popover: the room goes between the two groups of controls. */
 .dock[data-matched] .divider { margin-left: auto; }
 
@@ -270,6 +271,11 @@ button:disabled { cursor: default; opacity: 0.55; }
 }
 .icon { padding: 4px 7px; }
 .tool { color: var(--ib-fg2); }
+/* Icon-only tools (Comment, Settings, Help): one square hit area each, the logo's size. */
+.tool.tool-icon { justify-content: center; width: 30px; height: 30px; padding: 0; }
+/* Labelled tools (Inbox, Variants, Dev): the same height, a little tighter between the icon and the label. */
+.tool:not(.tool-icon) { height: 30px; gap: 5px; padding: 0 10px 0 9px; }
+.tool:not(.tool-icon):has(.count:not([hidden])) { padding-right: 6px; }
 .tool:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--ib-fg); }
 .tool[aria-expanded="true"] { background: var(--ib-accent-soft); color: var(--ib-fg); }
 .tool[aria-pressed="true"] { background: var(--ib-accent); color: var(--ib-accent-fg); }
@@ -294,7 +300,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 .connection-head { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .connection-explain, .connection .detail { margin: 0; font-size: var(--ib-text-xs); }
 /* The help button at the toolbar's end; a connection problem shows as a dot on it. */
-.help { position: relative; padding: 4px 8px; }
+.help { position: relative; }
 .dock:is([data-status="unauthorized"], [data-status="invalid"], [data-status="retrying"]) .help::after {
   content: "";
   position: absolute;
@@ -357,8 +363,8 @@ button:disabled { cursor: default; opacity: 0.55; }
   border-radius: 12px;
   overflow: hidden;
 }
-/* Inbox, drafts and setup: a full-height sheet on the right of the screen. It stops above the toolbar when the toolbar
-   is under it (see #layout, which sets --ib-sheet-bottom). */
+/* Inbox, drafts, dev controls, settings and setup: a full-height sheet on the side of the screen the toolbar is on
+   (data-side, see #layout). It stops above the toolbar when the toolbar is under it (--ib-sheet-bottom). */
 .panel[data-mode="sheet"] {
   --ib-panel-width: min(440px, calc(100vw - 2 * var(--ib-margin)));
   position: fixed;
@@ -369,6 +375,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   height: auto;
   max-height: none;
 }
+.dock[data-side="left"] .panel[data-mode="sheet"] { left: var(--ib-margin); right: auto; }
 .panel[data-mode="sheet"] .panel-body { flex: 1; min-height: 0; }
 /* The inbox keeps its filters and selection row in place; only its list scrolls. */
 .panel[data-panel="inbox"] .panel-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
@@ -770,14 +777,36 @@ button.link {
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .copy[data-copied] { color: var(--ib-success-text); border-color: var(--ib-success); }
 
-/* The Dev sheet: presets first, then a section per group of the page's dev controls. */
-.dev { display: grid; gap: 16px; }
-.dev-groups { display: grid; gap: 16px; }
-.dev-section { display: grid; gap: 8px; }
+/* The Dev sheet: presets first, then a section per group of the page's dev controls, then agents' runs. Sections are
+   split by a hairline; each control's last outcome and who ran it sit on one line under it (beside it for actions). */
+.dev { display: grid; gap: 0; }
+.dev-groups { display: grid; gap: 0; }
+.dev-section { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--ib-border); }
+.dev > .dev-section:first-of-type, .dev-groups > .dev-section:first-child { border-top: 0; padding-top: 0; }
+.dev > .dev-section[data-role="dev-presets"] + .dev-groups > .dev-section:first-child { border-top: 1px solid var(--ib-border); padding-top: 12px; }
 .dev-section .section-title { margin: 0; }
+.dev-section-head { display: flex; align-items: baseline; gap: 6px; }
+.dev-section-count { font-size: var(--ib-text-xs); color: var(--ib-muted); font-variant-numeric: tabular-nums; }
 .dev-presets, .dev-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.dev-control { display: grid; gap: 4px; }
+.dev .dev-presets button, .dev .dev-actions button, .dev-control[data-kind="action"] > button {
+  min-height: var(--ib-hit); padding: 2px 10px; font-size: var(--ib-text-xs); font-weight: 500; }
+.dev-control { position: relative; display: grid; gap: 3px; }
 .dev-control > button { justify-self: start; }
+/* In a group, actions sit two to a row as full-width buttons, each with its last outcome on one line under it;
+   every other control, and the group's heading, spans the row. */
+.dev-group { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+.dev-group > :not(.dev-control[data-kind="action"]) { grid-column: 1 / -1; }
+.dev-control[data-kind="action"] { align-content: start; gap: 2px; }
+.dev-control[data-kind="action"] > button { justify-self: stretch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.dev-control[data-kind="action"] > .dev-meta { padding: 0 2px; }
+.dev-control[data-kind="action"]:has(.dev-status[data-ok="false"]:not([hidden])) { grid-column: 1 / -1; }
+/* The control that ran last, across the sheet: an accent rule at its edge (an accent outline on an action) and a
+   "Last run" tag. */
+.dev-control[data-latest]:not([data-kind="action"])::before { content: ""; position: absolute; left: -10px; top: 2px; bottom: 2px; width: 2px; border-radius: 2px; background: var(--ib-accent); }
+.dev-control[data-latest][data-kind="action"] > button { border-color: var(--ib-accent); box-shadow: inset 2px 0 0 var(--ib-accent); }
+.dev-meta { display: flex; align-items: baseline; flex-wrap: nowrap; min-width: 0; overflow: hidden; gap: 0; font-size: var(--ib-text-xs); line-height: 1.4; }
+.dev-meta > * { flex: none; }
+.dev-latest { margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--ib-accent-soft); color: var(--ib-fg); font-weight: 500; }
 .dev-field { display: flex; align-items: center; gap: 8px; }
 .dev-field > label, .dev-label { flex: 1; min-width: 0; font-weight: 500; }
 .dev-field select { max-width: 60%; }
@@ -790,10 +819,28 @@ button.link {
 .dev-field input[type="datetime-local"] { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--ib-surface);
   border: 1px solid var(--ib-border); border-radius: 6px; padding: 3px 8px; min-height: var(--ib-hit); }
 .dev-toggle { align-items: center; }
+/* The dev clock: its label with Freeze (or Run on) and Reset, the clock with a dot for its state, presets, then Move. */
 .dev-time { display: grid; gap: 6px; }
+.dev-time-head .dev-actions { flex: none; }
+.dev-time > .dev-value { display: flex; align-items: center; gap: 6px; font-size: var(--ib-text-xs); color: var(--ib-fg); font-variant-numeric: tabular-nums; }
+.dev-time > .dev-value::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ib-muted); }
+.dev-time > .dev-value[data-state="real"]::before { background: var(--ib-success); }
+.dev-time > .dev-value[data-state="moved"]::before { background: var(--ib-warn); }
+.dev-time > .dev-value[data-state="frozen"]::before { background: var(--ib-accent); }
 .dev-value { font: var(--ib-text-xs)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; color: var(--ib-fg2); }
-.dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow-wrap: anywhere; }
-.dev-status[data-ok="false"] { color: var(--ib-danger-text); }
+.dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto !important; }
+.dev-status[data-ok="false"] { color: var(--ib-danger-text); white-space: normal; overflow-wrap: anywhere; }
+.dev-status:not([hidden]) ~ .dev-agent-mark:not([hidden])::before { content: "·"; margin: 0 6px; color: var(--ib-muted); }
+.dev-agent-mark[data-role="control-agent"] { color: var(--ib-fg2); font-weight: 500; }
+/* Agents' runs, newest first: the control, who ran it and when on one line, the outcome under it. */
+.dev-agent-runs { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.dev-agent-run { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; font-size: var(--ib-text-xs); }
+.dev-agent-run > .dev-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-agent-run > [data-role="agent-run-by"] { grid-column: 1; grid-row: 2; }
+.dev-agent-run > time { grid-column: 2; grid-row: 1; font-variant-numeric: tabular-nums; }
+.dev-agent-run > .dev-status { grid-column: 1 / -1; }
+/* The presets' outcome, under their buttons. */
+.dev-section[data-role="dev-presets"] > .dev-status { white-space: normal; }
 
 /* The settings sheet. */
 .settings { display: grid; gap: 16px; }
