@@ -195,6 +195,33 @@ describe("AgentRuns", () => {
     }
   });
 
+  it("refuses a run queued behind a stuck one once the daemon has given up, and never holds a new registration", async () => {
+    vi.useFakeTimers();
+    try {
+      let stuckCalls = 0;
+      registry.register({ id: "hang", label: "Hang", group: "Data", kind: "action" }, () => {
+        stuckCalls += 1;
+        return stuckCalls === 1 ? new Promise<void>(() => {}) : "ran";
+      });
+      void runs.handle(link.request("run", { controlId: "hang" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const queued = link.request("run", { controlId: "hang" });
+      const answered = runs.handle(queued);
+      await vi.advanceTimersByTimeAsync(HELLO_HOLD_MS);
+      await answered;
+      expect(link.answer(queued.requestId)!.error).toMatchObject({ code: "control_busy" });
+      expect(stuckCalls).toBe(1);
+
+      runs.disconnected();
+      runs.connected();
+      const fresh = link.request("run", { controlId: "hang" });
+      await runs.handle(fresh);
+      expect(link.answer(fresh.requestId)!.result).toMatchObject({ ok: true, result: "ran" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("registers again after the page moved away and back while a run held the hello", async () => {
     let release!: () => void;
     registry.register({ id: "slow", label: "Slow", group: "Data", kind: "action" }, () => new Promise<void>((resolve) => {

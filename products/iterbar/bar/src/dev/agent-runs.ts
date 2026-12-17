@@ -181,6 +181,7 @@ export class AgentRuns {
   #reset(): void {
     this.#registration = null;
     this.#moved = false;
+    this.#chains.clear();
     this.#holds = new Set();
     this.#announceLater = false;
     if (this.#holdTimer) clearTimeout(this.#holdTimer);
@@ -211,6 +212,8 @@ export class AgentRuns {
     if (this.#options.send({ schemaVersion: SCHEMA_VERSION, type: "controls.page", pageUrl, pageId })) {
       this.#registration = { pageId, pageUrl, location };
       this.#moved = false;
+      // Runs of the new registration never wait behind one made for an earlier one.
+      this.#chains.clear();
     }
   }
 
@@ -313,13 +316,25 @@ export class AgentRuns {
     const id = request.controlId;
     // Agent runs of one control take turns, and each checks the page is still the one the request was for right
     // before its handler is called: an earlier run may have navigated.
+    // The wait is bounded: past HELLO_HOLD_MS the daemon has given up on this request, so it is refused rather than run
+    // late, and a run that never ends cannot hold the control's later runs forever.
     const previous = this.#chains.get(id) ?? Promise.resolve();
-    const turn = previous.then(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ready = Promise.race([
+      previous.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), HELLO_HOLD_MS);
+      }),
+    ]);
+    const turn = ready.then((free) => {
+      clearTimeout(timer);
+      if (!free) throw new Refusal("control_busy", `An earlier agent run of ${JSON.stringify(id)} has not finished`);
       this.#checkRegistration(request);
       const control = this.#declared(api.list(), id);
       return { control, run: request.input === undefined ? api.run(id) : api.run(id, request.input) };
     });
-    const settled = turn.then(({ run }) => run).then(() => undefined, () => undefined);
+    // The next run waits for this one's handler, or for the earlier run still going when this one was refused as busy.
+    const settled = turn.then(({ run }) => run, () => previous).then(() => undefined, () => undefined);
     this.#chains.set(id, settled);
     void settled.then(() => {
       if (this.#chains.get(id) === settled) this.#chains.delete(id);
