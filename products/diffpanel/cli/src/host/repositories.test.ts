@@ -165,7 +165,8 @@ describe("repository folders and settings", () => {
     expect(() => store.setFolder("not a repository", join(root, "x"))).toThrow(SettingsError);
     expect(() => store.setFolder("../escape", join(root, "x"))).toThrow(SettingsError);
     expect(() => store.setFolder("octo/widget", "relative/path")).toThrow(SettingsError);
-    expect(() => store.setFolder("octo/widget", join(root, "link", "..", "repo"))).toThrow(SettingsError);
+    expect(() => store.setFolder("octo/widget", `${root}/link/../repo`)).toThrow(SettingsError);
+    expect(() => store.setFolder("octo/widget", "/work\\link\\..\\repo")).toThrow(SettingsError);
     expect(() => store.patch({ editor: "emacs" as never })).toThrow(SettingsError);
     await writeFile(store.path, "{not json,}");
     expect(await store.read()).toEqual(emptySettings());

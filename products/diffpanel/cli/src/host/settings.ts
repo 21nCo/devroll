@@ -39,7 +39,7 @@ export function absoluteFolder(value: unknown, what: string): string {
     throw new SettingsError(`Expected an absolute folder path for ${what}`);
   }
   // Collapsing `..` would change the folder when an earlier segment is a symlink.
-  if (value.split("/").includes("..")) throw new SettingsError(`Expected a folder path without ".." for ${what}`);
+  if (value.split(/[\\/]/).includes("..")) throw new SettingsError(`Expected a folder path without ".." for ${what}`);
   return normalize(value).replace(/(.)\/+$/, "$1");
 }
 
