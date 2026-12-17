@@ -117,8 +117,11 @@ registerDevControl(
 );
 ```
 
-In every `vite build`, `iterbar()` swaps the package for a module that registers nothing, so production output has no
-dev controls, and `iterbar check` fails a build that still contains them. The
+In every `vite build`, `iterbar()` swaps the package's imports in the code the build bundles for a module that
+registers nothing, so production output has no dev controls, and `iterbar check` fails a build that still contains
+them. Import it only from your app's own code: a dependency that a server build leaves external (as it does with
+packages in `node_modules` by default) and that imports `@iterbar/controls` loads the development registry when the
+server runs, and `iterbar check` can't see it. The
 [controls README](https://github.com/21nCo/devroll/blob/main/products/iterbar/controls/README.md) covers every kind,
 the dev clock, presets and the production rules.
 
