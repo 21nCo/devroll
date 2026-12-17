@@ -1,0 +1,167 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { validateReviewRequest, type ReviewDecisions } from "diffpanel";
+import { z } from "zod";
+import { apiReviewId, type DaemonClient } from "./daemon-client.js";
+import { DiffpanelToolError } from "./errors.js";
+
+interface StoredReview {
+  request: { items: { id: string }[] };
+  decisions: ReviewDecisions;
+  progress: unknown[];
+  replies: unknown[];
+  cursor: number;
+}
+
+export interface ToolContext {
+  readonly server: McpServer;
+  readonly client: DaemonClient;
+  /** Receives unexpected errors, which agents only see as `internal`. */
+  readonly onError: (error: unknown) => void;
+}
+
+function success(structured: Record<string, unknown>): CallToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }], structuredContent: structured };
+}
+
+function failure(error: DiffpanelToolError): CallToolResult {
+  const body = { error: { code: error.code, message: error.message, ...error.details } };
+  return { isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}` }], structuredContent: body };
+}
+
+async function run(context: ToolContext, body: () => Promise<Record<string, unknown>>): Promise<CallToolResult> {
+  try {
+    return success(await body());
+  } catch (error) {
+    if (error instanceof DiffpanelToolError) return failure(error);
+    context.onError(error);
+    return failure(new DiffpanelToolError("internal", `Unexpected error: ${error instanceof Error ? error.message : String(error)}`));
+  }
+}
+
+/** Maps a daemon error code to another one for one call. */
+async function recode<T>(codes: Readonly<Record<string, [string, string]>>, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const mapped = error instanceof DiffpanelToolError ? codes[error.code] : undefined;
+    if (mapped) throw new DiffpanelToolError(mapped[0], mapped[1], {}, { cause: error });
+    throw error;
+  }
+}
+
+const reviewId = z.string().min(1).describe("The review's reviewId.");
+const itemId = z.string().min(1).describe("The item's id in the review request.");
+const note = z.string().optional().describe("A short note the owner sees next to the item's status.");
+
+/** `$.items[0].title: Required` is path `$.items[0].title`, rule `Required`. */
+function issue(line: string): { path: string; rule: string } {
+  const split = line.indexOf(": ");
+  return split < 0 ? { path: "$", rule: line } : { path: line.slice(0, split), rule: line.slice(split + 2) };
+}
+
+export function registerTools(context: ToolContext): void {
+  const { server, client } = context;
+  // What this session last read for each decided item: the action chosen and the event cursor of that read.
+  const reads = new Map<string, { actionId: string; cursor: number }>();
+  const key = (id: string, item: string) => JSON.stringify([id, item]);
+  const path = (id: string) => `/api/reviews/${apiReviewId(id)}`;
+  const find = async (id: string): Promise<StoredReview | null> => {
+    try {
+      return await client.request("GET", path(id)) as StoredReview;
+    } catch (error) {
+      if (error instanceof DiffpanelToolError && error.code === "not_found") return null;
+      throw error;
+    }
+  };
+  const read = async (id: string): Promise<StoredReview> => {
+    const stored = await find(id);
+    if (!stored) throw new DiffpanelToolError("review_not_found", `There is no review ${JSON.stringify(id)}.`);
+    return stored;
+  };
+  const requireItem = (stored: StoredReview, id: string) => {
+    if (!stored.request.items.some((item) => item.id === id)) {
+      throw new DiffpanelToolError("unknown_item", `The review has no item ${JSON.stringify(id)}.`);
+    }
+  };
+
+  server.registerTool("publish_review", {
+    title: "Publish a review",
+    description: "Validates a diffpanel.review/1 request, stores it as the review's next revision and returns its local URL. " +
+      "Decisions the owner already made on items that did not change carry over; clearedItemIds lists decided items the new revision reset. " +
+      "Post the URL where the ask lives. A validation failure lists each JSON path and rule; a revision that is not higher than the stored one fails with revision_not_newer.",
+    inputSchema: { request: z.record(z.string(), z.unknown()).describe("The diffpanel.review/1 request.") },
+  }, ({ request }) => run(context, async () => {
+    const validation = validateReviewRequest(request);
+    if (!validation.valid) {
+      const issues = validation.errors.map(issue);
+      throw new DiffpanelToolError("invalid_request", `The request is not a valid diffpanel.review/1: ${validation.errors.join("; ")}`, { issues });
+    }
+    const { reviewId: id, revision } = validation.request;
+    const prior = await find(id);
+    if (prior && revision <= prior.decisions.revision) {
+      throw new DiffpanelToolError("revision_not_newer", `Revision ${revision} is not higher than the stored revision ${prior.decisions.revision}.`);
+    }
+    const published = await recode({
+      invalid_revision: ["revision_not_newer", "The revision is not higher than the stored revision."],
+      revision_conflict: ["revision_not_newer", "The revision is not higher than the stored revision."],
+    }, () => client.request("POST", "/api/reviews", request)) as { snapshot: string; url: string; apiUrl: string };
+    const decided = (stored: StoredReview | null) => stored?.decisions.decisions.map((decision) => decision.itemId) ?? [];
+    const carriedOver = decided(await find(id));
+    return {
+      reviewId: id, revision, snapshot: published.snapshot, url: published.url,
+      carriedOverItemIds: carriedOver,
+      clearedItemIds: decided(prior).filter((itemId) => !carriedOver.includes(itemId)),
+    };
+  }));
+
+  server.registerTool("get_decisions", {
+    title: "Get decisions",
+    description: "Reads a review's current decisions (diffpanel.decisions/1), progress and replies without waiting. " +
+      "mark_working and mark_applied compare against what you read here.",
+    inputSchema: { reviewId },
+  }, ({ reviewId: id }) => run(context, async () => {
+    const { decisions, progress, replies, cursor } = await read(id);
+    for (const decision of decisions.decisions) reads.set(key(id, decision.itemId), { actionId: decision.actionId, cursor });
+    return { decisions, progress, replies, cursor };
+  }));
+
+  server.registerTool("list_reviews", {
+    title: "List reviews",
+    description: "Lists the reviews in the local library, newest first, with their local URLs.",
+    inputSchema: { state: z.enum(["open", "submitted"]).optional().describe("Only reviews in this state.") },
+  }, ({ state }) => run(context, async () => ({
+    reviews: await client.request("GET", `/api/reviews${state ? `?state=${state}` : ""}`),
+  })));
+
+  for (const [name, status, verb] of [["mark_working", "working", "is working on"], ["mark_applied", "applied", "has applied"]] as const) {
+    server.registerTool(name, {
+      title: status === "working" ? "Mark an item as being worked on" : "Mark an item as applied",
+      description: `Tells the owner the agent ${verb} the decision on an item. Read the review with get_decisions first. ` +
+        "Fails with decision_changed when the item's current action differs from the one you last read for it; read the review again and act on the new decision.",
+      inputSchema: { reviewId, itemId, note },
+    }, ({ reviewId: id, itemId: item, note: text }) => run(context, async () => {
+      const stored = await read(id);
+      requireItem(stored, item);
+      const seen = reads.get(key(id, item));
+      if (!seen) throw new DiffpanelToolError("decision_not_read", "Read the review with get_decisions before reporting progress on an item.");
+      const changed = () => new DiffpanelToolError("decision_changed", "The owner changed this item's decision since you read it. Read the review with get_decisions and act on the new decision.");
+      if (stored.decisions.decisions.find((decision) => decision.itemId === item)?.actionId !== seen.actionId) throw changed();
+      // The cursor of the read refuses a change made and undone since then.
+      await recode({ stale_decision: ["decision_changed", changed().message] }, () => client.request("POST", `${path(id)}/progress`, {
+        revision: stored.decisions.revision, itemId: item, decisionCursor: seen.cursor, status, note: text ?? null,
+      }));
+      return { reviewId: id, itemId: item, status };
+    }));
+  }
+
+  server.registerTool("reply", {
+    title: "Reply in an item's thread",
+    description: "Posts a reply in an item's thread, for the owner to read next to the item.",
+    inputSchema: { reviewId, itemId, text: z.string().min(1).describe("The reply.") },
+  }, ({ reviewId: id, itemId: item, text }) => run(context, async () => {
+    const stored = await read(id);
+    requireItem(stored, item);
+    return { reply: await client.request("POST", `${path(id)}/replies`, { revision: stored.decisions.revision, itemId: item, text }) };
+  }));
+}

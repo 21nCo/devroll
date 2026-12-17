@@ -289,6 +289,14 @@ program
     await serve(options);
   });
 
+program
+  .command("mcp")
+  .description("Run the Diffpanel MCP server on stdin and stdout for a coding agent.")
+  .action(async () => {
+    const { runMcp } = await import("./mcp/command.js");
+    await runMcp();
+  });
+
 program.parseAsync(process.argv).catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`diffpanel: ${message}\n`);
