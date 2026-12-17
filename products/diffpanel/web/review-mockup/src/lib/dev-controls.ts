@@ -23,6 +23,15 @@ export const HOSTS: { id: HostScenario; label: string }[] = [
 const STATE = "mockup.state";
 const HOST = "mockup.host";
 
+/** Values each control is being synced to, in run order. A run with one of them only records the URL's value. */
+const syncing = new Map<string, string[]>();
+const fromSync = (id: string, value: string) => {
+  const pending = syncing.get(id);
+  const at = pending?.indexOf(value) ?? -1;
+  if (at >= 0) pending!.splice(at, 1);
+  return at >= 0;
+};
+
 export interface MockupTarget {
   /** The state and host the URL shows now. */
   state(): Scenario;
@@ -37,11 +46,15 @@ export function registerMockupControls(target: MockupTarget): () => void {
   const off = [
     registerDevControl(
       { id: STATE, label: "Review state", group: "Mockup", kind: "select", options: SCENARIOS, initial: target.state() },
-      (state) => target.setState(state as Scenario),
+      (state) => {
+        if (!fromSync(STATE, state)) target.setState(state as Scenario);
+      },
     ),
     registerDevControl(
       { id: HOST, label: "Host", group: "Mockup", kind: "select", options: HOSTS, initial: target.host() },
-      (host) => target.setHost(host as HostScenario),
+      (host) => {
+        if (!fromSync(HOST, host)) target.setHost(host as HostScenario);
+      },
     ),
   ];
   // A re-registration keeps the state the registry remembered from the last one; the URL may have moved since.
@@ -51,12 +64,15 @@ export function registerMockupControls(target: MockupTarget): () => void {
 
 /**
  * Copies the URL's state and host into the controls when they differ. The registry has no way to set a select's state
- * without running it, so this runs the select; its handler finds the URL already there and changes nothing.
+ * without running it, so this runs the select, marked so its handler does not navigate: a choice queued ahead of it
+ * (a script, a preset) keeps its navigation, and the hashchange that follows syncs the control to it.
  */
 export function syncMockupControls(state: Scenario, host: HostScenario): void {
   const registry = getDevControlsRegistry();
   const shown = new Map(registry.list().map((c) => [c.id, c.state]));
   for (const [id, value] of [[STATE, state], [HOST, host]] as const) {
-    if (shown.has(id) && shown.get(id) !== value) registry.run(id, value).catch(() => {});
+    if (!shown.has(id) || shown.get(id) === value) continue;
+    syncing.set(id, [...(syncing.get(id) ?? []), value]);
+    registry.run(id, value).catch(() => fromSync(id, value));
   }
 }
