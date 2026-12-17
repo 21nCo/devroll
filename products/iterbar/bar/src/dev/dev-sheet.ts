@@ -478,12 +478,11 @@ export class DevSheet {
       if (draft === undefined) return;
       drafts.delete(draftKey);
       // Typed and changed back to what the field showed when editing began: nothing to apply, even if the state has
-      // moved on meanwhile.
-      if (draft.text === draft.baseline) return;
-      // An empty field (or a date not yet whole) runs with nothing, so the control refuses it and says what it takes.
+      // moved on meanwhile. Otherwise an empty field (or a date not yet whole) runs with nothing, so the control
+      // refuses it and says what it takes.
       const text = draft.text;
-      run({ value: text === "" ? null : kind === "number" ? Number(text) : text });
-      // The run is pending now, so the field's resting value is its input until it settles.
+      if (text !== draft.baseline) run({ value: text === "" ? null : kind === "number" ? Number(text) : text });
+      // Either way the field shows what it rests on now: the state, or the input of the run just started.
       update(latest);
     };
     field.addEventListener("input", () => {

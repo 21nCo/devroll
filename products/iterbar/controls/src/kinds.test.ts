@@ -115,6 +115,13 @@ describe("number controls", () => {
     await api.run("micro", 10000000.100004);
     await api.run("tiny", 3e-7);
     expect((await refusal(api.run("tiny", 3.5e-7))).code).toBe("invalid_input");
+    registry.register({ id: "sum", label: "Sum", kind: "number", options: { step: 0.1 }, initial: 48 * 0.1 }, () => {});
+    let sum = 0;
+    for (let i = 0; i < 100; i += 1) {
+      sum += 0.1;
+      await api.run("sum", sum);
+    }
+    expect(api.state("sum")).toBe(sum);
     expect((await refusal(api.run("micro", 10000000.1000045))).code).toBe("invalid_input");
     expect([api.state("stamp"), api.state("fine"), api.state("tenths")]).toEqual([1765929600000, 1000.00001, 10000000.2]);
   });

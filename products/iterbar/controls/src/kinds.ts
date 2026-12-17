@@ -137,16 +137,16 @@ export function dateProblem(bounds: DevControlBounds, value: unknown): string | 
 }
 
 /**
- * Whether `value` is `base` plus a whole number of `step`s. Numbers written with few decimals (0.1, 10000000.100004)
- * are compared exactly on the decimal grid; others allow only the rounding of the numbers involved (a few units in
- * the last place), never more than a hundredth of a step.
+ * Whether `value` is `base` plus a whole number of `step`s. Numbers written with few decimals (10000000.100004) that
+ * fall exactly on the decimal grid are taken; anything else is allowed only the rounding of the numbers involved (a
+ * few units in the last place, so `48 * 0.1` is on a 0.1 step), never more than a hundredth of a step.
  */
 function onStep(value: number, base: number, step: number): boolean {
   const places = Math.max(decimals(value), decimals(base), decimals(step));
   if (places <= 15) {
     const scale = 10 ** places;
     const [v, b, s] = [value, base, step].map((part) => Math.round(part * scale));
-    if ([v!, b!, s!, v! - b!].every((part) => Math.abs(part) <= Number.MAX_SAFE_INTEGER)) return (v! - b!) % s! === 0;
+    if ([v!, b!, s!, v! - b!].every((part) => Math.abs(part) <= Number.MAX_SAFE_INTEGER) && (v! - b!) % s! === 0) return true;
   }
   const nearest = base + Math.round((value - base) / step) * step;
   const rounding = 16 * Number.EPSILON * (Math.abs(value) + Math.abs(base));

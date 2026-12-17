@@ -947,6 +947,29 @@ describe("number and date controls", () => {
     expect(field.value).toBe("10");
   });
 
+  it("shows the latest state after Enter on a number changed back to where editing began", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    field.focus();
+    for (const value of ["6", "5"]) {
+      field.value = value;
+      field.dispatchEvent(new Event("input"));
+    }
+    await registry.run("n", 10);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(field.value).toBe("10");
+    for (const value of ["6", "5"]) {
+      field.value = value;
+      field.dispatchEvent(new Event("input"));
+    }
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(handler.mock.calls).toEqual([[10], [5]]);
+  });
+
   it("shows the run still going, not a refused one made meanwhile", async () => {
     const { registry } = setup();
     let release!: () => void;
