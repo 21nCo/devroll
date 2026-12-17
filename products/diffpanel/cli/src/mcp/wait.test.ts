@@ -202,9 +202,25 @@ describe("wait_for_decisions", () => {
     expect((await waiting).events).toMatchObject([{ kind: "decided", itemId: "east" }]);
   });
 
+  it("does not remember what a cancelled wait read", async () => {
+    await ok("publish_review", { request: fixture() });
+    await owner("decide", { itemId: "east", actionId: "now" });
+    const read = await ok("get_decisions", { reviewId });
+    const cancel = new AbortController();
+    const cancelled = client.callTool({ name: "wait_for_decisions", arguments: { reviewId, cursor: encodeCursor(reviewId, read.cursor), timeoutSeconds: 30 } },
+      undefined, { signal: cancel.signal });
+    const settled = cancelled.then(() => "done", () => "cancelled");
+    await sleep(300);
+    cancel.abort();
+    expect(await settled).toBe("cancelled");
+    await owner("change", { itemId: "east", actionId: "later", comment: "Next week." });
+    await sleep(500);
+    expect(await errorOf("mark_applied", { reviewId, itemId: "east" })).toMatchObject({ code: "decision_changed" });
+  });
+
   it("refuses a cursor that is unreadable or from another review", async () => {
     await ok("publish_review", { request: fixture() });
-    for (const cursor of ["nope", "", "e30", encodeCursor("other", 3), Buffer.from("[1]").toString("base64url"),
+    for (const cursor of ["nope", "", "e30", encodeCursor("other", 3), Buffer.from("[1]").toString("base64url"), Buffer.from([0x7b, 0x22, 0x72, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]).toString("base64url"),
       Buffer.from(JSON.stringify({ r: reviewId, s: -1 })).toString("base64url")]) {
       expect(await errorOf("wait_for_decisions", { reviewId, cursor })).toMatchObject({ code: "invalid_cursor" });
     }

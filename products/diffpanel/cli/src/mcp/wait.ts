@@ -7,6 +7,7 @@ const DEFAULT_TIMEOUT_SECONDS = 600;
 const MAX_TIMEOUT_SECONDS = 1800;
 // After the first event that wakes the agent, events that follow at once go into the same return.
 const BATCH_IDLE_MS = 150;
+const HEARTBEAT_MS = 20_000;
 // The owner's changes. The agent's own progress and replies never wake it.
 const WAKING = new Set(["decided", "changed", "cleared", "refresh_requested", "submitted", "reopened"]);
 
@@ -26,7 +27,7 @@ export function decodeCursor(reviewId: string, cursor: string): number {
   try {
     const bytes = Buffer.from(cursor, "base64url");
     if (bytes.toString("base64url") !== cursor) throw invalid();
-    value = JSON.parse(bytes.toString("utf8"));
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw invalid();
   }
@@ -49,7 +50,7 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
       timeoutSeconds: z.number().int().min(1).max(MAX_TIMEOUT_SECONDS).optional()
         .describe(`How long to wait; default ${DEFAULT_TIMEOUT_SECONDS}, at most ${MAX_TIMEOUT_SECONDS}.`),
     },
-  }, ({ reviewId: id, cursor, timeoutSeconds }) => deps.run(async () => {
+  }, ({ reviewId: id, cursor, timeoutSeconds }, extra) => deps.run(async () => {
     const after = cursor === undefined ? null : decodeCursor(id, cursor);
     const events: DaemonEvent[] = [];
     let seen = after ?? 0;
@@ -60,6 +61,17 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
     }
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), (timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000);
+    // A cancelled call, or a closed connection, ends the wait without reading: the caller never sees that answer.
+    const stop = () => abort.abort();
+    extra.signal.addEventListener("abort", stop, { once: true });
+    // A client that asked for progress resets its own request timeout with each heartbeat.
+    const progressToken = extra._meta?.progressToken;
+    let beats = 0;
+    const heartbeat = progressToken === undefined ? undefined : setInterval(() => {
+      beats += 1;
+      void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: beats, message: "Waiting for the owner" } })
+        .catch(() => undefined);
+    }, HEARTBEAT_MS);
     const stream = client.events(`/api/reviews/${apiReviewId(id)}`, after, abort.signal);
     try {
       for (;;) {
@@ -83,9 +95,12 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
       }
     } finally {
       clearTimeout(timer);
+      clearInterval(heartbeat);
+      extra.signal.removeEventListener("abort", stop);
       abort.abort();
       await stream.return(undefined).catch(() => undefined);
     }
+    if (extra.signal.aborted) throw new DiffpanelToolError("cancelled", "The wait was cancelled.");
     // The agent's own events it skipped stay behind the cursor, so a timeout returns the cursor it was given.
     if (events.length === 0) outcome = "timeout";
     // Read after the events: the decisions are current, and the cursor names the last event returned.
