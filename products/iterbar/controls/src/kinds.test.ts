@@ -104,12 +104,18 @@ describe("number controls", () => {
     registry.register({ id: "stamp", label: "Stamp", kind: "number", options: { step: 1000 } }, () => {});
     registry.register({ id: "fine", label: "Fine", kind: "number", options: { min: 1000, step: 0.00001 } }, () => {});
     registry.register({ id: "tenths", label: "Tenths", kind: "number", options: { min: 10000000.1, step: 0.1 } }, () => {});
+    registry.register({ id: "micro", label: "Micro", kind: "number", options: { min: 10000000.1, step: 0.000001 } }, () => {});
+    registry.register({ id: "tiny", label: "Tiny", kind: "number", options: { step: 1e-7 } }, () => {});
 
     expect((await refusal(api.run("big", 1000000000.5))).code).toBe("invalid_input");
     expect((await refusal(api.run("stamp", 1765929600500))).code).toBe("invalid_input");
     await api.run("stamp", 1765929600000);
     await api.run("fine", 1000.00001);
     await api.run("tenths", 10000000.2);
+    await api.run("micro", 10000000.100004);
+    await api.run("tiny", 3e-7);
+    expect((await refusal(api.run("tiny", 3.5e-7))).code).toBe("invalid_input");
+    expect((await refusal(api.run("micro", 10000000.1000045))).code).toBe("invalid_input");
     expect([api.state("stamp"), api.state("fine"), api.state("tenths")]).toEqual([1765929600000, 1000.00001, 10000000.2]);
   });
 

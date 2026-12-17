@@ -137,11 +137,26 @@ export function dateProblem(bounds: DevControlBounds, value: unknown): string | 
 }
 
 /**
- * Whether `value` is `base` plus a whole number of `step`s. The allowance covers only the rounding of decimal steps
- * such as 0.1 (a few units in the last place of the numbers involved), and is never more than a thousandth of a step.
+ * Whether `value` is `base` plus a whole number of `step`s. Numbers written with few decimals (0.1, 10000000.100004)
+ * are compared exactly on the decimal grid; others allow only the rounding of the numbers involved (a few units in
+ * the last place), never more than a hundredth of a step.
  */
 function onStep(value: number, base: number, step: number): boolean {
+  const places = Math.max(decimals(value), decimals(base), decimals(step));
+  if (places <= 15) {
+    const scale = 10 ** places;
+    const [v, b, s] = [value, base, step].map((part) => Math.round(part * scale));
+    if ([v!, b!, s!, v! - b!].every((part) => Math.abs(part) <= Number.MAX_SAFE_INTEGER)) return (v! - b!) % s! === 0;
+  }
   const nearest = base + Math.round((value - base) / step) * step;
   const rounding = 16 * Number.EPSILON * (Math.abs(value) + Math.abs(base));
-  return Math.abs(value - nearest) <= Math.min(step * 1e-3, Math.max(step * 1e-9, rounding));
+  return Math.abs(value - nearest) <= Math.min(step * 1e-2, Math.max(step * 1e-9, rounding));
+}
+
+/** How many decimals `value` is written with, or `Infinity` when JavaScript writes it with an exponent. */
+function decimals(value: number): number {
+  const text = String(value);
+  if (/e/i.test(text)) return Number.POSITIVE_INFINITY;
+  const point = text.indexOf(".");
+  return point === -1 ? 0 : text.length - point - 1;
 }

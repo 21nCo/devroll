@@ -189,7 +189,7 @@ export class DevSheet {
   /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
   readonly #timeDrafts = new Map<string, string>();
   /** Numbers and dates typed and not committed yet, per kind and control id; kept across rebuilds. */
-  readonly #fieldDrafts = new Map<string, string>();
+  readonly #fieldDrafts = new Map<string, { text: string; baseline: string }>();
   /** A focused part a rebuild removed, and the element that took focus instead: it comes back if the part does. */
   #lostFocus: { key: string; holder: HTMLElement | null } | null = null;
   #nextId = 0;
@@ -468,6 +468,8 @@ export class DevSheet {
     const draftKey = focusKey(kind, control.id);
     /** The value the field shows when there is no draft: the state, or the input of a run still going. */
     let shown = "";
+    /** The control as last shown, for redrawing the field when a commit or blur leaves it. */
+    let latest = control;
     /** Keys are editing the date's parts, so a `change` is a step of the typing, not a choice. */
     let typing = false;
     const commit = () => {
@@ -475,11 +477,18 @@ export class DevSheet {
       const draft = drafts.get(draftKey);
       if (draft === undefined) return;
       drafts.delete(draftKey);
-      if (draft === shown) return;
+      // Typed and changed back to what the field showed when editing began: nothing to apply, even if the state has
+      // moved on meanwhile.
+      if (draft.text === draft.baseline) return;
       // An empty field (or a date not yet whole) runs with nothing, so the control refuses it and says what it takes.
-      run({ value: draft === "" ? null : kind === "number" ? Number(draft) : draft });
+      const text = draft.text;
+      run({ value: text === "" ? null : kind === "number" ? Number(text) : text });
+      // The run is pending now, so the field's resting value is its input until it settles.
+      update(latest);
     };
-    field.addEventListener("input", () => drafts.set(draftKey, field.value));
+    field.addEventListener("input", () => {
+      drafts.set(draftKey, { text: field.value, baseline: drafts.get(draftKey)?.baseline ?? shown });
+    });
     field.addEventListener("keydown", (event) => {
       if (event.key === "Enter") commit();
       else if (/^(?:\d|Backspace|Delete|Arrow\w+)$/.test(event.key)) typing = true;
@@ -487,7 +496,6 @@ export class DevSheet {
     field.addEventListener("change", () => {
       if (kind === "number" || !typing) commit();
     });
-    let latest = control;
     field.addEventListener("blur", () => {
       commit();
       update(latest);
@@ -499,7 +507,7 @@ export class DevSheet {
       shown = typeof value === "number" || typeof value === "string" ? String(value) : "";
       const draft = drafts.get(draftKey);
       const editing = draft !== undefined && (field.getRootNode() as Document | ShadowRoot).activeElement === field;
-      const text = draft ?? shown;
+      const text = draft?.text ?? shown;
       if (!editing && field.value !== text) field.value = text;
       const last = this.#statuses.get(control.id);
       field.setAttribute("aria-invalid", String(last?.ok === false && last.refused === true));

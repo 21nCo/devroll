@@ -905,6 +905,48 @@ describe("number and date controls", () => {
     expect(handler.mock.calls).toEqual([[42]]);
   });
 
+  it("applies a number changed back while the run of the one before is still going", async () => {
+    const { registry } = setup();
+    const calls: number[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, (value) => (calls.push(value), held));
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    for (const value of ["8", "5"]) {
+      field.value = value;
+      field.dispatchEvent(new Event("input"));
+      field.dispatchEvent(new Event("change"));
+    }
+    release();
+    await settle();
+    await settle();
+    expect(calls).toEqual([8, 5]);
+    expect(registry.state("n")).toBe(5);
+    expect(field.value).toBe("5");
+  });
+
+  it("applies nothing for a number changed back to where editing began, though an agent ran it meanwhile", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    field.focus();
+    for (const value of ["6", "5"]) {
+      field.value = value;
+      field.dispatchEvent(new Event("input"));
+    }
+    await registry.run("n", 10);
+    field.blur();
+    await settle();
+    expect(handler.mock.calls).toEqual([[10]]);
+    expect(registry.state("n")).toBe(10);
+    expect(field.value).toBe("10");
+  });
+
   it("shows the run still going, not a refused one made meanwhile", async () => {
     const { registry } = setup();
     let release!: () => void;
