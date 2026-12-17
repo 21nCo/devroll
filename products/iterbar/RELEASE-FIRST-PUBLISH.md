@@ -295,9 +295,12 @@ From the second version on, nothing is published by hand:
 
 1. In one reviewed PR, set every Iterbar `package.json` version (nine from 0.4.0, with `@iterbar/controls`) to the new version (with any README updates)
    and merge it.
-2. For 0.4.0 only, the first release of `@iterbar/controls`: before its tag, a maintainer claims its name with the
-   `0.0.0` placeholder (the one hand publish, which carries no code) and adds its trusted publisher (the root README, Publishing packages), then push its tag within the 2 days npm allows.
-   Also check that the five framework packages' trusted publishers (step 4 above) haven't expired.
+2. For 0.4.0 only, the first release of `@iterbar/controls`: a maintainer claims its name with the `0.0.0`
+   placeholder (the one hand publish, which carries no code). Add its trusted publisher (the root README, Publishing
+   packages) only once `@iterbar/variants` is on npm at the new version, then push the controls tag straight away:
+   npm expires a trusted publisher that hasn't completed a publish within 2 days of being added, so the controls run
+   must finish publishing inside that window. Also check, before the first tag, that the five framework packages'
+   trusted publishers (step 4 above) haven't expired.
 3. Push the tags in release order, waiting for each run to publish before the next: `iterbar-core-v<version>`,
    `iterbar-cli-v<version>`, `iterbar-variants-v<version>`, `iterbar-controls-v<version>`, `iterbar-bar-v<version>`, `iterbar-vite-v<version>`,
    `iterbar-react-v<version>`, `iterbar-svelte-v<version>`, then `iterbar-v<version>`.
