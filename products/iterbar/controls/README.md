@@ -216,3 +216,13 @@ code, so keep dev-only data inside the inline handler or behind
 contains the registry or imports the package at runtime. Production source
 maps with `sourcesContent` still carry the app's own source, handlers
 included.
+
+Import `@iterbar/controls` only from the app's own code, the code its build
+bundles. The swap and `iterbar check` cover only the imports the build
+resolves. A server build leaves packages in `node_modules` external by
+default, so if a dependency the server build keeps external imports
+`@iterbar/controls`, Node loads that import when the server runs, with the
+development registry, and `iterbar check` can't see it. If a package of your
+own must import it, list that package in `ssr.noExternal` so the build
+bundles it, or run the server with `node --conditions=production`, which
+selects the production module.

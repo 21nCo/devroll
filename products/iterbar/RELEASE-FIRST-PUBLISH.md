@@ -1,5 +1,9 @@
 # First publish of the Iterbar framework packages
 
+This is the runbook of the 0.3.0 first publish, kept for reference: those five packages are on npm now. A later
+release follows [Every later release](#every-later-release-oidc-only). `@iterbar/controls`, first released at 0.4.0,
+takes the repository's placeholder route instead (the root README, Publishing packages).
+
 `@iterbar/variants`, `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte` aren't on npm yet. The
 repository is ready to release them: each one is in `release-packages.json` and `publish-tag.yml`, at the version
 `iterbar`, `@iterbar/core` and `@iterbar/cli` share. But npm can only attach a trusted publisher to a package that
@@ -289,10 +293,10 @@ now being on npm:
 
 From the second version on, nothing is published by hand:
 
-1. In one reviewed PR, set all eight Iterbar `package.json` versions to the new version (with any README updates)
+1. In one reviewed PR, set every Iterbar `package.json` version (nine from 0.4.0, with `@iterbar/controls`) to the new version (with any README updates)
    and merge it.
 2. Push the tags in release order, waiting for each run to publish before the next: `iterbar-core-v<version>`,
-   `iterbar-cli-v<version>`, `iterbar-variants-v<version>`, `iterbar-bar-v<version>`, `iterbar-vite-v<version>`,
+   `iterbar-cli-v<version>`, `iterbar-variants-v<version>`, `iterbar-controls-v<version>`, `iterbar-bar-v<version>`, `iterbar-vite-v<version>`,
    `iterbar-react-v<version>`, `iterbar-svelte-v<version>`, then `iterbar-v<version>`.
 3. The workflow refuses a tag whose Iterbar dependencies aren't on npm at that version yet, so a tag pushed out of
    order fails before publishing anything. Re-run it from the workflow's manual dispatch, on that tag, once the

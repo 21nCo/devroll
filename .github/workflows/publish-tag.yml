@@ -13,6 +13,7 @@ on:
       - 'iterbar-core-v*.*.*'
       - 'iterbar-cli-v*.*.*'
       - 'iterbar-variants-v*.*.*'
+      - 'iterbar-controls-v*.*.*'
       - 'iterbar-bar-v*.*.*'
       - 'iterbar-vite-v*.*.*'
       - 'iterbar-react-v*.*.*'
@@ -87,7 +88,7 @@ jobs:
         # Every Iterbar package is released at one version, and pnpm packs a workspace reference as that exact version
         # (iterbar also runs @iterbar/cli, its optional peer, at its own version). So each workspace package it depends
         # on, or names as a peer, must be at this version and already on npm: release them first, in the order
-        # core, cli, variants, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
+        # core, cli, variants, controls, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
         # @diffpanel/cli pins diffpanel the same way (diffpanel's command runs @diffpanel/cli at its own version), so
         # diffpanel is released first at the same version, then @diffpanel/cli.
         run: |
