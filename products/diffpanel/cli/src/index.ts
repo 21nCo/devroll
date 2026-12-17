@@ -5,6 +5,7 @@ import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
 import { captureReview, type CaptureRequest } from "@diffpanel/git";
 import { DiffpanelStore, defaultDiffpanelHome } from "@diffpanel/storage";
+import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment, probeLinear } from "./basis/linear-basis.js";
 
 // Run by the diffpanel package's command through npm: `npm exec` starts a command in an npm workspace package's own
 // folder, not the folder it was run from. Back to that folder before any option reads the current directory, so a
@@ -253,15 +254,17 @@ program
   .command("doctor")
   .description("Print the local Diffpanel installation and storage configuration.")
   .option("--verify", "Verify saved runs and collect unreferenced blobs")
+  .option("--linear", `Read one issue with ${LINEAR_KEY_VARIABLE} to show whether the key works`)
   .option("--json", "Print JSON")
   .action(async (options) => {
+    const linear = options.linear ? await probeLinear({ apiKey: linearKeyFromEnvironment() }) : undefined;
     const store = await DiffpanelStore.open(undefined, { recover: !options.verify });
     try {
       const recovery = options.verify ? await store.recover() : store.lastRecoveryReport;
       const runs = store.listRuns(undefined, true);
       const failedRunIds = runs.filter((run) => run.status === "failed").map((run) => run.runId);
       const report = {
-        ok: failedRunIds.length === 0 && (recovery?.failedRunIds.length ?? 0) === 0,
+        ok: failedRunIds.length === 0 && (recovery?.failedRunIds.length ?? 0) === 0 && (linear?.ok ?? true),
         node: process.version,
         platform: process.platform,
         home: defaultDiffpanelHome(),
@@ -269,6 +272,7 @@ program
         runs: runs.length,
         failedRunIds,
         recovery,
+        ...(linear && { linear }),
       };
       process.stdout.write(options.json
         ? `${JSON.stringify(report, null, 2)}\n`

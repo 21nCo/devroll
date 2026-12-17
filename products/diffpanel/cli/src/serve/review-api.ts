@@ -5,7 +5,8 @@ import {
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
-import { checkGitBases, freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
+import { checkBases } from "../basis/combine.js";
+import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
 
@@ -268,7 +269,7 @@ async function recheck(
   }
   // A damaged settings file must not hide the check: every repository is then "no folder".
   const folderOf = await folderLookup(host).catch(() => () => null);
-  const items = await checkGitBases(current.request, folderOf, shutdown);
+  const items = await checkBases(current.request, folderOf, host.linear ?? {}, shutdown);
   const freshness = freshnessOf(items);
   const before = new Set(current.decisions.stale);
   return { freshness, newlyStale: freshness.stale.filter((id) => !before.has(id)), items };

@@ -16,6 +16,7 @@ import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
 import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
+import { linearKeyFromEnvironment } from "../basis/linear-basis.js";
 import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { servePage } from "./web.js";
@@ -84,6 +85,7 @@ export async function startReviewDaemon({
   const host: HostServices = {
     scanner: new HostScanner(),
     settings: new SettingsStore(home),
+    linear: { apiKey: linearKeyFromEnvironment() },
     async capturedRoots() {
       // A busy or damaged run library must not stop the repository list.
       try {
