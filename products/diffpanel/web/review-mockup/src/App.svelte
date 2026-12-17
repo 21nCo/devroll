@@ -89,18 +89,20 @@
   $effect(() => {
     if (!import.meta.env.DEV || !onReview) return;
     return untrack(() =>
-      registerMockupControls({
-        state: () => route.state,
-        host: () => route.host,
-        setState: (s) => {
-          const now = parse();
-          if (isReview(now.page) && now.state !== s) go(now.page, s, now.host);
+      registerMockupControls(
+        {
+          setState: (s) => {
+            const now = parse();
+            if (isReview(now.page) && now.state !== s) go(now.page, s, now.host);
+          },
+          setHost: (h) => {
+            const now = parse();
+            if (isReview(now.page) && now.host !== h) go(now.page, now.state, h);
+          },
         },
-        setHost: (h) => {
-          const now = parse();
-          if (isReview(now.page) && now.host !== h) go(now.page, now.state, h);
-        },
-      }),
+        route.state,
+        route.host,
+      ),
     );
   });
 </script>
