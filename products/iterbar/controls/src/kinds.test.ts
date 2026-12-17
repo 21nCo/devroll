@@ -109,6 +109,10 @@ describe("number controls", () => {
 
     expect((await refusal(api.run("big", 1000000000.5))).code).toBe("invalid_input");
     expect((await refusal(api.run("stamp", 1765929600500))).code).toBe("invalid_input");
+    expect((await refusal(api.run("stamp", 1765929600000005))).code).toBe("invalid_input");
+    registry.register({ id: "huge", label: "Huge", kind: "number", options: { step: 1e12 } }, () => {});
+    expect((await refusal(api.run("huge", 1))).code).toBe("invalid_input");
+    await api.run("huge", 3e12);
     await api.run("stamp", 1765929600000);
     await api.run("fine", 1000.00001);
     await api.run("tenths", 10000000.2);

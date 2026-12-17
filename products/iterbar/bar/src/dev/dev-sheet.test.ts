@@ -928,18 +928,27 @@ describe("number and date controls", () => {
     expect(field.value).toBe("5");
   });
 
-  it("applies nothing for a number changed back to where editing began, though an agent ran it meanwhile", async () => {
+  /** A number control at 5 whose field is typed to 6 and back to 5 while an agent runs it with 10. */
+  async function changedBackWhileAgentRuns() {
     const { registry } = setup();
     const handler = vi.fn();
     registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, handler);
     const { root } = mount();
     const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    const typeBack = () => {
+      for (const value of ["6", "5"]) {
+        field.value = value;
+        field.dispatchEvent(new Event("input"));
+      }
+    };
     field.focus();
-    for (const value of ["6", "5"]) {
-      field.value = value;
-      field.dispatchEvent(new Event("input"));
-    }
+    typeBack();
     await registry.run("n", 10);
+    return { registry, handler, field, typeBack };
+  }
+
+  it("applies nothing for a number changed back to where editing began, though an agent ran it meanwhile", async () => {
+    const { registry, handler, field } = await changedBackWhileAgentRuns();
     field.blur();
     await settle();
     expect(handler.mock.calls).toEqual([[10]]);
@@ -948,23 +957,10 @@ describe("number and date controls", () => {
   });
 
   it("shows the latest state after Enter on a number changed back to where editing began", async () => {
-    const { registry } = setup();
-    const handler = vi.fn();
-    registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, handler);
-    const { root } = mount();
-    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
-    field.focus();
-    for (const value of ["6", "5"]) {
-      field.value = value;
-      field.dispatchEvent(new Event("input"));
-    }
-    await registry.run("n", 10);
+    const { handler, field, typeBack } = await changedBackWhileAgentRuns();
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(field.value).toBe("10");
-    for (const value of ["6", "5"]) {
-      field.value = value;
-      field.dispatchEvent(new Event("input"));
-    }
+    typeBack();
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(handler.mock.calls).toEqual([[10], [5]]);
