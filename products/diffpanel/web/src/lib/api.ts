@@ -81,9 +81,9 @@ export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
 ): ReviewClient {
-  async function getJson<T>(path: string): Promise<T | null> {
+  async function getJson<T>(path: string, missing: "null" | "error"): Promise<T | null> {
     const response = await fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
-    if (response.status === 404) return null;
+    if (response.status === 404 && missing === "null") return null;
     if (!response.ok) {
       let message = `Diffpanel answered ${response.status}`;
       try {
@@ -99,10 +99,11 @@ export function createReviewClient(
 
   return {
     async listReviews() {
-      return await getJson<ReviewSummary[]>("/api/reviews") ?? [];
+      // The daemon answers an empty library with an empty list, so a 404 here means the API is missing.
+      return (await getJson<ReviewSummary[]>("/api/reviews", "error"))!;
     },
     getReview(reviewId) {
-      return getJson<StoredReview>(`/api/reviews/${apiReviewSegment(reviewId)}`);
+      return getJson<StoredReview>(`/api/reviews/${apiReviewSegment(reviewId)}`, "null");
     },
     watch(reviewId, cursor, { onevent, onstatus }) {
       const source = openEvents(`/api/reviews/${apiReviewSegment(reviewId)}/events?cursor=${cursor}`);
