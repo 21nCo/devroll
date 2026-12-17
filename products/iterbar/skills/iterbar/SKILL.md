@@ -99,9 +99,11 @@ step 1 and step 7 say.
    (successful runs and time runs, in the order they started, each with its `input`, when it ran and whether the user or
    an agent ran it) and the dev `clock`. To see what the user saw, replay it on a freshly loaded dev page, never on the
    page the user is working in: actions are not undone, so replaying them where they already ran applies them twice.
-   Open or reload the page yourself so it is the newest connected page (`run_control` goes to that one), or pass its
-   `pageUrl`, and use a fresh page for each comment you replay. Then: first `run_control` each select, toggle, number,
-   date or time control that has no run in `actions`, with its state (`{ time, frozen }` for a time control); then
+   Open the page yourself at a URL the user's tab does not have (the same page with an extra unused query parameter,
+   say) and pass that `pageUrl` on every `run_control`, so no call reaches the user's tab even if it reloads; use a
+   fresh page for each comment you replay. Then read its states with `get_control_state`: first `run_control` each
+   select, toggle, number, date or time control that has no run in `actions` and whose state differs from the
+   snapshot, with the snapshot's state (`{ time, frozen }` for a time control); then
    `run_control` each action in order with its `input` (a time run whose handler failed may fail again: the clock still
    moves, so go on); then `run_control` any of those controls whose state still differs. Skip value controls, which are
    read-only, and any value shown as `{ "iterbar.truncated": true }`. A time input given as a time of day or a relative
