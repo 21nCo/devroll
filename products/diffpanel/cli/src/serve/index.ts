@@ -10,11 +10,13 @@ import { processIdentityStatus } from "@devfn/processes";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
-import { defaultDiffpanelHome } from "@diffpanel/storage";
+import { defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
 import { HostScanner } from "../host/editors.js";
+import { SettingsStore } from "../host/settings.js";
+import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { servePage } from "./web.js";
 
@@ -79,7 +81,18 @@ export async function startReviewDaemon({
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();
-  const host = new HostScanner();
+  const host: HostServices = {
+    scanner: new HostScanner(),
+    settings: new SettingsStore(home),
+    async capturedRoots() {
+      // A busy or damaged run library must not stop the repository list.
+      try {
+        return DiffpanelStore.readRepositoryRoots(home);
+      } catch {
+        return [];
+      }
+    },
+  };
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;

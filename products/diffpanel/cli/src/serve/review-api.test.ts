@@ -215,6 +215,28 @@ describe("Diffpanel review HTTP contract", () => {
     expect((await call("/api/host", {}, false)).status).toBe(401);
   });
 
+  it("saves host settings and repository folders across a daemon restart", async () => {
+    const json = { "content-type": "application/json" };
+    const put = (path: string, body: unknown) => call(path, { method: "PUT", headers: json, body: JSON.stringify(body) });
+    const folder = join(home, "checkout");
+    expect((await put("/api/settings", { roots: [join(home, "code")], editor: "zed" })).status).toBe(200);
+    expect((await put("/api/repositories/folder", { repository: "octo/widget", folder })).status).toBe(200);
+    expect((await put("/api/settings", { editor: "emacs" })).status).toBe(400);
+    expect((await put("/api/repositories/folder", { repository: "../x", folder })).status).toBe(400);
+    expect((await put("/api/repositories/folder", { repository: "octo/widget", folder: "relative" })).status).toBe(400);
+    expect((await call("/api/settings", { method: "PUT", body: "{}" })).status).toBe(415);
+    await daemon.close();
+    await startOnEphemeralPort();
+    const settings = await (await call("/api/settings")).json() as { editor: string; roots: string[]; currentEditor: string | null };
+    expect(settings).toMatchObject({ editor: "zed", roots: [join(home, "code")] });
+    const report = await (await call("/api/repositories")).json();
+    expect(report).toEqual({
+      kind: "diffpanel.repositories/1",
+      repositories: [{ repository: "octo/widget", folder, source: "set" }],
+    });
+    expect((await call("/api/settings", {}, false)).status).toBe(401);
+  });
+
   it("persists decisions and streams the review lifecycle in order, including on resume", async () => {
     await seed();
     const stream = await subscribe();

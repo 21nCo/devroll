@@ -1,0 +1,97 @@
+import {
+  invalidRequest, sendJson, readBody, decodeUtf8, mediaType,
+  type LocalDaemonInfo, type LocalRouteContext,
+} from "@devroll/local-daemon";
+import type { HttpMethod } from "@superfunctions/http";
+import { editorIds } from "diffpanel";
+import type { HostScanner } from "./editors.js";
+import { reportRepositories } from "./repositories.js";
+import { resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
+
+export interface HostServices {
+  scanner: HostScanner;
+  settings: SettingsStore;
+  /** Repository roots Diffpanel has captured runs from. */
+  capturedRoots: () => Promise<string[]>;
+}
+
+export type HostRoute = "host" | "rescan" | "settings" | "update-settings" | "repositories" | "set-folder";
+
+export const hostRoutes: ReadonlyArray<{ name: HostRoute; method: HttpMethod; path: string }> = [
+  { name: "host", method: "GET", path: "/api/host" },
+  { name: "rescan", method: "POST", path: "/api/host/rescan" },
+  { name: "settings", method: "GET", path: "/api/settings" },
+  { name: "update-settings", method: "PUT", path: "/api/settings" },
+  { name: "repositories", method: "GET", path: "/api/repositories" },
+  { name: "set-folder", method: "PUT", path: "/api/repositories/folder" },
+];
+
+type Context = LocalRouteContext<LocalDaemonInfo>;
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+async function readJson(request: Context["request"]): Promise<Record<string, unknown>> {
+  if (mediaType(request) !== "application/json") throw invalidRequest("Expected application/json", 415);
+  let body: unknown;
+  try {
+    body = JSON.parse(decodeUtf8(await readBody(request, MAX_BODY_BYTES), "Request body"));
+  } catch (error) {
+    if (error instanceof SyntaxError) throw invalidRequest("Invalid JSON body");
+    throw error;
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw invalidRequest("Expected a JSON object");
+  return body as Record<string, unknown>;
+}
+
+function settingsView(settings: HostSettings, currentEditor: string | null) {
+  return { ...settings, currentEditor };
+}
+
+async function repositoryReport(host: HostServices) {
+  const report = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots() });
+  await host.settings.remember(report.repositories.map((entry) => entry.repository));
+  return report;
+}
+
+export async function handleHostRoute(route: HostRoute, { request, response, headers }: Context, host: HostServices) {
+  const reply = (body: unknown) => sendJson(response, 200, body, headers);
+  try {
+    switch (route) {
+      case "host":
+      case "rescan": {
+        const info = await (route === "host" ? host.scanner.get() : host.scanner.rescan());
+        return reply({ ...info, currentEditor: resolveEditor(await host.settings.read(), info) });
+      }
+      case "settings": {
+        const [settings, info] = await Promise.all([host.settings.read(), host.scanner.get()]);
+        return reply(settingsView(settings, resolveEditor(settings, info)));
+      }
+      case "update-settings": {
+        const body = await readJson(request);
+        const { editor, roots } = body;
+        if (editor !== undefined && editor !== null && !(editorIds as readonly unknown[]).includes(editor)) {
+          throw invalidRequest("Unknown editor");
+        }
+        if (roots !== undefined && (!Array.isArray(roots) || roots.some((root) => typeof root !== "string"))) {
+          throw invalidRequest("Expected roots as a list of folders");
+        }
+        const settings = await host.settings.patch({
+          ...(editor !== undefined && { editor: editor as typeof editorIds[number] | null }),
+          ...(roots !== undefined && { roots: roots as string[] }),
+        });
+        return reply(settingsView(settings, resolveEditor(settings, await host.scanner.get())));
+      }
+      case "repositories": return reply(await repositoryReport(host));
+      case "set-folder": {
+        const { repository, folder } = await readJson(request);
+        if (typeof repository !== "string") throw invalidRequest("Expected a repository");
+        if (folder !== null && typeof folder !== "string") throw invalidRequest("Expected a folder or null");
+        await host.settings.setFolder(repository, folder);
+        return reply(await repositoryReport(host));
+      }
+    }
+  } catch (error) {
+    if (error instanceof SettingsError) throw invalidRequest(error.message);
+    throw error;
+  }
+}

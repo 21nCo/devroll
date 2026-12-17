@@ -89,6 +89,23 @@ export class DiffpanelStore {
     }
   }
 
+  /**
+   * The distinct repository roots of every run, archived included. Reads the library without
+   * migrating or recovering it, and gives up quickly when a writer holds it. A missing library has no roots.
+   */
+  static readRepositoryRoots(home = defaultDiffpanelHome()): string[] {
+    const databasePath = resolveDatabasePath(home);
+    if (!existsSync(databasePath)) return [];
+    const database = new Database(databasePath, { readonly: true, fileMustExist: true });
+    try {
+      database.pragma("busy_timeout = 1000");
+      return (database.prepare("SELECT DISTINCT root_path FROM runs ORDER BY root_path").all() as Array<{ root_path: string }>)
+        .map((row) => row.root_path);
+    } finally {
+      database.close();
+    }
+  }
+
   close(): void {
     this.database.close();
   }
