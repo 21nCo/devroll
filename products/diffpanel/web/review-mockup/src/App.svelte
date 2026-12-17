@@ -74,7 +74,7 @@
       if (!r.initialised || r.scenario !== route.state) r.setScenario(route.state);
       if (route.r) void reveal(route.r, route.a);
     }
-    syncMockupControls(route.state, route.host);
+    if (import.meta.env.DEV) syncMockupControls(route.state, route.host);
   }
   apply();
   function go(page: Page, state: Scenario = route.state, h: HostScenario = route.host) {
@@ -82,19 +82,23 @@
     location.hash = `#/${page}${q ? `?${q}` : ""}`;
   }
 
-  // The mockup state and host controls live in Iterbar's Dev sheet (see lib/dev-controls.ts), on review pages only.
+  // The mockup state and host controls live in Iterbar's Dev sheet (see lib/dev-controls.ts), on review pages and in
+  // `vite dev` only. Handlers read the live URL, not `route`: two runs back to back (a script, a preset) both finish
+  // before the first one's hashchange updates `route`.
   const onReview = $derived(isReview(route.page));
   $effect(() => {
-    if (!onReview) return;
+    if (!import.meta.env.DEV || !onReview) return;
     return untrack(() =>
       registerMockupControls({
         state: () => route.state,
         host: () => route.host,
         setState: (s) => {
-          if (isReview(route.page) && route.state !== s) go(route.page, s);
+          const now = parse();
+          if (isReview(now.page) && now.state !== s) go(now.page, s, now.host);
         },
         setHost: (h) => {
-          if (isReview(route.page) && route.host !== h) go(route.page, route.state, h);
+          const now = parse();
+          if (isReview(now.page) && now.host !== h) go(now.page, now.state, h);
         },
       }),
     );
