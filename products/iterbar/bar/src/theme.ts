@@ -781,6 +781,12 @@ button.link {
 .dev-field { display: flex; align-items: center; gap: 8px; }
 .dev-field > label, .dev-label { flex: 1; min-width: 0; font-weight: 500; }
 .dev-field select { max-width: 60%; }
+.dev-field input[type="number"] { flex: 0 1 8em; }
+.dev-field input[type="datetime-local"], .dev-field input[type="number"], .dev-field input[type="date"] { min-width: 0; font: inherit; color: inherit;
+  background: var(--ib-surface); border: 1px solid var(--ib-border); border-radius: 6px; padding: 3px 8px; min-height: var(--ib-hit); }
+.dev-field input[aria-invalid="true"] { border-color: var(--ib-danger-text); }
+.dev-bounded { display: grid; gap: 2px; }
+.dev-bounds { margin: 0; font-size: var(--ib-text-xs); }
 .dev-field input[type="datetime-local"] { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--ib-surface);
   border: 1px solid var(--ib-border); border-radius: 6px; padding: 3px 8px; min-height: var(--ib-hit); }
 .dev-toggle { align-items: center; }

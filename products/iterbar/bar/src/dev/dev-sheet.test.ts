@@ -724,3 +724,112 @@ describe("a held Dev shortcut", () => {
     expect(panel(root).hidden).toBe(false);
   });
 });
+
+describe("number and date controls", () => {
+  const commit = (field: HTMLInputElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new Event("change"));
+  };
+
+  it("shows a number field with its bounds and unit, and applies a committed number", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 5000, step: 50, unit: "ms" }, initial: 200 }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]");
+    expect(field.type).toBe("number");
+    expect([field.min, field.max, field.step, field.value]).toEqual(["0", "5000", "50", "200"]);
+    expect(q(control(root, "latency"), "[data-role=control-unit]").textContent).toBe("ms");
+    const hint = q(control(root, "latency"), "[data-role=control-bounds]");
+    expect(hint.textContent).toBe("0 to 5000 ms, in steps of 50");
+    expect(field.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(q(root, `label[for="${field.id}"]`).textContent).toBe("Latency");
+
+    commit(field, "750");
+    await settle();
+
+    expect(handler).toHaveBeenCalledWith(750);
+    expect(registry.state("latency")).toBe(750);
+    expect(field.value).toBe("750");
+    expect(status(root, "latency").dataset.ok).toBe("true");
+  });
+
+  it("shows a refused number's error inline, marks the field invalid and keeps the state", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 1000, step: 50 } }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]");
+
+    commit(field, "1200");
+    await settle();
+    expect(status(root, "latency").textContent).toContain("must be at most 1000");
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.value).toBe("0");
+
+    commit(field, "");
+    await settle();
+    expect(status(root, "latency").textContent).toContain("must be a finite number");
+
+    commit(field, "100");
+    await settle();
+    expect(field.getAttribute("aria-invalid")).toBe("false");
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(registry.state("latency")).toBe(100);
+  });
+
+  it("keeps a number being typed across snapshots until it is committed", () => {
+    const { registry } = setup();
+    let emit: (value: number) => void = () => {};
+    registry.register({ id: "n", label: "N", kind: "number" }, () => {});
+    registry.register({ id: "ticks", label: "Ticks", kind: "value" }, (send) => {
+      emit = send;
+    });
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    field.value = "42";
+    field.dispatchEvent(new Event("input"));
+    emit(1);
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    expect(q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]").value).toBe("42");
+  });
+
+  it("shows a date picker with its bounds, applies a chosen date and refuses one outside them", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "due", label: "Due date", kind: "date", options: { min: "2026-01-01", max: "2026-12-31" } }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "due"), "[data-role=control-date]");
+    expect(field.type).toBe("date");
+    expect([field.min, field.max, field.value]).toEqual(["2026-01-01", "2026-12-31", ""]);
+    expect(q(control(root, "due"), "[data-role=control-bounds]").textContent).toBe("From 2026-01-01 to 2026-12-31");
+
+    commit(field, "2026-03-15");
+    await settle();
+    expect(handler).toHaveBeenCalledWith("2026-03-15");
+    expect(field.value).toBe("2026-03-15");
+
+    commit(field, "2027-02-01");
+    await settle();
+    expect(status(root, "due").textContent).toContain("must be on or before 2026-12-31");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.value).toBe("2026-03-15");
+    expect(registry.state("due")).toBe("2026-03-15");
+
+    commit(field, "");
+    await settle();
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes each kind of bounds as a short hint", async () => {
+    const { boundsText } = await import("./dev-sheet.js");
+    expect(boundsText("number", { min: 1 })).toBe("At least 1");
+    expect(boundsText("number", { max: 9, unit: "%" })).toBe("At most 9 %");
+    expect(boundsText("number", { step: 0.5 })).toBe("In steps of 0.5");
+    expect(boundsText("number", {})).toBeNull();
+    expect(boundsText("date", { min: "2026-01-01" })).toBe("From 2026-01-01");
+    expect(boundsText("date", { max: "2026-01-01" })).toBe("Until 2026-01-01");
+  });
+});

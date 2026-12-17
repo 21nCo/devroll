@@ -15,7 +15,17 @@ export interface DevControlView {
   readonly kind: string;
   readonly options?: readonly { readonly id: string; readonly label: string }[];
   readonly presets?: readonly { readonly label: string; readonly time: string }[];
+  /** A number or date control's bounds. */
+  readonly bounds?: DevControlBoundsView;
   readonly state: unknown;
+}
+
+/** A number control's `min`, `max`, `step` and `unit`, or a date control's `min` and `max` as ISO dates. */
+export interface DevControlBoundsView {
+  readonly min?: number | string;
+  readonly max?: number | string;
+  readonly step?: number;
+  readonly unit?: string;
 }
 
 /** A control run's action log entry. */
@@ -131,6 +141,18 @@ function timeState(state: unknown): { time: number; offset: number; frozen: bool
   return { time: parsed, offset, frozen };
 }
 
+/** A number or date control's bounds as a short hint, such as "0 to 5000 ms, in steps of 50", or `null` without any. */
+export function boundsText(kind: "number" | "date", bounds: DevControlBoundsView | undefined): string | null {
+  const { min, max, step, unit } = bounds ?? {};
+  const suffix = kind === "number" && unit ? ` ${unit}` : "";
+  const range = kind === "date"
+    ? min !== undefined && max !== undefined ? `From ${min} to ${max}` : min !== undefined ? `From ${min}` : max !== undefined ? `Until ${max}` : ""
+    : min !== undefined && max !== undefined ? `${min} to ${max}${suffix}` : min !== undefined ? `At least ${min}${suffix}`
+      : max !== undefined ? `At most ${max}${suffix}` : "";
+  const steps = kind === "number" && step !== undefined ? `${range ? ", in" : "In"} steps of ${step}` : "";
+  return range || steps ? `${range}${steps}` : null;
+}
+
 /** A key that names one focusable part of the sheet across rebuilds; ids may contain any separator, so it is JSON. */
 function focusKey(...parts: string[]): string {
   return JSON.stringify(parts);
@@ -166,6 +188,8 @@ export class DevSheet {
   readonly #pending = new Map<string, { count: number; value: unknown }>();
   /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
   readonly #timeDrafts = new Map<string, string>();
+  /** Numbers typed into a number control and not applied yet (the field still has focus), per control id. */
+  readonly #numberDrafts = new Map<string, string>();
   /** A focused part a rebuild removed, and the element that took focus instead: it comes back if the part does. */
   #lostFocus: { key: string; holder: HTMLElement | null } | null = null;
   #nextId = 0;
@@ -287,7 +311,9 @@ export class DevSheet {
     const key = JSON.stringify([
       presets.map((preset) => [preset.id, preset.label]),
       groups,
-      controls.map((control) => [control.id, control.kind, control.label, control.group, control.options ?? null, control.presets ?? null]),
+      controls.map((control) => [
+        control.id, control.kind, control.label, control.group, control.options ?? null, control.presets ?? null, control.bounds ?? null,
+      ]),
     ]);
     if (key !== this.#layoutKey) {
       this.#layoutKey = key;
@@ -410,6 +436,43 @@ export class DevSheet {
       }
       case "time":
         return row(...this.#timeControl(control, id, run, key));
+      case "number":
+      case "date": {
+        const kind = control.kind;
+        const bounds = control.bounds ?? {};
+        const hint = boundsText(kind, bounds);
+        const hintId = `${id}-bounds`;
+        const field = h("input", {
+          type: kind, id, "data-role": `control-${kind}`, "data-focus-key": key(kind),
+          ...(bounds.min !== undefined ? { min: String(bounds.min) } : {}),
+          ...(bounds.max !== undefined ? { max: String(bounds.max) } : {}),
+          step: kind === "number" ? (bounds.step !== undefined ? String(bounds.step) : "any") : null,
+          "aria-describedby": hint ? hintId : null,
+        });
+        const drafts = this.#numberDrafts;
+        if (kind === "number") field.addEventListener("input", () => drafts.set(control.id, field.value));
+        // Applied when the value is committed (Enter, leaving the field, or the date picker's choice). An empty number
+        // field runs with nothing, so the control refuses it and says what it takes; a date being typed (empty until
+        // it is whole) waits.
+        field.addEventListener("change", () => {
+          drafts.delete(control.id);
+          if (kind === "date" && !field.value) return;
+          run({ value: kind === "number" ? (field.value === "" ? null : Number(field.value)) : field.value });
+        });
+        const update = (next: DevControlView) => {
+          const draft = kind === "number" ? drafts.get(control.id) : undefined;
+          const waiting = pending()?.value;
+          const value = waiting !== undefined && typeof waiting === (kind === "number" ? "number" : "string") ? waiting : next.state;
+          field.value = draft ?? (typeof value === "number" || typeof value === "string" ? String(value) : "");
+          const last = this.#statuses.get(control.id);
+          field.setAttribute("aria-invalid", String(last?.ok === false && last.refused === true));
+        };
+        update(control);
+        return row(h("div", { class: "dev-bounded" },
+          h("div", { class: "dev-field" }, h("label", { for: id }, control.label), field,
+            kind === "number" && bounds.unit ? h("span", { class: "muted", "data-role": "control-unit" }, bounds.unit) : null),
+          hint ? h("p", { class: "muted dev-bounds", id: hintId, "data-role": "control-bounds" }, hint) : null), update);
+      }
       default:
         return row(h("p", { class: "muted" }, `${control.label}: this bar cannot show a "${control.kind}" control.`), () => {});
     }
