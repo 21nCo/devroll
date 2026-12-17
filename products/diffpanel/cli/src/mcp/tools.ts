@@ -54,16 +54,18 @@ const reviewId = z.string().min(1).describe("The review's reviewId.");
 const itemId = z.string().min(1).describe("The item's id in the review request.");
 const note = z.string().optional().describe("A short note the owner sees next to the item's status.");
 
-/** `$.items[0].title: Required` is path `$.items[0].title`, rule `Required`. */
+// `$.items[0].title: Required` is path `$.items[0].title`, rule `Required`. A key with unusual characters is quoted.
+const ISSUE = /^(\$(?:\.[A-Za-z_$][\w$]*|\[\d+\]|\["(?:[^"\\]|\\.)*"\])*): ([\s\S]*)$/;
+
 function issue(line: string): { path: string; rule: string } {
-  const split = line.indexOf(": ");
-  return split < 0 ? { path: "$", rule: line } : { path: line.slice(0, split), rule: line.slice(split + 2) };
+  const match = ISSUE.exec(line);
+  return match ? { path: match[1]!, rule: match[2]! } : { path: "$", rule: line };
 }
 
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
   // What this session last read for each decided item: the action chosen and the event cursor of that read.
-  const reads = new Map<string, { actionId: string; cursor: number }>();
+  const reads = new Map<string, { actionId: string | null; cursor: number }>();
   const key = (id: string, item: string) => JSON.stringify([id, item]);
   const path = (id: string) => `/api/reviews/${apiReviewId(id)}`;
   const find = async (id: string): Promise<StoredReview | null> => {
@@ -90,7 +92,7 @@ export function registerTools(context: ToolContext): void {
     description: "Validates a diffpanel.review/1 request, stores it as the review's next revision and returns its local URL. " +
       "Decisions the owner already made on items that did not change carry over; clearedItemIds lists decided items the new revision reset. " +
       "Post the URL where the ask lives. A validation failure lists each JSON path and rule; a revision that is not higher than the stored one fails with revision_not_newer.",
-    inputSchema: { request: z.record(z.string(), z.unknown()).describe("The diffpanel.review/1 request.") },
+    inputSchema: { request: z.unknown().describe("The diffpanel.review/1 request.") },
   }, ({ request }) => run(context, async () => {
     const validation = validateReviewRequest(request);
     if (!validation.valid) {
@@ -98,6 +100,7 @@ export function registerTools(context: ToolContext): void {
       throw new DiffpanelToolError("invalid_request", `The request is not a valid diffpanel.review/1: ${validation.errors.join("; ")}`, { issues });
     }
     const { reviewId: id, revision } = validation.request;
+    apiReviewId(id);
     const prior = await find(id);
     if (prior && revision <= prior.decisions.revision) {
       throw new DiffpanelToolError("revision_not_newer", `Revision ${revision} is not higher than the stored revision ${prior.decisions.revision}.`);
@@ -107,12 +110,15 @@ export function registerTools(context: ToolContext): void {
       revision_conflict: ["revision_not_newer", "The revision is not higher than the stored revision."],
     }, () => client.request("POST", "/api/reviews", request)) as { snapshot: string; url: string; apiUrl: string };
     const decided = (stored: StoredReview | null) => stored?.decisions.decisions.map((decision) => decision.itemId) ?? [];
-    const carriedOver = decided(await find(id));
-    return {
-      reviewId: id, revision, snapshot: published.snapshot, url: published.url,
-      carriedOverItemIds: carriedOver,
-      clearedItemIds: decided(prior).filter((itemId) => !carriedOver.includes(itemId)),
-    };
+    const result = { reviewId: id, revision, snapshot: published.snapshot, url: published.url };
+    try {
+      const carriedOver = decided(await find(id));
+      return { ...result, carriedOverItemIds: carriedOver, clearedItemIds: decided(prior).filter((itemId) => !carriedOver.includes(itemId)) };
+    } catch (error) {
+      // The revision is stored; do not hide its URL because the follow-up read failed.
+      context.onError(error);
+      return { ...result, carriedOverItemIds: null, clearedItemIds: null };
+    }
   }));
 
   server.registerTool("get_decisions", {
@@ -122,7 +128,9 @@ export function registerTools(context: ToolContext): void {
     inputSchema: { reviewId },
   }, ({ reviewId: id }) => run(context, async () => {
     const { decisions, progress, replies, cursor } = await read(id);
-    for (const decision of decisions.decisions) reads.set(key(id, decision.itemId), { actionId: decision.actionId, cursor });
+    for (const itemId of [...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)]) {
+      reads.set(key(id, itemId), { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor });
+    }
     return { decisions, progress, replies, cursor };
   }));
 
@@ -142,15 +150,21 @@ export function registerTools(context: ToolContext): void {
       inputSchema: { reviewId, itemId, note },
     }, ({ reviewId: id, itemId: item, note: text }) => run(context, async () => {
       const stored = await read(id);
-      requireItem(stored, item);
       const seen = reads.get(key(id, item));
+      const changed = new DiffpanelToolError("decision_changed",
+        "The owner changed this item's decision since you read it. Read the review with get_decisions and act on the new decision.");
+      // An item that a new revision removed is a decision that changed, if this session had read it.
+      if (!seen) requireItem(stored, item);
+      else if (!stored.request.items.some((entry) => entry.id === item)) throw changed;
       if (!seen) throw new DiffpanelToolError("decision_not_read", "Read the review with get_decisions before reporting progress on an item.");
-      const changed = () => new DiffpanelToolError("decision_changed", "The owner changed this item's decision since you read it. Read the review with get_decisions and act on the new decision.");
-      if (stored.decisions.decisions.find((decision) => decision.itemId === item)?.actionId !== seen.actionId) throw changed();
-      // The cursor of the read refuses a change made and undone since then.
-      await recode({ stale_decision: ["decision_changed", changed().message] }, () => client.request("POST", `${path(id)}/progress`, {
-        revision: stored.decisions.revision, itemId: item, decisionCursor: seen.cursor, status, note: text ?? null,
-      }));
+      const current = stored.decisions.decisions.find((decision) => decision.itemId === item)?.actionId ?? null;
+      if (current === null && seen.actionId === null) throw new DiffpanelToolError("not_decided", "The owner has not decided this item yet.");
+      if (current !== seen.actionId) throw changed;
+      // The cursor of the read refuses a change made and undone since then, or a revision published since.
+      await recode({ stale_decision: ["decision_changed", changed.message], invalid_revision: ["decision_changed", changed.message] },
+        () => client.request("POST", `${path(id)}/progress`, {
+          revision: stored.decisions.revision, itemId: item, decisionCursor: seen.cursor, status, note: text ?? null,
+        }));
       return { reviewId: id, itemId: item, status };
     }));
   }

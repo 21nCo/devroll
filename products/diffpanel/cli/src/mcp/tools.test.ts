@@ -1,4 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -170,6 +172,28 @@ describe("Diffpanel MCP tools", () => {
     expect(await errorOf("mark_applied", { reviewId, itemId: "east" })).toMatchObject({ code: "decision_changed" });
   });
 
+  it("tells an undecided item from a changed one, and clears the error on a re-read", async () => {
+    await publish();
+    await ok("get_decisions", { reviewId });
+    expect(await errorOf("mark_working", { reviewId, itemId: "east" })).toMatchObject({ code: "not_decided" });
+    await owner("decide", { itemId: "east", actionId: "now" });
+    await ok("get_decisions", { reviewId });
+    await owner("clear", { itemId: "east" });
+    expect(await errorOf("mark_working", { reviewId, itemId: "east" })).toMatchObject({ code: "decision_changed" });
+    await ok("get_decisions", { reviewId });
+    expect(await errorOf("mark_working", { reviewId, itemId: "east" })).toMatchObject({ code: "not_decided" });
+  });
+
+  it("reports a validation path for a key that holds a colon, and a non-object request", async () => {
+    const request = { ...fixture(), "note: x": 1 };
+    expect((await errorOf("publish_review", { request })).issues).toContainEqual({ path: '$["note: x"]', rule: "Unknown field" });
+    expect(await errorOf("publish_review", { request: null })).toMatchObject({ code: "invalid_request" });
+  });
+
+  it("refuses a review ID that is not well-formed text", async () => {
+    expect(await errorOf("get_decisions", { reviewId: "a\ud800" })).toMatchObject({ code: "invalid_request" });
+  });
+
   it("replies in an item's thread", async () => {
     await publish();
     const { reply } = await ok("reply", { reviewId, itemId: "west", text: "Which region ships first?" });
@@ -195,16 +219,20 @@ describe("Diffpanel MCP tools", () => {
     });
 
     // A stand-in for `diffpanel serve`: publishes daemon.json, then answers every request with an empty list.
-    async function fakeDaemon(delayMs: number) {
+    async function fakeDaemon(delayMs: number, openingStore = false) {
       const script = join(home, "fake-daemon.mjs");
       await writeFile(script, `
         import { createServer } from "node:http";
         import { writeFile } from "node:fs/promises";
         import { join } from "node:path";
         const home = process.env.DIFFPANEL_HOME;
+        const opened = Date.now() + 600;
         const server = createServer((request, response) => {
           const ok = request.headers.authorization === "Bearer " + "0".repeat(64);
-          response.writeHead(ok ? 200 : 401, { "content-type": "application/json" }).end(ok ? "[]" : "{}");
+          const starting = ${openingStore} && Date.now() < opened;
+          const status = !ok ? 401 : starting ? 503 : 200;
+          response.writeHead(status, { "content-type": "application/json" })
+            .end(starting ? JSON.stringify({ error: { code: "starting", message: "Diffpanel is starting" } }) : ok ? "[]" : "{}");
         });
         await writeFile(join(home, "started.pid"), String(process.pid));
         await new Promise((resolve) => setTimeout(resolve, ${delayMs}));
@@ -242,6 +270,23 @@ describe("Diffpanel MCP tools", () => {
         child = Number(await readFile(join(home, "started.pid"), "utf8"));
       } finally {
         await connected.client.close();
+      }
+    });
+
+    it("waits through a daemon that is still opening its store, and ignores a stranger on a stale port", async () => {
+      await daemon.close();
+      const stranger = createServer((_request, response) => response.writeHead(200).end("<html></html>"));
+      await new Promise<void>((resolve) => stranger.listen(0, "127.0.0.1", resolve));
+      const { port } = stranger.address() as AddressInfo;
+      await writeFile(join(home, "daemon.json"), JSON.stringify({ host: "127.0.0.1", port, token: "1".repeat(64) }));
+      const connected = await connect({ home, daemonCommand: await fakeDaemon(0, true) });
+      try {
+        const result = await call("list_reviews", {}, connected.client);
+        expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+        child = Number(await readFile(join(home, "started.pid"), "utf8"));
+      } finally {
+        await connected.client.close();
+        await new Promise((resolve) => stranger.close(resolve));
       }
     });
 
