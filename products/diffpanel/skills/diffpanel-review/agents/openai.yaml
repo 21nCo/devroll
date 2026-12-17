@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diffpanel Review"
+  short_description: "Ask the owner for decisions through a Diffpanel review"
+  default_prompt: "Use $diffpanel-review to publish a decision review, post its link, and act on the owner's decisions."
