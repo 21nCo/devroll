@@ -17,8 +17,11 @@ export interface BasisChange {
 }
 
 export interface BasisCheck {
-  repository: string;
-  ref: string;
+  /** Set for a git basis. */
+  repository?: string;
+  ref?: string;
+  /** Set for a Linear basis. */
+  issue?: string;
   status: "current" | "stale" | "not-rechecked";
   /** Why the basis was not re-checked. */
   reason?: string;

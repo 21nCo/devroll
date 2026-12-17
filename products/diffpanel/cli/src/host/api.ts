@@ -4,6 +4,7 @@ import {
 } from "@devroll/local-daemon";
 import type { HttpMethod } from "@superfunctions/http";
 import { editorIds } from "diffpanel";
+import type { LinearOptions } from "../basis/linear-basis.js";
 import type { HostScanner } from "./editors.js";
 import { repositoryKey, reportRepositories } from "./repositories.js";
 import { resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
@@ -13,6 +14,8 @@ export interface HostServices {
   settings: SettingsStore;
   /** Repository roots Diffpanel has captured runs from. */
   capturedRoots: () => Promise<string[]>;
+  /** The read-only Linear key, read once when the host starts. It never leaves the host. */
+  linear?: LinearOptions;
 }
 
 /** Looks up the folder for each repository, as the repository list shows it. */

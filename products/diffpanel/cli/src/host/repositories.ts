@@ -42,8 +42,9 @@ export function parseGithubRemote(remote: string): string | null {
 }
 
 // Inherited repository variables (for example `GIT_DIR` from a hook) would override `git -C`.
+// The Linear key stays out of every child process.
 export function cleanEnvironment(): NodeJS.ProcessEnv {
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key !== "DIFFPANEL_LINEAR_API_KEY"));
   return { ...environment, GIT_TERMINAL_PROMPT: "0" };
 }
 
