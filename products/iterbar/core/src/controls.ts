@@ -98,6 +98,8 @@ export const controlsRequestSchema = z.object({
   controlId: controlIdSchema.optional(),
   /** Data for the handler of a run. */
   input: z.json().optional(),
+  /** The agent asking for a run, from its MCP client info; `null` when it gave none, absent from older daemons. */
+  agent: z.string().max(100).nullable().optional(),
 });
 
 /** Page -> daemon on `/events`: the answer to a {@link controlsRequestSchema request}. */

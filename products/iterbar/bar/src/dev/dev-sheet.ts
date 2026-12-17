@@ -22,6 +22,8 @@ export interface DevControlView {
 export interface DevControlRunView {
   readonly seq: number;
   readonly id: string;
+  /** The value the handler was called with. */
+  readonly input?: unknown;
   readonly ok: boolean;
   readonly result?: unknown;
   readonly error?: string;
@@ -68,13 +70,21 @@ export interface DevSheetOptions {
   readonly focusFallback?: () => HTMLElement | null;
   /** The page's controls API; the default reads `window.__ITERBAR__.controls`. */
   readonly readApi?: () => DevControlsPageApi | null;
+  /** Agents' runs: listed at the end of the sheet, and marked on a control whose latest run was an agent's. */
+  readonly agentRuns?: {
+    readonly element: HTMLElement;
+    /** The mark for a control whose latest run is action log entry `seq`, or `null` when an agent did not make it. */
+    mark(controlId: string, seq: number): string | null;
+  };
 }
 
-interface Status {
+export interface Status {
   readonly ok: boolean;
   readonly text: string;
   /** The action log entry it came from, or for a refused run the last entry seen when it was refused. */
   readonly seq: number;
+  /** Refused before it ran, so no log entry is its own. */
+  readonly refused?: boolean;
 }
 
 interface ControlRow {
@@ -86,7 +96,8 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function jsonText(value: unknown): string {
+/** A value as short text: a string as it is, anything else as JSON, cut off past 200 characters. */
+export function jsonText(value: unknown): string {
   let text: string;
   try {
     text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
@@ -97,7 +108,7 @@ function jsonText(value: unknown): string {
 }
 
 /** What a finished run shows under its control. */
-function runStatus(run: DevControlRunView): Status {
+export function runStatus(run: DevControlRunView): Status {
   if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
   return { ok: true, text: run.result === undefined || run.result === null ? "Done." : `Done: ${jsonText(run.result)}`, seq: run.seq };
 }
@@ -162,7 +173,7 @@ export class DevSheet {
   constructor(options: DevSheetOptions) {
     this.#options = options;
     this.element = h("section", { class: "section dev", "data-section": "dev", "aria-label": "Dev controls" },
-      this.#message, this.#presets, this.#groups);
+      this.#message, this.#presets, this.#groups, options.agentRuns?.element ?? null);
   }
 
   /** How many controls the page has (0 until its controls API is found). */
@@ -329,9 +340,18 @@ export class DevSheet {
   #row(control: DevControlView): ControlRow {
     const id = `iterbar-dev-control-${this.#nextId++}`;
     const status = h("p", { class: "dev-status", "data-role": "control-status", hidden: true });
+    const agentMark = h("p", { class: "muted dev-agent-mark", "data-role": "control-agent", hidden: true });
     let shown: Status | undefined;
+    let shownMark: string | null = null;
     const showStatus = () => {
       const last = this.#statuses.get(control.id);
+      // An agent's run is marked while it is the control's latest; a refused run (not in the log) never is.
+      const mark = last && !last.refused ? this.#options.agentRuns?.mark(control.id, last.seq) ?? null : null;
+      if (mark !== shownMark) {
+        shownMark = mark;
+        agentMark.hidden = mark === null;
+        agentMark.textContent = mark ?? "";
+      }
       // Written only when it changes, so unrelated snapshots leave its text (and a selection in it) alone.
       if (last?.text === shown?.text && last?.ok === shown?.ok) return;
       shown = last;
@@ -345,7 +365,7 @@ export class DevSheet {
     /** The input of the latest run still going, which a select or toggle shows until it ends. */
     const pending = () => this.#pending.get(control.id);
     const row = (body: Node, update: ControlRow["update"]): ControlRow => {
-      const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status);
+      const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status, agentMark);
       return { element, update: (next) => { showStatus(); update(next); } };
     };
 
@@ -459,7 +479,7 @@ export class DevSheet {
       status = runStatus(input ? await api.run(id, input.value) : await api.run(id));
     } catch (error) {
       // Refused before it ran, so the log has no entry: it shows until the control runs again.
-      status = { ok: false, text: message(error), seq: this.#lastSeq };
+      status = { ok: false, text: message(error), seq: this.#lastSeq, refused: true };
     } finally {
       const left = this.#pending.get(id);
       if (left && left.count > 1) this.#pending.set(id, { ...left, count: left.count - 1 });
