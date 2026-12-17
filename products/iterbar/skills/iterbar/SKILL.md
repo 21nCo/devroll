@@ -100,7 +100,8 @@ step 1 and step 7 say.
    an agent ran it) and the dev `clock`. To see what the user saw, replay it on a freshly loaded dev page, never on the
    page the user is working in: actions are not undone, so replaying them where they already ran applies them twice.
    Open the page yourself at a URL the user's tab does not have (the same page with an extra unused query parameter,
-   say) and pass that `pageUrl` on every `run_control`, so no call reaches the user's tab even if it reloads; use a
+   say) and pass that `pageUrl` on every `run_control` and `get_control_state`, so no call reaches the user's tab even
+   if it reloads; use a
    fresh page for each comment you replay. Then read its states with `get_control_state`: first `run_control` each
    select, toggle, number, date or time control that has no run in `actions` and whose state differs from the
    snapshot, with the snapshot's state (`{ time, frozen }` for a time control); then
