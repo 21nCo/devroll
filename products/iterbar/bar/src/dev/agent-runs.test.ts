@@ -286,6 +286,14 @@ describe("AgentRuns", () => {
     expect(listed.groups).toEqual(["Data"]);
   });
 
+  it("carries number and date bounds in the list", async () => {
+    registry.register({ id: "latency", label: "Latency", group: "Data", kind: "number", options: { min: 0, max: 900, step: 50, unit: "ms" } }, () => {});
+    registry.register({ id: "due", label: "Due", group: "Data", kind: "date", options: { min: "2026-01-01" } }, () => {});
+    const { controls } = (await ask("list")).result as { controls: { id: string; bounds?: unknown }[] };
+    expect(controls.find((entry) => entry.id === "latency")?.bounds).toEqual({ min: 0, max: 900, step: 50, unit: "ms" });
+    expect(controls.find((entry) => entry.id === "due")?.bounds).toEqual({ min: "2026-01-01" });
+  });
+
   it("answers a state request from the registry, for one control or all", async () => {
     await registry.run("theme", "dark");
     expect((await ask("state", { controlId: "theme" })).result).toEqual({ states: [{ id: "theme", state: "dark" }] });

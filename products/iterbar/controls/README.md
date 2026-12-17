@@ -52,7 +52,7 @@ import.meta.hot?.dispose(() => disposers.forEach((unregister) => unregister()));
 | `value` | none | the last value its source emitted, `null` before that | cannot run |
 | `time` | `options: { presets: [{ label, time }] }` | the dev clock's `{ time, offset, frozen }` | moves, freezes or resets the dev clock, then calls the handler (optional) with the new time |
 | `number` | `options: { min?, max?, step?, unit? }`, `initial` (default: `min`, else 0) | the number | calls the handler with a number in bounds and on a step counted from `min` (or 0); the state changes when the handler returns |
-| `date` | `options: { min?, max? }` as ISO dates, `initial` (default `null`) | the date as `YYYY-MM-DD` | calls the handler with an ISO date (`YYYY-MM-DD`, a real calendar day) in bounds; the state changes when the handler returns |
+| `date` | `options: { min?, max? }` as ISO dates, `initial` (default `null`) | the date as `YYYY-MM-DD` | calls the handler with an ISO date (`YYYY-MM-DD`, a real calendar day in years 0001 to 9999) in bounds; the state changes when the handler returns |
 
 ```ts
 registerDevControl(
@@ -66,8 +66,9 @@ registerDevControl(
 ```
 
 The Dev sheet shows a number as a number field with its unit and a date as a
-date picker, each with its bounds under it; a value they refuse shows its
-error under the control.
+date picker, each with its bounds under it. What is typed applies on Enter or
+when the field is left (a date chosen in the picker applies at once); a value
+the control refuses shows its error under it.
 
 A `value` control's handler is its source: it is called once when the control
 registers, calls `emit` with each new JSON value, and may return a function

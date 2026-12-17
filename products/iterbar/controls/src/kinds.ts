@@ -58,13 +58,13 @@ export interface BoundedKind {
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** Whether `value` is a real calendar date written as `YYYY-MM-DD` (years 0000 to 9999). */
+/** Whether `value` is a real calendar date written as `YYYY-MM-DD`, in years 0001 to 9999 (what a date field can show). */
 export function isIsoDate(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const match = ISO_DATE.exec(value);
   if (!match) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  if (month < 1 || month > 12 || day < 1) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
   return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
@@ -136,8 +136,12 @@ export function dateProblem(bounds: DevControlBounds, value: unknown): string | 
   return null;
 }
 
-/** Whether `value` is `base` plus a whole number of `step`s, allowing for the rounding of decimal steps such as 0.1. */
+/**
+ * Whether `value` is `base` plus a whole number of `step`s. The allowance covers only the rounding of decimal steps
+ * such as 0.1 (a few units in the last place of the numbers involved), and is never more than a thousandth of a step.
+ */
 function onStep(value: number, base: number, step: number): boolean {
-  const steps = (value - base) / step;
-  return Math.abs(steps - Math.round(steps)) <= 1e-9 * Math.max(1, Math.abs(steps));
+  const nearest = base + Math.round((value - base) / step) * step;
+  const rounding = 16 * Number.EPSILON * (Math.abs(value) + Math.abs(base));
+  return Math.abs(value - nearest) <= Math.min(step * 1e-3, Math.max(step * 1e-9, rounding));
 }

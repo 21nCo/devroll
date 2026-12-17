@@ -1,6 +1,8 @@
 import { SCHEMA_VERSION, type ControlsRequest, type PageMessage } from "@iterbar/core";
 import { h } from "../dom.js";
-import { jsonText, readControlsApi, runStatus, type DevControlsPageApi, type DevControlView } from "./dev-sheet.js";
+import {
+  jsonText, readControlsApi, runStatus, type DevControlBoundsView, type DevControlsPageApi, type DevControlView,
+} from "./dev-sheet.js";
 
 /** Agent runs the Dev sheet lists, newest first. */
 export const RECENT_AGENT_RUNS = 10;
@@ -109,8 +111,22 @@ function controlInfo(control: DevControlView) {
     group: control.group,
     kind: control.kind,
     ...(control.options ? { options: control.options.map((option) => ({ id: option.id, label: option.label })) } : {}),
+    ...(control.bounds ? { bounds: boundsInfo(control.bounds) } : {}),
     state: control.state === undefined ? null : control.state,
   };
+}
+
+/** A number or date control's bounds, with only the fields the daemon's list takes. */
+function boundsInfo(bounds: DevControlBoundsView): DevControlBoundsView {
+  const limit = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value
+    : typeof value === "string" && value.length <= 32 ? value : undefined;
+  const entries = {
+    min: limit(bounds.min),
+    max: limit(bounds.max),
+    step: typeof bounds.step === "number" && Number.isFinite(bounds.step) ? bounds.step : undefined,
+    unit: typeof bounds.unit === "string" && bounds.unit.length <= 32 ? bounds.unit : undefined,
+  };
+  return Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
 }
 
 /**

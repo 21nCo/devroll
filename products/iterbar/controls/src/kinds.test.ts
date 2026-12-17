@@ -98,6 +98,21 @@ describe("number controls", () => {
     expect(api.state("ratio")).toBe(0.3);
   });
 
+  it("refuses off-step values at large magnitudes and takes decimal steps from a large min", async () => {
+    const { registry, api } = setup();
+    registry.register({ id: "big", label: "Big", kind: "number", options: { step: 1 } }, () => {});
+    registry.register({ id: "stamp", label: "Stamp", kind: "number", options: { step: 1000 } }, () => {});
+    registry.register({ id: "fine", label: "Fine", kind: "number", options: { min: 1000, step: 0.00001 } }, () => {});
+    registry.register({ id: "tenths", label: "Tenths", kind: "number", options: { min: 10000000.1, step: 0.1 } }, () => {});
+
+    expect((await refusal(api.run("big", 1000000000.5))).code).toBe("invalid_input");
+    expect((await refusal(api.run("stamp", 1765929600500))).code).toBe("invalid_input");
+    await api.run("stamp", 1765929600000);
+    await api.run("fine", 1000.00001);
+    await api.run("tenths", 10000000.2);
+    expect([api.state("stamp"), api.state("fine"), api.state("tenths")]).toEqual([1765929600000, 1000.00001, 10000000.2]);
+  });
+
   it("keeps its state across a re-registration that still takes it, and resets when the bounds no longer do", async () => {
     const { registry, api } = setup();
     registry.register({ id: "n", label: "N", kind: "number", options: { max: 10 } }, () => {});
@@ -181,6 +196,7 @@ describe("date controls", () => {
   it("reads only real calendar dates in ISO form", () => {
     expect(isIsoDate("2024-02-29")).toBe(true);
     expect(isIsoDate("0001-01-01")).toBe(true);
+    expect(isIsoDate("0000-02-29")).toBe(false);
     expect(isIsoDate("2023-02-29")).toBe(false);
     expect(isIsoDate("2026-13-01")).toBe(false);
     expect(isIsoDate("20260101")).toBe(false);

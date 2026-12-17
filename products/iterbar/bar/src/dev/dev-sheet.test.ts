@@ -823,6 +823,112 @@ describe("number and date controls", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a date being typed as a draft until Enter or leaving the field, and leaves it alone meanwhile", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    let emit: (value: number) => void = () => {};
+    registry.register({ id: "due", label: "Due", kind: "date", options: { min: "2026-01-01" }, initial: "2026-03-15" }, handler);
+    registry.register({ id: "ticks", label: "Ticks", kind: "value" }, (send) => {
+      emit = send;
+    });
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "due"), "[data-role=control-date]");
+    field.focus();
+    // Each digit typed into the year makes a whole (early) date, and the browser fires change for it.
+    for (const value of ["0002-03-15", "0020-03-15", "0202-03-15", "2027-03-15"]) {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: value[3]!, bubbles: true }));
+      field.value = value;
+      field.dispatchEvent(new Event("input"));
+      field.dispatchEvent(new Event("change"));
+      emit(Number(value.slice(0, 4)));
+    }
+    await settle();
+    expect(handler).not.toHaveBeenCalled();
+    expect(field.value).toBe("2027-03-15");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(handler.mock.calls).toEqual([["2027-03-15"]]);
+    expect(registry.state("due")).toBe("2027-03-15");
+  });
+
+  it("refuses a cleared date inline and shows the current date again when the field is left", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "due", label: "Due", kind: "date", initial: "2026-03-15" }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "due"), "[data-role=control-date]");
+    field.focus();
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+    field.value = "";
+    field.dispatchEvent(new Event("input"));
+    field.blur();
+    await settle();
+    expect(handler).not.toHaveBeenCalled();
+    expect(status(root, "due").textContent).toContain("must be an ISO date");
+    expect(field.value).toBe("2026-03-15");
+  });
+
+  it("drops a number typed and changed back, so later state still shows", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "n", label: "N", kind: "number", initial: 5 }, handler);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    field.focus();
+    field.value = "6";
+    field.dispatchEvent(new Event("input"));
+    field.value = "5";
+    field.dispatchEvent(new Event("input"));
+    field.blur();
+    await registry.run("n", 10);
+    await settle();
+    expect(handler.mock.calls).toEqual([[10]]);
+    expect(field.value).toBe("10");
+  });
+
+  it("applies a draft a rebuild put into a new field when that field is left", async () => {
+    const { registry } = setup();
+    const handler = vi.fn();
+    registry.register({ id: "n", label: "N", kind: "number" }, handler);
+    const { root } = mount();
+    q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]").focus();
+    const first = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    first.value = "42";
+    first.dispatchEvent(new Event("input"));
+    registry.register({ id: "other", label: "Other", kind: "action" }, () => {});
+    const rebuilt = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt.value).toBe("42");
+    rebuilt.focus();
+    rebuilt.blur();
+    await settle();
+    expect(handler.mock.calls).toEqual([[42]]);
+  });
+
+  it("shows the run still going, not a refused one made meanwhile", async () => {
+    const { registry } = setup();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    registry.register({ id: "n", label: "N", kind: "number", options: { max: 5 } }, () => held);
+    const { root } = mount();
+    const field = q<HTMLInputElement>(control(root, "n"), "[data-role=control-number]");
+    field.value = "4";
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new Event("change"));
+    field.value = "9";
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new Event("change"));
+    await settle();
+    expect(status(root, "n").textContent).toContain("must be at most 5");
+    expect(field.value).toBe("4");
+    release();
+    await settle();
+    expect(registry.state("n")).toBe(4);
+    expect(field.value).toBe("4");
+  });
+
   it("writes each kind of bounds as a short hint", async () => {
     const { boundsText } = await import("./dev-sheet.js");
     expect(boundsText("number", { min: 1 })).toBe("At least 1");
