@@ -114,7 +114,8 @@
 
   /** Reloads the routed review when the list shows a revision it has not loaded, or its last load did not succeed. */
   function syncActive() {
-    if (!active || active.loading) return;
+    // While a load is in flight, reload() queues one more after it, so a newer revision is never dropped.
+    if (!active) return;
     const listed = reviews.find((entry) => entry.reviewId === active!.reviewId);
     const behind = !!listed && !!review && review.request.reviewId === listed.reviewId && listed.revision !== review.request.revision;
     if (behind || reviewState === "missing" || reviewState === "error" || reviewError) reload();

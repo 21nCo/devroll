@@ -252,6 +252,26 @@ describe("shell", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Approve the revised sample plan"));
   });
 
+  it("reloads again when the list shows a new revision during a load", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(screen.getByText("revision 3")).toBeTruthy());
+    let release!: () => void;
+    const old = stored();
+    vi.mocked(fake.client.getReview).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(old); }));
+    fake.streams[0]!.onevent({ kind: "cleared", itemId: "one", sequence: 5, reviewId: "open-newer", revision: 3, createdAt: at(11, 17) });
+    const next = stored();
+    next.request = { ...next.request, revision: 4, title: "Approve the revised sample plan" };
+    fake.set(next);
+    vi.mocked(fake.client.listReviews).mockResolvedValue(SUMMARIES.map((review) =>
+      review.reviewId === "open-newer" ? { ...review, revision: 4 } : review));
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(fake.client.listReviews).toHaveBeenCalledTimes(2));
+    release();
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Approve the revised sample plan"));
+  });
+
   it("retries a failed first load when the review is opened again, then follows its stream", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const fake = fakeClient(stored());
