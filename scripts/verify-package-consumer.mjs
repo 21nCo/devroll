@@ -243,6 +243,7 @@ try {
   const diffpanelWebAssets = [...diffpanelWebPage.matchAll(/(?:src|href)="\/(assets\/[^"]+)"/g)].map((match) => match[1]);
   assert(diffpanelWebAssets.some((asset) => asset.endsWith(".js")), "@diffpanel/cli must pack the review app's script");
   for (const asset of diffpanelWebAssets) await readFile(join(diffpanelWeb, asset));
+  await readFile(join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "THIRD-PARTY-NOTICES.md"));
   assert.equal(diffpanelCliManifest.version, diffpanelManifest.version, "diffpanel and @diffpanel/cli must share one version");
   assert.equal(diffpanelCliManifest.dependencies.diffpanel, diffpanelManifest.version, "@diffpanel/cli must pin diffpanel to its version");
   // A failing npm-cli.js in npm_execpath (which the launcher prefers) and a failing `npm` first on PATH make a launcher

@@ -26,7 +26,8 @@
     <time datetime={request.createdAt}>{formatDateTime(request.createdAt)}</time>
   </div>
   <h1>{request.title}</h1>
-  <p class="ask sm" class:clamp={!scopeOpen}>{request.ask}</p>
+  <!-- The ask shows in full once its sources are open; with no sources it is never clamped. -->
+  <p class="ask sm" class:clamp={!scopeOpen && !!request.context?.length}>{request.ask}</p>
   {#if request.context?.length}
     <details class="ctx xs" bind:open={scopeOpen}>
       <summary class="muted">Scope and sources</summary>

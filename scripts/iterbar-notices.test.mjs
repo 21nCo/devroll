@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-test("the Iterbar bar includes license text for every listed bundled dependency", () => {
-  const notices = readFileSync(new URL("../products/iterbar/bar/THIRD-PARTY-NOTICES.md", import.meta.url), "utf8");
+for (const [label, path] of [
+  ["the Iterbar bar", "../products/iterbar/bar/THIRD-PARTY-NOTICES.md"],
+  ["the Diffpanel CLI's review app", "../products/diffpanel/cli/THIRD-PARTY-NOTICES.md"],
+]) test(`${label} includes license text for every listed bundled dependency`, () => {
+  const notices = readFileSync(new URL(path, import.meta.url), "utf8");
   const [inventory, ...sections] = notices.split(/^## /mu);
   const packages = [...inventory.matchAll(/^- `([^`]+)` /gmu)].map((match) => match[1]);
   assert.ok(packages.length > 0, "the bundled dependency inventory must name its packages");

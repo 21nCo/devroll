@@ -5,10 +5,12 @@
   import { groupReviews } from "../lib/sidebar";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), onopen }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, onopen }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
+    /** The list has not loaded yet: show no counts or empty states. */
+    loading?: boolean;
     onopen: (reviewId: string | null) => void;
   } = $props();
 
@@ -18,6 +20,17 @@
   const all = $derived(groupReviews(reviews, "", now));
   const rail = $derived([...all.open, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
   const waiting = $derived(all.open.length);
+  const filtering = $derived(!!filter.trim());
+
+  // Folds the reader opened or closed, by month. A list refresh builds new folds, so the choice lives here.
+  let foldChoice = $state<Record<string, boolean>>({});
+  const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
+    filtering || (foldChoice[key] ?? members.some((review) => review.reviewId === activeId));
+  function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {
+    const open = (event.currentTarget as HTMLDetailsElement).open;
+    // Opening for a filter, or settling on the computed state, is not the reader's choice.
+    if (!filtering && open !== foldOpen(key, members)) foldChoice[key] = open;
+  }
 
   function open(event: MouseEvent, reviewId: string | null) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -55,7 +68,7 @@
   {#if collapsed}
     <nav class="rail" aria-label="Reviews">
       {#each rail as review (review.reviewId)}
-        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label={review.title} onclick={(event) => open(event, review.reviewId)}>
+        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label="{review.title}, {review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
           <Icon name={review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
         </a>
       {/each}
@@ -67,35 +80,35 @@
     </label>
     <nav class="lists" aria-label="Reviews">
       <section aria-label="Needs you">
-        <h2 class="sechead xs"><span>Needs you</span><span class="faint">{groups.open.length}</span></h2>
+        <h2 class="sechead xs"><span>Needs you</span>{#if !loading}<span class="faint">{groups.open.length}</span>{/if}</h2>
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{filter.trim() ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
         {/each}
       </section>
       <section aria-label="Submitted">
-        <h2 class="sechead xs"><span>Submitted</span><span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span></h2>
+        <h2 class="sechead xs"><span>Submitted</span>{#if !loading}<span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span>{/if}</h2>
         {#each groups.submitted as review (review.reviewId)}
           {@render row(review)}
         {/each}
         {#each groups.older as fold (fold.key)}
-          <details class="fold" open={!!filter.trim() || fold.reviews.some((review) => review.reviewId === activeId)}>
+          <details class="fold" open={foldOpen(fold.key, fold.reviews)} ontoggle={(event) => toggled(event, fold.key, fold.reviews)}>
             <summary class="xs muted"><Icon name="caret" size={11} /><span>{fold.label}</span><span class="faint">{fold.reviews.length}</span></summary>
             {#each fold.reviews as review (review.reviewId)}
               {@render row(review)}
             {/each}
           </details>
         {/each}
-        {#if !groups.submitted.length && !groups.older.length}
-          <p class="empty xs faint">{filter.trim() ? "No match." : "Submitted reviews move here, newest first. Older ones fold by month."}</p>
+        {#if !loading && !groups.submitted.length && !groups.older.length}
+          <p class="empty xs faint">{filtering ? "No match." : "Submitted reviews move here, newest first. Older ones fold by month."}</p>
         {/if}
       </section>
     </nav>
   {/if}
 
   <div class="foot">
-    {#if !collapsed}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
+    {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
 
@@ -111,6 +124,7 @@
   .iconbtn { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--dp-muted); cursor: pointer; }
   .iconbtn:hover { background: var(--dp-hover); color: var(--dp-strong); }
   .search { display: flex; align-items: center; gap: 6px; margin: 0 10px 6px; padding: 0 8px; height: 30px; border: 1px solid var(--dp-border); border-radius: 7px; background: var(--dp-card); color: var(--dp-faint); }
+  .search:focus-within { outline: 2px solid var(--dp-accent); outline-offset: 1px; }
   .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: var(--dp-text-sm); color: var(--dp-fg); }
   .lists { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 10px; }
   .sechead { display: flex; justify-content: space-between; margin: 0; padding: 12px 8px 4px; font-size: var(--dp-text-xs); font-weight: 500; color: var(--dp-muted); }
