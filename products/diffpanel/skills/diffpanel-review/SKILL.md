@@ -22,9 +22,9 @@ Build one `diffpanel.review/1` JSON request. `references/example-request.json` i
 - `origin`: where the ask lives (`orca-item`, `linear-issue`, `github-pr` or `url`), with its label, title and URL, when you have them.
 - `groups` and `items`: one item per decision, each in a group. An item has a short `title`, a `summary` of what is being decided and why it matters, and optionally a `proposal`.
 - `actions`: two to five choices per item. Each has an `id`, a `kind` (`accept`, `reject`, `later` or `custom`), a short `label` and an `outcome` that says what you will do if it is chosen. Make every outcome something you will really do.
-- `recommended` and `recommendationReason`: always recommend one action and say why. The owner can accept the recommendations of all open items with one click, so recommend only what you would do yourself.
+- `recommended` and `recommendationReason`: always recommend one action and say why. The owner can accept the recommendations of open items with one click, so recommend only what you would do yourself. That click skips stale items and items whose recommended action is in `comment.requiredFor`; the owner decides those one by one, so list an action in `requiredFor` only when its comment is really needed.
 - `comment.requiredFor`: the action ids that need a comment from the owner (for example a custom action that needs details). Use `[]` when none do.
-- `basis`: what the item was true against, so the owner can see when it goes stale: `{"kind":"git","repo","ref","commit"}` for code, `{"kind":"linear","issue","updatedAt"}` for an issue. Use `[]` when nothing applies.
+- `basis`: what the item was true against, so the owner can see when it goes stale: `{"kind":"git","repo","ref","commit"}` for code, `{"kind":"linear","issue","updatedAt"}` for an issue. Use `[]` when nothing applies. It is recorded context, not a live check: before acting on a decision that depends on it, verify that it still holds.
 - Evidence and visuals, only when they help the decision:
   - `evidence` of type `code` (path, commit, line range and excerpt of at most 400 lines), `diff`, `link`, `diagram` or `issues`. Prefer a short excerpt around the lines that matter over a whole file.
   - `visuals` (a dependency `graph` or a `timeline`) together with `releases`, only when the decisions are about order or dependencies.
@@ -34,7 +34,7 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 ## 2. Publish and post the link
 
-1. Call `publish_review` with the request. A rejected request returns `invalid_request` with an `issues` list of JSON paths and rules: fix each and publish again.
+1. Call `publish_review` with the request. A request that fails validation returns `invalid_request` with an `issues` list of JSON paths and rules: fix each and publish again. Any other error (for example `review_submitted`, when the owner has already submitted) is not fixed by editing the request: wait for the owner to reopen the review before you publish again.
 2. The result has `url`, the local review page. Post it where the ask lives as a link titled **Review in Diffpanel**, with one line on what the owner is deciding:
    - **Orca item**: put the link in the item update with the harness's own Orca tools.
    - **Linear issue or PR**: post it as a comment with the tool you have for that place. Follow any rule that says to ask the owner before posting to a workspace.
@@ -45,13 +45,17 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 Call `wait_for_decisions` with the `reviewId`. The first call, without a cursor, returns at once with the current decisions and a `cursor`. Pass each returned `cursor` into the next call. A `timeout` outcome means nothing happened: call again with the same cursor.
 
-On an `events` outcome, act on the decisions you got, even if the review is not complete. For each decided item:
+Every return carries all current decisions, not only new ones, and a `progress` list with each item's reported status. On an `events` outcome, act on the decisions you got, even if the review is not complete. Handle each decided item whose `progress` status is not `applied`:
 
-1. Call `get_decisions` so the item's current action is recorded for this session.
-2. Call `mark_working` with a short note, and do what the chosen action's `outcome` says.
+1. Call `get_decisions` and take the item's action, outcome and comment from that fresh read, not from the wait result. Skip the item if the fresh read shows no decision for it.
+2. Call `mark_working` with a short note, and do what that action's `outcome` says.
 3. Call `mark_applied` when it is done.
 
+Never redo an item whose progress is `applied`. A new revision starts with empty progress, so for a carried-over item you already applied, call `mark_applied` again without repeating the work.
+
 If `mark_working` or `mark_applied` fails with `decision_changed`, the owner changed the decision: read it again with `get_decisions` and act on the new one. Do not carry out a decision the owner has since changed or cleared. Items the owner has not decided stay untouched.
+
+A `refresh_requested` event means the owner wants an item (or, when its `itemId` is null, every item) checked again. Re-check its evidence and `basis`, then publish a higher `revision` with the updated content, or `reply` that nothing changed. The returned cursor is already past the event, so it will not come back.
 
 Answer an owner's question in an item's thread with `reply`. To change a request (new evidence, a corrected recommendation), publish it again as a higher `revision` of the same `reviewId`. Decisions on items that did not change carry over; the result's `clearedItemIds` lists decided items the new revision reset, which you must read again.
 
@@ -59,7 +63,7 @@ Use `list_reviews` to find a review whose `reviewId` you no longer have.
 
 ## 4. Summary and resolve
 
-The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item, then post one line where the ask lives, using the `summary` from the decisions, for example:
+The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item that is not yet `applied`, then post one line where the ask lives, using the `summary` from the decisions, for example:
 
 ```
 Review submitted: 3 of 3 decided: 2 accept, 1 split.
