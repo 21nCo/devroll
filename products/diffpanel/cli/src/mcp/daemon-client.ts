@@ -37,6 +37,13 @@ interface Discovery {
   readonly token: string;
 }
 
+/** An event of a review, as the daemon streams it. */
+export interface DaemonEvent {
+  readonly sequence: number;
+  readonly kind: string;
+  readonly [key: string]: unknown;
+}
+
 export interface DaemonResponse {
   readonly status: number;
   readonly body: unknown;
@@ -199,6 +206,55 @@ export class DaemonClient {
     throw new DiffpanelToolError("daemon_unavailable",
       `No Diffpanel daemon answered and \`diffpanel serve\` did not publish one${spawnError ? ` (${spawnError.message})` : ` within ${this.#startTimeoutMs} ms`}. Run \`diffpanel serve\` and call the tool again.`,
       {}, { cause: spawnError });
+  }
+
+  /**
+   * The review's event stream from `after` on, until `signal` aborts. It reconnects when the stream ends or the daemon
+   * goes away (starting one when none answers) and resumes after the last event it yielded, so none is lost or repeated.
+   */
+  async *events(path: string, after: number, signal: AbortSignal): AsyncGenerator<DaemonEvent> {
+    let cursor = after;
+    while (!signal.aborted) {
+      try {
+        const info = await this.#discover() ?? await this.#start();
+        const response = await fetch(`http://${info.host}:${info.port}${path}/events?cursor=${cursor}`, {
+          headers: { authorization: `Bearer ${info.token}` }, signal, redirect: "manual",
+        });
+        if (response.status === 404) {
+          throw new DiffpanelToolError("review_not_found", "The review no longer exists.");
+        }
+        if (response.status !== 200 || !response.body) {
+          await response.body?.cancel();
+        } else {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+                const block = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                const data = block.split("\n").filter((line) => line.startsWith("data: ")).map((line) => line.slice(6)).join("\n");
+                if (data === "") continue;
+                const event = JSON.parse(data) as DaemonEvent;
+                cursor = event.sequence;
+                yield event;
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => undefined);
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof DiffpanelToolError && error.code !== "daemon_unavailable") throw error;
+        if (!(error instanceof DiffpanelToolError) && !causeCode(error) && !(error instanceof TypeError)) throw error;
+      }
+      if (!signal.aborted) await sleep(RESPAWN_MS, undefined, { signal }).catch(() => undefined);
+    }
   }
 
   /** One request. A response with an error status becomes a tool error carrying the daemon's `error.code`. */

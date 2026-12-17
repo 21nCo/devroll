@@ -95,10 +95,10 @@ describe("Diffpanel MCP tools", () => {
 
   const publish = (revision = 1, summary?: string) => ok("publish_review", { request: fixture(revision, summary) });
 
-  it("lists its six tools", async () => {
+  it("lists its seven tools", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
-      ["get_decisions", "list_reviews", "mark_applied", "mark_working", "publish_review", "reply"]);
+      ["get_decisions", "list_reviews", "mark_applied", "mark_working", "publish_review", "reply", "wait_for_decisions"]);
   });
 
   it("publishes a review, lists it and reads its open decisions", async () => {
