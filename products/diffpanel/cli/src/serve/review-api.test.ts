@@ -70,6 +70,7 @@ describe("Diffpanel review HTTP contract", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     try {
       await daemon?.close();
     } finally {
