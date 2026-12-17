@@ -36,8 +36,12 @@ function describe(error: unknown, signal: AbortSignal | undefined, timedOut: Abo
   return "Linear could not be reached.";
 }
 
-async function post(body: unknown, options: LinearOptions, signal: AbortSignal | undefined): Promise<unknown> {
-  const timedOut = AbortSignal.timeout(options.timeoutMs ?? LINEAR_TIMEOUT_MS);
+/** One time limit, started when a check begins and shared by every request in it. */
+const deadlineOf = (options: LinearOptions) => AbortSignal.timeout(options.timeoutMs ?? LINEAR_TIMEOUT_MS);
+
+async function post(
+  body: unknown, options: LinearOptions, signal: AbortSignal | undefined, timedOut = deadlineOf(options),
+): Promise<unknown> {
   try {
     const response = await (options.fetch ?? fetch)(LINEAR_ENDPOINT, {
       method: "POST",
@@ -76,13 +80,13 @@ const reference = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/;
  * One filtered list per batch. Issues the key cannot read are simply left out, so one bad
  * reference never hides the others (a field that must exist would fail the whole answer).
  */
-async function query(references: string[], options: LinearOptions, signal: AbortSignal | undefined): Promise<Answer> {
+async function query(references: string[], options: LinearOptions, signal: AbortSignal | undefined, deadline: AbortSignal): Promise<Answer> {
   const filters = references.map((issue) => {
     const match = reference.exec(issue);
     return match ? { team: { key: { eqIgnoreCase: match[1] } }, number: { eq: Number(match[2]) } } : { id: { eq: issue.toLowerCase() } };
   });
   const text = "query($filter: IssueFilter, $first: Int) { issues(filter: $filter, first: $first, includeArchived: true) { nodes { id identifier updatedAt } } }";
-  const body = await post({ query: text, variables: { filter: { or: filters }, first: LINEAR_BATCH_SIZE } }, options, signal) as GraphqlBody | null;
+  const body = await post({ query: text, variables: { filter: { or: filters }, first: LINEAR_BATCH_SIZE } }, options, signal, deadline) as GraphqlBody | null;
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   if (errors.some((error) => error?.extensions?.type === "authentication error")) throw new LinearError("Linear refused the key.");
   const nodes = body?.data?.issues?.nodes;
@@ -100,8 +104,8 @@ async function query(references: string[], options: LinearOptions, signal: Abort
 const MAX_MOVED_LOOKUPS = 10;
 
 /** One issue by identifier or id, including an identifier it had before moving teams. */
-async function lookup(issue: string, options: LinearOptions, signal: AbortSignal | undefined): Promise<number | undefined> {
-  const body = await post({ query: "query($id: String!) { issue(id: $id) { updatedAt } }", variables: { id: issue } }, options, signal) as
+async function lookup(issue: string, options: LinearOptions, signal: AbortSignal | undefined, deadline: AbortSignal): Promise<number | undefined> {
+  const body = await post({ query: "query($id: String!) { issue(id: $id) { updatedAt } }", variables: { id: issue } }, options, signal, deadline) as
     { data?: { issue?: { updatedAt?: unknown } | null }; errors?: unknown[] } | null;
   const stamp = body?.data?.issue?.updatedAt;
   const time = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
@@ -131,16 +135,21 @@ export async function checkLinearBases(
     for (let start = 0; start < wanted.length; start += LINEAR_BATCH_SIZE) batches.push(wanted.slice(start, start + LINEAR_BATCH_SIZE));
     await Promise.all(batches.map(async (batch) => {
       try {
-        const started = Date.now();
-        const { found } = await query(batch.map(([, issue]) => issue), options, signal);
+        const deadline = deadlineOf(options);
+        const { found } = await query(batch.map(([, issue]) => issue), options, signal, deadline);
+        for (const [id] of batch) if (found.has(id)) updated.set(id, found.get(id)!);
         // A moved issue no longer matches its old team and number; `issue(id:)` still resolves the old identifier.
-        // Lookups share what is left of the one time limit, and an unreadable issue fails only itself.
-        const left = { ...options, timeoutMs: Math.max(1, (options.timeoutMs ?? LINEAR_TIMEOUT_MS) - (Date.now() - started)) };
-        await Promise.all(batch.map(async ([id, issue], index) => {
-          let time = found.get(id);
-          if (time === undefined && index < MAX_MOVED_LOOKUPS) time = await lookup(issue, left, signal).catch(() => undefined);
-          if (time !== undefined) updated.set(id, time);
-          else unreadable.set(id, "Linear has no issue by this name for this key.");
+        // Only issues the list missed are looked up, within the same time limit. A failed lookup affects only itself.
+        const missing = batch.filter(([id]) => !found.has(id));
+        await Promise.all(missing.map(async ([id, issue], index) => {
+          if (index >= MAX_MOVED_LOOKUPS) return void unreadable.set(id, "Too many issues to look up one by one.");
+          try {
+            const time = await lookup(issue, options, signal, deadline);
+            if (time !== undefined) updated.set(id, time);
+            else unreadable.set(id, "Linear has no issue by this name for this key.");
+          } catch (error) {
+            unreadable.set(id, error instanceof Error ? error.message : "Linear could not be checked.");
+          }
         }));
       } catch (error) {
         const reason = error instanceof Error ? error.message : "Linear could not be checked.";

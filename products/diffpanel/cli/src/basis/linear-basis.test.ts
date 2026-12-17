@@ -116,6 +116,21 @@ describe("Linear basis check", () => {
     expect(gone!.status).toBe("not-rechecked");
   });
 
+  it("looks up a moved issue that follows ten found ones, and names a failed lookup", async () => {
+    const found = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`ROLL-${index + 1}`, "2026-06-01T08:00:00Z"]));
+    const list = recorded(found);
+    const fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const { variables } = JSON.parse(String(init?.body)) as { variables: { id?: string } };
+      if (variables.id === "ROLL-11") return json({ data: { issue: { updatedAt: "2026-06-02T08:00:00Z" } } });
+      if (variables.id === "ROLL-12") return new Response("busy", { status: 429 });
+      return list(url, init);
+    });
+    const bases = Array.from({ length: 12 }, (_, index) => linear(`ROLL-${index + 1}`));
+    const result = await checkLinearBases(request(...bases), { apiKey: KEY, fetch: fetch as never });
+    expect(result[10]).toMatchObject({ status: "stale" });
+    expect(result[11]).toMatchObject({ status: "not-rechecked", checks: [{ reason: "Linear answered HTTP 429." }] });
+  });
+
   it("does not send a malformed identifier to Linear", async () => {
     const fetch = recorded({});
     const [item] = await checkLinearBases(request(linear("ROLL-1) { id } query x(")), { apiKey: KEY, fetch: fetch as never });
