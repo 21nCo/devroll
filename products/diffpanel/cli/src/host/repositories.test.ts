@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,6 +84,18 @@ describe("repository folders and settings", () => {
     }
   });
 
+  it("does not accept an origin with text after the URL", async () => {
+    const folder = await repository("extra", "odd", "https://github.com/octo/odd");
+    execFileSync("git", ["-C", folder, "config", "remote.origin.url", "https://github.com/octo/odd\nextra"]);
+    expect((await findRepositories({ capturedRoots: [], roots: [join(root, "extra")] })).size).toBe(0);
+  });
+
+  it("does not remember a repository when clearing a folder that was never set", async () => {
+    const store = new SettingsStore(root);
+    await store.setFolder("octo/never", null);
+    expect((await store.read()).known).toEqual([]);
+  });
+
   it("finds more repositories than it runs git for at once", async () => {
     for (let index = 0; index < 20; index++) await repository("many", `r${index}`, `https://github.com/octo/r${index}`);
     expect((await findRepositories({ capturedRoots: [], roots: [join(root, "many")] })).size).toBe(20);
@@ -153,9 +165,14 @@ describe("repository folders and settings", () => {
     expect(() => store.setFolder("not a repository", join(root, "x"))).toThrow(SettingsError);
     expect(() => store.setFolder("../escape", join(root, "x"))).toThrow(SettingsError);
     expect(() => store.setFolder("octo/widget", "relative/path")).toThrow(SettingsError);
+    expect(() => store.setFolder("octo/widget", join(root, "link", "..", "repo"))).toThrow(SettingsError);
     expect(() => store.patch({ editor: "emacs" as never })).toThrow(SettingsError);
-    await writeFile(store.path, "{not json");
+    await writeFile(store.path, "{not json,}");
     expect(await store.read()).toEqual(emptySettings());
+    await store.remember(["octo/widget"]);
+    const kept = (await readdir(root)).filter((name) => name.startsWith("settings.json.damaged-"));
+    expect(kept).toHaveLength(1);
+    expect(await readFile(join(root, kept[0]!), "utf8")).toBe("{not json,}");
     await writeFile(store.path, JSON.stringify({ editor: "nano", roots: ["rel", 4], folders: { "octo/ok": "/ok", bad: "/x" } }));
     expect(await store.read()).toMatchObject({ editor: null, roots: [], folders: { "octo/ok": "/ok" } });
     await store.patch({ editor: "cursor" });

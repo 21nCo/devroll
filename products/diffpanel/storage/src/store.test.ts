@@ -97,6 +97,16 @@ describe("DiffpanelStore", () => {
     store.close();
   });
 
+  it("reads repository roots without creating or migrating a library", async () => {
+    const home = await mkdtemp(join(tmpdir(), "diffpanel-roots-store-"));
+    temporaryDirectories.push(home);
+    expect(DiffpanelStore.readRepositoryRoots(join(home, "missing"))).toEqual([]);
+    expect(DiffpanelStore.readRepositoryRoots(home)).toEqual([]);
+    await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
+    (await DiffpanelStore.open(home)).close();
+    expect(DiffpanelStore.readRepositoryRoots(home)).toEqual([]);
+  });
+
   it("persists prepared and published runs", async () => {
     const home = await mkdtemp(join(tmpdir(), "diffpanel-store-"));
     temporaryDirectories.push(home);

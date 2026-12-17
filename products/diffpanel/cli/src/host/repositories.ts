@@ -52,10 +52,10 @@ async function originOf(folder: string): Promise<string | null> {
     // A work tree has `.git` as a file, a clone as a folder; git handles both.
     await stat(join(folder, ".git"));
     // Git fetches from the first URL when origin has several.
-    const { stdout } = await run("git", ["-C", folder, "config", "--get-all", "remote.origin.url"], {
+    const { stdout } = await run("git", ["-C", folder, "config", "--null", "--get-all", "remote.origin.url"], {
       timeout: 5_000, env: cleanEnvironment(),
     });
-    return parseGithubRemote(stdout.split("\n")[0] ?? "");
+    return parseGithubRemote(stdout.split("\0")[0] ?? "");
   } catch {
     return null;
   }

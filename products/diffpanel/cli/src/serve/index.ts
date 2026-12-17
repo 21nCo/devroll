@@ -85,12 +85,11 @@ export async function startReviewDaemon({
     scanner: new HostScanner(),
     settings: new SettingsStore(home),
     async capturedRoots() {
-      // Open the run library only for the scan, so the daemon holds no second handle.
-      const library = await DiffpanelStore.open(home, { recover: false });
+      // A busy or damaged run library must not stop the repository list.
       try {
-        return [...new Set(library.listRuns(undefined, true).map((run) => run.repositoryRoot))];
-      } finally {
-        library.close();
+        return DiffpanelStore.readRepositoryRoots(home);
+      } catch {
+        return [];
       }
     },
   };

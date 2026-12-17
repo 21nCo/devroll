@@ -38,6 +38,8 @@ export function absoluteFolder(value: unknown, what: string): string {
   if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) {
     throw new SettingsError(`Expected an absolute folder path for ${what}`);
   }
+  // Collapsing `..` would change the folder when an earlier segment is a symlink.
+  if (value.split("/").includes("..")) throw new SettingsError(`Expected a folder path without ".." for ${what}`);
   return normalize(value).replace(/(.)\/+$/, "$1");
 }
 
@@ -116,6 +118,7 @@ export class SettingsStore {
   update(change: (settings: HostSettings) => void): Promise<HostSettings> {
     const run = this.#queue.then(async () => {
       const settings = await this.read();
+      await this.#keepDamagedFile();
       change(settings);
       await this.#write(settings);
       return settings;
@@ -141,8 +144,10 @@ export class SettingsStore {
     const resolved = folder === null ? null : absoluteFolder(folder, "folder");
     const key = repository.toLowerCase();
     return this.update((settings) => {
-      if (resolved === null) delete settings.folders[key];
-      else settings.folders[key] = resolved;
+      if (resolved === null) {
+        if (settings.folders[key] === undefined) return;
+        delete settings.folders[key];
+      } else settings.folders[key] = resolved;
       if (!settings.known.some((other) => other.toLowerCase() === key)) settings.known.push(repository);
     });
   }
@@ -157,6 +162,16 @@ export class SettingsStore {
         if (!settings.known.some((other) => other.toLowerCase() === name.toLowerCase())) settings.known.push(name);
       }
     });
+  }
+
+  /** A file that does not parse is moved aside, so a write never destroys what the owner typed. */
+  async #keepDamagedFile(): Promise<void> {
+    try {
+      JSON.parse(await readFile(this.path, "utf8"));
+    } catch (error) {
+      if (error instanceof SyntaxError) await rename(this.path, `${this.path}.damaged-${Date.now()}`);
+      else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 
   async #write(settings: HostSettings): Promise<void> {
