@@ -5,7 +5,8 @@ import {
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
-import { handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
+import { checkGitBases, nextStaleItems, type ItemBasisCheck } from "../basis/git-basis.js";
+import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
@@ -15,7 +16,7 @@ const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
 const assetEndpoint = "/assets/_";
 const actions = [
-  "decide", "change", "clear", "accept-rest", "submit", "reopen", "refresh", "progress", "replies", "events",
+  "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
 ] as const;
 
 type ReviewAction = typeof actions[number];
@@ -126,7 +127,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -167,14 +168,14 @@ function isHostRoute(route: ApiRoute): route is HostRoute {
 export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
   try {
-    await dispatch(route, context, store, shutdown);
+    await dispatch(route, context, store, shutdown, host);
   } catch (error) {
     if (error instanceof ReviewStoreError) throw reviewError(error.code, error.message);
     throw error;
   }
 }
 
-async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal) {
+async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
@@ -228,10 +229,34 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     case "get":
     case "events":
       throw notFound();
-    default: {
-      const result = await store.applyDecision(reviewId, revision, operation(route, body));
+    case "recheck": {
+      const { staleItemIds, items } = await recheck(store, host, reviewId, revision);
+      const result = await store.applyDecision(reviewId, revision, { type: "recheck", staleItemIds });
       if (!result.ok) throw reviewError(result.reason);
-      return sendJson(response, 200, result.decisions, headers);
+      return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
+    }
+    default: {
+      // Submit re-reads the git bases first. A failed check never blocks the submit.
+      const checked = route === "submit"
+        ? await recheck(store, host, reviewId, revision).catch(() => null) : null;
+      const result = await store.applyDecision(reviewId, revision, {
+        ...operation(route, body), ...(checked && { staleItemIds: checked.staleItemIds }),
+      });
+      if (!result.ok) throw reviewError(result.reason);
+      return sendJson(response, 200, checked
+        ? { ...result.decisions, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+        : result.decisions, headers);
     }
   }
+}
+
+async function recheck(store: ReviewStore, host: HostServices, reviewId: string, revision: number): Promise<{
+  staleItemIds: string[]; newlyStale: string[]; items: ItemBasisCheck[];
+}> {
+  const current = await store.getReview(reviewId, revision);
+  if (!current) throw notFound();
+  const items = await checkGitBases(current.request, await folderLookup(host));
+  const staleItemIds = nextStaleItems(current.decisions.stale, items);
+  const before = new Set(current.decisions.stale);
+  return { staleItemIds, newlyStale: staleItemIds.filter((id) => !before.has(id)), items };
 }

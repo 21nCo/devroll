@@ -193,6 +193,15 @@ describe("diffpanel.decisions/1", () => {
     expect(apply(input, decisions, { type: "accept-rest", decidedAt: time }).decisions).toEqual(decisions);
   });
 
+  it("records a re-check's stale items without changing decisions, and keeps them when omitted", () => {
+    const input = request(item("reader"), item("writer"));
+    const { decisions: decided } = apply(input, recorded(input), decide("reader"));
+    const { decisions: stale } = apply(input, decided, { type: "recheck", staleItemIds: ["writer"] });
+    expect(stale).toEqual({ ...decided, stale: ["writer"] });
+    expect(apply(input, stale, { type: "recheck" }).decisions.stale).toEqual(["writer"]);
+    expect(apply(input, stale, { type: "recheck", staleItemIds: [] }).decisions.stale).toEqual([]);
+  });
+
   it.each([
     decide("open"),
     { ...decide("reader"), type: "change" },

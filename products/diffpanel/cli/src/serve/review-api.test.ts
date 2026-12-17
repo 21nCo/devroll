@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { access, link, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest, Server, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
@@ -235,6 +236,49 @@ describe("Diffpanel review HTTP contract", () => {
       repositories: [{ repository: "octo/widget", folder, source: "set" }],
     });
     expect((await call("/api/settings", {}, false)).status).toBe(401);
+  });
+
+  it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
+    const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8" }).trim();
+    const commit = (folder: string, text: string) => {
+      writeFileSync(join(folder, "a.txt"), text);
+      git(folder, "add", "a.txt");
+      git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "Change a.txt");
+      return git(folder, "rev-parse", "HEAD");
+    };
+    const remote = join(home, "remote");
+    const checkout = join(home, "checkout");
+    mkdirSync(remote);
+    git(remote, "init", "-q", "-b", "main");
+    const base = commit(remote, "one\n");
+    execFileSync("git", ["clone", "-q", remote, checkout], { stdio: "ignore" });
+    const request = fixture();
+    request.items[0]!.basis = [{ kind: "git", repo: "octo/widget", ref: "main", commit: base }];
+    request.items[0]!.evidence = [{ type: "code", path: "a.txt", commit: base, startLine: 1, endLine: 1, excerpt: "one" }];
+    expect((await post(collection, request)).status).toBe(200);
+    const put = (path: string, body: unknown) => call(path, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    expect((await put("/api/repositories/folder", { repository: "octo/widget", folder: checkout })).status).toBe(200);
+
+    const open = await (await mutate("recheck")).json() as { decisions: { stale: string[] }; basisCheck: { items: unknown[] } };
+    expect(open.decisions.stale).toEqual([]);
+    expect(open.basisCheck.items).toMatchObject([{ itemId: "east", status: "current" }]);
+
+    commit(remote, "two\n");
+    const moved = await (await mutate("recheck")).json() as typeof open;
+    expect(moved.decisions.stale).toEqual(["east"]);
+    expect(moved.basisCheck.items).toMatchObject([{ itemId: "east", status: "stale", checks: [{ change: { files: [{ path: "a.txt" }] } }] }]);
+    expect((await (await call(review)).json() as { decisions: { stale: string[] } }).decisions.stale).toEqual(["east"]);
+
+    // Submit re-reads the bases: a head that moved back clears the item, a new one is reported.
+    git(remote, "reset", "-q", "--hard", base);
+    const cleared = await (await mutate("submit")).json() as { state: string; stale: string[]; basisCheck: { newlyStale: string[] } };
+    expect(cleared).toMatchObject({ state: "submitted", stale: [], basisCheck: { newlyStale: [] } });
+    expect((await mutate("reopen")).status).toBe(200);
+    commit(remote, "three\n");
+    const stale = await (await mutate("submit")).json() as typeof cleared;
+    expect(stale).toMatchObject({ stale: ["east"], basisCheck: { newlyStale: ["east"] } });
   });
 
   it("persists decisions and streams the review lifecycle in order, including on resume", async () => {

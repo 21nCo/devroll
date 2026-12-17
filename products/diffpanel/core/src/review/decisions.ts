@@ -57,6 +57,8 @@ export type ReviewDecisionOperation = (
   | { type: "accept-rest"; decidedAt: string }
   | { type: "submit"; submittedAt: string }
   | { type: "reopen" }
+  /** Store the freshness the caller checked, with no other change. */
+  | { type: "recheck" }
   | { type: "carry-over"; request: ReviewRequest; snapshot: string }
 ) & {
   /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
@@ -250,6 +252,8 @@ export function reduceReviewDecisions(
     case "submit":
       if (!timestamp.safeParse(operation.submittedAt).success) return { ok: false, reason: "invalid-timestamp" };
       review = { ...review, state: "submitted", submittedAt: operation.submittedAt };
+      break;
+    case "recheck":
       break;
     case "reopen":
       if (decisions.state === "open") return { ok: false, reason: "review-open" };

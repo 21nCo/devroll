@@ -5,7 +5,7 @@ import {
 import type { HttpMethod } from "@superfunctions/http";
 import { editorIds } from "diffpanel";
 import type { HostScanner } from "./editors.js";
-import { reportRepositories } from "./repositories.js";
+import { repositoryKey, reportRepositories } from "./repositories.js";
 import { resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
 
 export interface HostServices {
@@ -13,6 +13,13 @@ export interface HostServices {
   settings: SettingsStore;
   /** Repository roots Diffpanel has captured runs from. */
   capturedRoots: () => Promise<string[]>;
+}
+
+/** Looks up the folder for each repository, as the repository list shows it. */
+export async function folderLookup(host: HostServices): Promise<(repository: string) => string | null> {
+  const { repositories } = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots() });
+  const folders = new Map(repositories.map((entry) => [repositoryKey(entry.repository), entry.folder]));
+  return (repository) => folders.get(repositoryKey(repository)) ?? null;
 }
 
 export type HostRoute = "host" | "rescan" | "settings" | "update-settings" | "repositories" | "set-folder";
