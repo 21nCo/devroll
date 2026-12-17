@@ -5,7 +5,8 @@ import {
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
-import { handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
+import { checkGitBases, freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
+import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
@@ -15,7 +16,7 @@ const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
 const assetEndpoint = "/assets/_";
 const actions = [
-  "decide", "change", "clear", "accept-rest", "submit", "reopen", "refresh", "progress", "replies", "events",
+  "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
 ] as const;
 
 type ReviewAction = typeof actions[number];
@@ -126,7 +127,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -167,14 +168,14 @@ function isHostRoute(route: ApiRoute): route is HostRoute {
 export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
   try {
-    await dispatch(route, context, store, shutdown);
+    await dispatch(route, context, store, shutdown, host);
   } catch (error) {
     if (error instanceof ReviewStoreError) throw reviewError(error.code, error.message);
     throw error;
   }
 }
 
-async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal) {
+async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
@@ -228,10 +229,58 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     case "get":
     case "events":
       throw notFound();
+    case "recheck": return serialized(reviewId, async () => {
+      const { freshness, items } = await recheck(store, host, reviewId, revision, shutdown, true);
+      const result = await store.applyDecision(reviewId, revision, { type: "recheck", freshness });
+      if (!result.ok) throw reviewError(result.reason);
+      return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
+    });
+    case "submit": return serialized(reviewId, async () => {
+      // Submit re-reads the git bases first. A failed check never blocks the submit.
+      const checked = await recheck(store, host, reviewId, revision, shutdown).catch(() => null);
+      const result = await store.applyDecision(reviewId, revision, {
+        ...operation(route, body), ...(checked && { freshness: checked.freshness }),
+      });
+      if (!result.ok) throw reviewError(result.reason);
+      return sendJson(response, 200, checked
+        ? { ...result.decisions, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+        : result.decisions, headers);
+    });
     default: {
       const result = await store.applyDecision(reviewId, revision, operation(route, body));
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, result.decisions, headers);
     }
   }
+}
+
+async function recheck(
+  store: ReviewStore, host: HostServices, reviewId: string, revision: number, shutdown: AbortSignal, strict = false,
+): Promise<{ freshness: { stale: string[]; current: string[] }; newlyStale: string[]; items: ItemBasisCheck[] }> {
+  const current = await store.getReview(reviewId);
+  if (!current) throw notFound();
+  // Only the latest revision takes decisions. Refuse others before any git work.
+  if (current.request.revision !== revision) throw reviewError("invalid-revision");
+  // Refuse before any git work when the operation will be refused anyway.
+  if (current.decisions.state === "submitted") {
+    if (strict) throw reviewError("review-submitted");
+    return { freshness: { stale: [], current: [] }, newlyStale: [], items: [] };
+  }
+  // A damaged settings file must not hide the check: every repository is then "no folder".
+  const folderOf = await folderLookup(host).catch(() => () => null);
+  const items = await checkGitBases(current.request, folderOf, shutdown);
+  const freshness = freshnessOf(items);
+  const before = new Set(current.decisions.stale);
+  return { freshness, newlyStale: freshness.stale.filter((id) => !before.has(id)), items };
+}
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** One freshness check at a time per review, from the first fetch to the stored result. */
+function serialized<T>(reviewId: string, task: () => Promise<T>): Promise<T> {
+  const run = (queues.get(reviewId) ?? Promise.resolve()).catch(() => undefined).then(task);
+  const tail = run.catch(() => undefined);
+  queues.set(reviewId, tail);
+  void tail.then(() => { if (queues.get(reviewId) === tail) queues.delete(reviewId); });
+  return run;
 }

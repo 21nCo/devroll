@@ -57,10 +57,14 @@ export type ReviewDecisionOperation = (
   | { type: "accept-rest"; decidedAt: string }
   | { type: "submit"; submittedAt: string }
   | { type: "reopen" }
+  /** Store the freshness the caller checked, with no other change. */
+  | { type: "recheck" }
   | { type: "carry-over"; request: ReviewRequest; snapshot: string }
 ) & {
   /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
   staleItemIds?: readonly string[];
+  /** Freshness results merged into the stored stale list, so a concurrent check's marks survive. */
+  freshness?: { stale: readonly string[]; current: readonly string[] };
 };
 
 type Rejection =
@@ -206,6 +210,10 @@ export function reduceReviewDecisions(
     return { ok: false, reason: "review-submitted" };
   }
   const staleIds = new Set(operation.staleItemIds ?? decisions.stale);
+  if (operation.freshness) {
+    for (const id of operation.freshness.current) staleIds.delete(id);
+    for (const id of operation.freshness.stale) staleIds.add(id);
+  }
   if (operation.type === "carry-over") return carryOver(request, decisions, operation, staleIds);
 
   const byItem = new Map(decisions.decisions.map((decision) => [decision.itemId, decision]));
@@ -250,6 +258,8 @@ export function reduceReviewDecisions(
     case "submit":
       if (!timestamp.safeParse(operation.submittedAt).success) return { ok: false, reason: "invalid-timestamp" };
       review = { ...review, state: "submitted", submittedAt: operation.submittedAt };
+      break;
+    case "recheck":
       break;
     case "reopen":
       if (decisions.state === "open") return { ok: false, reason: "review-open" };

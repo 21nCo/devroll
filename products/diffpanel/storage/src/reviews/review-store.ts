@@ -112,7 +112,7 @@ interface EventRow {
   created_at: string;
 }
 
-const decisionOperations = new Set(["decide", "change", "clear", "accept-rest", "submit", "reopen"]);
+const decisionOperations = new Set(["decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck"]);
 const newestEvent = [{ field: "sequence", direction: "desc" }] as const;
 
 function eq(field: string, value: string | number): WhereClause {
@@ -195,6 +195,7 @@ function decisionEvents(
     }
     case "submit": return [{ kind: "submitted", itemId: null }];
     case "reopen": return [{ kind: "reopened", itemId: null }];
+    case "recheck": return [];
   }
 }
 
