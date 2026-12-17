@@ -1,0 +1,71 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "example-rollout-plan",
+  "revision": 1,
+  "title": "Rollout plan: three changes to approve",
+  "ask": "Choose what to do with each proposed change before the agent applies it.",
+  "requestedBy": { "agent": "Example agent" },
+  "createdAt": "2026-01-15T09:00:00Z",
+  "origin": {
+    "kind": "url",
+    "label": "Example ask",
+    "title": "Plan the example rollout",
+    "url": "https://example.com/asks/1"
+  },
+  "groups": [{ "id": "changes", "title": "Proposed changes" }],
+  "items": [
+    {
+      "id": "cache-ttl",
+      "title": "Shorten the cache lifetime",
+      "group": "changes",
+      "summary": "Lower the cache lifetime from 10 minutes to 1 minute so stale pages clear sooner.",
+      "evidence": [
+        {
+          "type": "code",
+          "path": "src/cache.ts",
+          "commit": "0000000000000000000000000000000000000001",
+          "startLine": 3,
+          "endLine": 3,
+          "excerpt": "export const CACHE_TTL_SECONDS = 600;"
+        }
+      ],
+      "actions": [
+        { "id": "accept", "kind": "accept", "label": "Accept", "outcome": "Change the lifetime to 60 seconds." },
+        { "id": "reject", "kind": "reject", "label": "Reject", "outcome": "Keep the 10 minute lifetime." }
+      ],
+      "recommended": "accept",
+      "recommendationReason": "Stale pages are the most reported problem and the extra load is small.",
+      "comment": { "requiredFor": [] },
+      "basis": [{ "kind": "git", "repo": "example/app", "ref": "main", "commit": "0000000000000000000000000000000000000001" }]
+    },
+    {
+      "id": "retry-limit",
+      "title": "Raise the retry limit",
+      "group": "changes",
+      "summary": "Allow five retries instead of three for calls to the example upstream service.",
+      "actions": [
+        { "id": "accept", "kind": "accept", "label": "Accept", "outcome": "Allow five retries." },
+        { "id": "later", "kind": "later", "label": "Later", "outcome": "Leave the limit and revisit next week." }
+      ],
+      "recommended": "accept",
+      "recommendationReason": "Three retries ran out in two of the last five incidents.",
+      "comment": { "requiredFor": [] },
+      "basis": []
+    },
+    {
+      "id": "log-format",
+      "title": "Change the log format",
+      "group": "changes",
+      "summary": "Switch request logs to one JSON object per line.",
+      "proposal": "Emit JSON lines and update the two dashboards that parse the old text format.",
+      "actions": [
+        { "id": "accept", "kind": "accept", "label": "Accept", "outcome": "Switch to JSON lines." },
+        { "id": "split", "kind": "custom", "label": "Split", "outcome": "Plan the dashboard changes first, then switch." }
+      ],
+      "recommended": "split",
+      "recommendationReason": "Two dashboards break on the new format, so they need their own change first.",
+      "comment": { "requiredFor": ["split"] },
+      "basis": []
+    }
+  ]
+}
