@@ -3,7 +3,7 @@ import { createDevControlsRegistry, installControlsApi, normalizeDevControlsConf
 import { SCHEMA_VERSION, type ControlsRequest, type PageMessage } from "@iterbar/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineIterbarBar, type IterbarBarElement } from "../element.js";
-import { AgentRuns, RECENT_AGENT_RUNS } from "./agent-runs.js";
+import { AgentRuns, HELLO_HOLD_MS, RECENT_AGENT_RUNS } from "./agent-runs.js";
 import { DevSheet } from "./dev-sheet.js";
 
 const PAGE_API = "__ITERBAR__";
@@ -166,6 +166,57 @@ describe("AgentRuns", () => {
     expect(link.answer(first.requestId)!.result).toMatchObject({ ok: true });
     expect(link.answer(second.requestId)!.error).toMatchObject({ code: "page_changed" });
     expect(registry.log().filter((run) => run.id === "slow")).toHaveLength(1);
+  });
+
+  it("waits for a stuck run at most a while before registering after a navigation, and not at all after a reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      registry.register({ id: "stuck", label: "Stuck", group: "Data", kind: "action" }, () => new Promise<void>(() => {}));
+      void runs.handle(link.request("run", { controlId: "stuck" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const hellos = () => link.sent.filter((message) => message.type === "controls.page").length;
+      url = "http://localhost:3000/settings";
+      runs.announce();
+      expect(hellos()).toBe(1);
+      // Meanwhile the page that moved runs nothing.
+      expect((await ask("run", { controlId: "seed" })).error).toMatchObject({ code: "page_changed" });
+      await vi.advanceTimersByTimeAsync(HELLO_HOLD_MS);
+      expect(hellos()).toBe(2);
+      expect(link.hello()).toMatchObject({ pageUrl: "http://localhost:3000/settings" });
+
+      void runs.handle(link.request("run", { controlId: "stuck" }));
+      await vi.advanceTimersByTimeAsync(0);
+      runs.disconnected();
+      runs.connected();
+      expect(hellos()).toBe(3);
+      expect(calls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("registers again after the page moved away and back while a run held the hello", async () => {
+    let release!: () => void;
+    registry.register({ id: "slow", label: "Slow", group: "Data", kind: "action" }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const first = link.request("run", { controlId: "slow" });
+    const answered = runs.handle(first);
+    await settle();
+    const before = link.hello() as { pageId: string };
+    url = "http://localhost:3000/settings";
+    runs.announce();
+    url = "http://localhost:3000/inbox";
+    runs.announce();
+    // Back at the first URL, a request for the first visit's registration still runs nothing.
+    const stale = link.request("run", { controlId: "seed" });
+    await runs.handle(stale);
+    expect(link.answer(stale.requestId)!.error).toMatchObject({ code: "page_changed" });
+    release();
+    await answered;
+    expect((link.hello() as { pageId: string }).pageId).not.toBe(before.pageId);
+    expect((await ask("run", { controlId: "seed" })).result).toMatchObject({ ok: true });
+    expect(calls).toEqual([["seed", undefined]]);
   });
 
   it("registers anew when only the fragment changes, and never for a page left without controls", async () => {
@@ -339,6 +390,18 @@ describe("the bar's daemon connection", () => {
     const root = bar.shadowRoot!;
     expect(root.querySelector<HTMLElement>('[data-control="seed"] [data-role=control-agent]')!.textContent).toBe("Run by test-agent");
     expect(root.querySelectorAll("[data-role=agent-run]")).toHaveLength(1);
+
+    // A variant switch rewrites only the iterbar query parameter: no navigation, so requests still run.
+    history.replaceState(null, "", "/?iterbar=pricing%3Dv2");
+    socket.receive({
+      schemaVersion: SCHEMA_VERSION, type: "controls.request", requestId: "cq_test_v", pageId: hello.pageId, pageUrl: hello.pageUrl,
+      op: "run", controlId: "seed", agent: "test-agent",
+    });
+    await settle();
+    await settle();
+    expect(socket.sent.at(-1)).toMatchObject({ requestId: "cq_test_v", result: { ok: true } });
+    history.replaceState(null, "", "/");
+    calls.length = 1;
 
     // A reconnect registers the page again; a request for the old registration runs nothing.
     socket.close();

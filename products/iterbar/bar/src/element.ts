@@ -474,7 +474,8 @@ export class IterbarBarElement extends ElementBase {
     this.#agentRuns = new AgentRuns({
       send: (message) => this.#connection?.sendPageMessage(message) ?? false,
       pageUrl: () => (/^https?:$/.test(location.protocol) ? reportPageUrl(location.href) : null),
-      location: () => location.href,
+      // A hash route registers anew; a variant switch (the `iterbar` query parameter) is no navigation.
+      location: () => (/^https?:$/.test(location.protocol) ? `${reportPageUrl(location.href) ?? ""}${location.hash}` : null),
       onRun: () => this.#dev.refresh(),
     });
     this.#dev = new DevSheet({

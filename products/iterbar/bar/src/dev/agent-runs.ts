@@ -14,6 +14,12 @@ export const MAX_ANSWER_VALUE_BYTES = 8 * 1024;
 /** Largest answer sent; the daemon closes a socket whose message passes 32 MiB, so a larger one is refused here. */
 export const MAX_ANSWER_BYTES = 30 * 1024 * 1024;
 
+/**
+ * Longest a new hello waits for agent runs to answer: about as long as the daemon waits for an answer, after which it
+ * has given up on the run anyway.
+ */
+export const HELLO_HOLD_MS = 10_000;
+
 /** Longest id or label the daemon's control list takes; longer presets and groups are left out of the list. */
 const MAX_WIRE_TEXT = 200;
 
@@ -134,10 +140,16 @@ export class AgentRuns {
   /** The registration the daemon knows this page by; `null` until a hello went out on the current connection. */
   #registration: { readonly pageId: string; readonly pageUrl: string; readonly location: string } | null = null;
   #runs: AgentRun[] = [];
-  /** Agent runs whose answer has not gone out; a new hello waits for them, or the daemon would drop their answers. */
-  #running = 0;
-  /** A hello was asked for while runs were going; it goes out once they end. */
+  /**
+   * Agent runs on the current connection whose answer has not gone out; a new hello waits for them (at most
+   * {@link HELLO_HOLD_MS}), or the daemon would drop their answers. A new connection starts a new set.
+   */
+  #holds = new Set<object>();
+  /** A hello was asked for while runs were going; it goes out once they end or the wait is over. */
   #announceLater = false;
+  #holdTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The page moved since it registered: no request runs until it registers again, even if it moved back. */
+  #moved = false;
   /** The latest agent run of each control, so the next one starts only once it ended. */
   readonly #chains = new Map<string, Promise<unknown>>();
   /** The latest agent run of each control that reached its handler, by control id. */
@@ -156,15 +168,23 @@ export class AgentRuns {
 
   /** The connection (re)opened: the daemon knows no registration of this page on it yet. */
   connected(): void {
-    this.#registration = null;
-    this.#announceLater = false;
+    this.#reset();
     this.announce();
   }
 
   /** The connection closed or changed: requests made on it are no longer this page's to answer. */
   disconnected(): void {
+    this.#reset();
+  }
+
+  /** Forgets the registration and stops waiting for runs made on an earlier connection: their answers go nowhere. */
+  #reset(): void {
     this.#registration = null;
+    this.#moved = false;
+    this.#holds = new Set();
     this.#announceLater = false;
+    if (this.#holdTimer) clearTimeout(this.#holdTimer);
+    this.#holdTimer = null;
   }
 
   /**
@@ -174,17 +194,33 @@ export class AgentRuns {
    * the daemon has pending on this page. Requests arriving meanwhile for a page that moved are refused.
    */
   announce(): void {
-    if (this.#running > 0) {
-      this.#announceLater = true;
-      return;
-    }
     const pageUrl = this.#options.pageUrl();
     const location = this.#location();
-    if (pageUrl === null || location === null || location === this.#registration?.location || !this.#hasControls()) return;
+    if (this.#registration && location !== this.#registration.location) this.#moved = true;
+    if (this.#holds.size > 0) {
+      this.#announceLater = true;
+      this.#holdTimer ??= setTimeout(() => {
+        this.#holdTimer = null;
+        this.#holds = new Set();
+        this.#flush();
+      }, HELLO_HOLD_MS);
+      return;
+    }
+    if (pageUrl === null || location === null || (!this.#moved && location === this.#registration?.location) || !this.#hasControls()) return;
     const pageId = newPageId();
     if (this.#options.send({ schemaVersion: SCHEMA_VERSION, type: "controls.page", pageUrl, pageId })) {
       this.#registration = { pageId, pageUrl, location };
+      this.#moved = false;
     }
+  }
+
+  /** Sends a held hello once nothing holds it any more. */
+  #flush(): void {
+    if (this.#holds.size > 0 || !this.#announceLater) return;
+    this.#announceLater = false;
+    if (this.#holdTimer) clearTimeout(this.#holdTimer);
+    this.#holdTimer = null;
+    this.announce();
   }
 
   #location(): string | null {
@@ -203,7 +239,7 @@ export class AgentRuns {
   /** Refuses a request for a registration the page no longer has: it navigated, reloaded or reconnected since. */
   #checkRegistration(request: ControlsRequest): void {
     const registration = this.#registration;
-    if (!registration || request.pageId !== registration.pageId || request.pageUrl !== registration.pageUrl
+    if (!registration || this.#moved || request.pageId !== registration.pageId || request.pageUrl !== registration.pageUrl
       || this.#options.pageUrl() !== registration.pageUrl || this.#location() !== registration.location) {
       throw new Refusal("page_changed", "The page navigated or reloaded since the request was made");
     }
@@ -217,8 +253,9 @@ export class AgentRuns {
 
   /** Answers one request from the daemon. */
   async handle(request: ControlsRequest): Promise<void> {
-    const run = request.op === "run";
-    if (run) this.#running += 1;
+    const holds = this.#holds;
+    const hold = {};
+    if (request.op === "run") holds.add(hold);
     try {
       let message = JSON.stringify({ schemaVersion: SCHEMA_VERSION, type: "controls.response", requestId: request.requestId, ...await this.#answer(request) });
       if (utf8.encode(message).length > MAX_ANSWER_BYTES) {
@@ -229,11 +266,8 @@ export class AgentRuns {
       }
       this.#options.send(JSON.parse(message) as PageMessage);
     } finally {
-      if (run) this.#running -= 1;
-      if (this.#running === 0 && this.#announceLater) {
-        this.#announceLater = false;
-        this.announce();
-      }
+      holds.delete(hold);
+      this.#flush();
     }
   }
 
