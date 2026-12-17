@@ -1,0 +1,224 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import type { ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+import { parseRoute, reviewPath } from "../lib/route";
+import ReviewHeader from "./ReviewHeader.svelte";
+import ReviewSidebar from "./ReviewSidebar.svelte";
+import Shell from "./Shell.svelte";
+
+// Synthetic reviews only: the repository is public.
+const NOW = new Date(2026, 11, 17, 12, 0);
+const at = (month: number, day: number) => new Date(2026, month, day, 9, 30).toISOString();
+
+function summary(reviewId: string, title: string, state: "open" | "submitted", createdAt: string, submittedAt: string | null = null): ReviewSummary {
+  return { reviewId, revision: 1, title, state, createdAt, submittedAt, url: `http://127.0.0.1:1/r/${reviewId}`, apiUrl: `http://127.0.0.1:1/api/reviews/${reviewId}` };
+}
+
+const SUMMARIES = [
+  summary("open-older", "Pick the storage engine", "open", at(11, 10)),
+  summary("open-newer", "Approve the sample rollout plan", "open", at(11, 16)),
+  summary("done-this-month", "Rename the sample flag", "submitted", at(11, 1), at(11, 2)),
+  summary("done-november", "Choose the sample font", "submitted", at(10, 3), at(10, 4)),
+  summary("done-november-late", "Split the sample module", "submitted", at(10, 20), at(10, 21)),
+  summary("done-october", "Drop the sample cache", "submitted", at(9, 5), at(9, 6)),
+];
+
+function request(origin = true): ReviewRequest {
+  const action = (id: string, kind: "accept" | "reject") => ({ id, kind, label: id, outcome: `The sample is ${id}ed` });
+  const item = (id: string) => ({
+    id, title: `Sample item ${id}`, group: "g", summary: "A synthetic item", actions: [action("accept", "accept"), action("reject", "reject")],
+    recommended: "accept", recommendationReason: "It is a test", comment: { requiredFor: [] }, basis: [],
+  });
+  return {
+    schema: "diffpanel.review/1", reviewId: "open-newer", revision: 3, title: "Approve the sample rollout plan",
+    ask: "Decide each sample item.", requestedBy: { agent: "sample-agent" }, createdAt: at(11, 16),
+    ...(origin ? { origin: { kind: "orca-item" as const, label: "Orca item 1", title: "A sample Orca item", url: "https://example.test/items/1" } } : {}),
+    context: [{ label: "Sample spec", url: "https://example.test/spec", note: "What the sample covers" }],
+    groups: [{ id: "g", title: "Group" }],
+    items: [item("one"), item("two"), item("three")],
+  };
+}
+
+function stored(decided: string[] = [], options: { origin?: boolean; cursor?: number } = {}): StoredReview {
+  const req = request(options.origin ?? true);
+  return {
+    request: req,
+    decisions: {
+      schema: "diffpanel.decisions/1", reviewId: req.reviewId, revision: req.revision, snapshot: "0".repeat(64),
+      state: "open", submittedAt: null, summary: "",
+      decisions: decided.map((itemId) => ({
+        itemId, actionId: "accept", kind: "accept", label: "accept", outcome: "The sample is accepted", comment: null,
+        decidedAt: at(11, 16), via: "item", basis: "current",
+      })),
+      open: req.items.map((item) => item.id).filter((id) => !decided.includes(id)), stale: [],
+    },
+    progress: [], replies: [], cursor: options.cursor ?? 4,
+  };
+}
+
+function fakeClient(initial: StoredReview) {
+  let current = initial;
+  const streams: { reviewId: string; cursor: number; onevent: (event: ReviewEvent) => void; onstatus: (status: StreamStatus) => void; closed: boolean }[] = [];
+  const client: ReviewClient = {
+    listReviews: vi.fn(async () => SUMMARIES),
+    getReview: vi.fn(async (reviewId: string) => (reviewId === current.request.reviewId ? current : null)),
+    watch: vi.fn((reviewId, cursor, handlers) => {
+      const entry = { reviewId, cursor, ...handlers, closed: false };
+      streams.push(entry);
+      return () => { entry.closed = true; };
+    }),
+  };
+  return { client, streams, set: (next: StoredReview) => { current = next; } };
+}
+
+beforeEach(() => history.replaceState(null, "", "/"));
+afterEach(() => cleanup());
+
+describe("sidebar", () => {
+  function renderSidebar(activeId: string | null = null) {
+    const onopen = vi.fn();
+    render(ReviewSidebar, { reviews: SUMMARIES, activeId, now: NOW, onopen });
+    return onopen;
+  }
+  const titles = (section: HTMLElement) => within(section).queryAllByRole("link").map((link) => link.querySelector(".t")?.textContent);
+
+  it("groups open reviews under Needs you, newest first, and submitted ones under Submitted", () => {
+    renderSidebar();
+    const needsYou = screen.getByRole("region", { name: "Needs you" });
+    expect(titles(needsYou)).toEqual(["Approve the sample rollout plan", "Pick the storage engine"]);
+    const submitted = screen.getByRole("region", { name: "Submitted" });
+    expect(within(submitted).getByRole("heading").textContent).toContain("4");
+    expect(screen.getByText("2 waiting · reviews from any agent over MCP")).toBeTruthy();
+  });
+
+  it("folds submitted reviews from earlier months by month, newest month first", () => {
+    renderSidebar();
+    const submitted = screen.getByRole("region", { name: "Submitted" });
+    const folds = [...submitted.querySelectorAll("details")];
+    expect(folds.map((fold) => [...fold.querySelectorAll("summary span")].map((span) => span.textContent).join(" ")))
+      .toEqual(["November 2026 2", "October 2026 1"]);
+    expect(folds.every((fold) => !fold.open)).toBe(true);
+    expect(titles(folds[0]!)).toEqual(["Split the sample module", "Choose the sample font"]);
+    // This month's submissions stay unfolded.
+    const loose = [...submitted.querySelectorAll(":scope > a")].map((link) => link.querySelector(".t")?.textContent);
+    expect(loose).toEqual(["Rename the sample flag"]);
+  });
+
+  it("opens the fold that holds the active review", () => {
+    renderSidebar("done-october");
+    const fold = screen.getByText("October 2026").closest("details")!;
+    expect(fold.open).toBe(true);
+  });
+
+  it("filters by title across both groups", async () => {
+    renderSidebar();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Filter reviews" }), { target: { value: "SAMPLE f" } });
+    expect(titles(screen.getByRole("region", { name: "Needs you" }))).toEqual([]);
+    expect(screen.getByText("No match.")).toBeTruthy();
+    const submitted = screen.getByRole("region", { name: "Submitted" });
+    expect(titles(submitted)).toEqual(["Rename the sample flag", "Choose the sample font"]);
+    // A filter opens the folds it matches.
+    expect(screen.getByText("November 2026").closest("details")!.open).toBe(true);
+  });
+
+  it("collapses to a rail and expands again", async () => {
+    const onopen = renderSidebar("open-newer");
+    const toggle = screen.getByRole("button", { name: "Hide the review list" });
+    await fireEvent.click(toggle);
+    expect(screen.queryByRole("textbox", { name: "Filter reviews" })).toBeNull();
+    const rail = screen.getAllByRole("link").filter((link) => link.classList.contains("railitem"));
+    expect(rail).toHaveLength(SUMMARIES.length);
+    expect(rail.find((link) => link.classList.contains("on"))?.getAttribute("aria-label")).toBe("Approve the sample rollout plan");
+    await fireEvent.click(rail[1]!);
+    expect(onopen).toHaveBeenCalledWith("open-older");
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+  });
+
+  it("links each row to its review page", async () => {
+    const onopen = renderSidebar();
+    const row = screen.getByText("Pick the storage engine").closest("a")!;
+    expect(row.getAttribute("href")).toBe("/r/open-older");
+    await fireEvent.click(row);
+    expect(onopen).toHaveBeenCalledWith("open-older");
+  });
+});
+
+describe("header", () => {
+  it("shows the origin as a link, the sender, the revision, the ask, the sources and the progress", async () => {
+    render(ReviewHeader, { review: stored(["one"]), stream: "live" });
+    const origin = screen.getByRole("link", { name: /From Orca · Orca item 1/ });
+    expect(origin.getAttribute("href")).toBe("https://example.test/items/1");
+    expect(origin.getAttribute("title")).toBe("A sample Orca item");
+    expect(screen.getByText(/Requested by sample-agent/)).toBeTruthy();
+    expect(screen.getByText("revision 3")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Approve the sample rollout plan");
+    expect(screen.getByText("Decide each sample item.")).toBeTruthy();
+    expect(screen.getByTestId("progress").textContent).toBe("1 of 3 decided");
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
+    const scope = screen.getByText("Scope and sources").closest("details")!;
+    expect(scope.open).toBe(false);
+    expect(within(scope).getByRole("link", { name: "Sample spec" }).getAttribute("href")).toBe("https://example.test/spec");
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("renders without an origin", () => {
+    render(ReviewHeader, { review: stored([], { origin: false }) });
+    expect(screen.queryByRole("link", { name: /From / })).toBeNull();
+    expect(screen.getByText(/Requested by sample-agent/)).toBeTruthy();
+    expect(screen.getByTestId("progress").textContent).toBe("0 of 3 decided");
+  });
+});
+
+describe("shell", () => {
+  it("opens the routed review and updates the progress from a streamed event", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored(["one"], { cursor: 7 }));
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("1 of 3 decided"));
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const [stream] = fake.streams;
+    expect(stream).toMatchObject({ reviewId: "open-newer", cursor: 7 });
+    stream!.onstatus("live");
+    await waitFor(() => expect(screen.getByText("Live")).toBeTruthy());
+
+    const next = stored(["one", "two"], { cursor: 8 });
+    fake.set(next);
+    stream!.onevent({
+      kind: "decided", itemId: "two", decision: next.decisions.decisions[1]!,
+      sequence: 8, reviewId: "open-newer", revision: 3, createdAt: at(11, 17),
+    });
+    await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("2 of 3 decided"));
+  });
+
+  it("navigates from the sidebar and closes the previous stream", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText("Pick the storage engine")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Pick the storage engine").closest("a")!);
+    expect(location.pathname).toBe("/r/open-older");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Review not found" })).toBeTruthy());
+    expect(fake.streams[0]!.closed).toBe(true);
+  });
+
+  it("shows the list at /", async () => {
+    const fake = fakeClient(stored());
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(screen.getByText("Pick a review from the list.")).toBeTruthy());
+    expect(fake.client.getReview).not.toHaveBeenCalled();
+  });
+});
+
+describe("routes", () => {
+  it("round-trips review IDs the daemon marks", () => {
+    for (const id of ["plain", ".", "..", "~tilde", "a/b c", "naïve"]) {
+      expect(parseRoute(new URL(reviewPath(id), "http://127.0.0.1").pathname)).toEqual({ kind: "review", reviewId: id });
+    }
+    expect(parseRoute("/")).toEqual({ kind: "home" });
+    expect(parseRoute("/r/")).toEqual({ kind: "unknown" });
+    expect(parseRoute("/r/%E0%A4%A")).toEqual({ kind: "unknown" });
+  });
+});

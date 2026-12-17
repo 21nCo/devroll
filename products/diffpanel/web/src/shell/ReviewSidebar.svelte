@@ -1,0 +1,133 @@
+<script lang="ts">
+  import type { ReviewSummary } from "../lib/api";
+  import { formatDay } from "../lib/review";
+  import { reviewPath } from "../lib/route";
+  import { groupReviews } from "../lib/sidebar";
+  import Icon from "./Icon.svelte";
+
+  let { reviews, activeId = null, now = new Date(), onopen }: {
+    reviews: readonly ReviewSummary[];
+    activeId?: string | null;
+    now?: Date;
+    onopen: (reviewId: string | null) => void;
+  } = $props();
+
+  let collapsed = $state(false);
+  let filter = $state("");
+  const groups = $derived(groupReviews(reviews, filter, now));
+  const all = $derived(groupReviews(reviews, "", now));
+  const rail = $derived([...all.open, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
+  const waiting = $derived(all.open.length);
+
+  function open(event: MouseEvent, reviewId: string | null) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onopen(reviewId);
+  }
+</script>
+
+{#snippet row(review: ReviewSummary)}
+  <a class="row" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+    <span class="t">{review.title}</span>
+    <span class="meta xs">
+      <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
+      <span class="faint">·</span>
+      <span>revision {review.revision}</span>
+    </span>
+  </a>
+{/snippet}
+
+<aside class="side" class:collapsed aria-label="Reviews">
+  <div class="brandrow">
+    <a class="brand" href="/" aria-label="Diffpanel" onclick={(event) => open(event, null)}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M3.5 5.5L10.4 3V21L3.5 18.5V5.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+        <path d="M20.5 5.5L13.6 3V21L20.5 18.5V5.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+        <path d="M5.5 12H8.5M7 10.5V13.5M15.5 12H18.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+      </svg>
+      {#if !collapsed}<span>Diffpanel</span><span class="local xs">local</span>{/if}
+    </a>
+    <button class="iconbtn" onclick={() => (collapsed = !collapsed)} aria-expanded={!collapsed} aria-label={collapsed ? "Show the review list" : "Hide the review list"} title={collapsed ? "Show reviews" : "Hide reviews"}>
+      <Icon name="sidebar" size={16} />
+    </button>
+  </div>
+
+  {#if collapsed}
+    <nav class="rail" aria-label="Reviews">
+      {#each rail as review (review.reviewId)}
+        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label={review.title} onclick={(event) => open(event, review.reviewId)}>
+          <Icon name={review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
+        </a>
+      {/each}
+    </nav>
+  {:else}
+    <label class="search">
+      <Icon name="search" size={14} />
+      <input placeholder="Filter reviews" bind:value={filter} aria-label="Filter reviews" />
+    </label>
+    <nav class="lists" aria-label="Reviews">
+      <section aria-label="Needs you">
+        <h2 class="sechead xs"><span>Needs you</span><span class="faint">{groups.open.length}</span></h2>
+        {#each groups.open as review (review.reviewId)}
+          {@render row(review)}
+        {:else}
+          <p class="empty xs faint">{filter.trim() ? "No match." : "Nothing waiting for you."}</p>
+        {/each}
+      </section>
+      <section aria-label="Submitted">
+        <h2 class="sechead xs"><span>Submitted</span><span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span></h2>
+        {#each groups.submitted as review (review.reviewId)}
+          {@render row(review)}
+        {/each}
+        {#each groups.older as fold (fold.key)}
+          <details class="fold" open={!!filter.trim() || fold.reviews.some((review) => review.reviewId === activeId)}>
+            <summary class="xs muted"><Icon name="caret" size={11} /><span>{fold.label}</span><span class="faint">{fold.reviews.length}</span></summary>
+            {#each fold.reviews as review (review.reviewId)}
+              {@render row(review)}
+            {/each}
+          </details>
+        {/each}
+        {#if !groups.submitted.length && !groups.older.length}
+          <p class="empty xs faint">{filter.trim() ? "No match." : "Submitted reviews move here, newest first. Older ones fold by month."}</p>
+        {/if}
+      </section>
+    </nav>
+  {/if}
+
+  <div class="foot">
+    {#if !collapsed}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
+  </div>
+</aside>
+
+<style>
+  .side { flex: none; width: 248px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--dp-border); background: var(--dp-surface); transition: width .18s; }
+  .side.collapsed { width: 52px; }
+  .brandrow { display: flex; align-items: center; gap: 6px; height: 50px; padding: 0 8px 0 14px; }
+  .collapsed .brandrow { flex-direction: column; justify-content: center; height: auto; padding: 12px 0 6px; gap: 8px; }
+  .brand { display: inline-flex; align-items: center; gap: 7px; flex: 1; color: var(--dp-strong); font-weight: 500; }
+  .collapsed .brand { flex: none; }
+  .brand:hover { text-decoration: none; }
+  .local { padding: 1px 6px; border-radius: 999px; background: var(--dp-sunken); color: var(--dp-muted); font-weight: 400; }
+  .iconbtn { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--dp-muted); cursor: pointer; }
+  .iconbtn:hover { background: var(--dp-hover); color: var(--dp-strong); }
+  .search { display: flex; align-items: center; gap: 6px; margin: 0 10px 6px; padding: 0 8px; height: 30px; border: 1px solid var(--dp-border); border-radius: 7px; background: var(--dp-card); color: var(--dp-faint); }
+  .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: var(--dp-text-sm); color: var(--dp-fg); }
+  .lists { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 10px; }
+  .sechead { display: flex; justify-content: space-between; margin: 0; padding: 12px 8px 4px; font-size: var(--dp-text-xs); font-weight: 500; color: var(--dp-muted); }
+  .row { display: grid; gap: 4px; width: 100%; padding: 8px; border-radius: 8px; color: inherit; }
+  .row:hover { background: var(--dp-hover); text-decoration: none; }
+  .row.on { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
+  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .meta { display: flex; align-items: center; gap: 4px; color: var(--dp-muted); }
+  .fold summary { display: flex; align-items: center; gap: 5px; padding: 6px 8px; cursor: pointer; list-style: none; }
+  .fold summary::-webkit-details-marker { display: none; }
+  .fold summary :global(.icon) { transform: rotate(-90deg); transition: transform .15s; }
+  .fold[open] summary :global(.icon) { transform: none; }
+  .empty { padding: 2px 8px 6px; margin: 0; }
+  .rail { flex: 1; display: grid; align-content: start; justify-items: center; gap: 4px; padding-top: 6px; overflow: auto; }
+  .railitem { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--dp-muted); }
+  .railitem:hover { background: var(--dp-hover); }
+  .railitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
+  .foot { display: grid; gap: 2px; padding: 8px 6px 10px; border-top: 1px solid var(--dp-border); }
+  .hint { padding: 4px 8px 0; margin: 0; }
+</style>
