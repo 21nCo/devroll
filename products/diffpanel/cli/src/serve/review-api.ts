@@ -5,6 +5,7 @@ import {
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
+import type { HostScanner } from "../host/editors.js";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
@@ -18,7 +19,7 @@ const actions = [
 ] as const;
 
 type ReviewAction = typeof actions[number];
-type ApiRoute = "list" | "publish" | "get" | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "host" | "rescan" | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -38,6 +39,8 @@ const router = createRouter({
     ...["/", "/r/:reviewId"].flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
     endpoint("asset", "HEAD", assetEndpoint),
+    endpoint("host", "GET", "/api/host"),
+    endpoint("rescan", "POST", "/api/host/rescan"),
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
@@ -156,7 +159,11 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
   }
 }
 
-export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal) {
+export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostScanner) {
+  if (route === "host" || route === "rescan") {
+    const { response, headers } = context;
+    return sendJson(response, 200, await (route === "host" ? host.get() : host.rescan()), headers);
+  }
   try {
     await dispatch(route, context, store, shutdown);
   } catch (error) {
@@ -165,7 +172,7 @@ export async function handleReviewRoute(route: ApiRoute, context: Context, store
   }
 }
 
-async function dispatch(route: ApiRoute, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal) {
+async function dispatch(route: Exclude<ApiRoute, "host" | "rescan">, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal) {
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");

@@ -14,6 +14,7 @@ import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
+import { HostScanner } from "../host/editors.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { servePage } from "./web.js";
 
@@ -78,6 +79,7 @@ export async function startReviewDaemon({
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();
+  const host = new HostScanner();
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;
@@ -121,7 +123,7 @@ export async function startReviewDaemon({
         if (route === "page" || route === "asset") return servePage(route, context, assets);
         // Attach body listeners immediately for accepted writes.
         if (!store) throw starting();
-        const operation = handleReviewRoute(route, context, store, streams.signal);
+        const operation = handleReviewRoute(route, context, store, streams.signal, host);
         pending.add(operation);
         try {
           await operation;

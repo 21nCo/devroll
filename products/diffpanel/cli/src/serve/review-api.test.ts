@@ -200,6 +200,21 @@ describe("Diffpanel review HTTP contract", () => {
     };
   }
 
+  it("serves the host editor report and rescans on demand", async () => {
+    const first = await call("/api/host");
+    expect(first.status).toBe(200);
+    const info = await first.json() as { kind: string; scannedAt: string; editors: unknown[] };
+    expect(info.kind).toBe("diffpanel.host/1");
+    expect(Array.isArray(info.editors)).toBe(true);
+    expect(await (await call("/api/host")).json()).toEqual(info);
+    await sleep(5);
+    const rescan = await call("/api/host/rescan", { method: "POST" });
+    expect(rescan.status).toBe(200);
+    const next = await rescan.json() as { scannedAt: string };
+    expect(Date.parse(next.scannedAt)).toBeGreaterThan(Date.parse(info.scannedAt));
+    expect((await call("/api/host", {}, false)).status).toBe(401);
+  });
+
   it("persists decisions and streams the review lifecycle in order, including on resume", async () => {
     await seed();
     const stream = await subscribe();
