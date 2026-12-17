@@ -1,9 +1,15 @@
 import { resolveDevClockTime, type DevClock } from "./clock.js";
 import type { JsonValue } from "./json.js";
+import {
+  validateDateKind, validateNumberKind, type DateControlDefinition, type DateHandler, type DevControlBounds, type NumberControlDefinition,
+  type NumberHandler,
+} from "./kinds.js";
 import type { DevControlPreset, DevControlPresetRun, DevControlsConfig } from "./presets.js";
 
+export * from "./kinds.js";
+
 /** The control kinds this version supports. */
-export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value", "time"] as const;
+export const DEV_CONTROL_KINDS = ["action", "select", "toggle", "value", "time", "number", "date"] as const;
 export type DevControlKind = (typeof DEV_CONTROL_KINDS)[number];
 
 /** Most controls one page may register. */
@@ -26,7 +32,7 @@ export interface DevControlOption {
   readonly label: string;
 }
 
-interface DevControlDefinitionBase {
+export interface DevControlDefinitionBase {
   /** Unique on the page: letters, digits, `.`, `_`, `:` and `-`, starting with a letter or digit, at most 64 characters. */
   readonly id: string;
   readonly label: string;
@@ -85,7 +91,9 @@ export type DevControlDefinition =
   | SelectControlDefinition
   | ToggleControlDefinition
   | ValueControlDefinition
-  | TimeControlDefinition;
+  | TimeControlDefinition
+  | NumberControlDefinition
+  | DateControlDefinition;
 
 /** Runs an action. A JSON return value (or the value a returned promise resolves to) is recorded as the run's result. */
 export type ActionHandler = (input: JsonValue | undefined) => unknown;
@@ -102,7 +110,7 @@ export type ValueSource = (emit: (value: JsonValue) => void) => (() => void) | v
 /** Called after a run has moved the dev clock, with the clock's new time as an ISO 8601 timestamp. */
 export type TimeHandler = (time: string) => unknown;
 
-export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource | TimeHandler;
+export type DevControlHandler = ActionHandler | SelectHandler | ToggleHandler | ValueSource | TimeHandler | NumberHandler | DateHandler;
 
 /** How a control is listed: its definition without the handler, and its current state. */
 export interface DevControlInfo {
@@ -114,6 +122,8 @@ export interface DevControlInfo {
   readonly options?: readonly DevControlOption[];
   /** A time control's presets; absent for other kinds. */
   readonly presets?: readonly TimePreset[];
+  /** A number or date control's bounds (`min`, `max`, and a number's `step` and `unit`); absent for other kinds. */
+  readonly bounds?: DevControlBounds;
   readonly state: JsonValue;
 }
 
@@ -202,6 +212,7 @@ export interface ValidDefinition {
   readonly kind: DevControlKind;
   readonly options?: readonly DevControlOption[];
   readonly presets?: readonly TimePreset[];
+  readonly bounds?: DevControlBounds;
   readonly initial: JsonValue;
 }
 
@@ -224,9 +235,11 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
   }
   if (!DEV_CONTROL_KINDS.includes(kind as DevControlKind)) return invalid(`kind must be one of ${DEV_CONTROL_KINDS.join(", ")}`);
   const raw = definition as unknown as Record<string, unknown>;
-  if (kind !== "select" && kind !== "time" && raw.options !== undefined) return invalid("options are only for select and time controls");
-  if (kind !== "select" && kind !== "toggle" && raw.initial !== undefined) {
-    return invalid("initial is only for select and toggle controls");
+  if ((kind === "action" || kind === "toggle" || kind === "value") && raw.options !== undefined) {
+    return invalid("options are only for select, time, number and date controls");
+  }
+  if ((kind === "action" || kind === "value" || kind === "time") && raw.initial !== undefined) {
+    return invalid("initial is only for select, toggle, number and date controls");
   }
   const base = { id, label, group: (group as string | undefined) ?? DEFAULT_GROUP, kind: kind as DevControlKind };
   if (kind === "select") {
@@ -270,6 +283,8 @@ export function validateDevControlDefinition(definition: DevControlDefinition): 
     }
     return { ...base, presets: Object.freeze(copies), initial: null };
   }
+  if (kind === "number") return { ...base, ...validateNumberKind(raw.options, raw.initial, invalid) };
+  if (kind === "date") return { ...base, ...validateDateKind(raw.options, raw.initial, invalid) };
   if (kind === "toggle") {
     const initial = raw.initial ?? false;
     if (typeof initial !== "boolean") return invalid("initial must be a boolean");

@@ -51,6 +51,24 @@ import.meta.hot?.dispose(() => disposers.forEach((unregister) => unregister()));
 | `toggle` | `initial` (default `false`) | the boolean | calls the handler with `true` or `false` (without input, the opposite of the state); the state changes when the handler returns |
 | `value` | none | the last value its source emitted, `null` before that | cannot run |
 | `time` | `options: { presets: [{ label, time }] }` | the dev clock's `{ time, offset, frozen }` | moves, freezes or resets the dev clock, then calls the handler (optional) with the new time |
+| `number` | `options: { min?, max?, step?, unit? }`, `initial` (default: `min`, else 0) | the number | calls the handler with a number in bounds and on a step counted from `min` (or 0); the state changes when the handler returns |
+| `date` | `options: { min?, max? }` as ISO dates, `initial` (default `null`) | the date as `YYYY-MM-DD` | calls the handler with an ISO date (`YYYY-MM-DD`, a real calendar day in years 0001 to 9999) in bounds; the state changes when the handler returns |
+
+```ts
+registerDevControl(
+  { id: "api.latency", label: "API latency", group: "Network", kind: "number", options: { min: 0, max: 5000, step: 50, unit: "ms" } },
+  (ms) => setMockLatency(ms),
+);
+registerDevControl(
+  { id: "billing.renewal", label: "Renewal date", group: "Billing", kind: "date", options: { min: "2026-01-01" } },
+  (date) => setMockRenewal(date),
+);
+```
+
+The Dev sheet shows a number as a number field with its unit and a date as a
+date picker, each with its bounds under it. What is typed applies on Enter or
+when the field is left (a date chosen in the picker applies at once); a value
+the control refuses shows its error under it.
 
 A `value` control's handler is its source: it is called once when the control
 registers, calls `emit` with each new JSON value, and may return a function
@@ -151,13 +169,14 @@ to `window.__ITERBAR__` (the page API from `@iterbar/variants`, set up on
 first use if the page has no slots yet):
 
 - `list()`: every control's `id`, `label`, `group`, `kind`, a select's
-  `options`, a time control's `presets`, and its `state`.
+  `options`, a time control's `presets`, a number or date control's `bounds`
+  (the `min`, `max`, `step` and `unit` it set), and its `state`.
 - `run(id, input?)`: runs a control and resolves with its action log entry.
   It rejects with a `DevControlError`, without running anything, for an id
   that is not registered (`unknown_control`), a `value` control
   (`not_runnable`), an option the select does not declare (`invalid_option`),
-  or input that is not JSON, not a toggle's boolean, or not a time control's
-  input (`invalid_input`).
+  or input that is not JSON, not a toggle's boolean, not a time control's
+  input, or a number or date its control does not take (`invalid_input`).
 - `state(id)`: the control's current state.
 - `log()`: the action log.
 - `subscribe(listener)`: calls `listener` with a frozen `{ controls, log }`

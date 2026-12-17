@@ -15,7 +15,17 @@ export interface DevControlView {
   readonly kind: string;
   readonly options?: readonly { readonly id: string; readonly label: string }[];
   readonly presets?: readonly { readonly label: string; readonly time: string }[];
+  /** A number or date control's bounds. */
+  readonly bounds?: DevControlBoundsView;
   readonly state: unknown;
+}
+
+/** A number control's `min`, `max`, `step` and `unit`, or a date control's `min` and `max` as ISO dates. */
+export interface DevControlBoundsView {
+  readonly min?: number | string;
+  readonly max?: number | string;
+  readonly step?: number;
+  readonly unit?: string;
 }
 
 /** A control run's action log entry. */
@@ -131,6 +141,18 @@ function timeState(state: unknown): { time: number; offset: number; frozen: bool
   return { time: parsed, offset, frozen };
 }
 
+/** A number or date control's bounds as a short hint, such as "0 to 5000 ms, in steps of 50", or `null` without any. */
+export function boundsText(kind: "number" | "date", bounds: DevControlBoundsView | undefined): string | null {
+  const { min, max, step, unit } = bounds ?? {};
+  const suffix = kind === "number" && unit ? ` ${unit}` : "";
+  const range = kind === "date"
+    ? min !== undefined && max !== undefined ? `From ${min} to ${max}` : min !== undefined ? `From ${min}` : max !== undefined ? `Until ${max}` : ""
+    : min !== undefined && max !== undefined ? `${min} to ${max}${suffix}` : min !== undefined ? `At least ${min}${suffix}`
+      : max !== undefined ? `At most ${max}${suffix}` : "";
+  const steps = kind === "number" && step !== undefined ? `${range ? ", in" : "In"} steps of ${step}` : "";
+  return range || steps ? `${range}${steps}` : null;
+}
+
 /** A key that names one focusable part of the sheet across rebuilds; ids may contain any separator, so it is JSON. */
 function focusKey(...parts: string[]): string {
   return JSON.stringify(parts);
@@ -162,10 +184,12 @@ export class DevSheet {
   readonly #statuses = new Map<string, Status>();
   /** The highest action log entry seen. */
   #lastSeq = 0;
-  /** Runs the sheet started and still going, per control id, with the input of the latest. */
-  readonly #pending = new Map<string, { count: number; value: unknown }>();
+  /** Runs the sheet started and still going, per control id, oldest first, each with its input. */
+  readonly #pending = new Map<string, { value: unknown }[]>();
   /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
   readonly #timeDrafts = new Map<string, string>();
+  /** Numbers and dates typed and not committed yet, per kind and control id; kept across rebuilds. */
+  readonly #fieldDrafts = new Map<string, { text: string; baseline: string }>();
   /** A focused part a rebuild removed, and the element that took focus instead: it comes back if the part does. */
   #lostFocus: { key: string; holder: HTMLElement | null } | null = null;
   #nextId = 0;
@@ -287,7 +311,9 @@ export class DevSheet {
     const key = JSON.stringify([
       presets.map((preset) => [preset.id, preset.label]),
       groups,
-      controls.map((control) => [control.id, control.kind, control.label, control.group, control.options ?? null, control.presets ?? null]),
+      controls.map((control) => [
+        control.id, control.kind, control.label, control.group, control.options ?? null, control.presets ?? null, control.bounds ?? null,
+      ]),
     ]);
     if (key !== this.#layoutKey) {
       this.#layoutKey = key;
@@ -363,7 +389,7 @@ export class DevSheet {
     const run = (input: { value: unknown } | null) => void this.#run(control.id, control.label, input);
     const key = (...parts: string[]) => focusKey("control", control.id, ...parts);
     /** The input of the latest run still going, which a select or toggle shows until it ends. */
-    const pending = () => this.#pending.get(control.id);
+    const pending = () => this.#pending.get(control.id)?.at(-1);
     const row = (body: Node, update: ControlRow["update"]): ControlRow => {
       const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status, agentMark);
       return { element, update: (next) => { showStatus(); update(next); } };
@@ -410,9 +436,87 @@ export class DevSheet {
       }
       case "time":
         return row(...this.#timeControl(control, id, run, key));
+      case "number":
+      case "date":
+        return row(...this.#boundedControl(control, control.kind, id, run, key, pending));
       default:
         return row(h("p", { class: "muted" }, `${control.label}: this bar cannot show a "${control.kind}" control.`), () => {});
     }
+  }
+
+  /**
+   * A number field or a date picker, with its bounds under it. What is typed stays a draft until it is committed: a
+   * number on `change` (Enter, leaving the field, its spin buttons or arrow keys), a date on Enter or leaving the field,
+   * or at once for a date chosen without typing (from the picker). Snapshots leave a field being edited alone, and a
+   * rebuild puts the draft into the new field. Committing the value the field already showed applies nothing.
+   */
+  #boundedControl(
+    control: DevControlView, kind: "number" | "date", id: string, run: (input: { value: unknown } | null) => void,
+    key: (...parts: string[]) => string, pending: () => { value: unknown } | undefined,
+  ): [Node, ControlRow["update"]] {
+    const bounds = control.bounds ?? {};
+    const hint = boundsText(kind, bounds);
+    const hintId = `${id}-bounds`;
+    const field = h("input", {
+      type: kind, id, "data-role": `control-${kind}`, "data-focus-key": key(kind),
+      min: bounds.min === undefined ? null : String(bounds.min),
+      max: bounds.max === undefined ? null : String(bounds.max),
+      step: kind === "number" ? (bounds.step === undefined ? "any" : String(bounds.step)) : null,
+      "aria-describedby": hint ? hintId : null,
+    });
+    const drafts = this.#fieldDrafts;
+    const draftKey = focusKey(kind, control.id);
+    /** The value the field shows when there is no draft: the state, or the input of a run still going. */
+    let shown = "";
+    /** The control as last shown, for redrawing the field when a commit or blur leaves it. */
+    let latest = control;
+    /** Keys are editing the date's parts, so a `change` is a step of the typing, not a choice. */
+    let typing = false;
+    const commit = () => {
+      typing = false;
+      const draft = drafts.get(draftKey);
+      if (draft === undefined) return;
+      drafts.delete(draftKey);
+      // Typed and changed back to what the field showed when editing began: nothing to apply, even if the state has
+      // moved on meanwhile. Otherwise an empty field (or a date not yet whole) runs with nothing, so the control
+      // refuses it and says what it takes.
+      const text = draft.text;
+      if (text !== draft.baseline) run({ value: text === "" ? null : kind === "number" ? Number(text) : text });
+      // Either way the field shows what it rests on now: the state, or the input of the run just started.
+      update(latest);
+    };
+    field.addEventListener("input", () => {
+      drafts.set(draftKey, { text: field.value, baseline: drafts.get(draftKey)?.baseline ?? shown });
+    });
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") commit();
+      else if (/^(?:\d|Backspace|Delete|Arrow\w+)$/.test(event.key)) typing = true;
+    });
+    field.addEventListener("change", () => {
+      if (kind === "number" || !typing) commit();
+    });
+    field.addEventListener("blur", () => {
+      commit();
+      update(latest);
+    });
+    const update = (next: DevControlView) => {
+      latest = next;
+      const waiting = pending()?.value;
+      const value = typeof waiting === (kind === "number" ? "number" : "string") ? waiting : next.state;
+      shown = typeof value === "number" || typeof value === "string" ? String(value) : "";
+      const draft = drafts.get(draftKey);
+      const editing = draft !== undefined && (field.getRootNode() as Document | ShadowRoot).activeElement === field;
+      const text = draft?.text ?? shown;
+      if (!editing && field.value !== text) field.value = text;
+      const last = this.#statuses.get(control.id);
+      field.setAttribute("aria-invalid", String(last?.ok === false && last.refused === true));
+    };
+    update(control);
+    const body = h("div", { class: "dev-bounded" },
+      h("div", { class: "dev-field" }, h("label", { for: id }, control.label), field,
+        kind === "number" && bounds.unit ? h("span", { class: "muted", "data-role": "control-unit" }, bounds.unit) : null),
+      hint ? h("p", { class: "muted dev-bounds", id: hintId, "data-role": "control-bounds" }, hint) : null);
+    return [body, update];
   }
 
   /** A time control: the dev clock's state, its presets, a date-time to move to, freeze or run on, and reset. */
@@ -472,8 +576,9 @@ export class DevSheet {
   async #run(id: string, label: string, input: { value: unknown } | null): Promise<void> {
     const api = this.#api;
     if (!api) return;
-    const waiting = this.#pending.get(id);
-    this.#pending.set(id, { count: (waiting?.count ?? 0) + 1, value: input?.value });
+    // Each run is its own entry, removed when it settles, so a refused run never stands in for one still going.
+    const entry = { value: input?.value };
+    this.#pending.set(id, [...this.#pending.get(id) ?? [], entry]);
     let status: Status;
     try {
       status = runStatus(input ? await api.run(id, input.value) : await api.run(id));
@@ -481,8 +586,8 @@ export class DevSheet {
       // Refused before it ran, so the log has no entry: it shows until the control runs again.
       status = { ok: false, text: message(error), seq: this.#lastSeq, refused: true };
     } finally {
-      const left = this.#pending.get(id);
-      if (left && left.count > 1) this.#pending.set(id, { ...left, count: left.count - 1 });
+      const left = (this.#pending.get(id) ?? []).filter((candidate) => candidate !== entry);
+      if (left.length) this.#pending.set(id, left);
       else this.#pending.delete(id);
     }
     const current = this.#statuses.get(id);

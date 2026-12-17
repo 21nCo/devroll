@@ -2,9 +2,9 @@ import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
 import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import {
-  ACTION_LOG_LIMIT, DevControlError, MAX_DEV_CONTROLS, validateDevControlDefinition, type ActionControlDefinition, type ActionHandler,
-  type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlKind, type DevControlRun, type DevControlsApi,
-  type DevControlsRegistryOptions, type DevControlsSnapshot, type SelectControlDefinition, type SelectHandler,
+  ACTION_LOG_LIMIT, dateProblem, DevControlError, MAX_DEV_CONTROLS, numberProblem, validateDevControlDefinition,
+  type ActionControlDefinition, type ActionHandler, type DateControlDefinition, type DateHandler, type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlKind, type DevControlRun, type DevControlsApi,
+  type DevControlsRegistryOptions, type DevControlsSnapshot, type NumberControlDefinition, type NumberHandler, type SelectControlDefinition, type SelectHandler,
   type TimeControlDefinition, type TimeHandler, type ToggleControlDefinition, type ToggleHandler, type ValidDefinition,
   type ValueControlDefinition, type ValueSource,
 } from "./definition.js";
@@ -95,6 +95,8 @@ export class DevControlsRegistry {
   register(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
   register(definition: ValueControlDefinition, source: ValueSource): () => void;
   register(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
+  register(definition: NumberControlDefinition, handler: NumberHandler): () => void;
+  register(definition: DateControlDefinition, handler: DateHandler): () => void;
   register(definition: DevControlDefinition, handler: DevControlHandler): () => void;
   register(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
     const valid = validateDevControlDefinition(definition);
@@ -174,6 +176,12 @@ export class DevControlsRegistry {
           throw new DevControlError("invalid_input", `Iterbar dev control "${id}" takes true, false or no input`);
         }
         break;
+      case "number":
+      case "date": {
+        const problem = inputProblem(definition, input);
+        if (problem) throw new DevControlError("invalid_input", `Iterbar dev control "${id}": the ${definition.kind} ${problem}`);
+        break;
+      }
       case "action":
         return this.#execute(record, frozenInput);
       case "time": {
@@ -181,15 +189,14 @@ export class DevControlsRegistry {
         return this.#execute(record, frozenInput, move);
       }
     }
-    // Select and toggle runs on one control take turns, so each starts from the state the previous one left: two
+    // Select, toggle, number and date runs on one control take turns, so each starts from the state the previous one left: two
     // quick flips of a toggle turn it on and off again, and the state ends at the last run's value.
     // A run waiting for its turn runs on the control registered under the id when the turn comes; if the id was
     // unregistered meanwhile, or now has another kind, it is refused like a run of an unknown control.
     const previous = this.#queues.get(id) ?? Promise.resolve();
     const run = previous.then(() => {
       const current = this.#controls.get(id);
-      if (!current || current.definition.kind !== definition.kind
-        || (definition.kind === "select" && !current.definition.options!.some((option) => option.id === input))) {
+      if (!current || current.definition.kind !== definition.kind || (definition.kind !== "toggle" && !takes(current.definition, input))) {
         throw new DevControlError("unknown_control", `Iterbar dev control "${id}" was unregistered or replaced before the run's turn`);
       }
       return this.#execute(current, definition.kind === "toggle" ? (input ?? !current.state) : frozenInput);
@@ -240,7 +247,7 @@ export class DevControlsRegistry {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       const handlerArgument = move ? move() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
-      if (definition.kind === "select" || definition.kind === "toggle") this.#commit(definition, argument!);
+      if (STATEFUL_KINDS.has(definition.kind)) this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
       if (result !== undefined) entry.result = result;
     } catch (error) {
@@ -254,17 +261,17 @@ export class DevControlsRegistry {
   }
 
   /**
-   * Records a select's or toggle's new state after its handler ran. The handler has changed the page even when the
+   * Records a select's, toggle's, number's or date's new state after its handler ran. The handler has changed the page even when the
    * control was replaced or unregistered meanwhile (a hot update), so the state goes to the id's current registration,
-   * or to its remembered state, when that has the same kind and (for a select) still has the option.
+   * or to its remembered state, when that has the same kind and (for a select, number or date) still takes the value.
    */
   #commit(definition: ValidDefinition, state: JsonValue): void {
     const current = this.#controls.get(definition.id);
-    const target = current ? { kind: current.definition.kind, options: current.definition.options } : undefined;
-    if (current && target!.kind === definition.kind && (target!.kind !== "select" || target!.options!.some((option) => option.id === state))) {
+    if (current && current.definition.kind === definition.kind && (definition.kind === "toggle" || takes(current.definition, state))) {
       current.state = state;
       return;
     }
+    // A remembered state is checked against the definition that registers next (see keptState).
     const remembered = current ? undefined : this.#remembered.get(definition.id);
     if (remembered && remembered.kind === definition.kind) remembered.state = state;
   }
@@ -341,10 +348,11 @@ export class DevControlsRegistry {
   }
 
   #info(record: ControlRecord): DevControlInfo {
-    const { id, label, group, kind, options, presets } = record.definition;
+    const { id, label, group, kind, options, presets, bounds } = record.definition;
     const state = this.#stateOf(record);
     if (options) return Object.freeze({ id, label, group, kind, options, state });
     if (presets) return Object.freeze({ id, label, group, kind, presets, state });
+    if (bounds) return Object.freeze({ id, label, group, kind, bounds, state });
     return Object.freeze({ id, label, group, kind, state });
   }
 
@@ -463,6 +471,8 @@ export function registerDevControl(definition: SelectControlDefinition, handler:
 export function registerDevControl(definition: ToggleControlDefinition, handler: ToggleHandler): () => void;
 export function registerDevControl(definition: ValueControlDefinition, source: ValueSource): () => void;
 export function registerDevControl(definition: TimeControlDefinition, handler?: TimeHandler): () => void;
+export function registerDevControl(definition: NumberControlDefinition, handler: NumberHandler): () => void;
+export function registerDevControl(definition: DateControlDefinition, handler: DateHandler): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler: DevControlHandler): () => void;
 export function registerDevControl(definition: DevControlDefinition, handler?: DevControlHandler): () => void {
   // On a server (server-side rendering, no window) nothing is registered: no page globals are installed in the server
@@ -478,13 +488,30 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
   const kind = previous && ("definition" in previous ? previous.definition.kind : previous.kind);
   if (!previous || kind !== definition.kind) return definition.initial;
   switch (definition.kind) {
-    case "select":
-      return definition.options!.some((option) => option.id === previous.state) ? previous.state : definition.initial;
     case "toggle":
       return previous.state;
+    case "select":
+    case "number":
+    case "date":
+      return takes(definition, previous.state) ? previous.state : definition.initial;
     default:
       return definition.initial;
   }
+}
+
+/** The kinds whose state is the value their last run applied. */
+const STATEFUL_KINDS: ReadonlySet<DevControlKind> = new Set(["select", "toggle", "number", "date"]);
+
+/** Why a number or date control refuses `input`, or `null` when it takes it. */
+function inputProblem(definition: ValidDefinition, input: JsonValue | undefined): string | null {
+  return definition.kind === "number" ? numberProblem(definition.bounds!, input) : dateProblem(definition.bounds!, input);
+}
+
+/** Whether a select, number or date control takes `value` as its state. */
+function takes(definition: ValidDefinition, value: unknown): boolean {
+  if (definition.kind === "select") return definition.options!.some((option) => option.id === value);
+  if (definition.kind === "number" || definition.kind === "date") return inputProblem(definition, value as JsonValue) === null;
+  return false;
 }
 
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */

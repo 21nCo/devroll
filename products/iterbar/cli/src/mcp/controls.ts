@@ -18,9 +18,9 @@ export function registerControlTools(context: ToolContext): void {
     title: "List Iterbar dev controls",
     description:
       "List the dev controls of the dev page connected to Iterbar (the app open in the browser with the dev server " +
-      "running): each control's id, label, group, kind (action, select, toggle, value, or a newer kind), a select's " +
-      "options and its current state, with the project's group order and presets. Fails with no_page when no dev " +
-      "page is connected.",
+      "running): each control's id, label, group, kind (action, select, toggle, value, time, number, date, or a newer " +
+      "kind), a select's options, a number or date control's bounds (min, max, step, unit) and its current state, " +
+      "with the project's group order and presets. Fails with no_page when no dev page is connected.",
     inputSchema: { pageUrl },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, (input) => run(context, async () => {
@@ -32,7 +32,8 @@ export function registerControlTools(context: ToolContext): void {
     title: "Run an Iterbar dev control",
     description:
       "Run one dev control the connected page declared: an action with optional JSON input, a select with the id of " +
-      "one of its options, or a toggle with true, false or no input (which flips it). Value controls are read-only. " +
+      "one of its options, a toggle with true, false or no input (which flips it), a number within its bounds and on its " +
+      "step, or a date as YYYY-MM-DD within its bounds. Value controls are read-only. " +
       "The page runs the control's own handler; the input is only data for it. Returns the stored run (ok, result or " +
       "error, the control's new state) and records it with your name next to the feedback. Fails with " +
       "unknown_control for an id the page did not declare, invalid_input for input the control does not take, " +

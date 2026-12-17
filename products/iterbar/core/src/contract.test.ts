@@ -413,6 +413,13 @@ const cases: Case[] = [
     path: "id",
   },
   {
+    schema: "controlInfoSchema",
+    variant: "bounds",
+    valid: { ...controlInfo, kind: "number", bounds: { min: 0, max: 5000, step: 50, unit: "ms" }, state: 200 },
+    invalid: { ...controlInfo, kind: "date", bounds: { min: true }, state: "2026-01-01" },
+    path: "bounds.min",
+  },
+  {
     schema: "controlsListSchema",
     valid: { controls: [controlInfo], groups: ["Look"], presets: [{ id: "dark-mode", label: "Dark mode" }] },
     invalid: { controls: [{ ...controlInfo, state: undefined }] },

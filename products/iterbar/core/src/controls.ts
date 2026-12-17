@@ -24,6 +24,13 @@ export const controlInfoSchema = z.object({
   group: z.string().max(200),
   kind: controlKindSchema,
   options: z.array(z.object({ id: z.string().max(200), label: z.string().max(200) })).max(100).optional(),
+  /** A number or date control's bounds: numbers (with `step` and `unit`) or ISO dates. */
+  bounds: z.object({
+    min: z.union([z.number(), z.string().max(32)]).optional(),
+    max: z.union([z.number(), z.string().max(32)]).optional(),
+    step: z.number().optional(),
+    unit: z.string().max(32).optional(),
+  }).optional(),
   state: z.json(),
 });
 
