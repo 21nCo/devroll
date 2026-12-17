@@ -170,6 +170,22 @@ describe("git basis check", () => {
     expect((await check(base.slice(0, 10), ["a.txt"])).status).toBe("stale");
   });
 
+  it("reads tags with a plus sign, checkouts with a trailing space, and ignores a branch named like the commit", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    git(remote, "tag", "v1.2.3+build.4");
+    commit(remote, "a.txt", "two\n");
+    const tagged = request(base, ["a.txt"]);
+    tagged.items[0]!.basis = [{ kind: "git", repo: REPOSITORY, ref: "v1.2.3+build.4", commit: base }];
+    expect((await checkGitBases(tagged, () => checkout))[0]!.status).toBe("current");
+    const spaced = join(root, "check out ");
+    execFileSync("git", ["clone", "-q", remote, spaced], { env, stdio: "ignore" });
+    expect((await check(base, ["a.txt"], spaced)).status).toBe("stale");
+    // A local branch spelled like the abbreviation must not stand in for the commit.
+    git(checkout, "pull", "-q");
+    git(checkout, "branch", base.slice(0, 10), "main");
+    expect((await check(base.slice(0, 10), ["a.txt"])).status).toBe("stale");
+  });
+
   it("is not redirected by an inherited GIT_DIR", async () => {
     const base = commit(remote, "a.txt", "one\n");
     commit(remote, "a.txt", "two\n");

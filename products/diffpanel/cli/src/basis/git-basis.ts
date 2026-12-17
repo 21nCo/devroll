@@ -41,8 +41,8 @@ const run = promisify(execFile);
 
 // A branch or tag name written as a plain path: never a refspec (`+`, `:`, `*`), option or revision expression.
 const plainRef = (ref: string) =>
-  ref !== "@" && !/\p{Cc}/u.test(ref) && !/[\s:+*^~?[\\]|@\{/.test(ref) &&
-  !/^[-/.]|\/\/|\.\.|[/.]$|\.lock(\/|$)|\/\./.test(ref);
+  ref !== "@" && !/\p{Cc}/u.test(ref) && !/[\s:*^~?[\\]|@\{/.test(ref) &&
+  !/^[-/.+]|\/\/|\.\.|[/.]$|\.lock(\/|$)|\/\./.test(ref);
 
 async function git(folder: string, args: string[], signal?: AbortSignal, timeout = GIT_TIMEOUT_MS): Promise<string> {
   const { stdout } = await run("git", ["-C", folder, ...args], {
@@ -90,6 +90,17 @@ async function changesOnPaths(root: string, from: string, to: string, paths: str
   return { files, commits };
 }
 
+/** Resolves a full or abbreviated object id, never a branch or tag of the same spelling. */
+async function resolveCommit(root: string, id: string, signal?: AbortSignal): Promise<string> {
+  const candidates = (await git(root, ["rev-parse", `--disambiguate=${id.toLowerCase()}`], signal)).split("\n").filter(Boolean);
+  const commits: string[] = [];
+  for (const candidate of candidates) {
+    if ((await git(root, ["cat-file", "-t", candidate], signal)).trim() === "commit") commits.push(candidate);
+  }
+  if (commits.length !== 1) throw new Error(commits.length ? `${id} matches several commits` : `${id} is not a known commit`);
+  return commits[0]!;
+}
+
 /** Fetches into a private ref, so concurrent checks and the owner's own fetches never share `FETCH_HEAD`. */
 async function fetchHead(root: string, ref: string, signal?: AbortSignal): Promise<string> {
   const target = `refs/diffpanel/recheck/${randomUUID()}`;
@@ -128,7 +139,7 @@ export async function checkGitBases(
   const results = new Map<string, Promise<BasisCheck>>();
   const root = (folder: string) => {
     // The mapped folder may be inside a checkout; pathspecs are relative to its top.
-    if (!roots.has(folder)) roots.set(folder, git(folder, ["rev-parse", "--show-toplevel"], signal).then((out) => out.trim()));
+    if (!roots.has(folder)) roots.set(folder, git(folder, ["rev-parse", "--show-toplevel"], signal).then((out) => out.replace(/\r?\n$/, "")));
     return roots.get(folder)!;
   };
 
@@ -147,7 +158,7 @@ export async function checkGitBases(
       if (!heads.has(headKey)) heads.set(headKey, fetchHead(top, basis.ref, signal));
       const head = await heads.get(headKey)!;
       // Abbreviations resolve against the fetched objects, and must be unique.
-      const basisCommit = (await git(top, ["rev-parse", "--verify", `${basis.commit}^{commit}`], signal)).trim();
+      const basisCommit = await resolveCommit(top, basis.commit, signal);
       if (head === basisCommit) return { ...base, status: "current" };
       // The item cites files, but none in this repository: nothing here can make it stale.
       if (scope.cited && scope.paths.length === 0) return { ...base, status: "current" };
