@@ -9,6 +9,7 @@
   { "slug": "iterbar-core", "path": "products/iterbar/core", "name": "@iterbar/core" },
   { "slug": "iterbar-cli", "path": "products/iterbar/cli", "name": "@iterbar/cli" },
   { "slug": "iterbar-variants", "path": "products/iterbar/variants", "name": "@iterbar/variants" },
+  { "slug": "iterbar-controls", "path": "products/iterbar/controls", "name": "@iterbar/controls" },
   { "slug": "iterbar-bar", "path": "products/iterbar/bar", "name": "@iterbar/bar" },
   { "slug": "iterbar-vite", "path": "products/iterbar/vite", "name": "@iterbar/vite" },
   { "slug": "iterbar-react", "path": "products/iterbar/react", "name": "@iterbar/react" },
