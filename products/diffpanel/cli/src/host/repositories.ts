@@ -42,7 +42,7 @@ export function parseGithubRemote(remote: string): string | null {
 }
 
 // Inherited repository variables (for example `GIT_DIR` from a hook) would override `git -C`.
-function cleanEnvironment(): NodeJS.ProcessEnv {
+export function cleanEnvironment(): NodeJS.ProcessEnv {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   return { ...environment, GIT_TERMINAL_PROMPT: "0" };
 }

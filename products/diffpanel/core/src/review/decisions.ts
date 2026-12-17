@@ -63,6 +63,8 @@ export type ReviewDecisionOperation = (
 ) & {
   /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
   staleItemIds?: readonly string[];
+  /** Freshness results merged into the stored stale list, so a concurrent check's marks survive. */
+  freshness?: { stale: readonly string[]; current: readonly string[] };
 };
 
 type Rejection =
@@ -208,6 +210,10 @@ export function reduceReviewDecisions(
     return { ok: false, reason: "review-submitted" };
   }
   const staleIds = new Set(operation.staleItemIds ?? decisions.stale);
+  if (operation.freshness) {
+    for (const id of operation.freshness.current) staleIds.delete(id);
+    for (const id of operation.freshness.stale) staleIds.add(id);
+  }
   if (operation.type === "carry-over") return carryOver(request, decisions, operation, staleIds);
 
   const byItem = new Map(decisions.decisions.map((decision) => [decision.itemId, decision]));

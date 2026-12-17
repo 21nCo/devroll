@@ -239,11 +239,12 @@ describe("Diffpanel review HTTP contract", () => {
   });
 
   it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
-    const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8" }).trim();
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", env }).trim();
     const commit = (folder: string, text: string) => {
       writeFileSync(join(folder, "a.txt"), text);
       git(folder, "add", "a.txt");
-      git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "Change a.txt");
+      git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Change a.txt");
       return git(folder, "rev-parse", "HEAD");
     };
     const remote = join(home, "remote");
@@ -251,7 +252,7 @@ describe("Diffpanel review HTTP contract", () => {
     mkdirSync(remote);
     git(remote, "init", "-q", "-b", "main");
     const base = commit(remote, "one\n");
-    execFileSync("git", ["clone", "-q", remote, checkout], { stdio: "ignore" });
+    execFileSync("git", ["clone", "-q", remote, checkout], { env, stdio: "ignore" });
     const request = fixture();
     request.items[0]!.basis = [{ kind: "git", repo: "octo/widget", ref: "main", commit: base }];
     request.items[0]!.evidence = [{ type: "code", path: "a.txt", commit: base, startLine: 1, endLine: 1, excerpt: "one" }];

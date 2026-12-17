@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkGitBases, nextStaleItems } from "./git-basis.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkGitBases, freshnessOf } from "./git-basis.js";
 
 const REPOSITORY = "octo/widget";
 
@@ -13,11 +13,13 @@ describe("git basis check", () => {
   let remote: string;
   let checkout: string;
 
-  const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8" }).trim();
+  // Fixtures ignore the developer's global Git configuration: no signing, no hooks.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (folder: string, ...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", env }).trim();
   const commit = (folder: string, file: string, text: string) => {
     writeFileSync(join(folder, file), text);
     git(folder, "add", file);
-    git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", `Change ${file}`);
+    git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", `Change ${file}`);
     return git(folder, "rev-parse", "HEAD");
   };
 
@@ -50,7 +52,7 @@ describe("git basis check", () => {
     checkout = join(root, "checkout");
     mkdirSync(remote);
     git(remote, "init", "-q", "-b", "main");
-    execFileSync("git", ["clone", "-q", remote, checkout]);
+    execFileSync("git", ["clone", "-q", remote, checkout], { env, stdio: "ignore" });
   });
 
   afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -89,9 +91,68 @@ describe("git basis check", () => {
   });
 
   it("does not treat evidence paths as patterns", async () => {
+    const base = commit(remote, "a.md", "one\n");
+    commit(remote, "a.md", "two\n");
+    expect((await check(base, [":(glob)*.md"])).status).toBe("current");
+    expect((await check(base, ["a.md"])).status).toBe("stale");
+  });
+
+  it("checks from the top of the checkout when the mapped folder is inside it", async () => {
+    mkdirSync(join(remote, "src"));
+    const base = commit(remote, "src/a.txt", "one\n");
+    execFileSync("git", ["-C", checkout, "pull", "-q"], { env });
+    commit(remote, "src/a.txt", "two\n");
+    expect((await check(base, ["src/a.txt"], join(checkout, "src"))).status).toBe("stale");
+  });
+
+  it("does not let evidence in another repository make this repository's basis stale", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    commit(remote, "b.txt", "other\n");
+    const other = request(base, ["x.ts"]);
+    other.items[0]!.evidence = [{ type: "code", repo: "octo/other", path: "x.ts", commit: base, startLine: 1, endLine: 1, excerpt: "x" }];
+    expect((await checkGitBases(other, () => checkout))[0]!.status).toBe("current");
+  });
+
+  it("compares each ref with its own head when refs are checked together", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    git(remote, "branch", "develop");
+    commit(remote, "a.txt", "two\n");
+    git(remote, "checkout", "-q", "develop");
+    commit(remote, "c.txt", "three\n");
+    git(remote, "checkout", "-q", "main");
+    const both = request(base, ["a.txt"]);
+    const second = structuredClone(both.items[0]!);
+    second.id = "other";
+    second.basis = [{ kind: "git", repo: REPOSITORY, ref: "develop", commit: base }];
+    both.items.push(second);
+    const results = await checkGitBases(both, () => checkout);
+    expect(results.map(({ itemId, status }) => [itemId, status])).toEqual([["item", "stale"], ["other", "current"]]);
+  });
+
+  it("never lets a review request write refs in the checkout", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    git(checkout, "pull", "-q");
+    git(checkout, "branch", "victim");
+    const victim = git(checkout, "rev-parse", "victim");
+    commit(remote, "a.txt", "two\n");
+    for (const ref of ["+main:victim", "main:victim", "refs/heads/*:refs/heads/*", "main^", "a b"]) {
+      const bad = request(base, null);
+      bad.items[0]!.basis = [{ kind: "git", repo: REPOSITORY, ref, commit: base }];
+      expect((await checkGitBases(bad, () => checkout))[0]!.status).toBe("not-rechecked");
+    }
+    expect(git(checkout, "rev-parse", "victim")).toBe(victim);
+    expect(git(checkout, "for-each-ref", "refs/diffpanel")).toBe("");
+  });
+
+  it("is not redirected by an inherited GIT_DIR", async () => {
     const base = commit(remote, "a.txt", "one\n");
     commit(remote, "a.txt", "two\n");
-    expect((await check(base, [":(glob)*.md"])).status).toBe("current");
+    vi.stubEnv("GIT_DIR", join(root, "elsewhere"));
+    try {
+      expect((await check(base, ["a.txt"])).status).toBe("stale");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports a missing folder as not re-checked, not stale", async () => {
@@ -117,9 +178,11 @@ describe("git basis check", () => {
     expect((await checkGitBases(bad, () => checkout))[0]!.status).toBe("not-rechecked");
   });
 
-  it("keeps earlier stale items it could not re-check, and clears those now current", () => {
-    const entry = (itemId: string, status: "current" | "stale" | "not-rechecked") => ({ itemId, status, checks: [] });
-    expect(nextStaleItems(["kept", "cleared", "linear"], [entry("kept", "not-rechecked"), entry("cleared", "current"), entry("new", "stale")]))
-      .toEqual(["kept", "linear", "new"]);
+  it("clears only items it could verify, and never clears an item with bases it did not check", () => {
+    const entry = (itemId: string, status: "current" | "stale" | "not-rechecked", covered = true) =>
+      ({ itemId, status, covered, checks: [] });
+    expect(freshnessOf([
+      entry("cleared", "current"), entry("mixed", "current", false), entry("failed", "not-rechecked"), entry("new", "stale"),
+    ])).toEqual({ stale: ["new"], current: ["cleared"] });
   });
 });

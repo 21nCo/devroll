@@ -5,7 +5,7 @@ import {
 } from "@devroll/local-daemon";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
-import { checkGitBases, nextStaleItems, type ItemBasisCheck } from "../basis/git-basis.js";
+import { checkGitBases, freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
 
@@ -230,17 +230,17 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     case "events":
       throw notFound();
     case "recheck": {
-      const { staleItemIds, items } = await recheck(store, host, reviewId, revision);
-      const result = await store.applyDecision(reviewId, revision, { type: "recheck", staleItemIds });
+      const { freshness, items } = await recheck(store, host, reviewId, revision, shutdown, true);
+      const result = await store.applyDecision(reviewId, revision, { type: "recheck", freshness });
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
     }
     default: {
       // Submit re-reads the git bases first. A failed check never blocks the submit.
       const checked = route === "submit"
-        ? await recheck(store, host, reviewId, revision).catch(() => null) : null;
+        ? await recheck(store, host, reviewId, revision, shutdown).catch(() => null) : null;
       const result = await store.applyDecision(reviewId, revision, {
-        ...operation(route, body), ...(checked && { staleItemIds: checked.staleItemIds }),
+        ...operation(route, body), ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, checked
@@ -250,13 +250,20 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
   }
 }
 
-async function recheck(store: ReviewStore, host: HostServices, reviewId: string, revision: number): Promise<{
-  staleItemIds: string[]; newlyStale: string[]; items: ItemBasisCheck[];
-}> {
+async function recheck(
+  store: ReviewStore, host: HostServices, reviewId: string, revision: number, shutdown: AbortSignal, strict = false,
+): Promise<{ freshness: { stale: string[]; current: string[] }; newlyStale: string[]; items: ItemBasisCheck[] }> {
   const current = await store.getReview(reviewId, revision);
   if (!current) throw notFound();
-  const items = await checkGitBases(current.request, await folderLookup(host));
-  const staleItemIds = nextStaleItems(current.decisions.stale, items);
+  // Refuse before any git work when the operation will be refused anyway.
+  if (current.decisions.state === "submitted") {
+    if (strict) throw reviewError("review-submitted");
+    return { freshness: { stale: [], current: [] }, newlyStale: [], items: [] };
+  }
+  // A damaged settings file must not hide the check: every repository is then "no folder".
+  const folderOf = await folderLookup(host).catch(() => () => null);
+  const items = await checkGitBases(current.request, folderOf, shutdown);
+  const freshness = freshnessOf(items);
   const before = new Set(current.decisions.stale);
-  return { staleItemIds, newlyStale: staleItemIds.filter((id) => !before.has(id)), items };
+  return { freshness, newlyStale: freshness.stale.filter((id) => !before.has(id)), items };
 }

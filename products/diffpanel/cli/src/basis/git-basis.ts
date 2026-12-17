@@ -1,9 +1,13 @@
-import { runProcess } from "@diffpanel/git";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import type { ReviewRequest, ReviewRequestItem } from "diffpanel";
-import { repositoryKey } from "../host/repositories.js";
+import { cleanEnvironment, repositoryKey } from "../host/repositories.js";
 
 export const FETCH_TIMEOUT_MS = 10_000;
 const GIT_TIMEOUT_MS = 10_000;
+const GIT_CONCURRENCY = 8;
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 type GitBasis = Extract<ReviewRequestItem["basis"][number], { kind: "git" }>;
 
@@ -18,40 +22,60 @@ export interface BasisCheck {
   status: "current" | "stale" | "not-rechecked";
   /** Why the basis was not re-checked. */
   reason?: string;
-  /** What moved on the item's evidence paths. Empty when the item has none and the head moved. */
+  /** What moved on the item's evidence paths. Lists every file when the item has none and the head moved. */
   change?: BasisChange;
 }
 
 export interface ItemBasisCheck {
   itemId: string;
   status: BasisCheck["status"];
+  /** False when the item also has bases this check does not cover (Linear), so it cannot clear staleness. */
+  covered: boolean;
   checks: BasisCheck[];
 }
 
 /** Maps `owner/name` to its checked-out folder, or null when none is known. */
 export type FolderLookup = (repository: string) => string | null;
 
-const git = (folder: string, args: string[], timeoutMs = GIT_TIMEOUT_MS) =>
-  runProcess("git", ["-C", folder, ...args], folder, { timeoutMs }).then(({ stdout }) => stdout.toString("utf8"));
+const run = promisify(execFile);
+
+// A branch or tag name written as a plain path: never a refspec (`+`, `:`, `*`), option or revision expression.
+const plainRef = (ref: string) =>
+  /^[A-Za-z0-9._/-]+$/.test(ref) && !/^[-/]|\/\/|\.\.|\/$|\.lock(\/|$)|\/\.|^\./.test(ref);
+
+async function git(folder: string, args: string[], signal?: AbortSignal, timeout = GIT_TIMEOUT_MS): Promise<string> {
+  const { stdout } = await run("git", ["-C", folder, ...args], {
+    timeout, signal, env: cleanEnvironment(), maxBuffer: MAX_OUTPUT_BYTES, killSignal: "SIGKILL",
+  });
+  return stdout;
+}
 
 const failure = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
 
-function evidencePaths(item: ReviewRequestItem, basis: GitBasis): string[] {
-  const paths = new Set<string>();
-  for (const evidence of item.evidence ?? []) {
-    if (evidence.type !== "code" && evidence.type !== "diff") continue;
-    if (evidence.repo !== undefined && repositoryKey(evidence.repo) !== repositoryKey(basis.repo)) continue;
-    paths.add(evidence.path);
-  }
-  return [...paths].sort();
+interface EvidenceScope {
+  /** Whether the item cites any file at all, in any repository. */
+  cited: boolean;
+  paths: string[];
 }
 
-async function changesOnPaths(folder: string, from: string, to: string, paths: string[]): Promise<BasisChange> {
+function evidenceScope(item: ReviewRequestItem, basis: GitBasis): EvidenceScope {
+  const paths = new Set<string>();
+  let cited = false;
+  for (const evidence of item.evidence ?? []) {
+    if (evidence.type !== "code" && evidence.type !== "diff") continue;
+    cited = true;
+    if (evidence.repo === undefined || repositoryKey(evidence.repo) === repositoryKey(basis.repo)) paths.add(evidence.path);
+  }
+  return { cited, paths: [...paths].sort() };
+}
+
+async function changesOnPaths(root: string, from: string, to: string, paths: string[], signal?: AbortSignal): Promise<BasisChange> {
   const scope = paths.length ? ["--", ...paths] : [];
   // Literal pathspecs: evidence paths are file names, not patterns.
+  const base = ["--literal-pathspecs", "-c", "diff.ignoreSubmodules=none"];
   const [numstat, log] = await Promise.all([
-    git(folder, ["--literal-pathspecs", "diff", "--numstat", "-z", "--no-renames", `${from}..${to}`, ...scope]),
-    git(folder, ["--literal-pathspecs", "log", "--format=%H%x09%s", `${from}..${to}`, ...scope]),
+    git(root, [...base, "diff", "--numstat", "-z", "--no-renames", "--ignore-submodules=none", `${from}..${to}`, ...scope], signal),
+    git(root, [...base, "log", "--format=%H%x09%s", `${from}..${to}`, ...scope], signal),
   ]);
   const files = numstat.split("\0").filter(Boolean).map((entry) => {
     const [added = "", deleted = "", ...path] = entry.split("\t");
@@ -65,52 +89,99 @@ async function changesOnPaths(folder: string, from: string, to: string, paths: s
   return { files, commits };
 }
 
-async function currentHead(folder: string, ref: string): Promise<string> {
-  await git(folder, ["fetch", "--no-tags", "--quiet", "origin", ref], FETCH_TIMEOUT_MS);
-  return (await git(folder, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
+/** Fetches into a private ref, so concurrent checks and the owner's own fetches never share `FETCH_HEAD`. */
+async function fetchHead(root: string, ref: string, signal?: AbortSignal): Promise<string> {
+  const target = `refs/diffpanel/recheck/${randomUUID()}`;
+  try {
+    await git(root, ["fetch", "--no-tags", "--quiet", "--no-write-fetch-head", "origin", `+${ref}:${target}`], signal, FETCH_TIMEOUT_MS);
+    return (await git(root, ["rev-parse", "--verify", `${target}^{commit}`], signal)).trim();
+  } finally {
+    await git(root, ["update-ref", "-d", target]).catch(() => undefined);
+  }
+}
+
+/** Runs at most `limit` tasks at once. */
+async function pool<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const index = next++;
+      results[index] = await tasks[index]!();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
 }
 
 /**
  * Compares each git basis with the head of its ref in the mapped checkout. An item is stale
- * only when one of its evidence paths changed, or when it has none and the head moved.
+ * only when one of its evidence paths changed, or when it cites no files at all and the head moved.
  * With no mapped folder, or when git fails, the basis is "not re-checked", never stale.
  */
-export async function checkGitBases(request: ReviewRequest, folderOf: FolderLookup): Promise<ItemBasisCheck[]> {
+export async function checkGitBases(
+  request: ReviewRequest, folderOf: FolderLookup, signal?: AbortSignal,
+): Promise<ItemBasisCheck[]> {
+  const roots = new Map<string, Promise<string>>();
   const heads = new Map<string, Promise<string>>();
+  const results = new Map<string, Promise<BasisCheck>>();
+  const root = (folder: string) => {
+    // The mapped folder may be inside a checkout; pathspecs are relative to its top.
+    if (!roots.has(folder)) roots.set(folder, git(folder, ["rev-parse", "--show-toplevel"], signal).then((out) => out.trim()));
+    return roots.get(folder)!;
+  };
+
   const check = async (item: ReviewRequestItem, basis: GitBasis): Promise<BasisCheck> => {
     const base = { repository: basis.repo, ref: basis.ref };
     const notChecked = (reason: string): BasisCheck => ({ ...base, status: "not-rechecked", reason });
-    // Options and revision syntax from a review request must not reach git.
-    if (basis.ref.startsWith("-") || !/^[0-9a-f]{7,64}$/i.test(basis.commit)) return notChecked("The basis is not a branch or commit git can read.");
+    if (!plainRef(basis.ref) || !/^[0-9a-f]{7,64}$/i.test(basis.commit)) {
+      return notChecked("The basis is not a branch or commit git can read.");
+    }
     const folder = folderOf(basis.repo);
     if (folder === null) return notChecked("No folder is set for this repository.");
+    const scope = evidenceScope(item, basis);
     try {
-      const key = `${repositoryKey(basis.repo)}\0${basis.ref}`;
-      if (!heads.has(key)) heads.set(key, currentHead(folder, basis.ref));
-      const head = await heads.get(key)!;
+      const top = await root(folder);
+      const headKey = `${top}\0${basis.ref}`;
+      if (!heads.has(headKey)) heads.set(headKey, fetchHead(top, basis.ref, signal));
+      const head = await heads.get(headKey)!;
       if (head.startsWith(basis.commit.toLowerCase())) return { ...base, status: "current" };
-      const paths = evidencePaths(item, basis);
-      const change = await changesOnPaths(folder, basis.commit, head, paths);
-      return paths.length && change.files.length === 0 ? { ...base, status: "current" } : { ...base, status: "stale", change };
+      // The item cites files, but none in this repository: nothing here can make it stale.
+      if (scope.cited && scope.paths.length === 0) return { ...base, status: "current" };
+      const change = await changesOnPaths(top, basis.commit, head, scope.paths, signal);
+      return scope.paths.length && change.files.length === 0 ? { ...base, status: "current" } : { ...base, status: "stale", change };
     } catch (error) {
       return notChecked(`Git failed: ${failure(error)}`);
     }
   };
 
   const items = request.items.filter((item) => item.basis.some(({ kind }) => kind === "git"));
-  return Promise.all(items.map(async (item) => {
-    const checks = await Promise.all(item.basis.flatMap((basis) => basis.kind === "git" ? [check(item, basis)] : []));
+  // Items that share a basis and evidence paths share one comparison.
+  const tasks = items.flatMap((item) => item.basis.flatMap((basis) => {
+    if (basis.kind !== "git") return [];
+    const { cited, paths } = evidenceScope(item, basis);
+    const key = JSON.stringify([repositoryKey(basis.repo), basis.ref, basis.commit.toLowerCase(), cited, paths]);
+    return [{ item, basis, key }];
+  }));
+  const settled = await pool(tasks.map(({ item, basis, key }) => async () => {
+    if (!results.has(key)) results.set(key, check(item, basis));
+    return results.get(key)!;
+  }), GIT_CONCURRENCY);
+
+  let position = 0;
+  return items.map((item) => {
+    const gitBases = item.basis.filter(({ kind }) => kind === "git").length;
+    const checks = settled.slice(position, position += gitBases);
     const status = checks.some((entry) => entry.status === "stale") ? "stale"
       : checks.some((entry) => entry.status === "not-rechecked") ? "not-rechecked" : "current";
-    return { itemId: item.id, status, checks };
-  }));
+    return { itemId: item.id, status, covered: gitBases === item.basis.length, checks };
+  });
 }
 
-/** Items to mark stale now: freshly stale ones, plus earlier ones this check could not clear. */
-export function nextStaleItems(previous: readonly string[], checked: readonly ItemBasisCheck[]): string[] {
-  const byItem = new Map(checked.map((entry) => [entry.itemId, entry.status]));
-  return [...new Set([
-    ...previous.filter((id) => byItem.get(id) !== "current"),
-    ...checked.filter(({ status }) => status === "stale").map(({ itemId }) => itemId),
-  ])];
+/** What the check learned: items now stale, and items it can show are current. Others keep their mark. */
+export function freshnessOf(checked: readonly ItemBasisCheck[]): { stale: string[]; current: string[] } {
+  return {
+    stale: checked.filter(({ status }) => status === "stale").map(({ itemId }) => itemId),
+    current: checked.filter(({ status, covered }) => status === "current" && covered).map(({ itemId }) => itemId),
+  };
 }

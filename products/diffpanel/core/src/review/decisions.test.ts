@@ -200,6 +200,9 @@ describe("diffpanel.decisions/1", () => {
     expect(stale).toEqual({ ...decided, stale: ["writer"] });
     expect(apply(input, stale, { type: "recheck" }).decisions.stale).toEqual(["writer"]);
     expect(apply(input, stale, { type: "recheck", staleItemIds: [] }).decisions.stale).toEqual([]);
+    const merged = apply(input, stale, { type: "recheck", freshness: { stale: ["reader"], current: [] } }).decisions;
+    expect(merged.stale).toEqual(["reader", "writer"]);
+    expect(apply(input, merged, { type: "recheck", freshness: { stale: [], current: ["writer"] } }).decisions.stale).toEqual(["reader"]);
   });
 
   it.each([
