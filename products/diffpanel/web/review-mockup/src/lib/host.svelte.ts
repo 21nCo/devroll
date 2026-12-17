@@ -1,8 +1,8 @@
 import type { DetectedEditor, EditorId, HostInfo } from "./schema";
 
-// In Diffpanel the host detects editors and hands the page a HostInfo. The mockup replays one: the dashed "Host"
-// control (or `&host=cli|extension|none` in the URL) switches between Diffpanel's CLI, the extension, and a machine
-// where nothing was found.
+// In Diffpanel the host detects editors and hands the page a HostInfo. The mockup replays one: the "Host" control in
+// Iterbar's Dev sheet (or `&host=cli|extension|none` in the URL) switches between Diffpanel's CLI, the extension, and a
+// machine where nothing was found.
 export type HostScenario = "cli" | "extension" | "none";
 
 const FOUND: DetectedEditor[] = [

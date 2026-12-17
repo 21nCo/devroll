@@ -11,11 +11,12 @@
   },
   "dependencies": {
     "@21n/fonts": "1.0.1",
-    "@iterbar/svelte": "0.3.0"
+    "@iterbar/controls": "0.4.0",
+    "@iterbar/svelte": "0.4.0"
   },
   "devDependencies": {
-    "@iterbar/cli": "0.3.0",
-    "@iterbar/vite": "0.3.0",
+    "@iterbar/cli": "0.4.0",
+    "@iterbar/vite": "0.4.0",
     "@sveltejs/vite-plugin-svelte": "6.2.4",
     "svelte": "5.60.2",
     "svelte-check": "4.7.9",

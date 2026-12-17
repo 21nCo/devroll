@@ -31,9 +31,11 @@ Without DevFn the fixed :5185 start above works as before.
 
 Open `http://127.0.0.1:5185/#/monday`. Routes: `#/monday`, `#/vite`, `#/audit`, `#/roadmap`, `#/contract`, `#/schema`;
 deep links `#/<review>/r/<item>/a/<anchor>`; add `?state=undecided|partial|stale|submitted`.
-The dashed "Mockup state" control in the top bar jumps between those states, and its "Host" half switches what
-Diffpanel's host reports: `CLI` (the `diffpanel` CLI found VS Code, Cursor and Zed), `Extension` (the page runs inside the
-VS Code extension) or `None found`. The URL form is `&host=extension|none`. The control is not part of the design.
+In `vite dev`, Iterbar's Dev sheet has a "Mockup" group with two selects (`src/lib/dev-controls.ts`): "Review state"
+jumps between those states, and "Host" switches what Diffpanel's host reports: `CLI` (the `diffpanel` CLI found VS Code,
+Cursor and Zed), `Extension` (the page runs inside the VS Code extension) or `None found`. The URL form is
+`&host=extension|none`. Both follow the URL, so a deep link sets them, and a choice in the sheet updates the URL. They are
+not part of the design, and a production build leaves them out (`npx iterbar check` fails if any reach it).
 
 ## Content
 
