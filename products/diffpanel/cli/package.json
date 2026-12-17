@@ -1,6 +1,6 @@
 {
   "name": "@diffpanel/cli",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Diffpanel command line: prepare immutable review snapshots, validate and publish agent-generated review chapters, and inspect the local review library. `npx diffpanel` runs it.",
   "type": "module",
   "license": "MIT",
@@ -24,7 +24,7 @@
     "directory": "products/diffpanel/cli"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap --external better-sqlite3 && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
+    "build": "tsup src/index.ts --format esm --dts --sourcemap --clean --external better-sqlite3 && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
     "clean": "rm -rf dist coverage",
     "dev": "tsx src/index.ts",
     "lint": "eslint src",
@@ -32,12 +32,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@devfn/ports": "0.1.2",
+    "@devfn/processes": "0.1.2",
     "diffpanel": "workspace:*",
     "@diffpanel/git": ">=0.0.1 <0.1.0",
-    "@diffpanel/storage": ">=0.0.1 <0.1.0",
+    "@diffpanel/storage": ">=0.0.2 <0.1.0",
+    "@superfunctions/auth": "0.2.1",
+    "@superfunctions/config": "0.0.2",
+    "@superfunctions/http": "0.3.1",
     "commander": "^14.0.0"
   },
   "devDependencies": {
+    "@devroll/local-daemon": "workspace:*",
     "@types/node": "^22.15.30",
     "tsup": "^8.5.0",
     "tsx": "^4.20.3",

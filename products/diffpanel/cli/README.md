@@ -28,6 +28,7 @@ Requires Node.js 22.13 or newer.
 | `diffpanel archive <run-id>` / `unarchive <run-id>` | Hide a review from default listings, or restore it |
 | `diffpanel content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
+| `diffpanel serve` | Run the local review API daemon; the page it serves is a placeholder until web assets ship (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
 | `diffpanel doctor` | Print the installation and storage configuration; `--verify` checks saved runs |
 
 `prep` captures the working tree (`--worktree`), staged changes (`--staged`), a ref range (`main...feature`) or a

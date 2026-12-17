@@ -96,12 +96,27 @@ importers:
 
   products/diffpanel/cli:
     dependencies:
+      '@devfn/ports':
+        specifier: 0.1.2
+        version: 0.1.2
+      '@devfn/processes':
+        specifier: 0.1.2
+        version: 0.1.2
       '@diffpanel/git':
         specifier: '>=0.0.1 <0.1.0'
         version: link:../git
       '@diffpanel/storage':
-        specifier: '>=0.0.1 <0.1.0'
+        specifier: '>=0.0.2 <0.1.0'
         version: link:../storage
+      '@superfunctions/auth':
+        specifier: 0.2.1
+        version: 0.2.1
+      '@superfunctions/config':
+        specifier: 0.0.2
+        version: 0.0.2
+      '@superfunctions/http':
+        specifier: 0.3.1
+        version: 0.3.1
       commander:
         specifier: ^14.0.0
         version: 14.0.3
@@ -109,6 +124,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@devroll/local-daemon':
+        specifier: workspace:*
+        version: link:../../../packages/local-daemon
       '@types/node':
         specifier: ^22.15.30
         version: 22.20.1
@@ -213,7 +231,7 @@ importers:
         specifier: ^12.2.0
         version: 12.11.1
       diffpanel:
-        specifier: '>=0.0.2 <0.1.0'
+        specifier: '>=0.0.5 <0.1.0'
         version: link:../core
       kysely:
         specifier: ^0.29.9
@@ -1689,6 +1707,12 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
+  '@superfunctions/auth@0.2.1':
+    resolution: {integrity: sha512-sgxdpX5/tmEc4GYa8Bt094GckuazBAnbZrQhmoWS/KB11P95fWFiSnYJ5GiXwZpQRHm1OsFeaMcwc85ycaJ+Ug==}
+
+  '@superfunctions/config@0.0.2':
+    resolution: {integrity: sha512-FYshaW1kgckYztitTjnDXYYmSIx2pwSY0q5FgUO6JYIM5EPcVQRyFIPI8yIz2O8v+Yv65EZTHC9Udl5OTD4OUQ==}
+
   '@superfunctions/db@0.4.0':
     resolution: {integrity: sha512-SMzcsI2DNcuJr5w5x3HD2N7xOrkPeO5XofQ2cLfvu8FG4e7gBKWtrc+eaNDpcn/FIfwuVp9tze089/iXeLRqPw==}
     peerDependencies:
@@ -1703,6 +1727,12 @@ packages:
         optional: true
       vitest:
         optional: true
+
+  '@superfunctions/http@0.3.1':
+    resolution: {integrity: sha512-fl1xu3RlbnQ8NAVW/jJURQmrG41vjzzGd2CMqJI+cwNqAlgZn7JhfW2YmdFixmrnWey/B6nfF3HxThwFnraa+Q==}
+
+  '@superfunctions/observability@0.0.3':
+    resolution: {integrity: sha512-q7e6D0HvGl44GpRnSEsCdoR8WXVhnh+BJDTqiwY+iK3thEdFVDKZOHxoZIAr6ROfVc/hGSLRtAWVgUh8o8+ytA==}
 
   '@superfunctions/observability@0.0.4':
     resolution: {integrity: sha512-cGC+3Uil4ckLQljB2MJQ0Bp4PA5fRuZ+LZM1nVw7WX+BXmNqxj4I9e4nFn6cyrUN9pQ7wrktHmBGRDizD3ubqA==}
@@ -5603,6 +5633,10 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
+  '@superfunctions/auth@0.2.1': {}
+
+  '@superfunctions/config@0.0.2': {}
+
   '@superfunctions/db@0.4.0(drizzle-orm@0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9))(kysely@0.29.9)(vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@27.4.0(supports-color@7.2.0))(supports-color@7.2.0)(tsx@4.23.11))':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1188.0
@@ -5612,6 +5646,12 @@ snapshots:
     optionalDependencies:
       kysely: 0.29.9
       vitest: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@27.4.0(supports-color@7.2.0))(supports-color@7.2.0)(tsx@4.23.11)
+
+  '@superfunctions/http@0.3.1':
+    dependencies:
+      '@superfunctions/observability': 0.0.3
+
+  '@superfunctions/observability@0.0.3': {}
 
   '@superfunctions/observability@0.0.4': {}
 

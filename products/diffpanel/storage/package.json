@@ -1,6 +1,6 @@
 {
   "name": "@diffpanel/storage",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "SQLite metadata and immutable content storage for Diffpanel reviews.",
   "type": "module",
   "license": "MIT",
@@ -41,7 +41,7 @@
   "dependencies": {
     "@diffpanel/generation": ">=0.0.1 <0.1.0",
     "@superfunctions/db": "0.4.0",
-    "diffpanel": ">=0.0.2 <0.1.0",
+    "diffpanel": ">=0.0.5 <0.1.0",
     "@diffpanel/git": ">=0.0.1 <0.1.0",
     "better-sqlite3": "^12.2.0",
     "kysely": "^0.29.9"

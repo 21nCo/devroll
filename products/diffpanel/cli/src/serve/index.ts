@@ -1,0 +1,365 @@
+import { readFileSync } from "node:fs";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { aborted } from "node:util";
+import { isFetchBlockedPort } from "@devfn/ports";
+import { processIdentityStatus } from "@devfn/processes";
+import {
+  DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
+} from "@devroll/local-daemon";
+import { defaultDiffpanelHome } from "@diffpanel/storage";
+import { ReviewStore } from "@diffpanel/storage/reviews";
+import { extractBearerTokenFromHeader } from "@superfunctions/auth";
+import { readIntEnv } from "@superfunctions/config";
+import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
+import { servePage } from "./web.js";
+
+const DEFAULT_PORT = 7377;
+const MAX_PORT = 65535;
+const STOP_TIMEOUT_MS = 5_000;
+const STOP_POLL_MS = 25;
+// The ownerless recovery threshold used by @devfn/ports withFileLock.
+const OWNERLESS_LOCK_STALE_MS = 300_000;
+const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
+
+interface ReviewDaemonInfo extends LocalDaemonInfo {
+  readonly lockOwnerToken: string;
+}
+
+function lockOwnerPath(home: string): string {
+  return join(home, "daemon.lock", "owner.json");
+}
+
+function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined): string | null {
+  const bearer = extractBearerTokenFromHeader(request.headers.authorization);
+  if (!info) return bearer;
+  const { headers } = request;
+  const origin = `http://${info.host}:${info.port}`;
+  if (headers.origin !== undefined && headers.origin !== origin) return bearer;
+
+  // Follow a review link even from another site. Only top-level page navigation can bootstrap the shell.
+  const method = request.method ?? "";
+  const path = URL.parse(request.url ?? "", origin)?.pathname ?? "";
+  const route = matchRoute(method, path);
+  const navigation = route.kind === "found" && route.name === "page" && method === "GET" &&
+    headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document";
+  const sameOrigin = headers["sec-fetch-site"] === "same-origin" &&
+    (method === "GET" || method === "HEAD" || headers.origin === origin);
+  if (!sameOrigin && !navigation) return bearer;
+
+  // Posted links open without a secret. Fetch Metadata and Origin identify same-origin browser
+  // requests, but a local non-browser process can forge them (ROLL-167). The shared daemon still
+  // checks Host, and shutdown requires a bearer credential.
+  delete headers.origin;
+  delete headers["sec-fetch-site"];
+  return request.headers.authorization === undefined ? info.token : bearer;
+}
+
+function starting(): DaemonHttpError {
+  return new DaemonHttpError(503, "starting", "Diffpanel is starting");
+}
+
+function assertUsablePort(port: number): void {
+  if (port === 80) {
+    throw new Error("Diffpanel cannot use port 80 because HTTP clients omit it from the Host header.");
+  }
+  if (isFetchBlockedPort(port)) {
+    throw new Error(`Diffpanel cannot use port ${port} because browsers and fetch block it.`);
+  }
+}
+
+export async function startReviewDaemon({
+  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
+} = {}) {
+  assertUsablePort(port);
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const streams = new AbortController();
+  const pending = new Set<Promise<void>>();
+  let info: LocalDaemonInfo | undefined;
+  let store: ReviewStore | undefined;
+  let openingStore: Promise<void> | undefined;
+  const daemon = await startLocalDaemon<ReviewRoute, ReviewDaemonInfo>({
+    name: "Diffpanel",
+    dataDirectory: home,
+    port,
+    describe(address) {
+      // The shared daemon calls describe under the lifetime lock, before publishing discovery.
+      assertUsablePort(address.port);
+      const owner = parseLockOwner(readFileSync(lockOwnerPath(home), "utf8"));
+      if (owner?.pid !== process.pid) throw new Error("Invalid Diffpanel daemon lock owner");
+      info = address;
+      openingStore = ReviewStore.open(home).then((opened) => {
+        store = opened;
+      });
+      // The store starts under the daemon lock. Surface a startup error once discovery completes.
+      void openingStore.catch(() => undefined);
+      return { ...address, lockOwnerToken: owner.token };
+    },
+    readToken: (request) => readToken(request, info),
+    async onClose() {
+      streams.abort();
+      await Promise.allSettled(pending);
+      await openingStore?.catch(() => undefined);
+      await store?.close();
+    },
+    routes: {
+      match: matchRoute,
+      async handle(route, context) {
+        if (!context.ready()) throw starting();
+        if (route === "stop") {
+          if (!extractBearerTokenFromHeader(context.request.headers.authorization)) {
+            throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
+          }
+          sendEmpty(context.response, 204, { ...context.headers, connection: "close" });
+          streams.abort();
+          context.shutdown();
+          return;
+        }
+        if (route === "page" || route === "asset") return servePage(route, context, assets);
+        // Attach body listeners immediately for accepted writes.
+        if (!store) throw starting();
+        const operation = handleReviewRoute(route, context, store, streams.signal);
+        pending.add(operation);
+        try {
+          await operation;
+        } finally {
+          pending.delete(operation);
+        }
+      },
+    },
+  }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") throw new Error(`Diffpanel port ${port} is already in use.`, { cause: error });
+    throw error;
+  });
+  try {
+    await openingStore;
+    if (streams.signal.aborted) throw new Error("Diffpanel daemon stopped during startup.");
+    return {
+      ...daemon,
+      close() {
+        streams.abort();
+        return daemon.close();
+      },
+    };
+  } catch (error) {
+    await daemon.close();
+    throw error;
+  }
+}
+
+type Discovery = Pick<ReviewDaemonInfo, "host" | "port" | "token" | "lockOwnerToken">;
+type ShutdownAttempt = { outcome?: "retry" | "wait" | { error: unknown } };
+
+interface LockOwner {
+  token: string;
+  pid: number;
+  birthSignature?: string;
+  createdAt: string;
+}
+
+function parseLockOwner(contents: string): LockOwner | null {
+  try {
+    const owner = JSON.parse(contents) as Partial<LockOwner> | null;
+    if (typeof owner?.token === "string" && owner.token !== "" &&
+        typeof owner.pid === "number" && Number.isSafeInteger(owner.pid) && owner.pid > 0 &&
+        (owner.birthSignature === undefined || typeof owner.birthSignature === "string") &&
+        typeof owner.createdAt === "string" && Number.isFinite(Date.parse(owner.createdAt))) {
+      return { token: owner.token, pid: owner.pid, birthSignature: owner.birthSignature, createdAt: owner.createdAt };
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return null;
+}
+
+async function readOptional(path: string, signal: AbortSignal): Promise<string | null> {
+  try {
+    return await readFile(path, { encoding: "utf8", signal });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function hasFreshLockDirectory(path: string): Promise<boolean> {
+  try {
+    return Date.now() - (await stat(path)).mtimeMs <= OWNERLESS_LOCK_STALE_MS;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function readDiscovery(home: string, signal: AbortSignal): Promise<Discovery | null> {
+  const contents = await readOptional(join(home, "daemon.json"), signal);
+  if (contents === null) return null;
+  let info: Partial<Discovery> | null;
+  try {
+    info = JSON.parse(contents) as Partial<Discovery> | null;
+  } catch {
+    // JSON parse errors can quote the discovery file, which contains the daemon token.
+    info = null;
+  }
+  if (info?.host === DAEMON_HOST && typeof info.port === "number" &&
+      Number.isInteger(info.port) && info.port > 0 && info.port <= MAX_PORT &&
+      typeof info.token === "string" && /^[a-f0-9]{64}$/.test(info.token) &&
+      typeof info.lockOwnerToken === "string" && info.lockOwnerToken !== "") {
+    return { host: info.host, port: info.port, token: info.token, lockOwnerToken: info.lockOwnerToken };
+  }
+  throw new Error("Invalid Diffpanel daemon file");
+}
+
+async function requestShutdown(
+  info: Discovery, signal: AbortSignal, recordHttpRefusal: (error: Error) => void,
+): Promise<"retry" | "wait"> {
+  try {
+    const response = await fetch(`http://${info.host}:${info.port}/shutdown`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${info.token}` },
+      redirect: "error",
+      signal,
+    });
+    if (response.status === 204) return "wait";
+    const refusal = new Error(`Diffpanel daemon refused to stop (HTTP ${response.status}).`);
+    recordHttpRefusal(refusal);
+    if (response.status === 503) {
+      const body = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      }) as { error?: { code?: unknown } } | null;
+      if (body?.error?.code === "starting") return "retry";
+      // The shared daemon uses this response while its listener is shutting down.
+      if (body?.error?.code === "internal") return "wait";
+    } else {
+      await response.body?.cancel();
+    }
+    throw refusal;
+  } catch (error) {
+    // A transport failure may occur before the daemon receives the request.
+    const failure = error as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | null;
+    const code = failure?.cause?.code ?? failure?.code;
+    if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET") return "retry";
+    throw error;
+  }
+}
+
+export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<boolean> {
+  const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
+  const shutdown = new AbortController();
+  const requestSignal = AbortSignal.any([signal, shutdown.signal]);
+  const ownerPath = lockOwnerPath(home);
+  const readOwner = async (): Promise<LockOwner | "unresolved" | null> => {
+    const contents = await readOptional(ownerPath, signal);
+    return contents === null ? null : parseLockOwner(contents) ?? "unresolved";
+  };
+  let discoveryError: unknown;
+  let httpRefusal: Error | undefined;
+  let attempt: ShutdownAttempt | undefined;
+
+  try {
+    let owner = await readOwner();
+    // mkdir and owner publication are separate. A malformed record also holds the lock.
+    while (owner === "unresolved" || (owner === null && await hasFreshLockDirectory(dirname(ownerPath)))) {
+      await sleep(STOP_POLL_MS, undefined, { signal });
+      owner = await readOwner();
+    }
+    signal.throwIfAborted();
+    if (!owner) return false;
+    const deadline = aborted(signal, signal);
+    const isLive = async (record: LockOwner) => {
+      const identity = await Promise.race([
+        processIdentityStatus(record.pid, record.birthSignature, record.createdAt),
+        deadline,
+      ]);
+      signal.throwIfAborted();
+      return identity === "running" || identity === "unverified";
+    };
+    if (!await isLive(owner)) return false;
+
+    const ownerToken = owner.token;
+    const stillOwnsLock = async () => {
+      const current = await readOwner();
+      if (current === "unresolved") return current;
+      // withFileLock removes the directory atomically; a published record does not disappear before release.
+      return current?.token === ownerToken && await isLive(current);
+    };
+
+    let waitingForRelease = false;
+    for (;;) {
+      // Take the outcome before rechecking discovery and ownership. While the
+      // request is pending, continue polling so a hung peer cannot delay stop.
+      const outcome = attempt?.outcome;
+      const info = waitingForRelease
+        ? undefined
+        : await readDiscovery(home, signal).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          // An unreadable record does not prove that discovery was withdrawn.
+          discoveryError = error;
+          return undefined;
+        });
+      const ownsLock = await stillOwnsLock();
+      if (ownsLock === false) return true;
+      if (attempt && info !== undefined && info?.lockOwnerToken !== ownerToken) {
+        // The peer at the port can change before discovery is withdrawn.
+        // Once withdrawn, poll only for release of the original lock.
+        shutdown.abort();
+        waitingForRelease = true;
+      } else if (ownsLock === true && info?.lockOwnerToken === ownerToken) {
+        if (outcome === "wait") waitingForRelease = true;
+        // Keep refusals as timeout evidence. Only retry outcomes permit another POST.
+        if (!attempt || outcome === "retry") {
+          const next: ShutdownAttempt = {};
+          attempt = next;
+          void requestShutdown(info, requestSignal, (error) => { httpRefusal = error; }).then(
+            (result) => { next.outcome = result; },
+            (error: unknown) => {
+              if (!requestSignal.aborted) next.outcome = { error };
+            },
+          );
+        }
+      }
+      await sleep(STOP_POLL_MS, undefined, { signal });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    shutdown.abort();
+  }
+  const outcome = attempt?.outcome;
+  const cause = typeof outcome === "object" ? outcome.error : httpRefusal ?? discoveryError;
+  const message = `Timed out stopping the Diffpanel daemon after ${STOP_TIMEOUT_MS} ms`;
+  const detail = cause instanceof Error && cause.message;
+  throw new Error(detail ? `${message}: ${detail}` : `${message}.`, { cause });
+}
+
+export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {
+  if (stop) {
+    if (port !== undefined) throw new Error("--stop uses the running daemon's port.");
+    process.stdout.write(await stopReviewDaemon() ? "Diffpanel daemon stopped.\n" : "No Diffpanel daemon is running.\n");
+    return;
+  }
+
+  const selectedPort = port === undefined
+    ? readIntEnv("DIFFPANEL_PORT", { defaultValue: DEFAULT_PORT, min: 0, max: MAX_PORT })
+    : Number(port);
+  if (port !== undefined && (!/^\d+$/.test(port) || selectedPort > MAX_PORT)) {
+    throw new Error(`Expected a port from 0 to ${MAX_PORT}.`);
+  }
+  const daemon = await startReviewDaemon({ port: selectedPort });
+  const close = () => void daemon.close().catch((error: unknown) => {
+    process.stderr.write(`diffpanel: ${String(error)}\n`);
+    process.exitCode = 1;
+  });
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
+  try {
+    process.stdout.write(`${daemon.url}\n`);
+    await daemon.closed;
+  } finally {
+    process.removeListener("SIGINT", close);
+    process.removeListener("SIGTERM", close);
+  }
+}

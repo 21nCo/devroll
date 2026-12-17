@@ -1,0 +1,228 @@
+/// <reference lib="es2024.string" />
+import {
+  DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
+  type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
+} from "@devroll/local-daemon";
+import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
+import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
+import { streamReviewEvents } from "./events.js";
+
+const MAX_BODY_BYTES = 2_100_000;
+// Keep room in the HTTP header budget for the route, credentials and client headers.
+const MAX_ENCODED_REVIEW_ID_BYTES = 8 * 1024;
+const collectionPath = "/api/reviews";
+const reviewEndpoint = `${collectionPath}/:reviewId`;
+const assetEndpoint = "/assets/_";
+const actions = [
+  "decide", "change", "clear", "accept-rest", "submit", "reopen", "refresh", "progress", "replies", "events",
+] as const;
+
+type ReviewAction = typeof actions[number];
+type ApiRoute = "list" | "publish" | "get" | ReviewAction;
+export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
+type Context = LocalRouteContext<LocalDaemonInfo>;
+type Body = Record<string, unknown>;
+
+function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & { name: ReviewRoute } {
+  return {
+    name, method, path, decodeParams: false,
+    handler() {
+      throw new Error("The local daemon dispatches Diffpanel routes");
+    },
+  };
+}
+
+const router = createRouter({
+  routes: [
+    endpoint("stop", "POST", "/shutdown"),
+    ...["/", "/r/:reviewId"].flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
+    endpoint("asset", "GET", assetEndpoint),
+    endpoint("asset", "HEAD", assetEndpoint),
+    endpoint("list", "GET", collectionPath),
+    endpoint("publish", "POST", collectionPath),
+    endpoint("get", "GET", reviewEndpoint),
+    ...actions.flatMap((action) => {
+      const path = `${reviewEndpoint}/${action}`;
+      if (action === "events") return [endpoint(action, "GET", path)];
+      if (action === "progress" || action === "replies") return [endpoint(action, "GET", path), endpoint(action, "POST", path)];
+      return [endpoint(action, "POST", path)];
+    }),
+  ],
+});
+const routeMethods = [...new Set(router.getRoutes().map((route) => route.method))].sort((a, b) => a.localeCompare(b));
+
+export function matchRoute(method: string, path: string): RouteMatch<ReviewRoute> {
+  // The router has single-segment parameters. The asset handler validates the full subtree path.
+  const target = path.startsWith("/assets/") ? assetEndpoint : path;
+  if (target !== "/" && target.endsWith("/")) return { kind: "not_found" };
+  const match = router.match(method, target);
+  if (match) {
+    const { name } = match.route as ReturnType<typeof endpoint>;
+    return { kind: "found", name, params: name === "asset" ? { path } : match.params };
+  }
+  const allow = routeMethods.filter((candidate) => router.match(candidate, target) !== null);
+  return allow.length ? { kind: "method_not_allowed", allow } : { kind: "not_found" };
+}
+
+// URL parsers normalize dot segments, including percent-encoded dots. Escape the two
+// special IDs with a marker, and escape IDs beginning with the marker for a round trip.
+function encodePageReviewId(id: string): string {
+  return encodeURIComponent(id === "." || id === ".." || id.startsWith("~") ? `~${id}` : id);
+}
+
+function encodeApiReviewId(id: string): string {
+  // A raw colon distinguishes dot segments from IDs encoded with encodeURIComponent.
+  return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
+}
+
+function reviewLocator({ host, port }: LocalDaemonInfo, id: string) {
+  const origin = `http://${host}:${port}`;
+  const pageSegment = encodePageReviewId(id);
+  const apiSegment = encodeApiReviewId(id);
+  return {
+    links: { url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}` },
+    encodedLength: Math.max(pageSegment.length, apiSegment.length),
+  };
+}
+
+function decodeReviewId(segment: string): string {
+  if (segment === ":." || segment === ":..") return segment.slice(1);
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw invalidRequest("Invalid review ID encoding");
+  }
+}
+
+function integer(value: unknown, field: string, minimum = 1): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) {
+    throw invalidRequest(`${field} must be an integer of at least ${minimum}`);
+  }
+  return value;
+}
+
+function text(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.isWellFormed()) throw invalidRequest(`${field} must be text`);
+  return value;
+}
+
+function searchInteger(raw: string, field: string, minimum = 1): number {
+  if (!/^\d+$/.test(raw)) throw invalidRequest(`Invalid ${field}`);
+  return integer(Number(raw), field, minimum);
+}
+
+async function readJson(request: Context["request"]): Promise<Body> {
+  if (mediaType(request) !== "application/json") throw invalidRequest("Expected application/json", 415);
+  const input = decodeUtf8(await readBody(request, MAX_BODY_BYTES), "Request body");
+  let body: unknown;
+  try {
+    body = JSON.parse(input);
+  } catch {
+    throw invalidRequest("Invalid JSON body");
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw invalidRequest("Expected a JSON object");
+  return body as Body;
+}
+
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh">, body: Body): StoredDecisionOperation {
+  switch (route) {
+    case "decide":
+    case "change":
+      return {
+        type: route, itemId: text(body.itemId, "itemId"), actionId: text(body.actionId, "actionId"),
+        comment: body.comment === undefined ? undefined : text(body.comment, "comment"),
+        decidedAt: new Date().toISOString(),
+      };
+    case "clear": return { type: route, itemId: text(body.itemId, "itemId") };
+    case "accept-rest": return { type: route, decidedAt: new Date().toISOString() };
+    case "submit": return { type: route, submittedAt: new Date().toISOString() };
+    case "reopen": return { type: route };
+  }
+}
+
+function reviewError(reason: string, message = reason): DaemonHttpError {
+  const code = reason.replaceAll("-", "_");
+  switch (reason) {
+    case "review-not-found":
+    case "unknown-item": return new DaemonHttpError(404, code, message);
+    case "invalid-revision":
+    case "revision-conflict":
+    case "review-submitted":
+    case "review-open":
+    case "already-decided":
+    case "not-decided":
+    case "stale-decision": return new DaemonHttpError(409, code, message);
+    default: return new DaemonHttpError(400, code, message);
+  }
+}
+
+export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal) {
+  try {
+    await dispatch(route, context, store, shutdown);
+  } catch (error) {
+    if (error instanceof ReviewStoreError) throw reviewError(error.code, error.message);
+    throw error;
+  }
+}
+
+async function dispatch(route: ApiRoute, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal) {
+  if (route === "list") {
+    const state = url.searchParams.get("state");
+    if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
+    const reviews = await store.listReviews(state ?? undefined);
+    return sendJson(response, 200, reviews.map((review) => ({
+      ...review, ...reviewLocator(info, review.reviewId).links,
+    })), headers);
+  }
+  if (route === "publish") {
+    const body = await readJson(request);
+    const id = text(body.reviewId, "reviewId");
+    const { links, encodedLength } = reviewLocator(info, id);
+    if (encodedLength > MAX_ENCODED_REVIEW_ID_BYTES) {
+      throw invalidRequest("Encoded review ID exceeds the URL length limit");
+    }
+    const publication = await store.publish(body);
+    return sendJson(response, 200, { ...publication, ...links }, headers);
+  }
+  const reviewId = decodeReviewId(params.reviewId!);
+  if (request.method === "GET") {
+    const rawRevision = url.searchParams.get("revision");
+    if (route === "events") {
+      const rawCursor = request.headers["last-event-id"] ?? url.searchParams.get("cursor");
+      if (typeof rawCursor !== "string" && rawCursor !== null) throw invalidRequest("Invalid event cursor");
+      const cursor = rawCursor === null ? 0 : searchInteger(rawCursor, "event cursor", 0);
+      if (!await store.getReview(reviewId)) throw notFound();
+      return streamReviewEvents(response, headers, store, reviewId, cursor, shutdown);
+    }
+    const review = await store.getReview(reviewId, rawRevision === null ? undefined : searchInteger(rawRevision, "revision"));
+    if (!review) throw notFound();
+    const value = route === "progress" ? review.progress : route === "replies" ? review.replies : review;
+    return sendJson(response, 200, value, headers);
+  }
+
+  const body = await readJson(request);
+  const revision = integer(body.revision, "revision");
+  switch (route) {
+    case "refresh":
+      await store.requestRefresh(reviewId, revision, body.itemId == null ? null : text(body.itemId, "itemId"));
+      return sendEmpty(response, 204, headers);
+    case "progress": {
+      const { status } = body;
+      if (status !== "working" && status !== "applied") throw invalidRequest("Invalid progress status");
+      await store.setProgress(reviewId, revision, text(body.itemId, "itemId"),
+        integer(body.decisionCursor, "decisionCursor", 0), status, body.note == null ? null : text(body.note, "note"));
+      return sendEmpty(response, 204, headers);
+    }
+    case "replies":
+      return sendJson(response, 201, await store.reply(reviewId, revision,
+        text(body.itemId, "itemId"), text(body.text, "text")), headers);
+    case "get":
+    case "events":
+      throw notFound();
+    default: {
+      const result = await store.applyDecision(reviewId, revision, operation(route, body));
+      if (!result.ok) throw reviewError(result.reason);
+      return sendJson(response, 200, result.decisions, headers);
+    }
+  }
+}
