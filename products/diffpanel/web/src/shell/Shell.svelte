@@ -76,10 +76,13 @@
     } finally {
       target.loading = false;
     }
-    if (failed && !target.closed) {
-      target.retry = setTimeout(() => reload(target), target.delay);
-      target.delay = Math.min(target.delay * 2, RETRY_MAX_MS);
-    }
+    if (failed) scheduleRetry(target);
+  }
+
+  function scheduleRetry(target: Active) {
+    if (target.closed || target.retry) return;
+    target.retry = setTimeout(() => reload(target), target.delay);
+    target.delay = Math.min(target.delay * 2, RETRY_MAX_MS);
   }
 
   // Each event reloads the review. A hidden tab holds no stream, so open tabs never use up the browser's
@@ -92,7 +95,14 @@
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
       },
       onstatus(status) {
-        if (!target.closed) stream = status;
+        if (target.closed) return;
+        stream = status;
+        // The browser gave up on the stream (for example a 503 while the daemon restarts): drop it and load
+        // a fresh snapshot after a backoff, which opens a new stream from its cursor.
+        if (status === "offline") {
+          closeStream(target);
+          scheduleRetry(target);
+        }
       },
     });
   }

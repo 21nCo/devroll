@@ -14,7 +14,8 @@
     onopen: (reviewId: string | null) => void;
   } = $props();
 
-  let collapsed = $state(false);
+  // Narrow windows start with the rail, so the review keeps the width.
+  let collapsed = $state(typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches);
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
@@ -22,14 +23,16 @@
   const waiting = $derived(all.open.length);
   const filtering = $derived(!!filter.trim());
 
-  // Folds the reader opened or closed, by month. A list refresh builds new folds, so the choice lives here.
+  // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
+  // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
   let foldChoice = $state<Record<string, boolean>>({});
+  const choiceKey = (key: string) => `${filtering ? filter.trim().toLocaleLowerCase() : ""}\n${key}`;
   const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
-    filtering || (foldChoice[key] ?? members.some((review) => review.reviewId === activeId));
+    foldChoice[choiceKey(key)] ?? (filtering || members.some((review) => review.reviewId === activeId));
   function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {
     const open = (event.currentTarget as HTMLDetailsElement).open;
-    // Opening for a filter, or settling on the computed state, is not the reader's choice.
-    if (!filtering && open !== foldOpen(key, members)) foldChoice[key] = open;
+    // Settling on the computed state is not the reader's choice.
+    if (open !== foldOpen(key, members)) foldChoice[choiceKey(key)] = open;
   }
 
   function open(event: MouseEvent, reviewId: string | null) {

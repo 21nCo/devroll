@@ -75,8 +75,9 @@
   .ctx summary { cursor: pointer; }
   dl { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 12px; margin: 6px 0 0; max-width: 980px; }
   dd { margin: 0; }
-  .bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 16px; height: 56px; padding: 0 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
+  .bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 8px 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
   .progress { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  .progress .row { flex-wrap: wrap; }
   .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
   .seg { background: var(--k); transition: width .35s; }
   .live { display: inline-flex; align-items: center; gap: 6px; color: var(--dp-ok-text); }

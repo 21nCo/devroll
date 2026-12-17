@@ -121,6 +121,18 @@ describe("sidebar", () => {
     expect(fold().open).toBe(true);
   });
 
+  it("keeps a fold the reader closed under a filter when the list refreshes", async () => {
+    const onopen = vi.fn();
+    const { rerender } = render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen });
+    await fireEvent.input(screen.getByRole("textbox", { name: "Filter reviews" }), { target: { value: "sample" } });
+    const fold = () => screen.getByText("November 2026").closest("details")!;
+    expect(fold().open).toBe(true);
+    fold().open = false;
+    await fireEvent(fold(), new Event("toggle"));
+    await rerender({ reviews: SUMMARIES.map((review) => ({ ...review })), now: NOW, onopen });
+    expect(fold().open).toBe(false);
+  });
+
   it("shows no counts or empty states before the list loads", () => {
     render(ReviewSidebar, { reviews: [], now: NOW, loading: true, onopen: vi.fn() });
     expect(screen.getByText("Loading…")).toBeTruthy();
@@ -251,6 +263,19 @@ describe("shell", () => {
     await fireEvent.click(screen.getByText("Approve the sample rollout plan", { selector: ".t" }).closest("a")!);
     await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("0 of 3 decided"));
     expect(fake.streams).toHaveLength(1);
+  });
+
+  it("replaces a stream the browser gave up on", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    fake.streams[0]!.onstatus("offline");
+    expect(fake.streams[0]!.closed).toBe(true);
+    await waitFor(() => expect(screen.getByText("Offline")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Approve the sample rollout plan", { selector: ".t" }).closest("a")!);
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(fake.streams[1]!.closed).toBe(false);
   });
 
   it("closes the stream while the tab is hidden and resumes from the new cursor", async () => {
