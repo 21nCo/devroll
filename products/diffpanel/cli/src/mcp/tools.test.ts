@@ -207,7 +207,9 @@ describe("Diffpanel MCP tools", () => {
   });
 
   it("refuses a review ID too long for a URL", async () => {
-    expect(await errorOf("get_decisions", { reviewId: "a".repeat(9_000) })).toMatchObject({ code: "invalid_request" });
+    for (const long of ["a".repeat(9_000), "審".repeat(2_000)]) {
+      expect(await errorOf("get_decisions", { reviewId: long })).toMatchObject({ code: "invalid_request" });
+    }
   });
 
   it("advertises the request as an object", async () => {

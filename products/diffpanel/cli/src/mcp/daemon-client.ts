@@ -62,7 +62,7 @@ function processExists(pid: number): boolean {
 
 /** Review IDs travel in one path segment; the daemon spells the dot segments with a leading colon. */
 export function apiReviewId(id: string): string {
-  if (!id.isWellFormed() || encodeURIComponent(id.replaceAll(/[^\0-\x7f]/g, "xx")).length > MAX_ENCODED_REVIEW_ID) {
+  if (!id.isWellFormed() || encodeURIComponent(id).length > MAX_ENCODED_REVIEW_ID) {
     throw new DiffpanelToolError("invalid_request", "reviewId must be well-formed text that fits in a URL.", {
       issues: [{ path: "$.reviewId", rule: "Expected well-formed text of at most 8 KiB encoded" }],
     });

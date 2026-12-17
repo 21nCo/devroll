@@ -149,8 +149,9 @@ export function registerTools(context: ToolContext): void {
         "Fails with decision_changed when the item's current action differs from the one you last read for it; read the review again and act on the new decision.",
       inputSchema: { reviewId, itemId, note },
     }, ({ reviewId: id, itemId: item, note: text }) => run(context, async () => {
-      const stored = await read(id);
+      // Take the session's read before any await: a concurrent get_decisions must not change what this call compares.
       const seen = reads.get(id)?.get(item);
+      const stored = await read(id);
       const changed = new DiffpanelToolError("decision_changed",
         "The owner changed this item's decision since you read it. Read the review with get_decisions and act on the new decision.");
       // An item that a new revision removed is a decision that changed, if this session had read it.
