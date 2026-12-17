@@ -34,13 +34,12 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 ## 2. Publish and post the link
 
-1. Call `publish_review` with the request. A request that fails validation returns `invalid_request` with an `issues` list of JSON paths and rules: fix each and publish again. Other errors need their own recovery: on `revision_not_newer`, read the stored revision with `get_decisions`, set a higher `revision` and publish again; on `review_submitted` (the owner already submitted), wait for the owner to reopen the review before you publish again; after `daemon_unavailable`, check with `get_decisions` whether the revision was stored before you retry. For any other error, follow its message.
+1. Call `publish_review` with the request. After the first publish only, and before you post the link, call `wait_for_decisions` once without a cursor, keep its `cursor` and handle the decisions it returns like any later return (step 3 below), so a refresh request or decision made right after the owner gets the link is not lost. After a later revision keep using the cursor you already have, and when you resume in a new session reuse the last cursor you processed. A request that fails validation returns `invalid_request` with an `issues` list of JSON paths and rules: fix each and publish again. Other errors need their own recovery: on `revision_not_newer`, read the stored revision with `get_decisions`, set a higher `revision` and publish again; on `review_submitted` (the owner already submitted), wait for the owner to reopen the review before you publish again; after `daemon_unavailable`, check with `get_decisions` whether the revision was stored before you retry. For any other error, follow its message.
 2. The result has `url`, the local review page. Post it where the ask lives as a link titled **Review in Diffpanel**, with one line on what the owner is deciding:
    - **Orca item**: put the link in the item update with the harness's own Orca tools.
    - **Linear issue or PR**: post it as a comment with the tool you have for that place. Follow any rule that says to ask the owner before posting to a workspace.
    - **Chat**: write it in your next message.
 3. Tell the owner that the page is on their machine and opens there.
-4. Before you post the link, call `wait_for_decisions` once without a cursor and keep its `cursor`, so a refresh request made right after the owner gets the link is not lost. When you resume in a new session, reuse the last cursor you processed.
 
 ## 3. Wait and act
 
