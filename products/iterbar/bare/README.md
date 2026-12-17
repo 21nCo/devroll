@@ -97,6 +97,34 @@ The slots whose variants the bar switches come from the `Variants` components fo
 [Vite plugin's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/vite/README.md) covers its
 options and source locations.
 
+### Dev controls
+
+Dev controls are buttons, choices, switches and readouts that the page registers in code, beside the handler each one
+runs ("+ Urgent ask (mock)", "Signed-in role", "Offline mode"). The bar's **Dev** button opens them in a sheet, and the
+agent lists, runs and reads them through the MCP server (`list_controls`, `run_control`, `get_control_state`). Install
+`@iterbar/controls` and register controls from your app's own code:
+
+```bash
+npm install @iterbar/controls
+```
+
+```ts
+import { registerDevControl } from "@iterbar/controls";
+
+registerDevControl(
+  { id: "network.offline", label: "Offline mode", group: "Network", kind: "toggle" },
+  (offline) => network.setOffline(offline),
+);
+```
+
+In every `vite build`, `iterbar()` swaps the package's imports in the code the build bundles for a module that
+registers nothing, so production output has no dev controls, and `iterbar check` fails a build that still contains
+them. Import it only from your app's own code: a dependency that a server build leaves external (as it does with
+packages in `node_modules` by default) and that imports `@iterbar/controls` loads the development registry when the
+server runs, and `iterbar check` can't see it. The
+[controls README](https://github.com/21nCo/devroll/blob/main/products/iterbar/controls/README.md) covers every kind,
+the dev clock, presets and the production rules.
+
 ### Run the examples from a Devroll checkout
 
 The example apps run the bar from the repository's own packages. With Node.js 22.13 or newer and the pnpm version
@@ -226,6 +254,7 @@ version and `InvalidMessageError` (`code: "invalid_message"`) for any other mism
 - [CLI](https://github.com/21nCo/devroll/blob/main/products/iterbar/cli/README.md), including its known limits, and
   [contracts](https://github.com/21nCo/devroll/blob/main/products/iterbar/core/README.md)
 - [Vite plugin](https://github.com/21nCo/devroll/blob/main/products/iterbar/vite/README.md)
+- [Dev controls](https://github.com/21nCo/devroll/blob/main/products/iterbar/controls/README.md)
 
 ## Upgrading from 0.1
 
@@ -241,7 +270,7 @@ Before 0.2.0 this package was the command line itself.
 
 ## Packages
 
-All eight Iterbar packages are released together at one version.
+All nine Iterbar packages are released together at one version.
 
 | Package | What it is |
 | --- | --- |
@@ -249,6 +278,7 @@ All eight Iterbar packages are released together at one version.
 | `@iterbar/core` | The contracts that `iterbar` re-exports, with the `@iterbar/core/node` path helpers |
 | `@iterbar/cli` | The command line that `npx iterbar` runs: the daemon, the MCP server, `init` and the agent skill |
 | `@iterbar/variants` | The browser registry for slots and variants |
+| `@iterbar/controls` | The browser registry for dev controls, with the dev clock |
 | `@iterbar/bar` | The browser toolbar for variant switching and feedback |
 | `@iterbar/vite` | The Vite plugin that mounts the bar and starts the daemon in dev |
 | `@iterbar/react` | The React `Variants` component |

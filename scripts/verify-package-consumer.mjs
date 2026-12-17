@@ -35,14 +35,17 @@ const packagePaths = [
   "products/iterbar/cli",
   "products/iterbar/bare",
   "products/iterbar/variants",
+  "products/iterbar/controls",
   "products/iterbar/bar",
   "products/iterbar/vite",
   "products/iterbar/react",
   "products/iterbar/svelte",
 ];
-// The Iterbar framework packages: the slot registry, the bar, the Vite plugin and the React and Svelte components.
+// The Iterbar framework packages: the slot registry, the dev controls registry, the bar, the Vite plugin and the React
+// and Svelte components.
 const frameworkPaths = [
   "products/iterbar/variants",
+  "products/iterbar/controls",
   "products/iterbar/bar",
   "products/iterbar/vite",
   "products/iterbar/react",
@@ -387,6 +390,21 @@ try {
     assert.equal(iterbar().name, "iterbar");
     assert.equal(typeof Variants, "function");
   `], { cwd: frameworkConsumer, stdio: "inherit" });
+  // @iterbar/controls: the default and ./development entries are the registry (it installs on a page API), while
+  // ./production and the production condition are the module that registers nothing.
+  const controlsCheck = (specifier, installs) => String.raw`
+    import assert from "node:assert/strict";
+    const { createDevControlsRegistry, installControlsApi } = await import(${JSON.stringify(specifier)});
+    assert.equal(installControlsApi(createDevControlsRegistry(), {}), ${installs}, ${JSON.stringify(specifier)});
+  `;
+  for (const [conditions, specifier, installs] of [
+    [[], "@iterbar/controls", true],
+    [[], "@iterbar/controls/development", true],
+    [[], "@iterbar/controls/production", false],
+    [["--conditions=production"], "@iterbar/controls", false],
+  ]) {
+    execFileSync(process.execPath, [...conditions, "--input-type=module", "--eval", controlsCheck(specifier, installs)], { cwd: frameworkConsumer, stdio: "inherit" });
+  }
   execFileSync(process.execPath, [join(root, "scripts", "verify-svelte-entry.mjs"), frameworkConsumer], { stdio: "inherit" });
 
   const packedNames = tarballs.map((tarball) => tarball.slice(tarball.lastIndexOf("/") + 1));

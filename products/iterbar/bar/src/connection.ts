@@ -1,5 +1,6 @@
 import {
   bearerAuthorization,
+  controlsRequestSchema,
   DAEMON_HOST,
   daemonErrorResponseSchema,
   daemonEndpoints,
@@ -18,10 +19,12 @@ import {
   slotReportSchema,
   tokenSchema,
   webSocketProtocols,
+  type ControlsRequest,
   type DaemonEndpointName,
   type Feedback,
   type FeedbackDraft,
   type FeedbackStatus,
+  type PageMessage,
   type SlotReport,
   type SlotState,
 } from "@iterbar/core";
@@ -102,6 +105,8 @@ export interface ConnectionCallbacks {
   onDeleted?(feedbackId: string): void;
   /** A page (this one or another) reported its slots to the daemon. */
   onSlotsReported?(report: SlotReport): void;
+  /** The daemon relays an agent's request for this page's dev controls; answer it with {@link DaemonConnection.sendPageMessage}. */
+  onControlRequest?(request: ControlsRequest): void;
   /**
    * The daemon's complete feedback listing, which replaces what the bar shows. `touched` holds the ids of items that
    * current events delivered while the listing was in flight; those events may be newer than the listing. Returns
@@ -208,6 +213,22 @@ export class DaemonConnection {
     const socket = this.#socket;
     this.#socket = null;
     socket?.close(1000);
+  }
+
+  /**
+   * Sends a dev page's message on the `/events` socket: its hello, or an answer to a control request. Returns whether
+   * it was handed to an open socket; one sent while the socket is closed is dropped (the page says hello again on the
+   * next open, and the daemon ends requests made over a closed socket).
+   */
+  sendPageMessage(message: PageMessage): boolean {
+    const socket = this.#socket;
+    if (this.#stopped || !this.#connected || !socket) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -449,6 +470,17 @@ export class DaemonConnection {
       try {
         message = JSON.parse(event.data);
       } catch {
+        return;
+      }
+      if ((message as { type?: unknown } | null)?.type === "controls.request") {
+        let request: ControlsRequest | undefined;
+        try {
+          const parsed = safeParseMessage(controlsRequestSchema, message, "control request");
+          if (parsed.success) request = parsed.data;
+        } catch {
+          // Input nested too deeply to validate is ignored like any other malformed request.
+        }
+        if (request) this.#callbacks.onControlRequest?.(request);
         return;
       }
       const parsed = safeParseMessage(daemonEventSchema, message, "daemon event");

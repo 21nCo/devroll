@@ -12,6 +12,7 @@ import {
 } from "@iterbar/core";
 import { removeFile, syncDirectory, temporaryPath, writeNewFile } from "../store/files.js";
 import { openFeedbackStore } from "../store/index.js";
+import { ControlPages, ControlRunLog } from "./controls.js";
 import { EventHub } from "./events.js";
 import { toHttpError } from "./http.js";
 import { handleRoute, KeyedSerializer, matchRoute, SlotRegistry } from "./routes.js";
@@ -28,6 +29,8 @@ export interface StartDaemonOptions {
   readonly onError?: (error: unknown) => void;
   /** Wall clock in epoch milliseconds for the store's timestamps; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** How long a dev page gets to answer a control request; defaults to 10 seconds. */
+  readonly controlTimeoutMs?: number;
 }
 
 export interface RunningDaemon {
@@ -44,6 +47,20 @@ export interface RunningDaemon {
   close(): Promise<void>;
 }
 
+/** Reports an error as `onError` would, to stderr by default; a reporter that fails is ignored. */
+function reportSafely(onError: ((error: unknown) => void) | undefined): (error: unknown) => void {
+  const report = onError ?? ((error: unknown) => {
+    process.stderr.write(`iterbar daemon: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  });
+  return (error) => {
+    try {
+      void Promise.resolve(report(error) as unknown).catch(() => undefined);
+    } catch {
+      // Reporting never changes what the daemon does.
+    }
+  };
+}
+
 /**
  * Takes Iterbar's store lock before listening and holds it until daemon.json has been removed.
  * The lock allows a new start to replace the metadata an earlier daemon left behind.
@@ -52,7 +69,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const store = await openFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
   const slots = new SlotRegistry();
   const statusChanges = new KeyedSerializer();
-  const events = new EventHub();
+  const controls = new ControlPages(options.controlTimeoutMs === undefined ? {} : { timeoutMs: options.controlTimeoutMs });
+  const controlRuns = new ControlRunLog(store.paths.directory, store.paths.tmpDirectory, {
+    ...(options.now ? { now: options.now } : {}),
+    onError: reportSafely(options.onError),
+    assertHeld: () => store.assertHeld(),
+  });
+  const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
 
   return startOwnedLocalDaemon({
     name: "iterbar",
@@ -68,10 +91,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     forbiddenOriginMessage: "Browser requests must come from an origin registered with POST /origins",
     mapError: toHttpError,
     onError: options.onError,
-    onClose: () => store.close(),
+    // Run-log writes finish before the store lock is released.
+    onClose: async () => {
+      await controlRuns.close();
+      await store.close();
+    },
     routes: {
       match: matchRoute,
-      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges }),
+      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns }),
     },
     upgrade: {
       readToken: (request) => tokenFromWebSocketProtocols(request.headers["sec-websocket-protocol"]),
@@ -80,7 +107,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
         events.accept(request, socket, head);
         return true;
       },
-      close: () => events.close(),
+      close: () => {
+        controls.close();
+        return events.close();
+      },
     },
   }, {
     async stage(data, mode) {

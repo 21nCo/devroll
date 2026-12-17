@@ -23,6 +23,7 @@ async function connect(
 ): Promise<Client> {
   const daemon = {
     listFeedback: async (query: FeedbackListQuery = {}, signal?: AbortSignal) => list(query, signal),
+    listFeedbackAndRuns: async (signal?: AbortSignal) => ({ items: await list({}, signal), controlRuns: [] }),
     openEvents: async () => Object.assign(new EventEmitter(), { terminate: () => undefined }),
     ...extra,
   } as unknown as DaemonClient;

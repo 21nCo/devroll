@@ -27,6 +27,7 @@ const ITERBAR_RELEASE_ORDER = [
   "@iterbar/core",
   "@iterbar/cli",
   "@iterbar/variants",
+  "@iterbar/controls",
   "@iterbar/bar",
   "@iterbar/vite",
   "@iterbar/react",

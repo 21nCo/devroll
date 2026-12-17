@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import {
   bearerAuthorization,
+  controlRunResponseSchema,
+  controlsListResponseSchema,
+  controlStateResponseSchema,
   daemonEndpoints,
   daemonErrorResponseSchema,
   daemonInfoSchema,
@@ -15,6 +18,9 @@ import {
   webSocketProtocols,
   type DaemonEndpointName,
   type DaemonFeature,
+  type ControlRunEntry,
+  type ControlsListResponse,
+  type ControlStateResponse,
   type DaemonInfo,
   type Feedback,
   type FeedbackListQuery,
@@ -226,6 +232,44 @@ export class DaemonClient {
     return this.#json("listFeedback", {}, (json) => parseMessage(feedbackListResponseSchema, json, "feedback list").items, {
       query,
       ...(signal ? { signal } : {}),
+    });
+  }
+
+  /** An unfiltered listing with the control runs listed next to it (none from a daemon without controls). */
+  listFeedbackAndRuns(signal?: AbortSignal): Promise<{ items: Feedback[]; controlRuns: ControlRunEntry[] }> {
+    return this.#json("listFeedback", {}, (json) => {
+      const { items, controlRuns } = parseMessage(feedbackListResponseSchema, json, "feedback list");
+      return { items, controlRuns: controlRuns ?? [] };
+    }, signal ? { signal } : {});
+  }
+
+  /** The connected dev page's controls, groups and presets. */
+  listControls(pageUrl?: string): Promise<ControlsListResponse> {
+    return this.#json("listControls", {}, (json) => parseMessage(controlsListResponseSchema, json, "control list"), {
+      query: { pageUrl },
+      requires: "controls",
+    });
+  }
+
+  /** Runs a control on the connected dev page as `agent`; resolves with the stored run. */
+  runControl(controlId: string, input: unknown, agent: string | null, pageUrl?: string): Promise<ControlRunEntry> {
+    return this.#json("runControl", {}, (json) => parseMessage(controlRunResponseSchema, json, "control run").run, {
+      json: {
+        schemaVersion: SCHEMA_VERSION,
+        controlId,
+        ...(input === undefined ? {} : { input }),
+        ...(pageUrl === undefined ? {} : { pageUrl }),
+        agent,
+      },
+      requires: "controls",
+    });
+  }
+
+  /** One control's state, or every control's, read from the connected dev page. */
+  getControlState(controlId?: string, pageUrl?: string): Promise<ControlStateResponse> {
+    return this.#json("getControlState", {}, (json) => parseMessage(controlStateResponseSchema, json, "control state"), {
+      query: { controlId, pageUrl },
+      requires: "controls",
     });
   }
 

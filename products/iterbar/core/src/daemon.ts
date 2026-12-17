@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { legacyUpgrade, parseMessage, upgradeMessage, withLegacyUpgrade } from "./errors.js";
 import { feedbackKindSchema, feedbackSchema, feedbackStatusSchema, replyAuthorSchema } from "./feedback.js";
+import { controlRunEntrySchema } from "./controls.js";
 import { slotReportSchema } from "./registry.js";
 import {
   absolutePathSchema,
@@ -20,7 +21,7 @@ export const DAEMON_HOST = "127.0.0.1";
  * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
  * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway).
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
@@ -70,6 +71,14 @@ export const daemonEndpoints = Object.freeze({
   shutdown: { method: "POST", path: "/shutdown" },
   reportSlots: { method: "POST", path: "/slots" },
   listSlots: { method: "GET", path: "/slots" },
+  /** The newest connected dev page's controls, groups and presets, read from the page. */
+  listControls: { method: "GET", path: "/controls" },
+  /** Runs a control the page declared, through the page, and stores the run. */
+  runControl: { method: "POST", path: "/controls/runs" },
+  /** The stored control runs, oldest first. */
+  listControlRuns: { method: "GET", path: "/controls/runs" },
+  /** One control's state, or every control's, read from the page. */
+  getControlState: { method: "GET", path: "/controls/state" },
   /** WebSocket upgrade for {@link daemonEventSchema} messages. */
   events: { method: "GET", path: "/events" },
 } as const);
@@ -123,6 +132,8 @@ export const feedbackListQuerySchema = z.object({
 export const feedbackListResponseSchema = z.object({
   schemaVersion: schemaVersionSchema,
   items: z.array(feedbackSchema),
+  /** The latest control runs agents made, oldest first, on an unfiltered listing; absent from older daemons. */
+  controlRuns: z.array(controlRunEntrySchema).optional(),
 });
 
 /** `POST /feedback/:feedbackId/replies`. */
@@ -189,6 +200,14 @@ export const daemonErrorCodeSchema = z.enum([
   "batch_changed",
   /** A status change made with `expectedStatus` found the item with another status, and changed nothing. */
   "status_changed",
+  /** A control run or state read named a control the connected page did not declare. */
+  "unknown_control",
+  /** No dev page with controls is connected to the daemon (or the page disconnected before it answered). */
+  "no_page",
+  /** A control run's input is not one the control accepts, such as an option a select did not declare. */
+  "invalid_input",
+  /** The page did not answer a control request in time. */
+  "control_timeout",
   "internal",
 ]);
 

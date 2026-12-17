@@ -92,6 +92,17 @@ rather than `event.target` (the bar itself).
   `Mod+Shift+D`; `Mod` is Cmd on macOS and Ctrl elsewhere) opens and closes
   the sheet while the page has controls; without one the sheet has no
   shortcut.
+- **Agent runs**: once the page has controls and the bar is connected, the
+  bar registers the page with the daemon (again after each reconnect or
+  navigation, hash routes included, once any agent run in progress has
+  answered) and answers the agents' `list_controls`, `run_control` and
+  `get_control_state` requests the daemon relays, through the same
+  `window.__ITERBAR__.controls`. A run of a control the page does not
+  declare is answered `unknown_control`, and a request made before the page
+  navigated or reconnected is refused, without calling any handler. A
+  control whose latest run an agent made shows "Run by" and the agent's name
+  under it, until it runs again, and the sheet's "Agent runs" section lists
+  the 10 latest agent runs on this page with their outcome.
 - **Comment mode**: the Comment button or the [configured shortcut](#layout-keyboard-and-styling)
   (**C** by default outside text fields) sets `commentMode` and dispatches
   the `iterbar-comment-mode` event (bubbling and composed).
