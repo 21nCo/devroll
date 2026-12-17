@@ -1,0 +1,151 @@
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize } from "node:path";
+import { editorIds, type EditorId, type HostInfo } from "diffpanel";
+
+export const SETTINGS_KIND = "diffpanel.settings/1";
+
+export interface HostSettings {
+  kind: typeof SETTINGS_KIND;
+  /** The owner's default editor, saved by id. */
+  editor: EditorId | null;
+  /** Extra parent folders the host scans one level deep for repositories. */
+  roots: string[];
+  /** Folders the owner chose with Change, keyed by `owner/name`. They win over found ones. */
+  folders: Record<string, string>;
+}
+
+export class SettingsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SettingsError";
+  }
+}
+
+const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export function emptySettings(): HostSettings {
+  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {} };
+}
+
+export function isRepositoryName(value: unknown): value is string {
+  return typeof value === "string" && repositoryPattern.test(value) && !value.split("/").some((part) => part === "." || part === "..");
+}
+
+export function absoluteFolder(value: unknown, what: string): string {
+  if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) {
+    throw new SettingsError(`Expected an absolute folder path for ${what}`);
+  }
+  return normalize(value).replace(/(.)\/+$/, "$1");
+}
+
+/** Reads what is usable from a stored value. Unknown or malformed entries are dropped. */
+function sanitize(value: unknown): HostSettings {
+  const settings = emptySettings();
+  if (typeof value !== "object" || value === null) return settings;
+  const stored = value as Record<string, unknown>;
+  if (typeof stored.editor === "string" && (editorIds as readonly string[]).includes(stored.editor)) {
+    settings.editor = stored.editor as EditorId;
+  }
+  if (Array.isArray(stored.roots)) {
+    for (const root of stored.roots) {
+      try {
+        const folder = absoluteFolder(root, "root");
+        if (!settings.roots.includes(folder)) settings.roots.push(folder);
+      } catch { /* drop */ }
+    }
+  }
+  if (typeof stored.folders === "object" && stored.folders !== null) {
+    for (const [name, folder] of Object.entries(stored.folders)) {
+      if (!isRepositoryName(name)) continue;
+      try {
+        settings.folders[name] = absoluteFolder(folder, name);
+      } catch { /* drop */ }
+    }
+  }
+  return settings;
+}
+
+/** The saved editor when it is still detected, otherwise the first detected editor. */
+export function resolveEditor(settings: HostSettings, host: Pick<HostInfo, "editors">): EditorId | null {
+  const saved = settings.editor;
+  if (saved && host.editors.some((editor) => editor.id === saved)) return saved;
+  return host.editors[0]?.id ?? null;
+}
+
+export interface SettingsPatch {
+  editor?: EditorId | null;
+  roots?: string[];
+}
+
+/** `settings.json` in the Diffpanel data directory. Reads the file on every call, so a restart changes nothing. */
+export class SettingsStore {
+  readonly path: string;
+  #queue: Promise<unknown> = Promise.resolve();
+
+  constructor(home: string) {
+    this.path = join(home, "settings.json");
+  }
+
+  async read(): Promise<HostSettings> {
+    let contents: string;
+    try {
+      contents = await readFile(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptySettings();
+      throw error;
+    }
+    try {
+      return sanitize(JSON.parse(contents));
+    } catch (error) {
+      if (error instanceof SyntaxError) return emptySettings();
+      throw error;
+    }
+  }
+
+  /** Applies an update to the current settings. Updates run one at a time. */
+  update(change: (settings: HostSettings) => void): Promise<HostSettings> {
+    const run = this.#queue.then(async () => {
+      const settings = await this.read();
+      change(settings);
+      await this.#write(settings);
+      return settings;
+    });
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  patch(patch: SettingsPatch): Promise<HostSettings> {
+    const editor = patch.editor;
+    if (editor !== undefined && editor !== null && !(editorIds as readonly string[]).includes(editor)) {
+      throw new SettingsError("Unknown editor");
+    }
+    const roots = patch.roots?.map((root) => absoluteFolder(root, "root"));
+    return this.update((settings) => {
+      if (editor !== undefined) settings.editor = editor;
+      if (roots) settings.roots = [...new Set(roots)];
+    });
+  }
+
+  setFolder(repository: string, folder: string | null): Promise<HostSettings> {
+    if (!isRepositoryName(repository)) throw new SettingsError("Expected a repository as owner/name");
+    const resolved = folder === null ? null : absoluteFolder(folder, "folder");
+    return this.update((settings) => {
+      if (resolved === null) delete settings.folders[repository];
+      else settings.folders[repository] = resolved;
+    });
+  }
+
+  async #write(settings: HostSettings): Promise<void> {
+    await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+    const temporary = `${this.path}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+      await chmod(temporary, 0o600);
+      await rename(temporary, this.path);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+  }
+}
