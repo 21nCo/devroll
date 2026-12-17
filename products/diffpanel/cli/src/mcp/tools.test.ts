@@ -194,6 +194,27 @@ describe("Diffpanel MCP tools", () => {
     expect(await errorOf("get_decisions", { reviewId: "a\ud800" })).toMatchObject({ code: "invalid_request" });
   });
 
+  it("reports a removed item as unknown after a re-read", async () => {
+    await publish();
+    await owner("decide", { itemId: "east", actionId: "now" });
+    await ok("get_decisions", { reviewId });
+    const next = fixture(2);
+    next.items.shift();
+    await ok("publish_review", { request: next });
+    expect(await errorOf("mark_applied", { reviewId, itemId: "east" })).toMatchObject({ code: "decision_changed" });
+    await ok("get_decisions", { reviewId });
+    expect(await errorOf("mark_applied", { reviewId, itemId: "east" })).toMatchObject({ code: "unknown_item" });
+  });
+
+  it("refuses a review ID too long for a URL", async () => {
+    expect(await errorOf("get_decisions", { reviewId: "a".repeat(9_000) })).toMatchObject({ code: "invalid_request" });
+  });
+
+  it("advertises the request as an object", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.find((tool) => tool.name === "publish_review")?.inputSchema.properties?.request).toMatchObject({ type: "object" });
+  });
+
   it("replies in an item's thread", async () => {
     await publish();
     const { reply } = await ok("reply", { reviewId, itemId: "west", text: "Which region ships first?" });

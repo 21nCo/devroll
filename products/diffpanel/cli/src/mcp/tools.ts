@@ -65,8 +65,7 @@ function issue(line: string): { path: string; rule: string } {
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
   // What this session last read for each decided item: the action chosen and the event cursor of that read.
-  const reads = new Map<string, { actionId: string | null; cursor: number }>();
-  const key = (id: string, item: string) => JSON.stringify([id, item]);
+  const reads = new Map<string, Map<string, { actionId: string | null; cursor: number }>>();
   const path = (id: string) => `/api/reviews/${apiReviewId(id)}`;
   const find = async (id: string): Promise<StoredReview | null> => {
     try {
@@ -92,7 +91,7 @@ export function registerTools(context: ToolContext): void {
     description: "Validates a diffpanel.review/1 request, stores it as the review's next revision and returns its local URL. " +
       "Decisions the owner already made on items that did not change carry over; clearedItemIds lists decided items the new revision reset. " +
       "Post the URL where the ask lives. A validation failure lists each JSON path and rule; a revision that is not higher than the stored one fails with revision_not_newer.",
-    inputSchema: { request: z.unknown().describe("The diffpanel.review/1 request.") },
+    inputSchema: { request: z.unknown().meta({ type: "object", description: "The diffpanel.review/1 request." }) },
   }, ({ request }) => run(context, async () => {
     const validation = validateReviewRequest(request);
     if (!validation.valid) {
@@ -128,9 +127,10 @@ export function registerTools(context: ToolContext): void {
     inputSchema: { reviewId },
   }, ({ reviewId: id }) => run(context, async () => {
     const { decisions, progress, replies, cursor } = await read(id);
-    for (const itemId of [...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)]) {
-      reads.set(key(id, itemId), { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor });
-    }
+    // Replace this review's reads, so an item a new revision removed is no longer remembered.
+    reads.set(id, new Map([...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)].map((itemId) => [
+      itemId, { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor },
+    ])));
     return { decisions, progress, replies, cursor };
   }));
 
@@ -150,7 +150,7 @@ export function registerTools(context: ToolContext): void {
       inputSchema: { reviewId, itemId, note },
     }, ({ reviewId: id, itemId: item, note: text }) => run(context, async () => {
       const stored = await read(id);
-      const seen = reads.get(key(id, item));
+      const seen = reads.get(id)?.get(item);
       const changed = new DiffpanelToolError("decision_changed",
         "The owner changed this item's decision since you read it. Read the review with get_decisions and act on the new decision.");
       // An item that a new revision removed is a decision that changed, if this session had read it.
@@ -160,11 +160,18 @@ export function registerTools(context: ToolContext): void {
       const current = stored.decisions.decisions.find((decision) => decision.itemId === item)?.actionId ?? null;
       if (current === null && seen.actionId === null) throw new DiffpanelToolError("not_decided", "The owner has not decided this item yet.");
       if (current !== seen.actionId) throw changed;
-      // The cursor of the read refuses a change made and undone since then, or a revision published since.
-      await recode({ stale_decision: ["decision_changed", changed.message], invalid_revision: ["decision_changed", changed.message] },
-        () => client.request("POST", `${path(id)}/progress`, {
-          revision: stored.decisions.revision, itemId: item, decisionCursor: seen.cursor, status, note: text ?? null,
-        }));
+      // The cursor of the read refuses a change made and undone since then.
+      const send = (revision: number) => recode({ stale_decision: ["decision_changed", changed.message] },
+        () => client.request("POST", `${path(id)}/progress`, { revision, itemId: item, decisionCursor: seen.cursor, status, note: text ?? null }));
+      try {
+        await send(stored.decisions.revision);
+      } catch (error) {
+        if (!(error instanceof DiffpanelToolError) || error.code !== "invalid_revision") throw error;
+        // A revision was published meanwhile: go on only if the decision is still the one that was read.
+        const latest = await find(id);
+        if (latest?.decisions.decisions.find((decision) => decision.itemId === item)?.actionId !== seen.actionId) throw changed;
+        await send(latest.decisions.revision);
+      }
       return { reviewId: id, itemId: item, status };
     }));
   }

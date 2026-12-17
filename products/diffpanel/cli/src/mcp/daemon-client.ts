@@ -13,6 +13,9 @@ const DAEMON_HOST = "127.0.0.1";
 const NEVER_SENT = new Set(["ECONNREFUSED"]);
 const LOST = new Set(["ECONNRESET", "EPIPE", "EHOSTUNREACH", "UND_ERR_SOCKET", "UND_ERR_CLOSED"]);
 const RESPAWN_MS = 250;
+const UNKNOWN_OUTCOME = " It is unknown whether the change was made: read the review before trying again.";
+// The daemon refuses longer encoded review IDs.
+const MAX_ENCODED_REVIEW_ID = 8 * 1024;
 
 export interface DaemonCommand {
   readonly command: string;
@@ -59,9 +62,9 @@ function processExists(pid: number): boolean {
 
 /** Review IDs travel in one path segment; the daemon spells the dot segments with a leading colon. */
 export function apiReviewId(id: string): string {
-  if (!id.isWellFormed()) {
-    throw new DiffpanelToolError("invalid_request", "reviewId must be well-formed text.", {
-      issues: [{ path: "$.reviewId", rule: "Expected well-formed text" }],
+  if (!id.isWellFormed() || encodeURIComponent(id.replaceAll(/[^\0-\x7f]/g, "xx")).length > MAX_ENCODED_REVIEW_ID) {
+    throw new DiffpanelToolError("invalid_request", "reviewId must be well-formed text that fits in a URL.", {
+      issues: [{ path: "$.reviewId", rule: "Expected well-formed text of at most 8 KiB encoded" }],
     });
   }
   return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
@@ -93,8 +96,17 @@ export class DaemonClient {
     if (info?.host !== DAEMON_HOST || !Number.isInteger(info.port) || info.port! < 1 || info.port! > 65535 ||
         typeof info.token !== "string" || !/^[a-f0-9]{64}$/.test(info.token)) return null;
     // daemon.json survives a crash; a recorded process that is gone leaves nothing to ask.
-    const { pid } = info as { pid?: unknown };
+    const { pid, lockOwnerToken } = info as { pid?: unknown; lockOwnerToken?: unknown };
     if (typeof pid === "number" && !processExists(pid)) return null;
+    // The lifetime lock names the daemon that owns the file; a mismatch is a record another process outlived.
+    if (typeof lockOwnerToken === "string") {
+      try {
+        const owner = JSON.parse(await readFile(join(this.#home, "daemon.lock", "owner.json"), "utf8")) as { token?: unknown } | null;
+        if (owner?.token !== lockOwnerToken) return null;
+      } catch {
+        return null;
+      }
+    }
     return { host: info.host, port: info.port!, token: info.token };
   }
 
@@ -102,38 +114,43 @@ export class DaemonClient {
    * The daemon's answer, or undefined when nothing that is the daemon answers at that address (a stale file): no
    * listener, a refused token, or a reply that is not the daemon's JSON. 503 `starting` is the daemon's, and is returned.
    */
-  async #send(info: Discovery, method: string, path: string, json: unknown): Promise<DaemonResponse | undefined> {
+  async #send(info: Discovery, method: string, path: string, json: unknown, timeoutMs = this.#requestTimeoutMs): Promise<DaemonResponse | undefined> {
     try {
       const response = await fetch(`http://${info.host}:${info.port}${path}`, {
         method,
         headers: { authorization: `Bearer ${info.token}`, ...(json === undefined ? {} : { "content-type": "application/json" }) },
         ...(json === undefined ? {} : { body: JSON.stringify(json) }),
-        signal: AbortSignal.timeout(this.#requestTimeoutMs),
-        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: "manual",
       });
-      if (response.status === 401) return undefined;
+      // The daemon never redirects.
+      if (response.status === 401 || response.status >= 300 && response.status < 400) return undefined;
       const text = await response.text();
       let body: unknown = null;
       try {
         body = text === "" ? null : JSON.parse(text);
       } catch {
-        return undefined;
+        return this.#notDaemon(method);
       }
-      if (response.status >= 400 && typeof (body as { error?: { code?: unknown } } | null)?.error?.code !== "string") return undefined;
+      if (response.status >= 400 && typeof (body as { error?: { code?: unknown } } | null)?.error?.code !== "string") return this.#notDaemon(method);
       return { status: response.status, body };
     } catch (error) {
       const code = causeCode(error);
-      if (code !== undefined && NEVER_SENT.has(code)) return undefined;
-      if (code !== undefined && LOST.has(code)) {
-        if (method === "GET") return undefined;
-        throw new DiffpanelToolError("daemon_unavailable",
-          "The connection to the Diffpanel daemon was lost before it answered, so it is unknown whether the change was made. Read the review before trying again.", {}, { cause: error });
-      }
+      // Not HTTP at all: something other than the daemon listens there.
+      if (code !== undefined && (NEVER_SENT.has(code) || code.startsWith("HPE_"))) return undefined;
+      if (code !== undefined && LOST.has(code)) return this.#notDaemon(method, error);
       if ((error as Error | undefined)?.name === "TimeoutError") {
-        throw new DiffpanelToolError("daemon_unavailable", `The Diffpanel daemon did not answer within ${this.#requestTimeoutMs} ms.`, {}, { cause: error });
+        throw new DiffpanelToolError("daemon_unavailable",
+          `The Diffpanel daemon did not answer within ${timeoutMs} ms.${method === "GET" ? "" : UNKNOWN_OUTCOME}`, {}, { cause: error });
       }
       throw error;
     }
+  }
+
+  /** A reply that is not the daemon's, or a lost connection: a read can start over, a write may already have happened. */
+  #notDaemon(method: string, cause?: unknown): undefined {
+    if (method === "GET") return undefined;
+    throw new DiffpanelToolError("daemon_unavailable", `The Diffpanel daemon's answer was lost or unusable.${UNKNOWN_OUTCOME}`, {}, { cause });
   }
 
   #start(): Promise<Discovery> {
@@ -158,19 +175,27 @@ export class DaemonClient {
     };
     launch();
     const deadline = Date.now() + this.#startTimeoutMs;
-    while (Date.now() < deadline && !spawnError) {
-      const info = await this.#discover();
-      const response = info && await this.#send(info, "GET", "/api/reviews?state=open", undefined);
-      if (info && response && response.status < 400) return info;
-      // A serve that lost the lifetime lock to a daemon that is still stopping exits; try again until the deadline.
-      if (!running && !response) {
-        await sleep(RESPAWN_MS);
-        launch();
+    let ready = false;
+    try {
+      while (Date.now() < deadline && !spawnError) {
+        const info = await this.#discover();
+        const response = info && await this.#send(info, "GET", "/api/reviews?state=open", undefined, Math.max(1, Math.min(2_000, deadline - Date.now())))
+          .catch(() => undefined);
+        if (info && response && response.status < 400) {
+          ready = true;
+          return info;
+        }
+        // A serve that lost the lifetime lock to a daemon that is still stopping exits; try again until the deadline.
+        if (!running && !response) {
+          await sleep(RESPAWN_MS);
+          launch();
+        }
+        await sleep(POLL_MS);
       }
-      await sleep(POLL_MS);
+    } finally {
+      // Do not leave a daemon that never became ready behind.
+      if (!ready) running?.kill();
     }
-    // Do not leave a daemon that never became ready behind.
-    running?.kill();
     throw new DiffpanelToolError("daemon_unavailable",
       `No Diffpanel daemon answered and \`diffpanel serve\` did not publish one${spawnError ? ` (${spawnError.message})` : ` within ${this.#startTimeoutMs} ms`}. Run \`diffpanel serve\` and call the tool again.`,
       {}, { cause: spawnError });
