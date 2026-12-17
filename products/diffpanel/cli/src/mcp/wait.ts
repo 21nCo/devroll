@@ -13,7 +13,7 @@ const WAKING = new Set(["decided", "changed", "cleared", "refresh_requested", "s
 
 export interface WaitDeps {
   /** Reads the stored review and remembers what this session saw, as get_decisions does. */
-  readonly read: (reviewId: string) => Promise<{ decisions: unknown; progress: unknown[]; replies: unknown[]; cursor: number }>;
+  readonly read: (reviewId: string, cancelled?: AbortSignal) => Promise<{ decisions: unknown; progress: unknown[]; replies: unknown[]; cursor: number }>;
   readonly run: (body: () => Promise<Record<string, unknown>>) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>;
 }
 
@@ -56,14 +56,14 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
     let seen = after ?? 0;
     let outcome: "events" | "timeout" = "events";
     if (after === null) {
-      const first = await deps.read(id);
+      const first = await deps.read(id, extra.signal);
       return { outcome, events, decisions: first.decisions, progress: first.progress, replies: first.replies, cursor: encodeCursor(id, first.cursor) };
     }
+    const path = `/api/reviews/${apiReviewId(id)}`;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), (timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000);
     // A cancelled call, or a closed connection, ends the wait without reading: the caller never sees that answer.
-    const stop = () => abort.abort();
-    extra.signal.addEventListener("abort", stop, { once: true });
+    const signal = AbortSignal.any([abort.signal, extra.signal]);
     // A client that asked for progress resets its own request timeout with each heartbeat.
     const progressToken = extra._meta?.progressToken;
     let beats = 0;
@@ -72,7 +72,7 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
       void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: beats, message: "Waiting for the owner" } })
         .catch(() => undefined);
     }, HEARTBEAT_MS);
-    const stream = client.events(`/api/reviews/${apiReviewId(id)}`, after, abort.signal);
+    const stream = client.events(path, after, signal);
     try {
       for (;;) {
         const pending = stream.next();
@@ -96,7 +96,6 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
     } finally {
       clearTimeout(timer);
       clearInterval(heartbeat);
-      extra.signal.removeEventListener("abort", stop);
       abort.abort();
       await stream.return(undefined).catch(() => undefined);
     }
@@ -104,7 +103,7 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
     // The agent's own events it skipped stay behind the cursor, so a timeout returns the cursor it was given.
     if (events.length === 0) outcome = "timeout";
     // Read after the events: the decisions are current, and the cursor names the last event returned.
-    const current = await deps.read(id);
+    const current = await deps.read(id, extra.signal);
     return { outcome, events, decisions: current.decisions, progress: current.progress, replies: current.replies, cursor: outcome === "timeout" ? cursor! : encodeCursor(id, seen) };
   }));
 }

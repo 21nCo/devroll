@@ -123,8 +123,10 @@ export function registerTools(context: ToolContext): void {
 
   // Reads a review and remembers what this session saw of each decided item. Replaces this review's reads, so an
   // item a new revision removed is no longer remembered.
-  const readAndRemember = async (id: string) => {
+  const readAndRemember = async (id: string, cancelled?: AbortSignal) => {
     const { decisions, progress, replies, cursor } = await read(id);
+    // A cancelled call's answer is discarded, so what it read must not count as seen.
+    if (cancelled?.aborted) throw new DiffpanelToolError("cancelled", "The call was cancelled.");
     reads.set(id, new Map([...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)].map((itemId) => [
       itemId, { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor },
     ])));

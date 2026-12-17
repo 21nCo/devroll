@@ -233,8 +233,11 @@ export class DaemonClient {
             return null;
           }
         }, () => null);
-        if (response.status !== 200 && typeof refusal?.code !== "string") {
-          // Not the daemon: a stale record. 401 and redirects are the same.
+        // A 200 that is not an event stream is another server on a stale port; so is a 401, a redirect or a reply without the daemon's error.
+        const notDaemon = response.status === 200 ? !(response.headers.get("content-type") ?? "").startsWith("text/event-stream")
+          : response.status === 401 || response.status >= 300 && response.status < 400 || typeof refusal?.code !== "string";
+        if (notDaemon) {
+          await response.body?.cancel().catch(() => undefined);
           await sleep(RESPAWN_MS, undefined, { signal });
           continue;
         }
