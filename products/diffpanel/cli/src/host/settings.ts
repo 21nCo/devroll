@@ -11,8 +11,10 @@ export interface HostSettings {
   editor: EditorId | null;
   /** Extra parent folders the host scans one level deep for repositories. */
   roots: string[];
-  /** Folders the owner chose with Change, keyed by `owner/name`. They win over found ones. */
+  /** Folders the owner chose with Change, keyed by lower-case `owner/name`. They win over found ones. */
   folders: Record<string, string>;
+  /** Repositories the host has found or been given a folder for, so a missing one shows as "Not found". */
+  known: string[];
 }
 
 export class SettingsError extends Error {
@@ -25,7 +27,7 @@ export class SettingsError extends Error {
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export function emptySettings(): HostSettings {
-  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {} };
+  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {}, known: [] };
 }
 
 export function isRepositoryName(value: unknown): value is string {
@@ -55,11 +57,18 @@ function sanitize(value: unknown): HostSettings {
       } catch { /* drop */ }
     }
   }
+  if (Array.isArray(stored.known)) {
+    for (const name of stored.known) {
+      if (isRepositoryName(name) && !settings.known.some((other) => other.toLowerCase() === name.toLowerCase())) {
+        settings.known.push(name);
+      }
+    }
+  }
   if (typeof stored.folders === "object" && stored.folders !== null) {
     for (const [name, folder] of Object.entries(stored.folders)) {
       if (!isRepositoryName(name)) continue;
       try {
-        settings.folders[name] = absoluteFolder(folder, name);
+        settings.folders[name.toLowerCase()] = absoluteFolder(folder, name);
       } catch { /* drop */ }
     }
   }
@@ -130,9 +139,23 @@ export class SettingsStore {
   setFolder(repository: string, folder: string | null): Promise<HostSettings> {
     if (!isRepositoryName(repository)) throw new SettingsError("Expected a repository as owner/name");
     const resolved = folder === null ? null : absoluteFolder(folder, "folder");
+    const key = repository.toLowerCase();
     return this.update((settings) => {
-      if (resolved === null) delete settings.folders[repository];
-      else settings.folders[repository] = resolved;
+      if (resolved === null) delete settings.folders[key];
+      else settings.folders[key] = resolved;
+      if (!settings.known.some((other) => other.toLowerCase() === key)) settings.known.push(repository);
+    });
+  }
+
+  /** Remembers repositories the host found, so one that later goes missing shows as "Not found". */
+  async remember(repositories: string[]): Promise<void> {
+    const current = await this.read();
+    const missing = repositories.filter((name) => !current.known.some((other) => other.toLowerCase() === name.toLowerCase()));
+    if (missing.length === 0) return;
+    await this.update((settings) => {
+      for (const name of missing) {
+        if (!settings.known.some((other) => other.toLowerCase() === name.toLowerCase())) settings.known.push(name);
+      }
     });
   }
 

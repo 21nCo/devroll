@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findRepositories, parseGithubRemote, reportRepositories } from "./repositories.js";
 import { SettingsError, SettingsStore, emptySettings, resolveEditor } from "./settings.js";
 
@@ -55,9 +55,38 @@ describe("repository folders and settings", () => {
     await repository("work", "bare");
     await mkdir(join(root, "work", "plain"));
     const found = await findRepositories({ capturedRoots: [captured], roots: [join(root, "extra")] });
-    expect(Object.fromEntries(found)).toEqual({
+    expect(Object.fromEntries([...found].map(([key, match]) => [key, match.folder]))).toEqual({
       "octo/captured": captured, "octo/sibling": sibling, "octo/ssh": ssh,
     });
+  });
+
+  it("finds dot-named and symlinked checkouts, and uses the first origin URL", async () => {
+    const dotted = await repository("extra", ".github", "https://github.com/octo/.github");
+    const real = await repository("elsewhere", "real", "https://github.com/octo/linked");
+    await symlink(real, join(root, "extra", "linked"));
+    const multi = await repository("extra", "multi", "https://github.com/octo/first");
+    execFileSync("git", ["-C", multi, "config", "--add", "remote.origin.url", "https://github.com/octo/second"]);
+    const found = await findRepositories({ capturedRoots: [], roots: [join(root, "extra")] });
+    expect(Object.fromEntries([...found].map(([key, match]) => [key, match.folder]))).toEqual({
+      "octo/.github": dotted, "octo/linked": join(root, "extra", "linked"), "octo/first": multi,
+    });
+  });
+
+  it("ignores repository variables inherited from the environment", async () => {
+    const a = await repository("work", "a", "https://github.com/octo/a");
+    await repository("work", "b", "https://github.com/octo/b");
+    vi.stubEnv("GIT_DIR", join(a, ".git"));
+    try {
+      const found = await findRepositories({ capturedRoots: [a], roots: [] });
+      expect([...found.keys()]).toEqual(["octo/a", "octo/b"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("finds more repositories than it runs git for at once", async () => {
+    for (let index = 0; index < 20; index++) await repository("many", `r${index}`, `https://github.com/octo/r${index}`);
+    expect((await findRepositories({ capturedRoots: [], roots: [join(root, "many")] })).size).toBe(20);
   });
 
   it("scans one level only", async () => {
@@ -69,13 +98,35 @@ describe("repository folders and settings", () => {
     const found = await repository("work", "widget", "https://github.com/octo/widget");
     const chosen = join(root, "chosen");
     const settings = { ...emptySettings(), folders: { "octo/widget": chosen, "octo/missing": join(root, "gone") } };
-    const report = await reportRepositories(settings, { capturedRoots: [found], roots: [] });
+    const report = await reportRepositories(settings, { capturedRoots: [found] });
     expect(report.repositories).toEqual([
       { repository: "octo/missing", folder: join(root, "gone"), source: "set" },
       { repository: "octo/widget", folder: chosen, source: "set" },
     ]);
-    const plain = await reportRepositories(emptySettings(), { capturedRoots: [found], roots: [] });
+    const plain = await reportRepositories(emptySettings(), { capturedRoots: [found] });
     expect(plain.repositories).toEqual([{ repository: "octo/widget", folder: found, source: "found" }]);
+  });
+
+  it("matches names without regard to case, so a set folder still wins", async () => {
+    const found = await repository("work", "widget", "git@github.com:Octo/Widget.git");
+    const store = new SettingsStore(root);
+    const chosen = join(root, "chosen");
+    await store.setFolder("octo/widget", chosen);
+    const report = await reportRepositories(await store.read(), { capturedRoots: [found] });
+    expect(report.repositories).toEqual([{ repository: "Octo/Widget", folder: chosen, source: "set" }]);
+    await store.setFolder("OCTO/WIDGET", null);
+    expect((await reportRepositories(await store.read(), { capturedRoots: [found] })).repositories)
+      .toEqual([{ repository: "Octo/Widget", folder: found, source: "found" }]);
+  });
+
+  it("shows a known repository with no folder as not found", async () => {
+    const store = new SettingsStore(root);
+    await store.setFolder("octo/widget", join(root, "chosen"));
+    await store.setFolder("octo/widget", null);
+    expect((await reportRepositories(await store.read(), { capturedRoots: [] })).repositories)
+      .toEqual([{ repository: "octo/widget", folder: null, source: null }]);
+    await store.remember(["Octo/Widget", "octo/other"]);
+    expect((await store.read()).known).toEqual(["octo/widget", "octo/other"]);
   });
 
   it("keeps settings across a restart and writes them privately", async () => {
@@ -84,7 +135,7 @@ describe("repository folders and settings", () => {
     await first.setFolder("octo/widget", join(root, "chosen"));
     const restarted = await new SettingsStore(root).read();
     expect(restarted).toMatchObject({
-      editor: "zed", roots: [join(root, "extra")], folders: { "octo/widget": join(root, "chosen") },
+      editor: "zed", roots: [join(root, "extra")], folders: { "octo/widget": join(root, "chosen") }, known: ["octo/widget"],
     });
     expect((await stat(first.path)).mode & 0o777).toBe(0o600);
     await first.setFolder("octo/widget", null);

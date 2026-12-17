@@ -13,7 +13,7 @@ export interface DetectedEditor {
 
 export interface HostInfo {
   kind: typeof HOST_INFO_KIND;
-  /** The first detected editor in the fixed list order, or null when none was found. */
+  /** The owner's saved editor while it is still detected, otherwise the first detected editor in the fixed list order, or null when none was found. */
   currentEditor: EditorId | null;
   scannedAt: string;
   editors: DetectedEditor[];

@@ -47,6 +47,12 @@ function settingsView(settings: HostSettings, currentEditor: string | null) {
   return { ...settings, currentEditor };
 }
 
+async function repositoryReport(host: HostServices) {
+  const report = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots() });
+  await host.settings.remember(report.repositories.map((entry) => entry.repository));
+  return report;
+}
+
 export async function handleHostRoute(route: HostRoute, { request, response, headers }: Context, host: HostServices) {
   const reply = (body: unknown) => sendJson(response, 200, body, headers);
   try {
@@ -75,16 +81,13 @@ export async function handleHostRoute(route: HostRoute, { request, response, hea
         });
         return reply(settingsView(settings, resolveEditor(settings, await host.scanner.get())));
       }
-      case "repositories": {
-        const settings = await host.settings.read();
-        return reply(await reportRepositories(settings, { capturedRoots: await host.capturedRoots(), roots: settings.roots }));
-      }
+      case "repositories": return reply(await repositoryReport(host));
       case "set-folder": {
         const { repository, folder } = await readJson(request);
         if (typeof repository !== "string") throw invalidRequest("Expected a repository");
         if (folder !== null && typeof folder !== "string") throw invalidRequest("Expected a folder or null");
-        const settings = await host.settings.setFolder(repository, folder);
-        return reply(await reportRepositories(settings, { capturedRoots: await host.capturedRoots(), roots: settings.roots }));
+        await host.settings.setFolder(repository, folder);
+        return reply(await repositoryReport(host));
       }
     }
   } catch (error) {

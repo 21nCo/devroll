@@ -41,23 +41,46 @@ export function parseGithubRemote(remote: string): string | null {
   return null;
 }
 
+// Inherited repository variables (for example `GIT_DIR` from a hook) would override `git -C`.
+function cleanEnvironment(): NodeJS.ProcessEnv {
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return { ...environment, GIT_TERMINAL_PROMPT: "0" };
+}
+
 async function originOf(folder: string): Promise<string | null> {
   try {
     // A work tree has `.git` as a file, a clone as a folder; git handles both.
     await stat(join(folder, ".git"));
-    const { stdout } = await run("git", ["-C", folder, "config", "--get", "remote.origin.url"], {
-      timeout: 5_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    // Git fetches from the first URL when origin has several.
+    const { stdout } = await run("git", ["-C", folder, "config", "--get-all", "remote.origin.url"], {
+      timeout: 5_000, env: cleanEnvironment(),
     });
-    return parseGithubRemote(stdout);
+    return parseGithubRemote(stdout.split("\n")[0] ?? "");
   } catch {
     return null;
   }
 }
 
+const GIT_CONCURRENCY = 8;
+
+async function originsOf(folders: string[]): Promise<Array<string | null>> {
+  const origins: Array<string | null> = new Array(folders.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < folders.length) {
+      const index = next++;
+      origins[index] = await originOf(folders[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(GIT_CONCURRENCY, folders.length) }, worker));
+  return origins;
+}
+
 async function children(folder: string): Promise<string[]> {
   try {
     return (await readdir(folder, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      // Symlinks may point at checkouts; `.git` is checked later. Dot-named folders can be repositories.
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
       .map((entry) => join(folder, entry.name))
       .sort();
   } catch {
@@ -72,32 +95,44 @@ export interface FindOptions {
   roots: string[];
 }
 
+/** GitHub owner and repository names are case-insensitive. */
+export const repositoryKey = (repository: string): string => repository.toLowerCase();
+
 /**
  * Maps `owner/name` to a checked-out folder. Scans the captured repositories, the folders
  * next to them, and one level inside each owner-added root. The first folder found wins.
  */
-export async function findRepositories({ capturedRoots, roots }: FindOptions): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
+export async function findRepositories({ capturedRoots, roots }: FindOptions): Promise<Map<string, { repository: string; folder: string }>> {
+  const found = new Map<string, { repository: string; folder: string }>();
   const parents = [...new Set([...capturedRoots.map((root) => dirname(root)), ...roots])];
   const candidates = [...new Set([...capturedRoots, ...(await Promise.all(parents.map(children))).flat()])];
-  const origins = await Promise.all(candidates.map((candidate) => originOf(candidate)));
+  const origins = await originsOf(candidates);
   candidates.forEach((candidate, index) => {
     const repository = origins[index];
-    if (repository && !found.has(repository)) found.set(repository, candidate);
+    if (repository && !found.has(repositoryKey(repository))) found.set(repositoryKey(repository), { repository, folder: candidate });
   });
   return found;
 }
 
-/** Folders the owner set win over found ones. A set folder that is gone still shows as set. */
-export async function reportRepositories(settings: HostSettings, options: FindOptions): Promise<RepositoryReport> {
-  const found = await findRepositories({ ...options, roots: settings.roots });
-  const names = new Set([...found.keys(), ...Object.keys(settings.folders)]);
-  const repositories: RepositoryFolder[] = [...names].sort().map((repository) => {
-    const set = settings.folders[repository];
+/**
+ * Folders the owner set win over found ones. A set folder that is gone still shows as set.
+ * A repository seen before (`settings.known`) with no folder now shows as not found.
+ */
+export async function reportRepositories(
+  settings: HostSettings, { capturedRoots }: Pick<FindOptions, "capturedRoots">,
+): Promise<RepositoryReport> {
+  const found = await findRepositories({ capturedRoots, roots: settings.roots });
+  const names = new Map<string, string>();
+  for (const repository of settings.known) names.set(repositoryKey(repository), repository);
+  for (const [key, match] of found) names.set(key, match.repository);
+  for (const key of Object.keys(settings.folders)) if (!names.has(key)) names.set(key, key);
+  const repositories: RepositoryFolder[] = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([key, repository]) => {
+    const set = settings.folders[key];
     if (set !== undefined) return { repository, folder: set, source: "set" as const };
-    const folder = found.get(repository) ?? null;
-    return { repository, folder, source: folder === null ? null : "found" as const };
+    const match = found.get(key);
+    return match
+      ? { repository, folder: match.folder, source: "found" as const }
+      : { repository, folder: null, source: null };
   });
   return { kind: REPOSITORIES_KIND, repositories };
 }
-

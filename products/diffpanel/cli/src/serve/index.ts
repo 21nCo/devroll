@@ -88,7 +88,7 @@ export async function startReviewDaemon({
       // Open the run library only for the scan, so the daemon holds no second handle.
       const library = await DiffpanelStore.open(home, { recover: false });
       try {
-        return [...new Set(library.listRuns().map((run) => run.repositoryRoot))];
+        return [...new Set(library.listRuns(undefined, true).map((run) => run.repositoryRoot))];
       } finally {
         library.close();
       }
