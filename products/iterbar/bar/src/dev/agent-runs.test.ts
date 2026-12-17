@@ -102,6 +102,17 @@ describe("AgentRuns", () => {
     expect(registry.state("theme")).toBe("dark");
   });
 
+  it("tells an agent's runs from the owner's by action log seq, for a comment's dev state", async () => {
+    const owner = await registry.run("theme", "dark");
+    await ask("run", { controlId: "seed", input: { count: 1 }, agent: "test-agent" });
+    const agentRun = registry.log().at(-1)!;
+    expect(runs.ranByAgent(agentRun.seq)).toBe(true);
+    expect(runs.ranByAgent(owner.seq)).toBe(false);
+    // A refused request never reached a handler, so it marks no seq.
+    await ask("run", { controlId: "theme", input: "sepia", agent: "test-agent" });
+    expect(registry.log().filter(({ seq }) => runs.ranByAgent(seq))).toEqual([agentRun]);
+  });
+
   it("answers a handler's failure as a failed run", async () => {
     const response = await ask("run", { controlId: "boom", agent: "test-agent" });
     expect(response.result).toEqual({ ok: false, error: "test failure", state: null });

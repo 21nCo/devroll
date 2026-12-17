@@ -2123,3 +2123,41 @@ test("removing the bar from the page leaves comment mode and gives the page its 
   await page.locator('[data-case="testid"]').click();
   expect(await page.evaluate(() => window.pageEvents)).toEqual(["pointerdown:button", "mousedown:button", "click:button"]);
 });
+
+test("a comment carries the page's dev state: every control's state and the last 20 runs; a page without controls sends none", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openCases(page, openFixture, daemon);
+  await spreadCases(page);
+  const plain = await comment(page, daemon, page.locator('[data-case="testid"]'), "No controls here");
+  expect(plain.draft).not.toHaveProperty("devState");
+
+  await page.evaluate(async () => {
+    const registry = window.fixture.getDevControlsRegistry();
+    let seeded = 0;
+    registry.register({ id: "seed", label: "Seed inbox", group: "Data", kind: "action" }, (input) => {
+      seeded += (input as { count: number }).count;
+      return { seeded };
+    });
+    registry.register({
+      id: "theme", label: "Theme", group: "Look", kind: "select",
+      options: [{ id: "light", label: "Light" }, { id: "dark", label: "Dark" }], initial: "light",
+    }, () => {});
+    registry.register({ id: "compact", label: "Compact", group: "Look", kind: "toggle" }, () => {});
+    for (let count = 1; count <= 22; count += 1) await registry.run("seed", { count });
+    await registry.run("theme", "dark");
+    await registry.run("compact");
+  });
+  const { draft } = await comment(page, daemon, page.locator('[data-case="id"]'), "Wrong after seeding");
+  expect(draft.devState?.controls).toEqual([
+    { id: "seed", kind: "action", state: null },
+    { id: "theme", kind: "select", state: "dark" },
+    { id: "compact", kind: "toggle", state: true },
+  ]);
+  expect(draft.devState?.actions).toHaveLength(20);
+  expect(draft.devState?.actions.map(({ id, input, by }) => [id, input, by])).toEqual([
+    ...Array.from({ length: 18 }, (_, index) => ["seed", { count: index + 5 }, "owner"]),
+    ["theme", "dark", "owner"],
+    ["compact", true, "owner"],
+  ]);
+  expect(draft.devState).not.toHaveProperty("clock");
+});

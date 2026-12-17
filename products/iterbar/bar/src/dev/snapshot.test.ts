@@ -1,0 +1,180 @@
+import { createDevControlsRegistry, DevClock, type DevControlsRegistry } from "@iterbar/controls";
+import { DEV_STATE_ACTION_LIMIT, feedbackDraftSchema, SCHEMA_VERSION, type DevState } from "@iterbar/core";
+import { describe, expect, it } from "vitest";
+import type { DevControlsPageApi } from "./dev-sheet.js";
+import { captureDevState, MAX_DEV_STATE_VALUE_BYTES } from "./snapshot.js";
+
+const START = Date.parse("2026-11-03T10:00:00.000Z");
+
+/**
+ * A page's controls: an action, a select, a toggle, a number, a read-only value and a time control on a dev clock.
+ * `seen` records what each handler was last called with, standing in for the page state the handlers drive.
+ */
+function page() {
+  let tick = 0;
+  const clock = new DevClock({ realNow: () => START });
+  const registry = createDevControlsRegistry({ now: () => START + 1000 * tick++, clock, config: () => ({ presets: [], groups: [], shortcut: null }) });
+  const seen: Record<string, unknown> = {};
+  let seeded = 0;
+  registry.register({ id: "seed", label: "Seed inbox", group: "Data", kind: "action" }, (input) => {
+    seeded += (input as { count?: number } | undefined)?.count ?? 1;
+    seen.seed = seeded;
+  });
+  registry.register({ id: "boom", label: "Fail", group: "Data", kind: "action" }, () => {
+    throw new Error("test failure");
+  });
+  registry.register({
+    id: "theme", label: "Theme", group: "Look", kind: "select",
+    options: [{ id: "light", label: "Light" }, { id: "dark", label: "Dark" }], initial: "light",
+  }, (value) => {
+    seen.theme = value;
+  });
+  registry.register({ id: "compact", label: "Compact", group: "Look", kind: "toggle" }, (on) => {
+    seen.compact = on;
+  });
+  registry.register({ id: "latency", label: "Latency", group: "Network", kind: "number", options: { min: 0, max: 5000, step: 50 }, initial: 0 }, (value) => {
+    seen.latency = value;
+  });
+  registry.register({ id: "inbox.size", label: "Inbox size", group: "Data", kind: "value" }, (emit) => {
+    emit({ unread: 2 });
+  });
+  registry.register({ id: "clock", label: "Clock", group: "Time", kind: "time" });
+  return { registry, seen, clock };
+}
+
+const api = (registry: DevControlsRegistry) => registry.api as unknown as DevControlsPageApi;
+
+function states(registry: DevControlsRegistry) {
+  return registry.list().map(({ id, state }) => ({ id, state }));
+}
+
+describe("captureDevState", () => {
+  it("is absent without a controls API or without controls", () => {
+    expect(captureDevState(null)).toBeUndefined();
+    const registry = createDevControlsRegistry({ config: () => ({ presets: [], groups: [], shortcut: null }) });
+    expect(captureDevState(api(registry))).toBeUndefined();
+    const unregister = registry.register({ id: "seed", label: "Seed", kind: "action" }, () => {});
+    expect(captureDevState(api(registry))).toEqual({ controls: [{ id: "seed", kind: "action", state: null }], actions: [] });
+    unregister();
+    expect(captureDevState(api(registry))).toBeUndefined();
+  });
+
+  it("carries every control's state, the last 20 successful runs with who ran them, and the dev clock", async () => {
+    const { registry } = page();
+    await registry.run("clock", { time: "2026-11-01T09:00:00.000Z", frozen: true });
+    await registry.run("boom");
+    for (let count = 1; count <= 24; count += 1) await registry.run("seed", { count });
+    await registry.run("theme", "dark");
+    const latency = await registry.run("latency", 250);
+    await registry.run("compact");
+
+    const snapshot = captureDevState(api(registry), { ranByAgent: (seq) => seq === latency.seq })!;
+    expect(snapshot.controls).toEqual([
+      { id: "seed", kind: "action", state: null },
+      { id: "boom", kind: "action", state: null },
+      { id: "theme", kind: "select", state: "dark" },
+      { id: "compact", kind: "toggle", state: true },
+      { id: "latency", kind: "number", state: 250 },
+      { id: "inbox.size", kind: "value", state: { unread: 2 } },
+      { id: "clock", kind: "time", state: { time: "2026-11-01T09:00:00.000Z", offset: expect.any(Number), frozen: true } },
+    ]);
+    expect(snapshot.actions).toHaveLength(DEV_STATE_ACTION_LIMIT);
+    // The failed run and the oldest successful ones are left out; the rest stay in order, oldest first.
+    expect(snapshot.actions.map(({ id, input }) => [id, input])).toEqual([
+      ...Array.from({ length: 17 }, (_, index) => ["seed", { count: index + 8 }]),
+      ["theme", "dark"],
+      ["latency", 250],
+      ["compact", true],
+    ]);
+    expect(snapshot.actions.map(({ by }) => by)).toEqual([...Array<string>(18).fill("owner"), "agent", "owner"]);
+    expect(snapshot.actions.every(({ at }) => !Number.isNaN(Date.parse(at)))).toBe(true);
+    expect(snapshot.clock).toEqual({ now: "2026-11-01T09:00:00.000Z", offset: expect.any(Number), frozen: true });
+    // The daemon takes it as part of a comment draft.
+    const draft = {
+      schemaVersion: SCHEMA_VERSION, kind: "comment", text: "The badge is wrong.", pageUrl: "http://localhost:5173/", target: null,
+      activeVariants: [], screenshotUnavailableReason: null, evidenceWindow: null, devState: snapshot,
+    };
+    expect(feedbackDraftSchema.parse(draft).devState).toEqual(snapshot);
+  });
+
+  it("keeps a failed time run, which still moved the clock, and lists runs in the order they started", async () => {
+    const { registry } = page();
+    let release!: () => void;
+    registry.register({ id: "travel", label: "Travel", group: "Time", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    registry.register({ id: "slow.clock", label: "Slow clock", group: "Time", kind: "time" }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    await registry.run("travel", { time: "2026-10-01T08:00:00.000Z", frozen: true });
+    // Started first, finished last: the seed in between sees the clock it moved.
+    const slow = registry.run("slow.clock", { time: "2026-09-01T08:00:00.000Z", frozen: true });
+    await registry.run("seed", { count: 1 });
+    release();
+    await slow;
+    expect(registry.log().map(({ id, ok }) => [id, ok])).toEqual([["travel", false], ["seed", true], ["slow.clock", true]]);
+    const snapshot = captureDevState(api(registry))!;
+    expect(snapshot.actions.map(({ id }) => id)).toEqual(["travel", "slow.clock", "seed"]);
+  });
+
+  it("holds states and inputs only: no handler code, no page data and no oversized values", async () => {
+    const { registry } = page();
+    const big = "x".repeat(MAX_DEV_STATE_VALUE_BYTES + 10);
+    await registry.run("seed", { count: 1, note: big });
+    const snapshot = captureDevState(api(registry))!;
+    expect(snapshot.actions[0]!.input).toEqual({ "iterbar.truncated": true, bytes: expect.any(Number) });
+    const text = JSON.stringify(snapshot);
+    expect(text).not.toContain("seeded");
+    expect(text).not.toContain("Seed inbox");
+    expect(Object.keys(snapshot.controls[0]!)).toEqual(["id", "kind", "state"]);
+  });
+
+  it("leaves out a control of a kind it does not know and a run without a time, and never throws", () => {
+    const fake: DevControlsPageApi = {
+      list: () => [
+        { id: "speed", label: "Speed", group: "General", kind: "slider", state: 3 },
+        { id: "theme", label: "Theme", group: "General", kind: "select", state: "dark" },
+      ],
+      log: () => [{ seq: 1, id: "theme", input: "dark", ok: true }, { seq: 2, id: "theme", input: "dark", ok: true, time: "2026-11-03T10:00:00.000Z" }],
+      run: () => Promise.reject(new Error("unused")),
+      subscribe: () => () => {},
+      presets: () => [],
+      runPreset: () => Promise.reject(new Error("unused")),
+      groups: () => [],
+      shortcut: () => null,
+    };
+    expect(captureDevState(fake)).toEqual({
+      controls: [{ id: "theme", kind: "select", state: "dark" }],
+      actions: [{ id: "theme", input: "dark", at: "2026-11-03T10:00:00.000Z", by: "owner" }],
+    });
+    expect(captureDevState({ ...fake, list: () => { throw new Error("broken page"); } })).toBeUndefined();
+  });
+});
+
+describe("replaying a snapshot", () => {
+  /** Replays a snapshot as an agent would with `run_control`: every action in order, skipping read-only values. */
+  async function replay(registry: DevControlsRegistry, snapshot: DevState): Promise<void> {
+    for (const action of snapshot.actions) {
+      const run = await registry.run(action.id, action.input);
+      expect(run.ok, action.id).toBe(true);
+    }
+  }
+
+  it("reaches the same control states on a fresh page", async () => {
+    const before = page();
+    await before.registry.run("theme", "dark");
+    await before.registry.run("seed", { count: 2 });
+    await before.registry.run("latency", 500);
+    await before.registry.run("compact");
+    await before.registry.run("clock", { time: "2026-12-24T18:00:00.000Z", frozen: true });
+    await before.registry.run("seed", { count: 3 });
+    const snapshot = captureDevState(api(before.registry))!;
+
+    const after = page();
+    expect(states(after.registry)).not.toEqual(states(before.registry));
+    await replay(after.registry, snapshot);
+    expect(states(after.registry)).toEqual(states(before.registry));
+    expect(after.seen).toEqual(before.seen);
+    expect(captureDevState(api(after.registry))!.controls).toEqual(snapshot.controls);
+  });
+});

@@ -204,6 +204,21 @@ describe("records", () => {
     await expect(store.create({ ...plain, batchId: "Batch 1" })).rejects.toMatchObject({ code: "invalid_message" });
   });
 
+  it("stores a comment's dev state as sent, and returns it unchanged from get and list", async () => {
+    const store = await open();
+    const devState = {
+      controls: [{ id: "theme", kind: "select" as const, state: "dark" }, { id: "seed", kind: "action" as const, state: null }],
+      actions: [{ id: "seed", input: { count: 2 }, at: "2026-11-04T09:59:00.000Z", by: "agent" as const }],
+      clock: { now: "2026-11-01T08:00:00.000Z", offset: -100, frozen: true },
+    };
+    const created = await store.create({ ...commentDraft, evidenceWindow: null, devState });
+    expect(created.devState).toEqual(devState);
+    expect((await store.get(created.id)).devState).toEqual(devState);
+    expect((await store.list()).find((item) => item.id === created.id)?.devState).toEqual(devState);
+    const plain = await store.create({ ...commentDraft, evidenceWindow: null });
+    expect(await store.get(plain.id)).not.toHaveProperty("devState");
+  });
+
   it("keeps a reply from every concurrent writer in one process", async () => {
     const store = await open();
     const item = await store.create(chooseVariantDraft);

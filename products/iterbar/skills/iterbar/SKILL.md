@@ -95,6 +95,20 @@ step 1 and step 7 say.
    the variant that was active when it was sent (`activeVariants`); change that variant, not the others, unless the
    user asks otherwise. The evidence attachment holds network, WebSocket, and masked console and error events from around that moment;
    read it when the comment is about broken behavior.
+   A comment made on a page with dev controls carries `devState`: each control's `state`, the latest runs in `actions`
+   (successful runs and time runs, in the order they started, each with its `input`, when it ran and whether the user or
+   an agent ran it) and the dev `clock`. To see what the user saw, replay it on a freshly loaded dev page, never on the
+   page the user is working in: actions are not undone, so replaying them where they already ran applies them twice.
+   Open the page yourself at a URL the user's tab does not have (the same page with an extra unused query parameter,
+   say) and pass that `pageUrl` on every `run_control` and `get_control_state`, so no call reaches the user's tab even
+   if it reloads; use a
+   fresh page for each comment you replay. Then read its states with `get_control_state`: first `run_control` each
+   select, toggle, number, date or time control that has no run in `actions` and whose state differs from the
+   snapshot, with the snapshot's state (`{ time, frozen }` for a time control); then
+   `run_control` each action in order with its `input` (a time run whose handler failed may fail again: the clock still
+   moves, so go on); then `run_control` any of those controls whose state still differs. Skip value controls, which are
+   read-only, and any value shown as `{ "iterbar.truncated": true }`. A time input given as a time of day or a relative
+   time resolves against the dev clock at replay, so the dates can differ from the user's.
 3. `set_status` to `working`, with `expectedStatus` the status you last read, before you change code.
 4. Make the change. Keep it scoped to what the comment asks.
 5. Right before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply
