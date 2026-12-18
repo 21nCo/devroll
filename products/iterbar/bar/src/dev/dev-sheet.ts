@@ -344,8 +344,9 @@ export class DevSheet {
   #markLatest(): void {
     let latest: string | null = null;
     let seq = 0;
+    // The newest logged run overall, even when its control has gone: then no row is marked, rather than an older one.
     for (const [id, at] of this.#latestSeq) {
-      if (at > seq && this.#rows.has(id)) {
+      if (at > seq) {
         seq = at;
         latest = id;
       }

@@ -20,14 +20,17 @@ attributes. The bar never writes the token to an attribute.
 
 The bar is a toolbar docked at the bottom of the page. Collapsed (the default)
 it shows only the Iterbar logo. Clicking the logo, or **Ctrl/Cmd+.**,
-expands it (Comment; Inbox, with its open count and, dashed, its draft count;
-Variants; Dev, when the page has dev controls; and at its end Settings and Help); clicking it again collapses it. Hovering and focus
+expands it: next to the logo the icon-only tools (Comment, Settings, Help), a
+divider, then the labelled tools (Inbox, with its open count and, dashed, its
+draft count; Variants; Dev, when the page has dev controls), mirrored when the
+toolbar runs right to left; clicking it again collapses it. Hovering and focus
 never expand it; a panel, the composer or comment mode show the whole toolbar
 while they last. The logo stays where it is when the toolbar expands, and
 dragging it (or the arrow keys, Home and End on it) moves the toolbar along
 the bottom edge. The place, the expanded state and the open panel are
 remembered per project. The inbox and the draft tray share one full-height
-sheet on the right of the screen, switched by Inbox | Drafts tabs at its top;
+sheet on the side of the screen the logo is on (moving across when the toolbar
+is dragged past the middle), switched by Inbox | Drafts tabs at its top;
 Dev, Settings and Help open in the same kind of sheet (stopping above the toolbar
 when the toolbar is under it). Variants opens as a fixed-height popover above
 the toolbar, as wide as the toolbar, which widens to fit it while it is open.

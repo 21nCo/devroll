@@ -1047,6 +1047,25 @@ describe("who ran what, and what ran last", () => {
     expect(status(root, "latency").textContent).toContain("must be at most 1000");
   });
 
+  it("marks no row when the control that ran last is removed, and marks it again when it returns", async () => {
+    const { registry } = setup();
+    registry.register({ id: "a", label: "A", kind: "action" }, () => {});
+    const bDef = { id: "b", label: "B", kind: "action" } as const;
+    const unregisterB = registry.register(bDef, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "a"), "button").click();
+    await settle();
+    q<HTMLButtonElement>(control(root, "b"), "button").click();
+    await settle();
+    expect(latest(root)).toEqual(["b"]);
+    unregisterB();
+    await settle();
+    expect(latest(root)).toEqual([]);
+    registry.register(bDef, () => {});
+    await settle();
+    expect(latest(root)).toEqual(["b"]);
+  });
+
   it("keeps Last run on the newest logged run when a later input is refused", async () => {
     const { registry } = setup();
     registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
