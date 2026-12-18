@@ -1,5 +1,5 @@
 import { readFile, realpath } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
 const placeholder = Buffer.from(
@@ -11,12 +11,33 @@ const types = new Map([
   [".svg", "image/svg+xml"], [".png", "image/png"], [".webp", "image/webp"], [".woff2", "font/woff2"],
 ]);
 
-async function asset(root: string, path: string): Promise<Buffer | null> {
+// Both paths are canonical, so compare them exactly: path.relative() ignores case on Windows,
+// which would let a case-variant sibling directory pass as a descendant.
+function inside(directory: string, file: string): boolean {
+  const prefix = directory.endsWith(sep) ? directory : `${directory}${sep}`;
+  return file.length > prefix.length && file.startsWith(prefix);
+}
+
+// Resolves a real path as bytes and returns it only when it survives a UTF-8 round trip, so a
+// name that is not valid UTF-8 cannot be decoded into a different path before the next lookup.
+async function canonical(path: string): Promise<string | null> {
+  const bytes = await realpath(path, { encoding: "buffer" });
+  const text = bytes.toString("utf8");
+  return Buffer.from(text, "utf8").equals(bytes) ? text : null;
+}
+
+// Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
+// A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
+// reach files beside it; only the page scope (".") may be the web root itself.
+async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
   try {
-    const canonicalRoot = await realpath(root);
-    const file = await realpath(join(canonicalRoot, path));
-    const child = relative(canonicalRoot, file);
-    if (!child || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) return null;
+    const canonicalRoot = await canonical(root);
+    if (!canonicalRoot) return null;
+    const canonicalScope = await canonical(join(canonicalRoot, scope));
+    if (!canonicalScope) return null;
+    if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
+    const file = await canonical(join(canonicalScope, path));
+    if (!file || !inside(canonicalScope, file)) return null;
     return await readFile(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -31,7 +52,7 @@ export async function servePage(
   let type = "text/html; charset=utf-8";
   let data: Buffer;
   if (route === "page") {
-    data = await asset(root, "index.html") ?? placeholder;
+    data = await asset(root, ".", "index.html") ?? placeholder;
   } else {
     let path: string;
     try {
@@ -44,8 +65,8 @@ export async function servePage(
       throw notFound();
     }
     const media = types.get(extname(path));
-    if (!media) throw notFound();
-    const file = await asset(root, path.slice(1));
+    if (!media || !path.startsWith("/assets/")) throw notFound();
+    const file = await asset(root, "assets", path.slice("/assets/".length));
     if (!file) throw notFound();
     type = media;
     data = file;

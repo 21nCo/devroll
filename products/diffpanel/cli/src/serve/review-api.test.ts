@@ -449,6 +449,16 @@ describe("Diffpanel review HTTP contract", () => {
     await writeFile(privateFile, "// Outside the web directory");
     await symlink(privateFile, join(build, "assets", "outside.js"));
     expect((await call("/assets/outside.js")).status).toBe(404);
+    const sibling = join(build, "sibling.js");
+    await writeFile(sibling, "// Inside the web directory but beside assets");
+    await symlink(sibling, join(build, "assets", "sibling.js"));
+    await symlink(join("..", "..", "sibling.js"), join(build, "assets", "nested", "relative.js"));
+    expect((await call("/assets/sibling.js", { headers: pageHeaders }, false)).status).toBe(404);
+    expect((await call("/assets/nested/relative.js", { headers: pageHeaders }, false)).status).toBe(404);
+    await writeFile(join(build, "assets", "nested", "target.js"), "export const linked = true;");
+    await symlink("target.js", join(build, "assets", "nested", "linked.js"));
+    expect(await (await call("/assets/nested/linked.js", { headers: pageHeaders }, false)).text())
+      .toBe("export const linked = true;");
     await expectNoReviews({ headers: pageHeaders }, false);
     const published = await call(collection, {
       method: "POST", headers: { ...pageHeaders, origin: daemon.url, "content-type": "application/json" },
@@ -457,6 +467,29 @@ describe("Diffpanel review HTTP contract", () => {
     expect(published.status).toBe(200);
     const stop = await call("/shutdown", { method: "POST", headers: { ...pageHeaders, origin: daemon.url } }, false);
     expect(stop.status).toBe(401);
+  });
+
+  it("refuses an assets directory that resolves to the web root", async () => {
+    const build = join(home, "web");
+    const pageHeaders = { "sec-fetch-site": "same-origin" };
+    await mkdir(build, { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Linked root</title>");
+    await writeFile(join(build, "sibling.js"), "// Inside the web directory but beside assets");
+    await symlink(".", join(build, "assets"));
+    expect((await call("/assets/sibling.js", { headers: pageHeaders }, false)).status).toBe(404);
+    expect(await (await call(reviewerPath, { headers: pageHeaders }, false)).text()).toContain("Linked root");
+  });
+
+  it.runIf(process.platform === "linux")("refuses an assets directory whose real name is not UTF-8", async () => {
+    const build = join(home, "web");
+    const pageHeaders = { "sec-fetch-site": "same-origin" };
+    const encoded = (name: string | Buffer) => Buffer.concat([Buffer.from(`${build}/`), Buffer.from(name)]);
+    const invalid = Buffer.concat([Buffer.from("bundle"), Buffer.from([0xff])]);
+    await mkdir(encoded(invalid), { recursive: true });
+    await mkdir(encoded("bundle\uFFFD"), { recursive: true });
+    await writeFile(Buffer.concat([encoded("bundle\uFFFD"), Buffer.from("/app.js")]), "// Decoded name, not the link target");
+    await symlink(invalid, encoded("assets"));
+    expect((await call("/assets/app.js", { headers: pageHeaders }, false)).status).toBe(404);
   });
 
   it("names the occupied port and stops the discovered daemon with an open event stream", async () => {
