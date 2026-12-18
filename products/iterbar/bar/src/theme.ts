@@ -821,6 +821,8 @@ button.link {
 .dev-toggle { align-items: center; }
 /* The dev clock: its label with Freeze (or Run on) and Reset, the clock with a dot for its state, presets, then Move. */
 .dev-time { display: grid; gap: 6px; }
+.dev-time-head { flex-wrap: wrap; }
+.dev-time-head > .dev-label { overflow-wrap: anywhere; }
 .dev-time-head .dev-actions { flex: none; }
 .dev-time > .dev-value { display: flex; align-items: center; gap: 6px; font-size: var(--ib-text-xs); color: var(--ib-fg); font-variant-numeric: tabular-nums; }
 .dev-time > .dev-value::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ib-muted); }
