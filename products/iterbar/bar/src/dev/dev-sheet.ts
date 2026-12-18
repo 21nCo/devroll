@@ -122,6 +122,13 @@ export function jsonText(value: unknown): string {
   return text.length > MAX_RESULT_LENGTH ? `${text.slice(0, MAX_RESULT_LENGTH - 1)}…` : text;
 }
 
+/** Whether a preset step's entry (typed `unknown` by the page API) has the action log fields the sheet reads. */
+function isRunView(value: unknown): value is DevControlRunView {
+  if (typeof value !== "object" || value === null) return false;
+  const run = value as Record<string, unknown>;
+  return typeof run.seq === "number" && typeof run.id === "string" && typeof run.ok === "boolean";
+}
+
 /** What a finished run shows under its control. */
 export function runStatus(run: DevControlRunView): Status {
   if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
@@ -191,6 +198,8 @@ export class DevSheet {
   #lastSeq = 0;
   /** Action log entries of runs started from this sheet, so their control can say "Run by you". */
   readonly #mine = new Set<number>();
+  /** The newest action log entry per control id, apart from refused runs (never logged), for "Last run". */
+  readonly #latestSeq = new Map<string, number>();
   /** Runs the sheet started and still going, per control id, oldest first, each with its input. */
   readonly #pending = new Map<string, { value: unknown }[]>();
   /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
@@ -305,6 +314,7 @@ export class DevSheet {
       if (run.seq <= this.#lastSeq) continue;
       this.#lastSeq = run.seq;
       this.#statuses.set(run.id, runStatus(run));
+      this.#noteLatest(run.id, run.seq);
     }
     if (controls.length !== this.#count || shortcut !== this.#shortcut) {
       this.#count = controls.length;
@@ -334,9 +344,9 @@ export class DevSheet {
   #markLatest(): void {
     let latest: string | null = null;
     let seq = 0;
-    for (const [id, status] of this.#statuses) {
-      if (!status.refused && status.seq > seq && this.#rows.has(id)) {
-        seq = status.seq;
+    for (const [id, at] of this.#latestSeq) {
+      if (at > seq && this.#rows.has(id)) {
+        seq = at;
         latest = id;
       }
     }
@@ -347,6 +357,18 @@ export class DevSheet {
       const tag = row.element.querySelector<HTMLElement>(":scope > [data-role=control-meta] > [data-role=control-latest]");
       if (tag) tag.hidden = !isLatest;
     }
+  }
+
+  /** Records a logged run of a control, so "Last run" follows the log, not a refused run shown in its place. */
+  #noteLatest(id: string, seq: number): void {
+    if (seq > (this.#latestSeq.get(id) ?? 0)) this.#latestSeq.set(id, seq);
+  }
+
+  /** Records a run started from this sheet (directly or by a preset): its control says "Run by you". */
+  #noteMine(run: DevControlRunView): void {
+    this.#mine.add(run.seq);
+    if (this.#mine.size > MINE_LIMIT) this.#mine.delete(this.#mine.values().next().value!);
+    this.#noteLatest(run.id, run.seq);
   }
 
   /** Builds the sheet again, keeping focus on the same part when it is still there. */
@@ -625,8 +647,7 @@ export class DevSheet {
     let status: Status;
     try {
       const ran = input ? await api.run(id, input.value) : await api.run(id);
-      this.#mine.add(ran.seq);
-      if (this.#mine.size > MINE_LIMIT) this.#mine.delete(this.#mine.values().next().value!);
+      this.#noteMine(ran);
       status = runStatus(ran);
     } catch (error) {
       // Refused before it ran, so the log has no entry: it shows until the control runs again.
@@ -643,12 +664,18 @@ export class DevSheet {
     this.#options.announce?.(`${label}: ${status.text}`);
     if (this.#api !== api) return;
     // The registry's state wins once no run is left: a refused or failed choice goes back to the current one.
+    this.#refreshRows(api, id);
+  }
+
+  /** Shows the registry's current state and each run's outcome in the rows (one control's, or every control's). */
+  #refreshRows(api: DevControlsPageApi, only?: string): void {
+    if (this.#api !== api) return;
     try {
-      const control = api.list().find((entry) => entry.id === id);
-      if (control) this.#rows.get(id)?.update(control);
+      for (const control of api.list()) if (only === undefined || control.id === only) this.#rows.get(control.id)?.update(control);
     } catch {
       // The next snapshot brings the state.
     }
+    this.#markLatest();
   }
 
   async #runPreset(id: string, label: string): Promise<void> {
@@ -657,6 +684,14 @@ export class DevSheet {
     let status: { ok: boolean; text: string };
     try {
       const result = await api.runPreset(id);
+      // Each step that ran is in the log; its control shows the outcome and "Run by you", like a direct run.
+      for (const ran of result.runs) {
+        if (!isRunView(ran)) continue;
+        this.#noteMine(ran);
+        const current = this.#statuses.get(ran.id);
+        if (!current || current.seq <= ran.seq) this.#statuses.set(ran.id, runStatus(ran));
+      }
+      if (result.runs.length) this.#refreshRows(api);
       const stop = result.stoppedAt;
       status = result.ok || !stop
         ? { ok: result.ok, text: result.ok ? `${label}: ran ${result.runs.length} ${result.runs.length === 1 ? "step" : "steps"}.` : `${label} failed.` }

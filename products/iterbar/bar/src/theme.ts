@@ -783,7 +783,7 @@ button.link {
 .dev-groups { display: grid; gap: 0; }
 .dev-section { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--ib-border); }
 .dev > .dev-section:first-of-type, .dev-groups > .dev-section:first-child { border-top: 0; padding-top: 0; }
-.dev > .dev-section[data-role="dev-presets"] + .dev-groups > .dev-section:first-child { border-top: 1px solid var(--ib-border); padding-top: 12px; }
+.dev > .dev-section[data-role="dev-presets"]:not([hidden]) + .dev-groups > .dev-section:first-child { border-top: 1px solid var(--ib-border); padding-top: 12px; }
 .dev-section .section-title { margin: 0; }
 .dev-section-head { display: flex; align-items: baseline; gap: 6px; }
 .dev-section-count { font-size: var(--ib-text-xs); color: var(--ib-muted); font-variant-numeric: tabular-nums; }
@@ -797,14 +797,14 @@ button.link {
 .dev-group { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
 .dev-group > :not(.dev-control[data-kind="action"]) { grid-column: 1 / -1; }
 .dev-control[data-kind="action"] { align-content: start; gap: 2px; }
-.dev-control[data-kind="action"] > button { justify-self: stretch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.dev-control[data-kind="action"] > button { justify-self: stretch; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .dev-control[data-kind="action"] > .dev-meta { padding: 0 2px; }
 .dev-control[data-kind="action"]:has(.dev-status[data-ok="false"]:not([hidden])) { grid-column: 1 / -1; }
 /* The control that ran last, across the sheet: an accent rule at its edge (an accent outline on an action) and a
    "Last run" tag. */
 .dev-control[data-latest]:not([data-kind="action"])::before { content: ""; position: absolute; left: -10px; top: 2px; bottom: 2px; width: 2px; border-radius: 2px; background: var(--ib-accent); }
 .dev-control[data-latest][data-kind="action"] > button { border-color: var(--ib-accent); box-shadow: inset 2px 0 0 var(--ib-accent); }
-.dev-meta { display: flex; align-items: baseline; flex-wrap: nowrap; min-width: 0; overflow: hidden; gap: 0; font-size: var(--ib-text-xs); line-height: 1.4; }
+.dev-meta { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0; font-size: var(--ib-text-xs); line-height: 1.4; }
 .dev-meta > * { flex: none; }
 .dev-latest { margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--ib-accent-soft); color: var(--ib-fg); font-weight: 500; }
 .dev-field { display: flex; align-items: center; gap: 8px; }
@@ -828,7 +828,9 @@ button.link {
 .dev-time > .dev-value[data-state="moved"]::before { background: var(--ib-warn); }
 .dev-time > .dev-value[data-state="frozen"]::before { background: var(--ib-accent); }
 .dev-value { font: var(--ib-text-xs)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; color: var(--ib-fg2); }
-.dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto !important; }
+.dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow-wrap: anywhere; min-width: 0; }
+/* Under a control, a result keeps to one line (its full text is its title) and shrinks before who ran it. */
+.dev-meta > .dev-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 .dev-status[data-ok="false"] { color: var(--ib-danger-text); white-space: normal; overflow-wrap: anywhere; }
 .dev-status:not([hidden]) ~ .dev-agent-mark:not([hidden])::before { content: "·"; margin: 0 6px; color: var(--ib-muted); }
 .dev-agent-mark[data-role="control-agent"] { color: var(--ib-fg2); font-weight: 500; }

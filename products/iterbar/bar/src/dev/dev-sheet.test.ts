@@ -1000,3 +1000,45 @@ describe("number and date controls", () => {
     expect(boundsText("date", { max: "2026-01-01" })).toBe("Until 2026-01-01");
   });
 });
+
+describe("who ran what, and what ran last", () => {
+  const latest = (root: ShadowRoot) => [...root.querySelectorAll<HTMLElement>("[data-role=dev-control][data-latest]")].map((row) => row.dataset.control);
+  const byYou = (root: ShadowRoot, id: string) => q(control(root, id), "[data-role=control-by-you]");
+  const commitNumber = (field: HTMLInputElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new Event("change"));
+  };
+
+  it("says a preset's steps were run by you", async () => {
+    const { registry } = setup({ presets: [{ id: "busy", label: "Busy", steps: [{ control: "session.role", input: "viewer" }, { control: "inbox.add" }] }] });
+    registry.register({
+      id: "session.role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }],
+    }, () => {});
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(root, "[data-role=preset]").click();
+    await settle();
+    await settle();
+    expect(byYou(root, "session.role").hidden).toBe(false);
+    expect(byYou(root, "inbox.add").hidden).toBe(false);
+    expect(latest(root)).toEqual(["inbox.add"]);
+  });
+
+  it("keeps Last run on the newest logged run when a later input is refused", async () => {
+    const { registry } = setup();
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 1000 } }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "inbox.add"), "button").click();
+    await settle();
+    const field = q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]");
+    commitNumber(field, "100");
+    await settle();
+    expect(latest(root)).toEqual(["latency"]);
+    commitNumber(field, "1200");
+    await settle();
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    expect(latest(root)).toEqual(["latency"]);
+  });
+});
