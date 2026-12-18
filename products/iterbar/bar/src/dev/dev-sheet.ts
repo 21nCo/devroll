@@ -368,8 +368,13 @@ export class DevSheet {
   /** Records a run started from this sheet (directly or by a preset): its control says "Run by you". */
   #noteMine(run: DevControlRunView): void {
     this.#mine.add(run.seq);
-    // The oldest log entry goes first (a preset's steps can be recorded after later direct runs).
-    if (this.#mine.size > MINE_LIMIT) this.#mine.delete(Math.min(...this.#mine));
+    // The oldest log entry goes first (a preset's steps can be recorded after later direct runs), apart from one a
+    // control still shows, so a result on screen keeps saying who ran it.
+    if (this.#mine.size > MINE_LIMIT) {
+      const shown = new Set([...this.#statuses.values()].map((status) => status.seq));
+      const oldest = Math.min(...[...this.#mine].filter((seq) => seq !== run.seq && !shown.has(seq)));
+      if (Number.isFinite(oldest)) this.#mine.delete(oldest);
+    }
     this.#noteLatest(run.id, run.seq);
   }
 
