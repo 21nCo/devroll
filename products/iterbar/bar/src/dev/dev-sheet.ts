@@ -368,12 +368,17 @@ export class DevSheet {
   /** Records a run started from this sheet (directly or by a preset): its control says "Run by you". */
   #noteMine(run: DevControlRunView): void {
     this.#mine.add(run.seq);
-    // The oldest log entry goes first (a preset's steps can be recorded after later direct runs), apart from one a
-    // control on the sheet still shows, so a result on screen keeps saying who ran it.
+    // Over the limit, the oldest entry goes first (a preset's steps can be recorded after later direct runs), apart
+    // from one still in the page's action log or shown by a row on the sheet, so a result that can still be seen
+    // keeps saying who ran it. The cache stays within the log's length plus one entry per row.
     if (this.#mine.size > MINE_LIMIT) {
-      // Only rows on the sheet now count, so the cache stays within the limit plus one entry per row.
-      const shown = new Set([...this.#statuses].filter(([id]) => this.#rows.has(id)).map(([, status]) => status.seq));
-      const oldest = Math.min(...[...this.#mine].filter((seq) => seq !== run.seq && !shown.has(seq)));
+      const keep = new Set([...this.#statuses].filter(([id]) => this.#rows.has(id)).map(([, status]) => status.seq));
+      try {
+        for (const entry of this.#api?.log() ?? []) keep.add(entry.seq);
+      } catch {
+        // Without the log, rows on the sheet still keep theirs.
+      }
+      const oldest = Math.min(...[...this.#mine].filter((seq) => seq !== run.seq && !keep.has(seq)));
       if (Number.isFinite(oldest)) this.#mine.delete(oldest);
     }
     this.#noteLatest(run.id, run.seq);

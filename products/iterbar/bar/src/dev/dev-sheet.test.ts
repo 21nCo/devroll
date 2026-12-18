@@ -1081,6 +1081,26 @@ describe("who ran what, and what ran last", () => {
     expect(byYou(root, "b").hidden).toBe(false);
   });
 
+  it("keeps Run by you for a control that returns while its run is still in the log", async () => {
+    const { registry } = setup();
+    const unregister: (() => void)[] = [];
+    for (let index = 0; index < 51; index += 1) {
+      unregister.push(registry.register({ id: `c${index}`, label: `C${index}`, kind: "action" }, () => {}));
+    }
+    const { root } = mount();
+    for (let index = 0; index < 50; index += 1) {
+      q<HTMLButtonElement>(control(root, `c${index}`), "button").click();
+      await settle();
+    }
+    unregister[49]!();
+    await settle();
+    q<HTMLButtonElement>(control(root, "c50"), "button").click();
+    await settle();
+    registry.register({ id: "c49", label: "C49", kind: "action" }, () => {});
+    await settle();
+    expect(byYou(root, "c49").hidden).toBe(false);
+  });
+
   it("keeps Last run on the newest logged run when a later input is refused", async () => {
     const { registry } = setup();
     registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
