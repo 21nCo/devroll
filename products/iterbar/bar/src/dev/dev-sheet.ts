@@ -369,9 +369,10 @@ export class DevSheet {
   #noteMine(run: DevControlRunView): void {
     this.#mine.add(run.seq);
     // The oldest log entry goes first (a preset's steps can be recorded after later direct runs), apart from one a
-    // control still shows, so a result on screen keeps saying who ran it.
+    // control on the sheet still shows, so a result on screen keeps saying who ran it.
     if (this.#mine.size > MINE_LIMIT) {
-      const shown = new Set([...this.#statuses.values()].map((status) => status.seq));
+      // Only rows on the sheet now count, so the cache stays within the limit plus one entry per row.
+      const shown = new Set([...this.#statuses].filter(([id]) => this.#rows.has(id)).map(([, status]) => status.seq));
       const oldest = Math.min(...[...this.#mine].filter((seq) => seq !== run.seq && !shown.has(seq)));
       if (Number.isFinite(oldest)) this.#mine.delete(oldest);
     }
