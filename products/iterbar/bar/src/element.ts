@@ -304,14 +304,14 @@ export class IterbarBarElement extends ElementBase {
   /** The connection, at the top of the help sheet: its dot, label and what they mean, and any detail. */
   readonly #connectionBox = h("div", { class: "connection", "data-role": "connection" },
     h("div", { class: "connection-head" }, this.#statusDot, this.#status), this.#statusExplain);
-  /** Iterbar's settings, just before the help button. */
+  /** Iterbar's settings, between Comment and Help in the toolbar's icon group. */
   readonly #settingsButton = h("button", {
-    type: "button", class: "tool help", "data-role": "settings-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
+    type: "button", class: "tool tool-icon", "data-role": "settings-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
     "aria-label": "Settings",
   }, icon("settings"));
-  /** The help button at the toolbar's end: the setup sheet, with the connection at its top. */
+  /** The help button, last in the toolbar's icon group: the setup sheet, with the connection at its top. */
   readonly #helpButton = h("button", {
-    type: "button", class: "tool help", "data-role": "help-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
+    type: "button", class: "tool tool-icon help", "data-role": "help-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
   }, icon("help"));
   /**
    * The Iterbar logo: the whole toolbar while it is collapsed. Clicking it (Enter, Space) expands or collapses the
@@ -346,7 +346,7 @@ export class IterbarBarElement extends ElementBase {
   #commentShortcut = DEFAULT_COMMENT_SHORTCUT;
   #commentShortcutPattern: RegExp | null = null;
   readonly #comment = h("button", {
-    type: "button", class: "tool", "data-role": "comment", "aria-pressed": "false", "aria-label": "Comment",
+    type: "button", class: "tool tool-icon", "data-role": "comment", "aria-pressed": "false", "aria-label": "Comment",
   }, icon("comment"));
   /** The inbox and the draft tray share one button and one sheet, switched by the tabs at the sheet's top. */
   readonly #inboxButton = h("button", {
@@ -539,9 +539,11 @@ export class IterbarBarElement extends ElementBase {
     this.#connectionBox.append(this.#detail);
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
-      this.#logo, this.#comment, this.#inboxButton,
+      // Two groups: the icon-only tools next to the logo, then the labelled sheets and popover, whose counts and the
+      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where nothing follows.
+      this.#logo, this.#comment, this.#settingsButton, this.#helpButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
-      this.#variantsButton, this.#devButton, this.#settingsButton, this.#helpButton);
+      this.#inboxButton, this.#variantsButton, this.#devButton);
     this.#dock = h("div", { class: "dock bar", role: "region", "aria-label": "Iterbar", popover: "manual" }, toolbar, this.#panel, this.#tooltip);
     const mod = modKey();
     this.#updateCommentShortcut();
@@ -2074,7 +2076,8 @@ export class IterbarBarElement extends ElementBase {
     for (const box of [this.#dock, this.#composer.element]) box.dataset.theme = this.#state.theme;
     this.#pins.theme = this.#state.theme;
     this.#pins.visible = this.#state.pins;
-    // Inbox, drafts, dev controls and setup open as a full-height sheet on the right; variants as a popover above the toolbar.
+    // Inbox, drafts, dev controls and setup open as a full-height sheet on the toolbar's side of the screen (see
+    // #layout); variants as a popover above the toolbar.
     this.#panel.dataset.panel = panel ?? "";
     this.#panel.dataset.mode = panel === "variants" ? "popover" : "sheet";
     this.#connectionBox.hidden = panel !== "agent";
@@ -2136,6 +2139,9 @@ export class IterbarBarElement extends ElementBase {
       this.#dock.removeAttribute("data-narrow");
     }
     this.#dock.dataset.align = end ? "end" : "start";
+    // The sheet opens on the side of the screen the logo is on, so it stays next to the toolbar that opened it; it
+    // follows a drag across the middle.
+    this.#dock.dataset.side = logoLeft + anchor / 2 < viewport.width / 2 ? "left" : "right";
     const width = this.#dock.getBoundingClientRect().width;
     const left = this.#dock.hasAttribute("data-awake")
       ? toolbarLeft(x, anchor, width, viewport.width, end)
@@ -2149,7 +2155,7 @@ export class IterbarBarElement extends ElementBase {
       this.#panel.style.removeProperty("left");
     }
     if (!this.#panel.hidden && this.#panel.dataset.mode === "sheet") {
-      // The sheet runs the full height on the right, stopping above the toolbar where the toolbar is under it.
+      // The sheet runs the full height on its side, stopping above the toolbar where the toolbar is under it.
       const sheet = this.#panel.getBoundingClientRect();
       const toolbar = this.#logo.parentElement!.getBoundingClientRect();
       const height = document.documentElement.clientHeight || window.innerHeight;

@@ -3,14 +3,16 @@ import { expect, inBar, mountBar, openPanel, test } from "./support/fixtures.js"
 
 // Iterbar's settings sheet: the daemon and MCP server, updates, the toolbar's options and the project's data.
 
-test("opens from the gear just before Help, and shows the daemon's process", async ({ page, openFixture, fixtureServer }) => {
+test("opens from the gear between Comment and Help, and shows the daemon's process", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token });
   await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
   const order = await page.evaluate(() => [...document.querySelector("iterbar-bar")!.shadowRoot!.querySelectorAll(".toolbar > button")]
     .map((button) => (button as HTMLElement).dataset.role));
-  expect(order.slice(-2)).toEqual(["settings-toggle", "help-toggle"]);
+  // The icon-only tools sit together after the logo, then the labelled ones.
+  expect(order.slice(0, 4)).toEqual(["logo", "comment", "settings-toggle", "help-toggle"]);
+  expect(order.slice(4)).toEqual(["inbox-toggle", "variants-toggle", "dev-toggle"]);
   await openPanel(page, "settings");
   await expect(inBar(page, ".panel-title")).toHaveText("Iterbar settings");
   await expect(inBar(page, "[data-role=panel]")).toHaveAttribute("data-mode", "sheet");

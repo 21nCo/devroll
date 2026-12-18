@@ -1000,3 +1000,121 @@ describe("number and date controls", () => {
     expect(boundsText("date", { max: "2026-01-01" })).toBe("Until 2026-01-01");
   });
 });
+
+describe("who ran what, and what ran last", () => {
+  const latest = (root: ShadowRoot) => [...root.querySelectorAll<HTMLElement>("[data-role=dev-control][data-latest]")].map((row) => row.dataset.control);
+  const byYou = (root: ShadowRoot, id: string) => q(control(root, id), "[data-role=control-by-you]");
+  const commitNumber = (field: HTMLInputElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new Event("change"));
+  };
+
+  it("says a preset's steps were run by you", async () => {
+    const { registry } = setup({ presets: [{ id: "busy", label: "Busy", steps: [{ control: "session.role", input: "viewer" }, { control: "inbox.add" }] }] });
+    registry.register({
+      id: "session.role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }],
+    }, () => {});
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(root, "[data-role=preset]").click();
+    await settle();
+    await settle();
+    expect(byYou(root, "session.role").hidden).toBe(false);
+    expect(byYou(root, "inbox.add").hidden).toBe(false);
+    expect(latest(root)).toEqual(["inbox.add"]);
+  });
+
+  it("keeps a refusal made while a preset runs once the preset finishes", async () => {
+    let open: () => void = () => {};
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const { registry } = setup({ presets: [{ id: "slow", label: "Slow", steps: [{ control: "latency", input: 100 }, { control: "inbox.wait" }] }] });
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 1000 } }, () => {});
+    registry.register({ id: "inbox.wait", label: "Wait", kind: "action" }, () => wait);
+    const { root } = mount();
+    q<HTMLButtonElement>(root, "[data-role=preset]").click();
+    await settle();
+    commitNumber(q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]"), "1200");
+    await settle();
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    open();
+    await settle();
+    await settle();
+    expect(q(root, "[data-role=preset-status]").textContent).toBe("Slow: ran 2 steps.");
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    expect(status(root, "latency").textContent).toContain("must be at most 1000");
+  });
+
+  it("marks no row when the control that ran last is removed, and marks it again when it returns", async () => {
+    const { registry } = setup();
+    registry.register({ id: "a", label: "A", kind: "action" }, () => {});
+    const bDef = { id: "b", label: "B", kind: "action" } as const;
+    const unregisterB = registry.register(bDef, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "a"), "button").click();
+    await settle();
+    q<HTMLButtonElement>(control(root, "b"), "button").click();
+    await settle();
+    expect(latest(root)).toEqual(["b"]);
+    unregisterB();
+    await settle();
+    expect(latest(root)).toEqual([]);
+    registry.register(bDef, () => {});
+    await settle();
+    expect(latest(root)).toEqual(["b"]);
+  });
+
+  it("keeps Run by you on a result still shown after many later runs", async () => {
+    const { registry } = setup();
+    registry.register({ id: "a", label: "A", kind: "action" }, () => {});
+    registry.register({ id: "b", label: "B", kind: "action" }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "a"), "button").click();
+    await settle();
+    for (let index = 0; index < 55; index += 1) {
+      q<HTMLButtonElement>(control(root, "b"), "button").click();
+      await settle();
+    }
+    expect(byYou(root, "a").hidden).toBe(false);
+    expect(byYou(root, "b").hidden).toBe(false);
+  });
+
+  it("keeps Run by you for a control that returns while its run is still in the log", async () => {
+    const { registry } = setup();
+    const unregister: (() => void)[] = [];
+    for (let index = 0; index < 51; index += 1) {
+      unregister.push(registry.register({ id: `c${index}`, label: `C${index}`, kind: "action" }, () => {}));
+    }
+    const { root } = mount();
+    for (let index = 0; index < 50; index += 1) {
+      q<HTMLButtonElement>(control(root, `c${index}`), "button").click();
+      await settle();
+    }
+    unregister[49]!();
+    await settle();
+    q<HTMLButtonElement>(control(root, "c50"), "button").click();
+    await settle();
+    registry.register({ id: "c49", label: "C49", kind: "action" }, () => {});
+    await settle();
+    expect(byYou(root, "c49").hidden).toBe(false);
+  });
+
+  it("keeps Last run on the newest logged run when a later input is refused", async () => {
+    const { registry } = setup();
+    registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 1000 } }, () => {});
+    const { root } = mount();
+    q<HTMLButtonElement>(control(root, "inbox.add"), "button").click();
+    await settle();
+    const field = q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]");
+    commitNumber(field, "100");
+    await settle();
+    expect(latest(root)).toEqual(["latency"]);
+    commitNumber(field, "1200");
+    await settle();
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    expect(latest(root)).toEqual(["latency"]);
+  });
+});

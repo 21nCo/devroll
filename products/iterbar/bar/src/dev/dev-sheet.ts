@@ -4,6 +4,9 @@ import { h } from "../dom.js";
 /** How often the sheet looks for `window.__ITERBAR__.controls` until a page registers its first control. */
 const CONTROLS_POLL_MS = 500;
 
+/** Runs started from the sheet it remembers, to say "Run by you", as many as the page's action log keeps. */
+const MINE_LIMIT = 50;
+
 /** Longest result text shown under a control; the rest is cut off. */
 const MAX_RESULT_LENGTH = 200;
 
@@ -119,6 +122,13 @@ export function jsonText(value: unknown): string {
   return text.length > MAX_RESULT_LENGTH ? `${text.slice(0, MAX_RESULT_LENGTH - 1)}…` : text;
 }
 
+/** Whether a preset step's entry (typed `unknown` by the page API) has the action log fields the sheet reads. */
+function isRunView(value: unknown): value is DevControlRunView {
+  if (typeof value !== "object" || value === null) return false;
+  const run = value as Record<string, unknown>;
+  return typeof run.seq === "number" && typeof run.id === "string" && typeof run.ok === "boolean";
+}
+
 /** What a finished run shows under its control. */
 export function runStatus(run: DevControlRunView): Status {
   if (!run.ok) return { ok: false, text: run.error || "The control failed.", seq: run.seq };
@@ -186,6 +196,10 @@ export class DevSheet {
   readonly #statuses = new Map<string, Status>();
   /** The highest action log entry seen. */
   #lastSeq = 0;
+  /** Action log entries of runs started from this sheet, so their control can say "Run by you". */
+  readonly #mine = new Set<number>();
+  /** The newest action log entry per control id, apart from refused runs (never logged), for "Last run". */
+  readonly #latestSeq = new Map<string, number>();
   /** Runs the sheet started and still going, per control id, oldest first, each with its input. */
   readonly #pending = new Map<string, { value: unknown }[]>();
   /** Date-times typed into a time control and not moved to yet, per control id; kept across rebuilds. */
@@ -300,6 +314,7 @@ export class DevSheet {
       if (run.seq <= this.#lastSeq) continue;
       this.#lastSeq = run.seq;
       this.#statuses.set(run.id, runStatus(run));
+      this.#noteLatest(run.id, run.seq);
     }
     if (controls.length !== this.#count || shortcut !== this.#shortcut) {
       this.#count = controls.length;
@@ -322,6 +337,51 @@ export class DevSheet {
       this.#build(presets, groups, controls);
     }
     for (const control of controls) this.#rows.get(control.id)?.update(control);
+    this.#markLatest();
+  }
+
+  /** Marks the control whose run is the latest in the action log ("Last run"), so the sheet shows what ran last. */
+  #markLatest(): void {
+    let latest: string | null = null;
+    let seq = 0;
+    // The newest logged run overall, even when its control has gone: then no row is marked, rather than an older one.
+    for (const [id, at] of this.#latestSeq) {
+      if (at > seq) {
+        seq = at;
+        latest = id;
+      }
+    }
+    for (const [id, row] of this.#rows) {
+      const isLatest = id === latest;
+      if (row.element.hasAttribute("data-latest") === isLatest) continue;
+      row.element.toggleAttribute("data-latest", isLatest);
+      const tag = row.element.querySelector<HTMLElement>(":scope > [data-role=control-meta] > [data-role=control-latest]");
+      if (tag) tag.hidden = !isLatest;
+    }
+  }
+
+  /** Records a logged run of a control, so "Last run" follows the log, not a refused run shown in its place. */
+  #noteLatest(id: string, seq: number): void {
+    if (seq > (this.#latestSeq.get(id) ?? 0)) this.#latestSeq.set(id, seq);
+  }
+
+  /** Records a run started from this sheet (directly or by a preset): its control says "Run by you". */
+  #noteMine(run: DevControlRunView): void {
+    this.#mine.add(run.seq);
+    // Over the limit, the oldest entry goes first (a preset's steps can be recorded after later direct runs), apart
+    // from one still in the page's action log or shown by a row on the sheet, so a result that can still be seen
+    // keeps saying who ran it. The cache stays within the log's length plus one entry per row.
+    if (this.#mine.size > MINE_LIMIT) {
+      const keep = new Set([...this.#statuses].filter(([id]) => this.#rows.has(id)).map(([, status]) => status.seq));
+      try {
+        for (const entry of this.#api?.log() ?? []) keep.add(entry.seq);
+      } catch {
+        // Without the log, rows on the sheet still keep theirs.
+      }
+      const oldest = Math.min(...[...this.#mine].filter((seq) => seq !== run.seq && !keep.has(seq)));
+      if (Number.isFinite(oldest)) this.#mine.delete(oldest);
+    }
+    this.#noteLatest(run.id, run.seq);
   }
 
   /** Builds the sheet again, keeping focus on the same part when it is still there. */
@@ -346,8 +406,12 @@ export class DevSheet {
         return row.element;
       });
       return h("section", { class: "dev-section dev-group", "data-role": "dev-group", "data-group": group, "aria-labelledby": headingId },
-        h("h3", { class: "section-title", id: headingId }, group), ...rows);
+        h("div", { class: "dev-section-head" },
+          h("h3", { class: "section-title", id: headingId }, group),
+          h("span", { class: "dev-section-count", "aria-hidden": "true" }, String(rows.length))),
+        ...rows);
     }));
+    this.#markLatest();
     if (restore === undefined) return;
     const target = [...this.element.querySelectorAll<HTMLElement>("[data-focus-key]")].find((element) => element.dataset.focusKey === restore);
     if (target) {
@@ -367,24 +431,32 @@ export class DevSheet {
 
   #row(control: DevControlView): ControlRow {
     const id = `iterbar-dev-control-${this.#nextId++}`;
-    const status = h("p", { class: "dev-status", "data-role": "control-status", hidden: true });
-    const agentMark = h("p", { class: "muted dev-agent-mark", "data-role": "control-agent", hidden: true });
+    // The last run's outcome and who ran it, on one line: "Done · Run by an agent" (see #markLatest for "Last run").
+    const latest = h("span", { class: "dev-latest", "data-role": "control-latest", hidden: true }, "Last run");
+    const status = h("span", { class: "dev-status", "data-role": "control-status", hidden: true });
+    const agentMark = h("span", { class: "muted dev-agent-mark", "data-role": "control-agent", hidden: true });
+    const youMark = h("span", { class: "muted dev-agent-mark", "data-role": "control-by-you", hidden: true }, "Run by you");
+    const meta = h("div", { class: "dev-meta", "data-role": "control-meta", hidden: true }, latest, status, agentMark, youMark);
     let shown: Status | undefined;
     let shownMark: string | null = null;
     const showStatus = () => {
       const last = this.#statuses.get(control.id);
-      // An agent's run is marked while it is the control's latest; a refused run (not in the log) never is.
+      // An agent's run is marked while it is the control's latest; a refused run (not in the log) never is. A run
+      // started here says so too, so the line always says who ran it when the sheet knows.
       const mark = last && !last.refused ? this.#options.agentRuns?.mark(control.id, last.seq) ?? null : null;
       if (mark !== shownMark) {
         shownMark = mark;
         agentMark.hidden = mark === null;
         agentMark.textContent = mark ?? "";
       }
+      youMark.hidden = mark !== null || !last || last.refused === true || !this.#mine.has(last.seq);
+      meta.hidden = !last && mark === null;
       // Written only when it changes, so unrelated snapshots leave its text (and a selection in it) alone.
       if (last?.text === shown?.text && last?.ok === shown?.ok) return;
       shown = last;
       status.hidden = !last;
       status.textContent = last?.text ?? "";
+      status.title = last?.text ?? "";
       status.dataset.ok = String(last?.ok ?? true);
     };
     showStatus();
@@ -393,7 +465,7 @@ export class DevSheet {
     /** The input of the latest run still going, which a select or toggle shows until it ends. */
     const pending = () => this.#pending.get(control.id)?.at(-1);
     const row = (body: Node, update: ControlRow["update"]): ControlRow => {
-      const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, status, agentMark);
+      const element = h("div", { class: "dev-control", "data-role": "dev-control", "data-control": control.id, "data-kind": control.kind }, body, meta);
       return { element, update: (next) => { showStatus(); update(next); } };
     };
 
@@ -557,6 +629,7 @@ export class DevSheet {
       freeze.textContent = frozen ? "Run on" : "Freeze";
       const draft = this.#timeDrafts.get(control.id);
       if (draft !== undefined) field.value = draft;
+      clock.dataset.state = !state ? "" : state.frozen ? "frozen" : state.offset === 0 ? "real" : "moved";
       if (!state) {
         clock.textContent = "—";
         return;
@@ -566,11 +639,14 @@ export class DevSheet {
       if (draft === undefined) field.value = localInputValue(state.time);
     };
     update(control);
+    // The label with what acts on the clock as it is (freeze or run on, reset), the clock itself, its presets, then a
+    // date-time to move to.
     const body = h("div", { class: "dev-time", role: "group", "aria-labelledby": headingId },
-      h("div", { class: "dev-field" }, h("span", { class: "dev-label", id: headingId }, control.label), clock),
+      h("div", { class: "dev-field dev-time-head" }, h("span", { class: "dev-label", id: headingId }, control.label),
+        h("div", { class: "dev-actions" }, freeze, reset)),
+      clock,
       presets.length ? h("div", { class: "dev-actions", "data-role": "control-time-presets" }, ...presets) : null,
-      h("div", { class: "dev-field" }, h("label", { class: "sr-only", for: `${id}-at` }, `${control.label}: move to`), field, set),
-      h("div", { class: "dev-actions" }, freeze, reset));
+      h("div", { class: "dev-field" }, h("label", { class: "sr-only", for: `${id}-at` }, `${control.label}: move to`), field, set));
     return [body, update];
   }
 
@@ -583,7 +659,9 @@ export class DevSheet {
     this.#pending.set(id, [...this.#pending.get(id) ?? [], entry]);
     let status: Status;
     try {
-      status = runStatus(input ? await api.run(id, input.value) : await api.run(id));
+      const ran = input ? await api.run(id, input.value) : await api.run(id);
+      this.#noteMine(ran);
+      status = runStatus(ran);
     } catch (error) {
       // Refused before it ran, so the log has no entry: it shows until the control runs again.
       status = { ok: false, text: message(error), seq: this.#lastSeq, refused: true };
@@ -595,15 +673,22 @@ export class DevSheet {
     const current = this.#statuses.get(id);
     // A later run (a preset's, or this control's next) already reported keeps its place.
     if (!current || current.seq <= status.seq) this.#statuses.set(id, status);
+    this.#markLatest();
     this.#options.announce?.(`${label}: ${status.text}`);
     if (this.#api !== api) return;
     // The registry's state wins once no run is left: a refused or failed choice goes back to the current one.
+    this.#refreshRows(api, id);
+  }
+
+  /** Shows the registry's current state and each run's outcome in the rows (one control's, or every control's). */
+  #refreshRows(api: DevControlsPageApi, only?: string): void {
+    if (this.#api !== api) return;
     try {
-      const control = api.list().find((entry) => entry.id === id);
-      if (control) this.#rows.get(id)?.update(control);
+      for (const control of api.list()) if (only === undefined || control.id === only) this.#rows.get(control.id)?.update(control);
     } catch {
       // The next snapshot brings the state.
     }
+    this.#markLatest();
   }
 
   async #runPreset(id: string, label: string): Promise<void> {
@@ -612,6 +697,15 @@ export class DevSheet {
     let status: { ok: boolean; text: string };
     try {
       const result = await api.runPreset(id);
+      // Each step that ran is in the log; its control shows the outcome and "Run by you", like a direct run.
+      for (const ran of result.runs) {
+        if (!isRunView(ran)) continue;
+        this.#noteMine(ran);
+        const current = this.#statuses.get(ran.id);
+        // A refusal made while the preset ran carries the same seq and is newer, so it stays.
+        if (!current || current.seq < ran.seq || (current.seq === ran.seq && !current.refused)) this.#statuses.set(ran.id, runStatus(ran));
+      }
+      if (result.runs.length) this.#refreshRows(api);
       const stop = result.stoppedAt;
       status = result.ok || !stop
         ? { ok: result.ok, text: result.ok ? `${label}: ran ${result.runs.length} ${result.runs.length === 1 ? "step" : "steps"}.` : `${label} failed.` }
