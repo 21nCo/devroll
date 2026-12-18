@@ -1,5 +1,5 @@
 import { readFile, realpath } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
 const placeholder = Buffer.from(
@@ -11,9 +11,11 @@ const types = new Map([
   [".svg", "image/svg+xml"], [".png", "image/png"], [".webp", "image/webp"], [".woff2", "font/woff2"],
 ]);
 
+// Both paths are canonical, so compare them exactly: path.relative() ignores case on Windows,
+// which would let a case-variant sibling directory pass as a descendant.
 function inside(directory: string, file: string): boolean {
-  const child = relative(directory, file);
-  return Boolean(child) && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+  const prefix = directory.endsWith(sep) ? directory : `${directory}${sep}`;
+  return file.length > prefix.length && file.startsWith(prefix);
 }
 
 // Resolves a real path as bytes and returns it only when it survives a UTF-8 round trip, so a
