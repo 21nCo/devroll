@@ -367,7 +367,8 @@ export class DevSheet {
   /** Records a run started from this sheet (directly or by a preset): its control says "Run by you". */
   #noteMine(run: DevControlRunView): void {
     this.#mine.add(run.seq);
-    if (this.#mine.size > MINE_LIMIT) this.#mine.delete(this.#mine.values().next().value!);
+    // The oldest log entry goes first (a preset's steps can be recorded after later direct runs).
+    if (this.#mine.size > MINE_LIMIT) this.#mine.delete(Math.min(...this.#mine));
     this.#noteLatest(run.id, run.seq);
   }
 
@@ -689,7 +690,8 @@ export class DevSheet {
         if (!isRunView(ran)) continue;
         this.#noteMine(ran);
         const current = this.#statuses.get(ran.id);
-        if (!current || current.seq <= ran.seq) this.#statuses.set(ran.id, runStatus(ran));
+        // A refusal made while the preset ran carries the same seq and is newer, so it stays.
+        if (!current || current.seq < ran.seq || (current.seq === ran.seq && !current.refused)) this.#statuses.set(ran.id, runStatus(ran));
       }
       if (result.runs.length) this.#refreshRows(api);
       const stop = result.stoppedAt;

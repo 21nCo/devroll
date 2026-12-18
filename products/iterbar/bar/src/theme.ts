@@ -829,8 +829,8 @@ button.link {
 .dev-time > .dev-value[data-state="frozen"]::before { background: var(--ib-accent); }
 .dev-value { font: var(--ib-text-xs)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; color: var(--ib-fg2); }
 .dev-status { margin: 0; font-size: var(--ib-text-xs); color: var(--ib-success-text); overflow-wrap: anywhere; min-width: 0; }
-/* Under a control, a result keeps to one line (its full text is its title) and shrinks before who ran it. */
-.dev-meta > .dev-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+/* Under a control, the result and who ran it share a line when they fit; either wraps within the cell when not. */
+.dev-meta > .dev-status, .dev-meta > .dev-agent-mark { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .dev-status[data-ok="false"] { color: var(--ib-danger-text); white-space: normal; overflow-wrap: anywhere; }
 .dev-status:not([hidden]) ~ .dev-agent-mark:not([hidden])::before { content: "·"; margin: 0 6px; color: var(--ib-muted); }
 .dev-agent-mark[data-role="control-agent"] { color: var(--ib-fg2); font-weight: 500; }

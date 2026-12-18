@@ -1025,6 +1025,28 @@ describe("who ran what, and what ran last", () => {
     expect(latest(root)).toEqual(["inbox.add"]);
   });
 
+  it("keeps a refusal made while a preset runs once the preset finishes", async () => {
+    let open: () => void = () => {};
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const { registry } = setup({ presets: [{ id: "slow", label: "Slow", steps: [{ control: "latency", input: 100 }, { control: "inbox.wait" }] }] });
+    registry.register({ id: "latency", label: "Latency", kind: "number", options: { min: 0, max: 1000 } }, () => {});
+    registry.register({ id: "inbox.wait", label: "Wait", kind: "action" }, () => wait);
+    const { root } = mount();
+    q<HTMLButtonElement>(root, "[data-role=preset]").click();
+    await settle();
+    commitNumber(q<HTMLInputElement>(control(root, "latency"), "[data-role=control-number]"), "1200");
+    await settle();
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    open();
+    await settle();
+    await settle();
+    expect(q(root, "[data-role=preset-status]").textContent).toBe("Slow: ran 2 steps.");
+    expect(status(root, "latency").dataset.ok).toBe("false");
+    expect(status(root, "latency").textContent).toContain("must be at most 1000");
+  });
+
   it("keeps Last run on the newest logged run when a later input is refused", async () => {
     const { registry } = setup();
     registry.register({ id: "inbox.add", label: "Add", kind: "action" }, () => {});
