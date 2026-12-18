@@ -469,6 +469,29 @@ describe("Diffpanel review HTTP contract", () => {
     expect(stop.status).toBe(401);
   });
 
+  it("refuses an assets directory that resolves to the web root", async () => {
+    const build = join(home, "web");
+    const pageHeaders = { "sec-fetch-site": "same-origin" };
+    await mkdir(build, { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Linked root</title>");
+    await writeFile(join(build, "sibling.js"), "// Inside the web directory but beside assets");
+    await symlink(".", join(build, "assets"));
+    expect((await call("/assets/sibling.js", { headers: pageHeaders }, false)).status).toBe(404);
+    expect(await (await call(reviewerPath, { headers: pageHeaders }, false)).text()).toContain("Linked root");
+  });
+
+  it.runIf(process.platform === "linux")("refuses an assets directory whose real name is not UTF-8", async () => {
+    const build = join(home, "web");
+    const pageHeaders = { "sec-fetch-site": "same-origin" };
+    const encoded = (name: string | Buffer) => Buffer.concat([Buffer.from(`${build}/`), Buffer.from(name)]);
+    const invalid = Buffer.concat([Buffer.from("bundle"), Buffer.from([0xff])]);
+    await mkdir(encoded(invalid), { recursive: true });
+    await mkdir(encoded("bundle\uFFFD"), { recursive: true });
+    await writeFile(Buffer.concat([encoded("bundle\uFFFD"), Buffer.from("/app.js")]), "// Decoded name, not the link target");
+    await symlink(invalid, encoded("assets"));
+    expect((await call("/assets/app.js", { headers: pageHeaders }, false)).status).toBe(404);
+  });
+
   it("names the occupied port and stops the discovered daemon with an open event stream", async () => {
     const collisionHome = join(home, "second");
     await expect(startReviewDaemon({ home: collisionHome, port: daemon.info.port }))

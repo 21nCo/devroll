@@ -16,15 +16,26 @@ function inside(directory: string, file: string): boolean {
   return Boolean(child) && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
-// Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory,
-// and that directory stays inside the real web root, so symlinks cannot reach files beside it.
-async function asset(root: string, scope: string, path: string): Promise<Buffer | null> {
+// Resolves a real path as bytes and returns it only when it survives a UTF-8 round trip, so a
+// name that is not valid UTF-8 cannot be decoded into a different path before the next lookup.
+async function canonical(path: string): Promise<string | null> {
+  const bytes = await realpath(path, { encoding: "buffer" });
+  const text = bytes.toString("utf8");
+  return Buffer.from(text, "utf8").equals(bytes) ? text : null;
+}
+
+// Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
+// A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
+// reach files beside it; only the page scope (".") may be the web root itself.
+async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
   try {
-    const canonicalRoot = await realpath(root);
-    const canonicalScope = await realpath(join(canonicalRoot, scope));
-    if (canonicalScope !== canonicalRoot && !inside(canonicalRoot, canonicalScope)) return null;
-    const file = await realpath(join(canonicalScope, path));
-    if (!inside(canonicalScope, file)) return null;
+    const canonicalRoot = await canonical(root);
+    if (!canonicalRoot) return null;
+    const canonicalScope = await canonical(join(canonicalRoot, scope));
+    if (!canonicalScope) return null;
+    if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
+    const file = await canonical(join(canonicalScope, path));
+    if (!file || !inside(canonicalScope, file)) return null;
     return await readFile(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
