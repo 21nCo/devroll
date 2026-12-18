@@ -11,12 +11,20 @@ const types = new Map([
   [".svg", "image/svg+xml"], [".png", "image/png"], [".webp", "image/webp"], [".woff2", "font/woff2"],
 ]);
 
-async function asset(root: string, path: string): Promise<Buffer | null> {
+function inside(directory: string, file: string): boolean {
+  const child = relative(directory, file);
+  return Boolean(child) && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+// Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory,
+// and that directory stays inside the real web root, so symlinks cannot reach files beside it.
+async function asset(root: string, scope: string, path: string): Promise<Buffer | null> {
   try {
     const canonicalRoot = await realpath(root);
-    const file = await realpath(join(canonicalRoot, path));
-    const child = relative(canonicalRoot, file);
-    if (!child || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) return null;
+    const canonicalScope = await realpath(join(canonicalRoot, scope));
+    if (canonicalScope !== canonicalRoot && !inside(canonicalRoot, canonicalScope)) return null;
+    const file = await realpath(join(canonicalScope, path));
+    if (!inside(canonicalScope, file)) return null;
     return await readFile(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -31,7 +39,7 @@ export async function servePage(
   let type = "text/html; charset=utf-8";
   let data: Buffer;
   if (route === "page") {
-    data = await asset(root, "index.html") ?? placeholder;
+    data = await asset(root, ".", "index.html") ?? placeholder;
   } else {
     let path: string;
     try {
@@ -44,8 +52,8 @@ export async function servePage(
       throw notFound();
     }
     const media = types.get(extname(path));
-    if (!media) throw notFound();
-    const file = await asset(root, path.slice(1));
+    if (!media || !path.startsWith("/assets/")) throw notFound();
+    const file = await asset(root, "assets", path.slice("/assets/".length));
     if (!file) throw notFound();
     type = media;
     data = file;

@@ -449,6 +449,16 @@ describe("Diffpanel review HTTP contract", () => {
     await writeFile(privateFile, "// Outside the web directory");
     await symlink(privateFile, join(build, "assets", "outside.js"));
     expect((await call("/assets/outside.js")).status).toBe(404);
+    const sibling = join(build, "sibling.js");
+    await writeFile(sibling, "// Inside the web directory but beside assets");
+    await symlink(sibling, join(build, "assets", "sibling.js"));
+    await symlink(join("..", "..", "sibling.js"), join(build, "assets", "nested", "relative.js"));
+    expect((await call("/assets/sibling.js", { headers: pageHeaders }, false)).status).toBe(404);
+    expect((await call("/assets/nested/relative.js", { headers: pageHeaders }, false)).status).toBe(404);
+    await writeFile(join(build, "assets", "nested", "target.js"), "export const linked = true;");
+    await symlink("target.js", join(build, "assets", "nested", "linked.js"));
+    expect(await (await call("/assets/nested/linked.js", { headers: pageHeaders }, false)).text())
+      .toBe("export const linked = true;");
     await expectNoReviews({ headers: pageHeaders }, false);
     const published = await call(collection, {
       method: "POST", headers: { ...pageHeaders, origin: daemon.url, "content-type": "application/json" },
