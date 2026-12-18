@@ -786,7 +786,8 @@ button.link {
 .dev > .dev-section[data-role="dev-presets"]:not([hidden]) + .dev-groups > .dev-section:first-child { border-top: 1px solid var(--ib-border); padding-top: 12px; }
 .dev-section .section-title { margin: 0; }
 .dev-section-head { display: flex; align-items: baseline; gap: 6px; }
-.dev-section-count { font-size: var(--ib-text-xs); color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+.dev-section-head > .section-title { min-width: 0; overflow-wrap: anywhere; }
+.dev-section-count { flex: none; font-size: var(--ib-text-xs); color: var(--ib-muted); font-variant-numeric: tabular-nums; }
 .dev-presets, .dev-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .dev .dev-presets button, .dev .dev-actions button, .dev-control[data-kind="action"] > button {
   min-height: var(--ib-hit); padding: 2px 10px; font-size: var(--ib-text-xs); font-weight: 500; }
