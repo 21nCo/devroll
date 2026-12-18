@@ -841,7 +841,7 @@ button.link {
 .dev-agent-runs { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .dev-agent-run { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; font-size: var(--ib-text-xs); }
 .dev-agent-run > .dev-label { min-width: 0; overflow-wrap: anywhere; }
-.dev-agent-run > [data-role="agent-run-by"] { grid-column: 1; grid-row: 2; }
+.dev-agent-run > [data-role="agent-run-by"] { grid-column: 1; grid-row: 2; min-width: 0; overflow-wrap: anywhere; }
 .dev-agent-run > time { grid-column: 2; grid-row: 1; font-variant-numeric: tabular-nums; }
 .dev-agent-run > .dev-status { grid-column: 1 / -1; }
 /* The presets' outcome, under their buttons. */
