@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
-  import { parseRoute, reviewPath, type Route } from "../lib/route";
+  import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
   import ReviewScreen from "../review/ReviewScreen.svelte";
+  import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
 
@@ -163,8 +164,9 @@
     return listing;
   }
 
-  function navigate(reviewId: string | null) {
-    const path = reviewId === null ? "/" : reviewPath(reviewId);
+  /** Opens a review, the list (null) or the schema page. */
+  function navigate(reviewId: string | null, schema = false) {
+    const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
     if (location.pathname !== path) history.pushState(null, "", path);
     // Opening the review already shown loads it again, for example after a failed load.
     if (reviewId !== null && reviewId === activeId) reload();
@@ -226,7 +228,7 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} onopen={navigate} />
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
   <main>
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
@@ -250,6 +252,8 @@
       {:else}
         <div class="empty"><p class="muted sm">Loading…</p></div>
       {/if}
+    {:else if route.kind === "schema"}
+      <SchemaDocs />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>

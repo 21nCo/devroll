@@ -469,6 +469,22 @@ describe("Diffpanel review HTTP contract", () => {
     expect(stop.status).toBe(401);
   });
 
+  it("serves the schema page and JSON assets", async () => {
+    const build = join(home, "web");
+    const pageHeaders = { "sec-fetch-site": "same-origin" };
+    await mkdir(join(build, "assets"), { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Schema shell</title>");
+    await writeFile(join(build, "assets", "example.json"), '{"schema":"diffpanel.review/1"}');
+    const page = await raw("/schema", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Schema shell");
+    expect((await call("/schema/", { headers: pageHeaders }, false)).status).toBe(404);
+    const json = await call("/assets/example.json", { headers: pageHeaders }, false);
+    expect(json.status).toBe(200);
+    expect(json.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(await json.json()).toEqual({ schema: "diffpanel.review/1" });
+  });
+
   it("refuses an assets directory that resolves to the web root", async () => {
     const build = join(home, "web");
     const pageHeaders = { "sec-fetch-site": "same-origin" };

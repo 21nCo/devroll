@@ -8,7 +8,7 @@ const placeholder = Buffer.from(
 );
 const types = new Map([
   [".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"],
-  [".svg", "image/svg+xml"], [".png", "image/png"], [".webp", "image/webp"], [".woff2", "font/woff2"],
+  [".json", "application/json; charset=utf-8"], [".svg", "image/svg+xml"], [".png", "image/png"], [".webp", "image/webp"], [".woff2", "font/woff2"],
 ]);
 
 // Both paths are canonical, so compare them exactly: path.relative() ignores case on Windows,
