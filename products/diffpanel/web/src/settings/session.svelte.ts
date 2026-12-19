@@ -8,9 +8,7 @@ export class HostSession {
   preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
   editorError = $state<string | null>(null);
-  folderReadError = $state<string | null>(null);
-  folderSaveError = $state<string | null>(null);
-  folderError = $derived(this.folderSaveError ?? this.folderReadError);
+  folderError = $state<string | null>(null);
   editorBusy = $state(false);
   folderBusy = $state(false);
 
@@ -24,32 +22,33 @@ export class HostSession {
       this.#refreshEditors = true;
       return;
     }
-    return this.updateHost(async () => {
-      const [host, settings] = await Promise.all([this.client.getHost(), this.client.getSettings()]);
-      this.preferredEditor = settings.editor;
-      return { ...host, currentEditor: settings.currentEditor };
-    });
+    return this.updateHost(() => this.readEditors(this.client.getHost()));
   }
 
   rescan() {
-    return this.updateHost(() => this.client.rescan());
+    return this.updateHost(() => this.readEditors(this.client.rescan()));
   }
 
   setEditor(editor: EditorId) {
     const host = this.host;
-    if (host) return this.updateHost(async () => {
-      const saved = await this.client.setEditor(editor);
-      this.preferredEditor = saved.editor;
-      return { ...host, currentEditor: saved.currentEditor };
-    });
+    if (host) return this.updateHost(async () => ({ host, editor: (await this.client.setEditor(editor)).editor }));
   }
 
-  private async updateHost(load: () => Promise<HostInfo>) {
+  private async readEditors(scan: Promise<HostInfo>) {
+    const [host, { editor }] = await Promise.all([scan, this.client.getSettings()]);
+    return { host, editor };
+  }
+
+  private async updateHost(load: () => Promise<{ host: HostInfo; editor: EditorId | null }>) {
     if (this.editorBusy) return;
     this.editorBusy = true;
     this.editorError = null;
     try {
-      this.host = await load();
+      const { host, editor } = await load();
+      // The daemon can rescan between requests. Use one editor list for both the picker and Open in.
+      const saved = host.editors.find((entry) => entry.id === editor);
+      this.preferredEditor = editor;
+      this.host = { ...host, currentEditor: (saved ?? host.editors[0])?.id ?? null };
     } catch (error) {
       this.editorError = message(error);
     } finally {
@@ -61,33 +60,30 @@ export class HostSession {
     }
   }
 
-  refreshFolders() {
+  async refreshFolders() {
     if (this.folderBusy) {
       this.#refreshRepositories = true;
       return;
     }
-    return this.updateFolders(() => this.client.getRepositories());
+    this.folderError = null;
+    try {
+      await this.updateFolders(() => this.client.getRepositories());
+    } catch (error) {
+      this.folderError = message(error);
+    }
   }
 
-  setFolder(repository: string, folder: string) {
-    return this.updateFolders(() => this.client.setFolder(repository, folder), "folderSaveError");
-  }
-
-  private async updateFolders(
-    load: () => Promise<{ repositories: RepositoryFolder[] }>,
-    errorField: "folderReadError" | "folderSaveError" = "folderReadError",
-  ): Promise<boolean> {
+  async setFolder(repository: string, folder: string) {
     if (this.folderBusy) return false;
+    await this.updateFolders(() => this.client.setFolder(repository, folder));
+    return true;
+  }
+
+  private async updateFolders(load: () => Promise<{ repositories: RepositoryFolder[] }>) {
     this.folderBusy = true;
-    this[errorField] = null;
     try {
       this.repositories = (await load()).repositories;
-      // A successful write also returns a fresh repository report.
-      this.folderReadError = null;
-      return true;
-    } catch (error) {
-      this[errorField] = message(error);
-      return false;
+      this.folderError = null;
     } finally {
       this.folderBusy = false;
       if (this.#refreshRepositories) {

@@ -16,6 +16,7 @@
   let dialog: HTMLDialogElement;
   let editing = $state<string | null>(null);
   let folder = $state("");
+  let saveError = $state<string | null>(null);
   let folderInput: HTMLInputElement | undefined = $state();
   const host = $derived(session.host);
   const picked = $derived(host?.editors.find((editor) => editor.id === session.preferredEditor)?.id);
@@ -49,6 +50,7 @@
 
   async function edit(entry: RepositoryFolder) {
     if (session.folderBusy) return;
+    saveError = null;
     editing = entry.repository;
     folder = entry.folder ?? "";
     await tick();
@@ -56,6 +58,7 @@
   }
 
   async function finishEdit(row: HTMLElement | null) {
+    saveError = null;
     editing = null;
     await tick();
     row?.querySelector<HTMLButtonElement>(".edit-folder")?.focus();
@@ -68,7 +71,13 @@
   async function save(event: SubmitEvent, repository: string) {
     event.preventDefault();
     const row = (event.currentTarget as HTMLElement).closest("li");
-    if (folder.trim() && await session.setFolder(repository, folder)) await finishEdit(row);
+    if (!folder.trim() || session.folderBusy) return;
+    saveError = null;
+    try {
+      if (await session.setFolder(repository, folder)) await finishEdit(row);
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : String(error);
+    }
   }
 </script>
 
@@ -135,6 +144,7 @@
                   <label class="repo xs">Folder for {entry.repository}
                     <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderBusy} placeholder="/path/to/checkout" />
                   </label>
+                  {#if saveError}<p role="alert" class="xs error">Could not save the folder. {saveError}</p>{/if}
                   <div class="row">
                     <button type="submit" class="btn sm primary" aria-disabled={session.folderBusy || !folder.trim()}>Save folder</button>
                     <button type="button" class="btn sm ghost" aria-disabled={session.folderBusy || undefined} onclick={cancel}>Cancel</button>

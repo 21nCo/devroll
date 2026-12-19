@@ -9,7 +9,6 @@ export interface RepositoryFolder {
 
 interface EditorSettings {
   editor: EditorId | null;
-  currentEditor: EditorId | null;
 }
 
 export interface HostClient {

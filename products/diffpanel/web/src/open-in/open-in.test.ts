@@ -220,29 +220,56 @@ describe("Settings from a review", () => {
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/initial/src/main.ts:7");
 
+      const rejectFolder = async () => {
+        completeRejectedSave = undefined;
+        const input = row.getByRole<HTMLInputElement>("textbox", { name: `Folder for ${repository}` });
+        await fireEvent.input(input, { target: { value: "relative" } });
+        await fireEvent.submit(input.closest("form")!);
+        await waitFor(() => expect(completeRejectedSave).toBeTypeOf("function"));
+        return input;
+      };
       await fireEvent.click(row.getByRole("button", { name: "Change" }));
-      const folderInput = row.getByRole("textbox", { name: `Folder for ${repository}` });
-      const form = folderInput.closest("form")!;
-      await fireEvent.input(folderInput, { target: { value: "relative" } });
-      await fireEvent.submit(form);
-      await waitFor(() => expect(completeRejectedSave).toBeTypeOf("function"));
+      await rejectFolder();
       const loads = () => fetcher.mock.calls.filter(([url]) => url === "/api/repositories").length;
       const initialLoads = loads();
       await fireEvent.focus(window);
+      expect(loads()).toBe(initialLoads);
+      folders = { repositories: [{ repository, folder: "/work/refresh-result", source: "set" }] };
       completeRejectedSave!();
-      await waitFor(() => expect(loads()).toBeGreaterThan(initialLoads));
+      await row.findByText("/work/refresh-result");
       expect(settings.getByRole("alert").textContent).toContain("Expected an absolute folder path");
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
-        .toBe("vscode://file/work/initial/src/main.ts:7");
-
-      await fireEvent.input(folderInput, { target: { value: "/work/other" } });
-      await fireEvent.submit(form);
-      await row.findByText("/work/other");
+        .toBe("vscode://file/work/refresh-result/src/main.ts:7");
+      await fireEvent.click(row.getByRole("button", { name: "Cancel" }));
       expect(settings.queryByRole("alert")).toBeNull();
+
+      await changeFolder("Change", "/work/other");
+      expect(settings.queryByRole("alert")).toBeNull();
+      await fireEvent.click(row.getByRole("button", { name: "Change" }));
+      await rejectFolder();
       await fireEvent.click(settings.getByRole("button", { name: "Close Settings" }));
+      completeRejectedSave!();
+      await fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Settings" }));
+      const reopened = within(screen.getByRole("dialog", { name: "Settings" }));
+      await waitFor(() => expect(reopened.getByRole("button", { name: "Change" }).getAttribute("aria-disabled")).toBeNull());
+      expect(reopened.queryByRole("alert")).toBeNull();
+
+      earlierScan = current;
+      current = { ...current, editors: [host.editors[0]!], currentEditor: "cursor" };
+      await fireEvent.focus(window);
+      const reopenedCode = reopened.getByRole<HTMLInputElement>("radio", { name: "VS Code" });
+      await waitFor(() => expect(reopenedCode.getAttribute("aria-disabled")).toBeNull());
+      expect(reopenedCode.checked).toBe(true);
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/other/src/main.ts:7");
 
+      await fireEvent.focus(window);
+      await waitFor(() => expect(reopened.queryByRole("radio", { name: "VS Code" })).toBeNull());
+      expect(reopened.getByText("Automatic default · Cursor")).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
+        .toBe("cursor://file/work/other/src/main.ts:7");
+
+      await fireEvent.click(reopened.getByRole("button", { name: "Close Settings" }));
       earlierScan = current;
       current = { ...current, currentEditor: "cursor" };
       preferred = "cursor";
