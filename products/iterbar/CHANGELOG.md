@@ -1,0 +1,23 @@
+# Iterbar changelog
+
+Every Iterbar package (`iterbar`, `@iterbar/core`, `@iterbar/cli`, `@iterbar/variants`, `@iterbar/controls`,
+`@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte`) is released at one version, so one entry
+covers them all.
+
+## 0.6.0
+
+The bar's toolbar, its sheets and the Dev sheet have a new layout. Only `@iterbar/bar` changes; the other packages move
+to 0.6.0 with it and are otherwise the same as 0.5.0. The controls API is unchanged.
+
+- **Toolbar.** The icon-only tools (Comment, Settings and Help) sit together next to the logo, then a divider, then
+  the labelled tools (Inbox, Variants and Dev). With the bar on the right of the screen, the order is mirrored.
+- **Sheets.** Inbox, Drafts, Dev, Settings and Help open on the side of the screen the bar is on, and move across when
+  the bar is dragged past the middle. They still stop above the toolbar when it is under them.
+- **Dev sheet.**
+  - Sections are split by a hairline that shows how many controls each one has.
+  - Actions sit two to a row as full-width buttons, and long labels wrap.
+  - Each control's result and who ran it share one line, such as "Done · Run by you" or the agent's name. Steps a
+    preset runs also say "Run by you". Long results and agent names wrap instead of being cut off.
+  - The control that ran most recently is marked "Last run". An input the control refused doesn't move the mark.
+  - The clock's Freeze or Run on and Reset buttons sit beside its label, with a dot that shows whether the clock is at
+    real time, moved or frozen.
