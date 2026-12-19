@@ -1,4 +1,4 @@
-import type { ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
+import type { ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
 
 /** One row of GET /api/reviews. */
 export interface ReviewSummary {
@@ -48,6 +48,7 @@ export type ReviewEvent = {
   | { kind: "submitted" | "reopened"; itemId: null }
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply)
+  | ReportReceiptEvent
 );
 
 export type StreamStatus = "connecting" | "live" | "offline";
@@ -92,6 +93,15 @@ export interface DecisionClient {
   applyDecision(reviewId: string, revision: number, change: DecisionChange | ReviewChange): Promise<ReviewDecisions>;
 }
 
+export type ReportChange = { itemId: string } & (
+  | { type: "read-report" | "acknowledge-report" | "unacknowledge-report" }
+  | { type: "ask-decision" | "withdraw-decision-ask"; line: string }
+);
+
+export interface ReportClient {
+  applyReportChange(reviewId: string, revision: number, change: ReportChange): Promise<ReviewDecisions>;
+}
+
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
 export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
@@ -102,7 +112,7 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient {
+): ReviewClient & DecisionClient & ReportClient {
   async function failure(response: Response): Promise<ApiError> {
     let message = `Diffpanel answered ${response.status}`;
     let code: string | null = null;
@@ -121,6 +131,20 @@ export function createReviewClient(
     if (response.status === 404) return null;
     if (!response.ok) throw await failure(response);
     return await response.json() as T;
+  }
+
+  async function applyChange(reviewId: string, revision: number, { type, ...fields }: DecisionChange | ReviewChange | ReportChange) {
+    const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${type}`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ revision, ...fields }),
+      cache: "no-store",
+    });
+    if (!response.ok) throw await failure(response);
+    // A submit also answers with the bases it re-read; the decisions are the rest of the body.
+    const decisions = await response.json() as ReviewDecisions & { basisCheck?: unknown };
+    delete decisions.basisCheck;
+    return decisions;
   }
 
   return {
@@ -147,18 +171,7 @@ export function createReviewClient(
       };
       return () => source.close();
     },
-    async applyDecision(reviewId, revision, { type, ...fields }) {
-      const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${type}`, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/json" },
-        body: JSON.stringify({ revision, ...fields }),
-        cache: "no-store",
-      });
-      if (!response.ok) throw await failure(response);
-      // A submit also answers with the bases it re-read; the decisions are the rest of the body.
-      const decisions = await response.json() as ReviewDecisions & { basisCheck?: unknown };
-      delete decisions.basisCheck;
-      return decisions;
-    },
+    applyDecision: applyChange,
+    applyReportChange: applyChange,
   };
 }
