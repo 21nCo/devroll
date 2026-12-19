@@ -140,7 +140,7 @@ describe("Settings from a review", () => {
       const missing = { repository, folder: null, source: null };
       let current = host;
       let earlierScan: HostInfo | undefined;
-      let rescanResult: HostInfo | undefined;
+      const scanFixture: { result?: HostInfo } = {};
       let rejectSettingsRead = false;
       let completeRejectedSave: (() => void) | undefined;
       let preferred: HostInfo["currentEditor"] = null;
@@ -154,7 +154,7 @@ describe("Settings from a review", () => {
           return Response.json(scanned);
         }
         if (url === "/api/host/rescan") {
-          current = rescanResult ?? { ...current, scannedAt: "2026-12-10T10:15:00Z" };
+          current = scanFixture.result ?? { ...current, scannedAt: "2026-12-10T10:15:00Z" };
           return Response.json(current);
         }
         if (url === "/api/settings") {
@@ -224,7 +224,7 @@ describe("Settings from a review", () => {
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/initial/src/main.ts:7");
 
-      rescanResult = {
+      scanFixture.result = {
         ...current,
         scannedAt: "2026-12-10T10:30:00Z",
         editors: [...current.editors, { id: "zed", name: "Zed", command: "zed", found: { via: "app", path: "/Applications/Zed.app" } }],
