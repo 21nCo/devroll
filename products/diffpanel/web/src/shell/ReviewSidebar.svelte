@@ -2,7 +2,7 @@
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews } from "../lib/sidebar";
+  import { groupReviews, normalizeFilter } from "../lib/sidebar";
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
@@ -59,7 +59,7 @@
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
   // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
   let foldChoice = $state<Record<string, boolean>>({});
-  const choiceKey = (key: string) => `${filtering ? filter.trim().toLocaleLowerCase() : ""}\n${key}`;
+  const choiceKey = (key: string) => `${normalizeFilter(filter)}\n${key}`;
   const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
     foldChoice[choiceKey(key)] ?? (filtering || members.some((review) => review.reviewId === activeId));
   function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {

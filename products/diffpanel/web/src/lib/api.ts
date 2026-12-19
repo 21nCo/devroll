@@ -134,9 +134,11 @@ export function createReviewClient(
     return new ApiError(response.status, message, code);
   }
 
-  async function getJson<T>(path: string): Promise<T | null> {
-    const response = await fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
-    if (response.status === 404) return null;
+  function get(path: string): Promise<Response> {
+    return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
+  }
+
+  async function readJson<T>(response: Response): Promise<T> {
     if (!response.ok) throw await failure(response);
     return await response.json() as T;
   }
@@ -154,10 +156,11 @@ export function createReviewClient(
 
   return {
     async listReviews() {
-      return await getJson<ReviewSummary[]>("/api/reviews") ?? [];
+      return readJson<ReviewSummary[]>(await get("/api/reviews"));
     },
-    getReview(reviewId) {
-      return getJson<StoredReview>(`/api/reviews/${apiReviewSegment(reviewId)}`);
+    async getReview(reviewId) {
+      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
+      return response.status === 404 ? null : readJson<StoredReview>(response);
     },
     watch(reviewId, cursor, { onevent, onstatus }) {
       const source = openEvents(`/api/reviews/${apiReviewSegment(reviewId)}/events?cursor=${cursor}`);

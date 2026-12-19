@@ -81,6 +81,12 @@
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const hidden = () => document.visibilityState === "hidden";
 
+  function behindList({ request }: StoredReview): boolean {
+    const listed = reviews.find((entry) => entry.reviewId === request.reviewId);
+    return listed !== undefined && listed.revision > request.revision;
+  }
+  const reviewBehindList = $derived(review !== null && behindList(review));
+
   /** The routed review: one load at a time, retried with backoff after a failure, and its event stream. */
   interface Active {
     reviewId: string;
@@ -109,6 +115,7 @@
     if (target.retry) clearTimeout(target.retry);
     target.retry = null;
     let failed = false;
+    let triedCatchUp = false;
     try {
       if (target.closed) return false;
       do {
@@ -117,6 +124,16 @@
           const write = untrack(() => writes.get(target.reviewId));
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return false;
+          if (latest && behindList(latest)) {
+            // The list can see a publish while a review request is in flight. If the store stays behind, yield.
+            if (!triedCatchUp) {
+              triedCatchUp = true;
+              target.again = true;
+              continue;
+            }
+            target.again = false;
+            throw new Error("The review list shows a newer revision. Retrying…");
+          }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
           const previous = review;
@@ -136,10 +153,7 @@
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
-          if (latest) {
-            target.delay = RETRY_MIN_MS;
-            openStream(target, latest.cursor);
-          }
+          if (latest) openStream(target, latest.cursor);
         } catch (error) {
           if (target.closed) return false;
           failed = true;
@@ -172,6 +186,7 @@
       onstatus(status) {
         if (target.closed) return;
         stream = status;
+        if (status === "live") target.delay = RETRY_MIN_MS;
         // The browser gave up on the stream (for example a 503 while the daemon restarts): drop it and load
         // a fresh snapshot after a backoff, which opens a new stream from its cursor.
         if (status === "offline") {
@@ -190,8 +205,9 @@
   /** Reloads the routed review when the list shows a revision it has not loaded, or its last load did not succeed. */
   function syncActive() {
     // While a load is in flight, reload() queues one more after it, so a newer revision is never dropped.
-    if (!active) return;
-    const listed = reviews.find((entry) => entry.reviewId === active!.reviewId);
+    const target = active;
+    if (!target || target.retry) return;
+    const listed = reviews.find((entry) => entry.reviewId === target.reviewId);
     const behind = !!listed && !!review && review.request.reviewId === listed.reviewId && listed.revision !== review.request.revision;
     if (behind || reviewState === "missing" || reviewState === "error" || reviewError) reload();
   }
@@ -387,7 +403,7 @@
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
-      {#if reviewState === "ready" && review}
+      {#if reviewState === "ready" && review && !reviewBehindList}
         {@const shown = review}
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
@@ -407,7 +423,7 @@
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
-      {:else if reviewState === "error"}
+      {:else if reviewState === "error" || (reviewBehindList && reviewError)}
         <div class="empty"><h1>Could not load this review</h1><p class="muted sm">{reviewError}</p></div>
       {:else}
         <div class="empty"><p class="muted sm">Loading…</p></div>

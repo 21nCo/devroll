@@ -24,9 +24,14 @@ const submittedTime = (review: ReviewSummary) => {
 const newestFirst = (a: number, b: number) => (Number.isNaN(b) ? -1 : Number.isNaN(a) ? 1 : b - a);
 const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
+export function normalizeFilter(text: string): string {
+  // The locale-independent lowercase of İ is i followed by a combining dot.
+  return text.trim().toLowerCase().replaceAll("i\u0307", "i");
+}
+
 export function matchesFilter(review: ReviewSummary, filter: string): boolean {
-  const query = filter.trim().toLocaleLowerCase();
-  return !query || `${review.title}\n${review.reviewId}`.toLocaleLowerCase().includes(query);
+  const query = normalizeFilter(filter);
+  return !query || normalizeFilter(`${review.title}\n${review.reviewId}`).includes(query);
 }
 
 export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {
