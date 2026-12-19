@@ -1,11 +1,12 @@
 import type { ReportBlock, ReviewRequest } from "diffpanel";
+import { repositoryName } from "../open-in/model";
 
 /** Repositories cited by the visible review can be set before the host first discovers their checkouts. */
 export function citedRepositories(request: ReviewRequest | undefined): string[] {
   const names = new Set<string>();
-  const add = (name: string | undefined) => {
-    if (name && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(name) &&
-        !name.split("/").some((part) => part === "." || part === "..")) names.add(name);
+  const add = (reference: string | undefined) => {
+    const name = repositoryName(reference);
+    if (name) names.add(name);
   };
   function blocks(entries: readonly ReportBlock[]) {
     for (const block of entries) {

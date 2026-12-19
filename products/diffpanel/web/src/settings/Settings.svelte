@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { DetectedEditor, EditorId } from "diffpanel";
   import Icon from "../shell/Icon.svelte";
   import type { RepositoryFolder } from "./api";
@@ -16,6 +16,7 @@
   let dialog: HTMLDialogElement;
   let editing = $state<string | null>(null);
   let folder = $state("");
+  let folderInput: HTMLInputElement | undefined = $state();
   const host = $derived(session.host);
   const scanTime = $derived(host && new Date(host.scannedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
   const repositories = $derived.by(() => {
@@ -44,14 +45,28 @@
     void session.setEditor(id);
   }
 
-  function edit(entry: RepositoryFolder) {
+  async function edit(entry: RepositoryFolder) {
+    if (session.folderBusy) return;
     editing = entry.repository;
     folder = entry.folder ?? "";
+    await tick();
+    folderInput?.focus();
+  }
+
+  async function finishEdit(row: HTMLElement | null) {
+    editing = null;
+    await tick();
+    row?.querySelector<HTMLButtonElement>(".edit-folder")?.focus();
+  }
+
+  function cancel(event: MouseEvent) {
+    if (!session.folderBusy) void finishEdit((event.currentTarget as HTMLElement).closest("li"));
   }
 
   async function save(event: SubmitEvent, repository: string) {
     event.preventDefault();
-    if (folder.trim() && await session.setFolder(repository, folder)) editing = null;
+    const row = (event.currentTarget as HTMLElement).closest("li");
+    if (folder.trim() && await session.setFolder(repository, folder)) await finishEdit(row);
   }
 </script>
 
@@ -65,7 +80,7 @@
     <section aria-label="Open files in">
       <div class="row">
         <h3 class="grow">Open files in</h3>
-        <button type="button" class="btn ghost sm" disabled={session.editorBusy} onclick={() => session.rescan()}>
+        <button type="button" class="btn ghost sm" aria-disabled={session.editorBusy || undefined} onclick={() => session.rescan()}>
           <Icon name="refresh" size={13} /> Rescan
         </button>
       </div>
@@ -77,9 +92,9 @@
             {#each host.editors as editor (editor.id)}
               <label class:selected={host.currentEditor === editor.id}>
                 <input type="radio" name={titleId} value={editor.id} checked={host.currentEditor === editor.id}
-                  aria-label={editor.name} disabled={session.editorBusy} onchange={(event) => changeEditor(event, editor.id)} />
+                  aria-label={editor.name} aria-describedby={`${titleId}-${editor.id}-found`} aria-disabled={session.editorBusy || undefined} onchange={(event) => changeEditor(event, editor.id)} />
                 <span>{editor.name}</span>
-                <span class="xs muted mono">{foundHow(editor)}</span>
+                <span id={`${titleId}-${editor.id}-found`} class="xs muted mono">{foundHow(editor)}</span>
               </label>
             {/each}
           </form>
@@ -105,7 +120,7 @@
                   <span class="xs muted">{entry.folder ?? "Not found"}</span>
                 </div>
                 {#if editing !== entry.repository}
-                  <button type="button" class="btn ghost sm" disabled={session.folderBusy} onclick={() => edit(entry)}>
+                  <button type="button" class="btn ghost sm edit-folder" aria-disabled={session.folderBusy || undefined} onclick={() => edit(entry)}>
                     {entry.folder ? "Change" : "Set"}
                   </button>
                 {/if}
@@ -113,11 +128,11 @@
               {#if editing === entry.repository}
                 <form class="folder-form" onsubmit={(event) => save(event, entry.repository)}>
                   <label class="repo xs">Folder for {entry.repository}
-                    <input type="text" class="mono" bind:value={folder} required disabled={session.folderBusy} placeholder="/path/to/checkout" />
+                    <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderBusy} placeholder="/path/to/checkout" />
                   </label>
                   <div class="row">
-                    <button type="submit" class="btn sm primary" disabled={session.folderBusy || !folder.trim()}>Save folder</button>
-                    <button type="button" class="btn sm ghost" disabled={session.folderBusy} onclick={() => (editing = null)}>Cancel</button>
+                    <button type="submit" class="btn sm primary" aria-disabled={session.folderBusy || !folder.trim()}>Save folder</button>
+                    <button type="button" class="btn sm ghost" aria-disabled={session.folderBusy || undefined} onclick={cancel}>Cancel</button>
                   </div>
                 </form>
               {/if}
@@ -154,5 +169,6 @@
   .repo { display: grid; gap: 2px; overflow-wrap: anywhere; }
   .folder-form { margin-top: 8px; }
   .folder-form input { width: 100%; padding: 5px; border: 1px solid var(--dp-border-strong); border-radius: 6px; }
+  [aria-disabled="true"] { opacity: .5; cursor: default; }
   .error { color: var(--dp-danger-text); }
 </style>

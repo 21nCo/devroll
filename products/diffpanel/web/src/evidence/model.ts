@@ -56,6 +56,12 @@ export function shortCommit(commit: string): string {
 
 const GITHUB_REPO = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 
+/** Reads the owner/name form also accepted in GitHub source links. */
+export function githubRepository(repo: string | undefined): string | undefined {
+  const match = GITHUB_REPO.exec(repo?.trim() ?? "");
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
 export interface CodeLink {
   href: string;
   /** "GitHub" when the link goes to github.com, else "Source". */
@@ -66,12 +72,12 @@ export interface CodeLink {
 export function codeLink(code: CodeEvidence): CodeLink | undefined {
   const own = safeHref(code.url);
   if (own) return { href: own, label: new URL(own).hostname === "github.com" ? "GitHub" : "Source" };
-  const match = code.repo ? GITHUB_REPO.exec(code.repo.trim()) : null;
-  if (!match) return undefined;
+  const repo = githubRepository(code.repo);
+  if (!repo) return undefined;
   try {
     const path = code.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
     const lines = code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}-L${code.endLine}`;
-    return { href: `https://github.com/${match[1]}/${match[2]}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
+    return { href: `https://github.com/${repo}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
   } catch {
     // A lone surrogate cannot be encoded; the excerpt still renders, without a link.
     return undefined;
@@ -87,14 +93,25 @@ export interface DiffLine {
 
 export interface DiffView {
   lines: DiffLine[];
+  /** First hunk in the requested file, or line one when the patch does not identify it. */
+  openLine: number;
   additions: number;
   removals: number;
   /** Lines past MAX_DIFF_LINES that are not drawn. */
   hidden: number;
 }
 
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+
+function patchPath(oldHeader: string, newHeader: string): string {
+  const oldPath = oldHeader.slice(4).split("\t", 1)[0]!.replace(/^"(.*)"$/, "$1");
+  const newPath = newHeader.slice(4).split("\t", 1)[0]!.replace(/^"(.*)"$/, "$1");
+  const path = newPath === "/dev/null" ? oldPath : newPath;
+  const prefixed = (oldPath.startsWith("a/") || oldPath === "/dev/null") &&
+    (newPath.startsWith("b/") || newPath === "/dev/null");
+  return prefixed ? path.slice(2) : path;
+}
 
 /**
  * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
@@ -103,10 +120,14 @@ const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimil
  * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
  * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
  */
-export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
+export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): DiffView {
   // Patches split on line feeds only: a carriage return inside a line is content.
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
   const firstHunk = all.findIndex((text) => text.startsWith("@@"));
+  let openLine: number | null = null;
+  let firstUnlabelledLine: number | null = null;
+  let sawFileHeader = false;
+  let inTargetFile = false;
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
@@ -120,11 +141,25 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
     if (text.startsWith("@@")) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
-      newLeft = counts ? Number(counts[2] ?? 1) : Infinity;
+      newLeft = counts ? Number(counts[3] ?? 1) : Infinity;
+      const start = Number(counts?.[2]);
+      if (Number.isSafeInteger(start)) {
+        if (inTargetFile) openLine ??= Math.max(1, start);
+        if (!sawFileHeader) firstUnlabelledLine ??= Math.max(1, start);
+      }
       return { kind: "hunk", text };
     }
+    if (text.startsWith("diff ")) {
+      sawFileHeader = true;
+      inTargetFile = false;
+      oldLeft = newLeft = null;
+      return { kind: "meta", text };
+    }
     if (!inHunk()) {
-      if (text.startsWith("--- ") && all[index + 1]?.startsWith("+++ ")) {
+      const next = all[index + 1];
+      if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
+        sawFileHeader = true;
+        inTargetFile = patchPath(text, next) === path;
         afterOldHeader = true;
         return { kind: "meta", text };
       }
@@ -133,9 +168,6 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
       if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
       // The `-- ` line that opens a format-patch signature, after the last hunk.
       if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
-    } else if (text.startsWith("diff ")) {
-      oldLeft = newLeft = null;
-      return { kind: "meta", text };
     }
     if (text.startsWith("+")) {
       additions += 1;
@@ -152,7 +184,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
     if (newLeft !== null) newLeft -= 1;
     return { kind: "context", text };
   });
-  return { lines: lines.slice(0, limit), additions, removals, hidden: Math.max(0, lines.length - limit) };
+  return { lines: lines.slice(0, limit), openLine: openLine ?? (sawFileHeader ? 1 : firstUnlabelledLine ?? 1), additions, removals, hidden: Math.max(0, lines.length - limit) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";

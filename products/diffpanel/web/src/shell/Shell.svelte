@@ -30,7 +30,8 @@
   let settingsOpen = $state(false);
   function openSettings() {
     settingsOpen = true;
-    if (hostSession?.repositories) void hostSession.refreshFolders();
+    void hostSession?.refreshHost();
+    void hostSession?.refreshFolders();
   }
   setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
@@ -213,7 +214,10 @@
     void loadList();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
     const onpop = () => (route = parseRoute(location.pathname));
-    const onfocus = () => void loadList();
+    const onfocus = () => {
+      void loadList();
+      if (activeId || settingsOpen) void hostSession?.refreshHost();
+    };
     const onvisibility = () => {
       if (!active) return;
       if (hidden()) {
@@ -237,7 +241,10 @@
 
   $effect(() => {
     const session = hostSession;
-    if (session && (activeId || settingsOpen)) untrack(() => session.load());
+    if (session && activeId !== null) untrack(() => {
+      if (!session.host) void session.refreshHost();
+      void session.refreshFolders();
+    });
   });
 
   $effect(() => {

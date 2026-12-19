@@ -11,11 +11,17 @@ export class HostSession {
   editorBusy = $state(false);
   folderBusy = $state(false);
 
+  #refreshEditors = false;
+  #refreshRepositories = false;
+
   constructor(private readonly client: HostClient) {}
 
-  load() {
-    if (!this.host) void this.updateHost(() => this.client.getHost());
-    if (!this.repositories) void this.refreshFolders();
+  refreshHost() {
+    if (this.editorBusy) {
+      this.#refreshEditors = true;
+      return;
+    }
+    return this.updateHost(() => this.client.getHost());
   }
 
   rescan() {
@@ -24,7 +30,10 @@ export class HostSession {
 
   setEditor(editor: EditorId) {
     const host = this.host;
-    if (host) return this.updateHost(async () => ({ ...host, ...await this.client.setEditor(editor) }));
+    if (host) return this.updateHost(async () => {
+      const { currentEditor } = await this.client.setEditor(editor);
+      return { ...host, currentEditor };
+    });
   }
 
   private async updateHost(load: () => Promise<HostInfo>) {
@@ -37,10 +46,18 @@ export class HostSession {
       this.editorError = message(error);
     } finally {
       this.editorBusy = false;
+      if (this.#refreshEditors) {
+        this.#refreshEditors = false;
+        void this.refreshHost();
+      }
     }
   }
 
   refreshFolders() {
+    if (this.folderBusy) {
+      this.#refreshRepositories = true;
+      return;
+    }
     return this.updateFolders(() => this.client.getRepositories());
   }
 
@@ -60,6 +77,10 @@ export class HostSession {
       return false;
     } finally {
       this.folderBusy = false;
+      if (this.#refreshRepositories) {
+        this.#refreshRepositories = false;
+        void this.refreshFolders();
+      }
     }
   }
 }

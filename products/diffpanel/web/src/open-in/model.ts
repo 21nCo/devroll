@@ -1,11 +1,9 @@
 /// <reference lib="es2024.string" />
 import { getContext, setContext } from "svelte";
 import { editorLink, type EditorId } from "diffpanel";
-import type { CodeEvidence, DiffEvidence } from "../evidence/model";
+import { githubRepository } from "../evidence/model";
 import type { RepositoryFolder } from "../settings/api";
 import type { HostSession } from "../settings/session.svelte";
-
-export type FileEvidence = CodeEvidence | DiffEvidence;
 
 export interface FileLocation {
   path: string;
@@ -30,10 +28,14 @@ const key = Symbol("Diffpanel host tools");
 export const getHostTools = () => getContext<HostTools | undefined>(key);
 export const setHostTools = (tools: HostTools) => setContext(key, tools);
 
-export function fileLine(evidence: FileEvidence): number {
-  if (evidence.type === "code") return evidence.focusLines?.[0] ?? evidence.startLine;
-  const start = Number(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(evidence.patch)?.[1]);
-  return Number.isSafeInteger(start) && start > 0 ? start : 1;
+/** Normalizes a repository reference for the daemon's owner/name index. */
+export function repositoryName(reference: string | undefined): string | undefined {
+  const input = reference?.trim();
+  const remote = input?.replace(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/)/, "https://github.com/");
+  const name = remote?.startsWith("https://") ? githubRepository(remote) : input;
+  if (name && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(name) &&
+      !name.split("/").some((part) => part === "." || part === "..")) return name;
+  return undefined;
 }
 
 export function checkoutPath(repositories: readonly RepositoryFolder[], repo: string | undefined, path: string): string | null {

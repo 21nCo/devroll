@@ -1,13 +1,13 @@
 <script lang="ts">
   import OpenIn from "./OpenIn.svelte";
-  import { getHostTools, type FileEvidence } from "./model";
+  import { getHostTools } from "./model";
 
-  let { evidence, repository }: { evidence: FileEvidence; repository?: string } = $props();
+  let { path, line, repository }: { path: string; line: number; repository?: string } = $props();
   const tools = getHostTools();
   const session = $derived(tools?.getSession());
 </script>
 
 {#if tools && session}
-  <OpenIn {evidence} repository={evidence.repo ?? repository} host={session.host}
+  <OpenIn {path} {line} {repository} host={session.host}
     repositories={session.repositories} bridge={tools.getBridge()} onsettings={tools.openSettings} />
 {/if}

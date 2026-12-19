@@ -1,11 +1,12 @@
 <script lang="ts">
   import Icon from "../shell/Icon.svelte";
-  import { checkoutPath, fileLine, fileLink, type EditorBridge, type FileEvidence } from "./model";
+  import { checkoutPath, fileLink, repositoryName, type EditorBridge } from "./model";
   import type { HostInfo } from "diffpanel";
   import type { RepositoryFolder } from "../settings/api";
 
-  let { evidence, repository = evidence.repo, host, repositories, bridge, onsettings }: {
-    evidence: FileEvidence;
+  let { path, line, repository, host, repositories, bridge, onsettings }: {
+    path: string;
+    line: number;
     repository?: string;
     host: HostInfo | null;
     repositories: RepositoryFolder[] | null;
@@ -16,10 +17,9 @@
   const menuId = $props.id();
   let menu: HTMLElement | undefined = $state();
   let feedback = $state<{ file: string; text: string } | null>(null);
-  const line = $derived(fileLine(evidence));
-  const file = $derived(`${evidence.path}:${line}`);
-  const path = $derived(checkoutPath(repositories ?? [], repository, evidence.path));
-  const location = $derived(path ? { path, line } : null);
+  const file = $derived(`${path}:${line}`);
+  const absolutePath = $derived(checkoutPath(repositories ?? [], repositoryName(repository), path));
+  const location = $derived(absolutePath ? { path: absolutePath, line } : null);
   const editors = $derived(host?.editors ?? []);
   const links = $derived(location ? editors.flatMap((editor) => {
     const href = fileLink(editor.id, location);
@@ -91,7 +91,7 @@
     <button type="button" class="btn sm" onclick={copy}>Copy path and line</button>
     {#if host && !editors.length && !bridge}
       <span class="hint muted">No editors found. <button type="button" class="link" onclick={onsettings}>Settings</button></span>
-    {:else if repositories && !path && repository}
+    {:else if repositories && !absolutePath && repository}
       <span class="hint muted">Local path unavailable. <button type="button" class="link" onclick={onsettings}>Settings</button></span>
     {/if}
   {/if}

@@ -3,6 +3,7 @@
   import EvidenceList from "../evidence/EvidenceList.svelte";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
+  import { repositoryName } from "../open-in/model";
   import Icon from "../shell/Icon.svelte";
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, decisionItems, itemThread, nextOpen } from "./model";
@@ -21,7 +22,13 @@
   } = $props();
 
   const repository = $derived.by(() => {
-    const repositories = new Map(item.basis.flatMap((basis) => basis.kind === "git" ? [[basis.repo.toLowerCase(), basis.repo] as const] : []));
+    const repositories = new Map<string, string>();
+    for (const basis of item.basis) {
+      if (basis.kind === "git") {
+        const name = repositoryName(basis.repo) ?? basis.repo;
+        repositories.set(name.toLowerCase(), name);
+      }
+    }
     return repositories.size === 1 ? repositories.values().next().value : undefined;
   });
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));

@@ -5,14 +5,13 @@ import type { ReviewClient, StoredReview } from "../lib/api";
 import { createHostClient } from "../settings/api";
 import Shell from "../shell/Shell.svelte";
 import OpenIn from "./OpenIn.svelte";
-import type { FileEvidence } from "./model";
+import { diffView, MAX_DIFF_LINES } from "../evidence/model";
 
 const checkout = "/work/Synthetic repo";
 const repository = "example/demo";
-const source: FileEvidence = {
-  type: "code", repo: repository, path: "src/a #.ts", startLine: 11, endLine: 12, focusLines: [12],
-  commit: "test-commit", excerpt: "one\ntwo",
-};
+const path = "src/a #.ts";
+const line = 12;
+const file = { path, line, repository };
 const host: HostInfo = {
   kind: "diffpanel.host/1", currentEditor: "cursor", scannedAt: "2026-12-10T10:00:00Z",
   editors: [
@@ -32,7 +31,7 @@ afterEach(() => {
 
 describe("Open in", () => {
   it("uses the saved CLI editor and offers only detected editors and the copy action", async () => {
-    render(OpenIn, { evidence: source, host, repositories, onsettings: vi.fn() });
+    render(OpenIn, { ...file, repository: "https://github.com/example/demo.git", host, repositories, onsettings: vi.fn() });
     const primary = screen.getByRole<HTMLAnchorElement>("link", { name: "Open in Cursor" });
     expect(primary.getAttribute("href")).toBe(cursorLink);
     const follow = vi.fn((event: Event) => {
@@ -54,11 +53,11 @@ describe("Open in", () => {
     const openHere = vi.fn();
     const openExternal = vi.fn();
     render(OpenIn, {
-      evidence: source, host, repositories, onsettings: vi.fn(),
+      ...file, host, repositories, onsettings: vi.fn(),
       bridge: { kind: "extension", currentEditor: "cursor", openHere, openExternal },
     });
     await fireEvent.click(screen.getByRole("button", { name: "Open here" }));
-    expect(openHere).toHaveBeenCalledWith({ path: `${checkout}/${source.path}`, line: 12 });
+    expect(openHere).toHaveBeenCalledWith({ path: `${checkout}/${path}`, line: 12 });
     const [alternative, ...others] = screen.getAllByRole("link", { hidden: true });
     expect(others).toEqual([]);
     expect(alternative?.textContent?.trim()).toBe("VS Code");
@@ -70,7 +69,7 @@ describe("Open in", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     const onsettings = vi.fn();
-    render(OpenIn, { evidence: source, host: { ...host, editors: [], currentEditor: null }, repositories, onsettings });
+    render(OpenIn, { ...file, host: { ...host, editors: [], currentEditor: null }, repositories, onsettings });
     expect(screen.getByText("No editors found.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /more ways/ })).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Copy path and line" }));
@@ -80,8 +79,15 @@ describe("Open in", () => {
     expect(onsettings).toHaveBeenCalledOnce();
   });
 
+  it("uses the hunk for the evidence file in a patch for several files", () => {
+    const patch = "--- a/src/other.ts\n+++ b/src/other.ts\n@@ -2 +100 @@\n-a\n+b\n"
+      + "--- a/src/main.ts\n+++ b/src/main.ts\n@@ -2 +7 @@\n-c\n+d";
+    expect(diffView(patch, MAX_DIFF_LINES, "src/main.ts").openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "src/missing.ts").openLine).toBe(1);
+  });
+
   it("keeps a review path from resolving outside the host checkout", () => {
-    render(OpenIn, { evidence: { ...source, path: "../outside.ts" }, host, repositories, onsettings: vi.fn() });
+    render(OpenIn, { ...file, path: "../outside.ts", host, repositories, onsettings: vi.fn() });
     expect(screen.queryByRole("link", { name: /Open in/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy path and line" })).toBeTruthy();
   });
@@ -125,10 +131,10 @@ describe("Settings from a review", () => {
         progress: [], replies: [], cursor: 0,
       };
       const client: ReviewClient = { listReviews: async () => [], getReview: async () => review, watch: () => () => {} };
-      const missing = { repository: "example/missing", folder: null, source: null };
+      const missing = { repository, folder: null, source: null };
       let current = host;
       let folders: { repositories: { repository: string; folder: string | null; source: string | null }[] } = {
-        repositories: [...repositories, missing],
+        repositories: [missing],
       };
       const fetcher = vi.fn<typeof fetch>(async (url, init) => {
         if (url === "/api/host") return Response.json(current);
@@ -138,7 +144,7 @@ describe("Settings from a review", () => {
         }
         if (url === "/api/settings") {
           current = { ...current, currentEditor: JSON.parse(String(init?.body)).editor };
-          return Response.json({ currentEditor: current.currentEditor });
+          return Response.json({ kind: "diffpanel.settings/1", editor: current.currentEditor, currentEditor: current.currentEditor });
         }
         if (url === "/api/repositories") return Response.json(folders);
         if (url === "/api/repositories/folder") {
@@ -150,9 +156,9 @@ describe("Settings from a review", () => {
       });
 
       render(Shell, { client, hostClient: createHostClient(fetcher) });
-      const initial = await screen.findByRole("link", { name: "Open in Cursor" });
-      expect(initial.getAttribute("href")).toBe("cursor://file/work/Synthetic%20repo/src/main.ts:7");
-      await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      expect(await screen.findByText("Local path unavailable.")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Open in Cursor" })).toBeNull();
+      await fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Settings" }));
       const settings = within(screen.getByRole("dialog", { name: "Settings" }));
       expect(settings.getByText(/cursor on PATH/)).toBeTruthy();
       expect(settings.getByText(/App · .*Visual Studio Code/)).toBeTruthy();
@@ -160,21 +166,39 @@ describe("Settings from a review", () => {
       await waitFor(() => expect(settings.getByRole<HTMLInputElement>("radio", { name: "VS Code" }).checked).toBe(true));
       expect(fetcher).toHaveBeenCalledWith("/api/settings", expect.objectContaining({ method: "PUT", body: '{"editor":"vscode"}' }));
       const before = settings.getByText(/Detected on this machine by Diffpanel CLI/).textContent;
-      await fireEvent.click(settings.getByRole("button", { name: "Rescan" }));
+      const rescan = settings.getByRole("button", { name: "Rescan" });
+      rescan.focus();
+      await fireEvent.click(rescan);
       await waitFor(() => expect(settings.getByText(/Detected on this machine by Diffpanel CLI/).textContent).not.toBe(before));
       expect(fetcher).toHaveBeenCalledWith("/api/host/rescan", expect.objectContaining({ method: "POST" }));
+      expect(document.activeElement).toBe(rescan);
 
-      const row = within(settings.getByText("example/missing").closest("li")!);
+      const row = within(settings.getByText(repository).closest("li")!);
       expect(row.getByText("Not found")).toBeTruthy();
-      await fireEvent.click(row.getByRole("button", { name: "Set" }));
-      await fireEvent.input(row.getByRole("textbox", { name: "Folder for example/missing" }), { target: { value: "/work/missing" } });
-      await fireEvent.submit(row.getByRole("button", { name: "Save folder" }).closest("form")!);
-      expect(await row.findByText("/work/missing")).toBeTruthy();
-      expect(row.getByRole("button", { name: "Change" })).toBeTruthy();
+      const changeFolder = async (action: string, destination: string) => {
+        const trigger = row.getByRole("button", { name: action });
+        trigger.focus();
+        await fireEvent.click(trigger);
+        const input = await row.findByRole("textbox", { name: `Folder for ${repository}` });
+        expect(document.activeElement).toBe(input);
+        await fireEvent.input(input, { target: { value: destination } });
+        await fireEvent.submit(row.getByRole("button", { name: "Save folder" }).closest("form")!);
+        expect(await row.findByText(destination)).toBeTruthy();
+        await waitFor(() => expect(document.activeElement).toBe(row.getByRole("button", { name: "Change" })));
+      };
+      await changeFolder("Set", "/work/initial");
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/initial/src/main.ts:7");
 
+      await changeFolder("Change", "/work/other");
       await fireEvent.click(settings.getByRole("button", { name: "Close Settings" }));
-      expect((await screen.findByRole("link", { name: "Open in VS Code" })).getAttribute("href"))
-        .toBe("vscode://file/work/Synthetic%20repo/src/main.ts:7");
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/other/src/main.ts:7");
+
+      current = { ...current, currentEditor: "cursor" };
+      await fireEvent.focus(window);
+      expect((await screen.findByRole("link", { name: "Open in Cursor" })).getAttribute("href"))
+        .toBe("cursor://file/work/other/src/main.ts:7");
     } finally {
       for (const key of Object.keys(methods)) {
         if (native[key]) Object.defineProperty(prototype, key, native[key]);
