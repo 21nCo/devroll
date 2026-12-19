@@ -443,6 +443,18 @@ describe("evidence model edge cases", () => {
     ]);
   });
 
+  it("does not count a blank signature footer in a hunkless format-patch", () => {
+    const patch = [
+      `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH] Make sample executable", "",
+      "diff --git a/sample.ts b/sample.ts", "old mode 100644", "new mode 100755", "-- ", "", "",
+    ].join("\n");
+    const view = diffView(patch);
+    expect([view.additions, view.removals, view.hidden]).toEqual([0, 0, 0]);
+    expect(view.lines.map(({ text }) => text)).toEqual([
+      "diff --git a/sample.ts b/sample.ts", "old mode 100644", "new mode 100755",
+    ]);
+  });
+
   it("skips the preamble before applying the display limit and excludes fake hunk headers", () => {
     const patch = [
       `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH] Update sample", "",

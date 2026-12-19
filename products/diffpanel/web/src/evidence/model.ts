@@ -181,8 +181,8 @@ function readDiffBody(
   };
   for (let index = start; index < bodyEnd; index += 1) {
     const text = all[index]!;
-    // A custom mail footer has an exact separator after the patch and at least one signature line.
-    if (hasMailEnvelope && index < last && text === "-- " && !inHunk()) break;
+    // Git also emits this exact separator for a custom signature made solely of blank lines.
+    if (hasMailEnvelope && text === "-- " && !inHunk()) break;
     emit(classify(text, index), text);
   }
 }
