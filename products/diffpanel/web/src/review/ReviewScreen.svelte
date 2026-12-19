@@ -7,6 +7,7 @@
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
+  import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionsInListOrder, decisionsByItem } from "./model";
@@ -194,6 +195,9 @@
 </script>
 
 <div class="frame">
+{#if review.request.visuals?.length}
+  <RoadmapBand {review} {selected} onpick={(itemId) => pick(itemId, true)} />
+{/if}
 {#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
 <div class="split">
   <div class="listpane">
