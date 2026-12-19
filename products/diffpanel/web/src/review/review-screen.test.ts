@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewReply, type StoredReview } from "../lib/api";
+import { ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewClient, type ReviewReply, type StoredReview } from "../lib/api";
+import { reviewPath } from "../lib/route";
+import Shell from "../shell/Shell.svelte";
 import ReviewScreen from "./ReviewScreen.svelte";
 
 // Synthetic review only: the repository is public.
@@ -330,6 +332,55 @@ describe("decision bar", () => {
     expect(document.activeElement?.textContent).toBe("Sample item two");
   });
 
+  it("treats an item ID that names an object property like any other", async () => {
+    const review = stored();
+    review.request.items[0] = { ...review.request.items[0]!, id: "constructor" };
+    review.decisions = createReviewDecisions(review.request, SNAPSHOT);
+    const { client, calls } = fakeDaemon(review);
+    renderScreen(review, client);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    expect(calls).toEqual([{ type: "decide", itemId: "constructor", actionId: "ship" }]);
+  });
+
+  it("settles a saved comment even when the owner opened another item meanwhile", async () => {
+    const review = stored();
+    const { client } = fakeDaemon(review);
+    renderScreen(review, client);
+    const box = () => screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    let release!: () => void;
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.input(box(), { target: { value: "Saved while away." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await fireEvent.click(row("two"));
+    release();
+    await waitFor(() => expect(within(row("one")).getByLabelText("Has a comment")).toBeTruthy());
+    await fireEvent.click(row("one"));
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(count("decided")).toBe("0"));
+    expect(box().value).toBe("");
+  });
+
+  it("returns focus to the comment box after saving a comment", async () => {
+    renderScreen();
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    await fireEvent.input(box, { target: { value: "A note." } });
+    const save = screen.getByRole("button", { name: "Save comment" });
+    save.focus();
+    await fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(box));
+  });
+
   it("is read-only once the review is submitted", () => {
     const review = stored();
     const submitted = reduceReviewDecisions(review.request, review.decisions, { type: "submit", submittedAt: CREATED });
@@ -337,6 +388,48 @@ describe("decision bar", () => {
     renderScreen({ ...review, decisions: submitted.decisions });
     expect((action("Ship it") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement).disabled).toBe(true);
+  });
+});
+
+describe("in the shell", () => {
+  it("does not let a late decision answer replace a snapshot loaded meanwhile", async () => {
+    const review = stored();
+    let current = review;
+    const daemon = fakeDaemon(review);
+    let release!: () => void;
+    const reloads: (() => void)[] = [];
+    const client: ReviewClient & DecisionClient = {
+      listReviews: vi.fn(async () => []),
+      getReview: vi.fn(async () => current),
+      watch: vi.fn((_reviewId, _cursor, handlers) => {
+        reloads.push(() => handlers.onevent({ kind: "reopened", itemId: null, sequence: 9, reviewId: review.request.reviewId, revision: 2, createdAt: CREATED }));
+        return () => undefined;
+      }),
+      applyDecision: vi.fn(async (...args: Parameters<DecisionClient["applyDecision"]>) => {
+        const answer = await daemon.client.applyDecision(...args);
+        await new Promise<void>((resolve) => (release = resolve));
+        return answer;
+      }),
+    };
+    history.replaceState(null, "", reviewPath(review.request.reviewId));
+    try {
+      render(Shell, { client });
+      await waitFor(() => expect(screen.getByRole("group", { name: /^Decision for/ })).toBeTruthy());
+      await fireEvent.click(action("Ship it"));
+      await waitFor(() => expect(release).toBeTypeOf("function"));
+      // Another tab decides item two and this tab loads that newer snapshot before the answer arrives.
+      current = { ...review, decisions: await daemon.client.applyDecision("sample-review", 2, { type: "decide", itemId: "two", actionId: "drop" }) };
+      reloads[0]!();
+      await waitFor(() => expect(count("decided")).toBe("2"));
+      // From here loads never finish, so only the late answer could change the screen.
+      vi.mocked(client.getReview).mockImplementation(() => new Promise(() => undefined));
+      release();
+      await waitFor(() => expect(vi.mocked(client.applyDecision).mock.results[0]!.type).toBe("return"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(count("decided")).toBe("2");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
   });
 });
 

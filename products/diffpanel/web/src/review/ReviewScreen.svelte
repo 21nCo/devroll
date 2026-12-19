@@ -35,12 +35,14 @@
   let busy = $state(false);
   let error = $state<{ itemId: string; message: string } | null>(null);
   /** Unsaved comments by item, kept while the owner looks at other items. */
-  let drafts = $state<Record<string, string>>({});
+  let drafts = $state(new Map<string, string>());
   let pane: HTMLElement | undefined = $state();
 
   function setDraft(itemId: string, text: string | null) {
-    const rest = Object.fromEntries(Object.entries(drafts).filter(([id]) => id !== itemId));
-    drafts = text === null ? rest : { ...rest, [itemId]: text };
+    const next = new Map(drafts);
+    if (text === null) next.delete(itemId);
+    else next.set(itemId, text);
+    drafts = next;
   }
 
   /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
@@ -54,7 +56,9 @@
     if (!pane || !scroller) return;
     const top = parseFloat(getComputedStyle(pane).getPropertyValue("--pin-top")) || 0;
     const gap = pane.getBoundingClientRect().top - top;
-    if (gap < 0) scroller.scrollBy?.({ top: gap });
+    // Above the pinned bar, or below the visible part of the page (the stacked layout puts the list first).
+    const below = pane.getBoundingClientRect().top > scroller.getBoundingClientRect().bottom - 80;
+    if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
   }
 
   const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "already_decided", "not_decided"]);
@@ -64,8 +68,13 @@
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
+    // The comment this change saves: once it is stored, the box shows the stored comment again, unless the
+    // owner typed on while it was being sent.
+    const sent = next.type === "clear" ? null : next.comment ?? "";
     try {
       onupdate(await client.applyDecision(reviewId, revision, next));
+      const draft = drafts.get(next.itemId);
+      if (sent !== null && draft !== undefined && draft.trim() === sent.trim()) setDraft(next.itemId, null);
     } catch (failure) {
       const conflict = failure instanceof ApiError && failure.code !== null && CONFLICTS.has(failure.code);
       error = {
@@ -96,7 +105,7 @@
           {locked}
           {busy}
           error={error?.itemId === item.id ? error.message : null}
-          draft={drafts[item.id] ?? null}
+          draft={drafts.get(item.id) ?? null}
           ondraft={(text) => setDraft(item.id, text)}
           onchange={change}
           onpick={(itemId) => pick(itemId, true)}

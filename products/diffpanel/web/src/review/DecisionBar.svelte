@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { ReviewDecision, ReviewRequestItem } from "diffpanel";
-  import { untrack } from "svelte";
   import type { DecisionChange } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { actionLabel } from "./model";
@@ -52,6 +51,7 @@
 
   function saveComment() {
     if (!decision || locked || busy || commentMissing) return;
+    refocusText = true;
     const text = comment.trim();
     onchange({ type: "change", itemId: item.id, actionId: decision.actionId, ...(text && { comment }) });
   }
@@ -64,14 +64,13 @@
     onchange({ type: "clear", itemId: item.id });
   }
 
-  // When the stored comment changes to what the owner typed (the comment was saved), the box follows it again.
-  // Only a change counts, so text typed while a save is in flight is never dropped.
-  let lastStored = untrack(() => stored);
+  // Saving removes the focused Save button: return focus to the comment box.
+  let textarea: HTMLTextAreaElement | undefined = $state();
+  let refocusText = false;
   $effect(() => {
-    const now = stored;
-    if (now === lastStored) return;
-    lastStored = now;
-    if (untrack(() => draft) === now) ondraft(null);
+    if (commentChanged || !refocusText) return;
+    refocusText = false;
+    if (!document.activeElement || document.activeElement === document.body) textarea?.focus();
   });
 
   // Clearing removes the focused Clear button: keep keyboard focus in the bar.
@@ -118,6 +117,7 @@
     <label class="comment">
       <span class="sr">Comment for the agent</span>
       <textarea
+        bind:this={textarea}
         rows={comment ? 2 : 1}
         {placeholder}
         value={comment}

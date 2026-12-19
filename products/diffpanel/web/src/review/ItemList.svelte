@@ -17,8 +17,10 @@
   let scroller: HTMLElement | undefined = $state();
   // Whenever the selection changes, its row scrolls into view inside the list. Only the list scrolls, never
   // the page around it, so opening a review leaves the owner at its header.
+  // A filter change counts too: the selected row may have been hidden when it was picked.
   $effect(() => {
     const id = selected;
+    void filter;
     if (!scroller || id === null) return;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
     if (!row) return;
