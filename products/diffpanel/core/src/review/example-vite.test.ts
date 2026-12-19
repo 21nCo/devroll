@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { REPORT_BLOCK_TYPES, validateReviewRequest, type ReportBlock } from "../index.js";
+import { inlineReportLinks, REPORT_BLOCK_TYPES, validateReviewRequest, type ReportBlock } from "../index.js";
 
 // A standalone example report for the schema docs to link to: one invented week of an open-source repository.
 const examplePath = new URL("../../../examples/reports/vite-week.json", import.meta.url);
@@ -12,10 +12,13 @@ const CHART_KINDS = ["bar", "line", "stacked", "timeline", "graph"] as const;
 /** Card and decision blocks point at other items, which a review with a single report item does not have. */
 const CROSS_ITEM_BLOCKS = ["report", "decision"] as const;
 
-/** Names of 21n products, routines and people that a public example must not carry, matched as whole words. */
+/**
+ * Names of 21n products, routines and people that a public example must not carry. Each matches at the start of a
+ * word, so plurals, compounds such as 21nCo and identifiers such as iterbar_weekly count too.
+ */
 const PRIVATE_NAMES = [
   "21n", "devroll", "diffpanel", "iterbar", "omr", "outright", "skillplane", "stateplane", "designplane", "pager",
-  "superfunctions", "nucleum", "memotron", "pointron", "rhombus", "deargather", "orca", "hermes", "routine",
+  "superfunctions", "nucleum", "memotron", "pointron", "rhombus", "deargather", "orca", "hermes", "linear-loop",
   "aravind", "sadhana", "thyaravind",
 ];
 
@@ -88,16 +91,21 @@ describe("vite-week example report", () => {
     const { schema, ...rest } = example as { schema: string };
     expect(schema).toBe("diffpanel.review/1");
     const all = strings(rest).join("\n");
-    for (const name of PRIVATE_NAMES) expect(all, name).not.toMatch(new RegExp(`\\b${name}\\b`, "i"));
+    for (const name of PRIVATE_NAMES) expect(all, name).not.toMatch(new RegExp(`(?<![a-z\\d])${name}`, "i"));
   });
 
   it("links only to example.com or the public Vite repository root", () => {
-    // Read decoded strings, so escaped slashes cannot hide a URL; any scheme counts, in any case.
-    const urls = strings(example).flatMap((value) => value.match(/[a-z][a-z\d+.-]*:\/\/[^\s()[\]]+/gi) ?? []);
+    // Read decoded strings, so escaped slashes cannot hide a URL. A string that is a URL is checked whole, inline
+    // links by their full target, and any other scheme://, in any case, as found in the text.
+    const urls = strings(example).flatMap((value) => /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? [value] : [
+      ...inlineReportLinks(value).flatMap((link) => link.url === undefined ? [] : [link.url]),
+      ...(value.match(/[a-z][a-z\d+.-]*:\/\/[^\s()[\]]+/gi) ?? []),
+    ]);
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) {
       const parsedUrl = new URL(url);
-      const exampleHost = parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com";
+      const exampleHost = parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
+        parsedUrl.username === "" && parsedUrl.password === "";
       expect(url === "https://github.com/vitejs/vite" || exampleHost, url).toBe(true);
     }
   });
