@@ -320,6 +320,46 @@ describe("submit", () => {
   });
 });
 
+describe("refusals that race a reload", () => {
+  it("still explains a refused submit when the new revision lands first", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new ApiError(409, "Stale revision", "invalid_revision"));
+    }));
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(refuse).toBeTypeOf("function"));
+    // The agent's revision 3 arrives through the stream and closes the sheet before the refusal comes back.
+    const next = { ...daemon.current, request: { ...daemon.current.request, revision: 3 } };
+    next.decisions = createReviewDecisions(next.request, SNAPSHOT);
+    vi.mocked(daemon.client.getReview).mockResolvedValue(next);
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    refuse();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
+  });
+
+  it("does not show an earlier request's refusal in a confirmation opened again", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new Error("network down"));
+    }));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
+    await fireEvent.click(restButton());
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(popover()).toBeTruthy();
+  });
+});
+
 describe("reopen", () => {
   it("returns a submitted review to open decisions", async () => {
     const daemon = fakeDaemon();
