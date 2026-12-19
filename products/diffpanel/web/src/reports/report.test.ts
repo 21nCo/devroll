@@ -275,6 +275,14 @@ describe("the review screen", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Sample report weekly");
   });
 
+  it("takes a link to the report itself back to its title", async () => {
+    const review = storedReports();
+    review.request.items[0] = report([{ type: "text", text: "Back to [the start](r:weekly)." }]);
+    render(ReviewScreen, { review, onupdate: vi.fn(), onreload: vi.fn() });
+    await fireEvent.click(screen.getByRole("link", { name: "the start" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
+  });
+
   it("opens a review without decisions on its first report, and a link opens its target report", async () => {
     const review = storedReports();
     expect(validateReviewRequest(review.request).valid).toBe(true);

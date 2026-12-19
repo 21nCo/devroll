@@ -70,7 +70,8 @@
   /** Until linked-report navigation lands, a link opens its target item and then shows the anchor it names. */
   async function follow(link: ReportLink, from: string) {
     if (link.to === undefined) return;
-    if (link.to !== from) await pick(link.to, true);
+    // A link to the report itself, with no anchor, goes back to its start.
+    if (link.to !== from || link.at === undefined) await pick(link.to, true);
     if (link.at !== undefined && pane) revealAnchor(pane, link.to, link.at);
   }
 

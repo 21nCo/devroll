@@ -57,6 +57,8 @@
 <style>
   .report { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-bottom: 4px; }
   header { display: grid; gap: 6px; }
+  /* Anchors land below the review's pinned header. */
+  .report :global([id]) { scroll-margin-top: 72px; }
   h2 { display: flex; align-items: center; gap: 8px; font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
   h2:focus { outline: none; }
   .icon-box { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--dp-info-soft); color: var(--dp-info-text); }
