@@ -213,6 +213,16 @@ describe("schema docs page", () => {
     expect(section.getAttribute("aria-labelledby")).toBe(within(section).getByRole("heading").id);
   });
 
+  it("keeps legacy heading bookmarks on their corresponding headings", () => {
+    const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema() });
+
+    for (const section of ["schema", "request", "item-report-item", "bundle", "link", "blocks", "block-chart-timeline", "example"]) {
+      const target = container.querySelector(`#${section}-title`);
+      const heading = container.querySelector(`#heading-${section}`);
+      expect(target?.closest("h1, h2, h3"), `#${section}-title`).toBe(heading);
+    }
+  });
+
   it("shows the pattern a string must match", () => {
     const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema() });
     const createdAt = fieldRow(container.querySelector<HTMLElement>("#request")!, "createdAt");

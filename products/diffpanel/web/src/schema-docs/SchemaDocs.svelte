@@ -11,8 +11,15 @@
 
   const docs = $derived(describeSchema(schema));
   const blockIds = $derived(new Map(docs.blocks.map((block) => [block.title, block.id])));
+  const shapeIds = $derived(new Set([...docs.items, ...docs.blocks].map((shape) => shape.id)));
   const used = $derived(blocksUsed(example.request, docs.blocks.map((block) => block.title)));
   const exampleJson = $derived(JSON.stringify(example.request, null, 2));
+
+  // Keep old heading fragments on the heading text unless a section already owns that ID.
+  function legacyHeadingId(id: string): string | undefined {
+    const legacy = `${id}-title`;
+    return shapeIds.has(legacy) ? undefined : legacy;
+  }
 
   // What each block holds, beside its fields. Fields, types and whether they are required come from the schema; a
   // block without a line here is still listed in full.
@@ -63,7 +70,7 @@
 
 <article class="doc" aria-labelledby="heading-schema">
   <header class="intro">
-    <h1 id="heading-schema">Report schema</h1>
+    <h1 id="heading-schema"><span id="schema-title">Report schema</span></h1>
     <p class="sm muted">
       How any agent or tool sends Diffpanel a review with reports. A request (<code>diffpanel.review/1</code>) holds
       decision items and report items; a report is a list of blocks, a set of reports is a bundle, and links tie them
@@ -82,7 +89,7 @@
   </header>
 
   <section class="card" id="request" aria-labelledby="heading-request">
-    <h2 id="heading-request">Request</h2>
+    <h2 id="heading-request"><span id="request-title">Request</span></h2>
     <p class="sm muted">
       In a roadmap review, a release's optional <code>doneLine</code> describes what completion looks like.
       The <code>done</code> boolean records whether it is complete. An optional graph edge <code>via</code> labels
@@ -93,14 +100,14 @@
 
   {#each docs.items as item (item.id)}
     <section class="card" id={item.id} aria-labelledby="heading-{item.id}">
-      <h2 id="heading-{item.id}">{item.title}</h2>
+      <h2 id="heading-{item.id}"><span id={legacyHeadingId(item.id)}>{item.title}</span></h2>
       {@render fields(item)}
     </section>
   {/each}
 
   {#if docs.bundle}
     <section class="card" id="bundle" aria-labelledby="heading-bundle">
-      <h2 id="heading-bundle">Bundle</h2>
+      <h2 id="heading-bundle"><span id="bundle-title">Bundle</span></h2>
       <p class="sm muted">Set on the request to make its reports one set: <code>main</code> is the entry report, and every other report reaches it through its <code>parent</code> chain.</p>
       {@render fields(docs.bundle)}
     </section>
@@ -108,7 +115,7 @@
 
   {#if docs.link.length}
     <section class="card" id="link" aria-labelledby="heading-link">
-      <h2 id="heading-link">Link</h2>
+      <h2 id="heading-link"><span id="link-title">Link</span></h2>
       <p class="sm muted">A link takes one of these shapes: <code>to</code> is an item ID in the same review and <code>at</code> an anchor inside it; <code>url</code> leaves Diffpanel.</p>
       {#each docs.link as shape (shape.id)}
         <section id={shape.id} aria-labelledby="heading-{shape.id}">
@@ -120,14 +127,14 @@
   {/if}
 
   <section class="card" id="blocks" aria-labelledby="heading-blocks">
-    <h2 id="heading-blocks">Blocks</h2>
+    <h2 id="heading-blocks"><span id="blocks-title">Blocks</span></h2>
     <p class="sm muted">A report's <code>blocks</code> hold any of these, chosen by <code>type</code> (and <code>kind</code> for charts and diagrams).</p>
     <nav aria-label="Block types" class="toc xs">
       {#each docs.blocks as block (block.id)}<a href="#{block.id}"><code>{block.title}</code></a>{/each}
     </nav>
     {#each docs.blocks as block (block.id)}
       <section class="block" id={block.id} aria-labelledby="heading-{block.id}">
-        <h3 id="heading-{block.id}" class="sm"><code>{block.title}</code></h3>
+        <h3 id="heading-{block.id}" class="sm"><code id={legacyHeadingId(block.id)}>{block.title}</code></h3>
         {#if PURPOSE[block.title]}<p class="xs muted">{PURPOSE[block.title]}</p>{/if}
         {@render fields(block)}
       </section>
@@ -135,7 +142,7 @@
   </section>
 
   <section class="card" id="example" aria-labelledby="heading-example">
-    <h2 id="heading-example">Worked example</h2>
+    <h2 id="heading-example"><span id="example-title">Worked example</span></h2>
     <p class="sm muted">
       A standalone report: one invented week in an open-source build tool's repository, as one request with a single
       report item. <a class="json" href={example.url}>Open the example JSON ({example.name})</a>
