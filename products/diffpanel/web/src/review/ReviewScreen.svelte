@@ -5,6 +5,7 @@
   import ReportDetail from "../reports/ReportDetail.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
+  import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
@@ -103,6 +104,9 @@
 </script>
 
 <div class="frame">
+{#if review.request.visuals?.length}
+  <RoadmapBand {review} {selected} onpick={(itemId) => pick(itemId, true)} />
+{/if}
 <div class="split">
   <div class="listpane">
     <ItemList {review} {selected} onpick={pick} />
