@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import type { ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, type Route } from "../lib/route";
+  import ReviewScreen from "../review/ReviewScreen.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
 
@@ -9,7 +10,23 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient; now?: Date } = $props();
+  let { client, now }: { client: ReviewClient & Partial<DecisionClient>; now?: Date } = $props();
+  // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
+  // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
+  let loadCount = 0;
+  const answeredAt = new WeakMap<object, number>();
+  const decisions = $derived.by((): DecisionClient | undefined => {
+    const apply = client.applyDecision?.bind(client);
+    if (!apply) return undefined;
+    return {
+      async applyDecision(reviewId, revision, change) {
+        const before = loadCount;
+        const answer = await apply(reviewId, revision, change);
+        answeredAt.set(answer, before);
+        return answer;
+      },
+    };
+  });
 
   let route = $state<Route>(parseRoute(location.pathname));
   let reviews = $state<ReviewSummary[]>([]);
@@ -60,6 +77,7 @@
           if (target.closed) return;
           failed = false;
           review = latest;
+          loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
           if (latest) {
@@ -217,6 +235,14 @@
       {#if reviewState === "ready" && review}
         <ReviewHeader {review} {stream} />
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
+        {#key review.request.reviewId}
+          <!-- A decision's answer shows at once; the reload after it settles any change that raced with it. -->
+          <ReviewScreen {review} client={decisions} onreload={() => reload()} onupdate={(next) => {
+            if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision &&
+                answeredAt.get(next) === loadCount) review = { ...review, decisions: next };
+            reload();
+          }} />
+        {/key}
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
       {:else if reviewState === "error"}

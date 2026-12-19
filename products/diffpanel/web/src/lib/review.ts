@@ -1,4 +1,4 @@
-import type { ReviewRequest } from "diffpanel";
+import { isDecisionItem, type ReviewRequest } from "diffpanel";
 import type { StoredReview } from "./api.js";
 
 export type DecisionKind = "accept" | "custom" | "later" | "reject";
@@ -11,7 +11,8 @@ export interface Progress {
 }
 
 export function reviewProgress({ request, decisions }: StoredReview): Progress {
-  const items = new Set(request.items.map((item) => item.id));
+  // Report items are read-only: they are never open or decided.
+  const items = new Set(request.items.filter(isDecisionItem).map((item) => item.id));
   const byKind: Record<DecisionKind, number> = { accept: 0, custom: 0, later: 0, reject: 0 };
   let decided = 0;
   for (const decision of decisions.decisions) {

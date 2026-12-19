@@ -1,0 +1,135 @@
+<script lang="ts">
+  import type { ReviewDecisions } from "diffpanel";
+  import { tick, untrack } from "svelte";
+  import { ApiError, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import ItemDetail from "./ItemDetail.svelte";
+  import ItemList from "./ItemList.svelte";
+  import { decisionItems, decisionsByItem } from "./model";
+
+  let { review, client, onupdate, onreload }: {
+    review: StoredReview;
+    /** Absent when this page cannot send decisions; the bar is then read-only. */
+    client?: DecisionClient;
+    /** The daemon accepted a change and answered with the review's decisions. */
+    onupdate: (decisions: ReviewDecisions) => void;
+    /** The review changed under the page: load it again. */
+    onreload: () => void;
+  } = $props();
+
+  const items = $derived(decisionItems(review));
+  const decided = $derived(decisionsByItem(review));
+  const locked = $derived(!client || review.decisions.state === "submitted");
+
+  /** The first open item, otherwise the first item. */
+  const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? null;
+  // The review opens on its first open item, and the selection stays put while the owner decides.
+  let picked = $state<string | null>(untrack(firstOpen));
+  // An item that a new revision removed falls back to the first open item.
+  const selected = $derived(items.some((item) => item.id === picked) ? picked : firstOpen());
+  const item = $derived(items.find((entry) => entry.id === selected));
+  // Keep the fallback once it is shown, so deciding that item does not move the selection on.
+  $effect(() => {
+    if (selected !== picked) picked = selected;
+  });
+
+  let busy = $state(false);
+  let error = $state<{ itemId: string; message: string } | null>(null);
+  /** Unsaved comments by item, kept while the owner looks at other items. */
+  let drafts = $state(new Map<string, string>());
+  let pane: HTMLElement | undefined = $state();
+
+  function setDraft(itemId: string, text: string | null) {
+    const next = new Map(drafts);
+    if (text === null) next.delete(itemId);
+    else next.set(itemId, text);
+    drafts = next;
+  }
+
+  /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
+  async function pick(itemId: string, fromDetail = false) {
+    picked = itemId;
+    error = null;
+    await tick();
+    if (fromDetail) pane?.querySelector<HTMLElement>("#item-title")?.focus({ preventScroll: true });
+    // Bring the item's start into view when the page has scrolled down into the previous item.
+    const scroller = pane?.closest("main");
+    if (!pane || !scroller) return;
+    const top = parseFloat(getComputedStyle(pane).getPropertyValue("--pin-top")) || 0;
+    const gap = pane.getBoundingClientRect().top - top;
+    // Above the pinned bar, or below the visible part of the page (the stacked layout puts the list first).
+    const below = pane.getBoundingClientRect().top > scroller.getBoundingClientRect().bottom - 80;
+    if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
+  }
+
+  const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "already_decided", "not_decided"]);
+
+  async function change(next: DecisionChange) {
+    if (!client || busy) return;
+    const { reviewId, revision } = review.request;
+    busy = true;
+    error = null;
+    // The comment this change saves: once it is stored, the box shows the stored comment again, unless the
+    // owner typed on while it was being sent.
+    const sent = next.type === "clear" ? null : next.comment ?? "";
+    try {
+      onupdate(await client.applyDecision(reviewId, revision, next));
+      const draft = drafts.get(next.itemId);
+      if (sent !== null && draft !== undefined && draft.trim() === sent.trim()) setDraft(next.itemId, null);
+    } catch (failure) {
+      const conflict = failure instanceof ApiError && failure.code !== null && CONFLICTS.has(failure.code);
+      error = {
+        itemId: next.itemId,
+        message: conflict
+          ? "The review changed before this was saved. It is loading again; check the item and decide again."
+          : `Could not save: ${failure instanceof Error ? failure.message : String(failure)}`,
+      };
+      if (conflict) onreload();
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="frame">
+<div class="split">
+  <div class="listpane">
+    <ItemList {review} {selected} onpick={pick} />
+  </div>
+  <div class="detailpane" bind:this={pane}>
+    {#if item}
+      {#key item.id}
+        <ItemDetail
+          {review}
+          {item}
+          decision={decided.get(item.id)}
+          {locked}
+          {busy}
+          error={error?.itemId === item.id ? error.message : null}
+          draft={drafts.get(item.id) ?? null}
+          ondraft={(text) => setDraft(item.id, text)}
+          onchange={change}
+          onpick={(itemId) => pick(itemId, true)}
+        />
+      {/key}
+    {:else}
+      <p class="muted sm">This review has no items.</p>
+    {/if}
+  </div>
+</div>
+</div>
+
+<style>
+  /* The review header's progress bar pins at the top of the page; the list pins under it. */
+  /* The layout follows the width the shell leaves beside its sidebar, not the window's. */
+  .frame { container-type: inline-size; }
+  .split { --pin-top: 56px; display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
+  .listpane { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); }
+  .listpane > :global(*) { flex: 1; min-height: 0; }
+  .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }
+  .detailpane > :global(*) { flex: 1; }
+  @container (max-width: 720px) {
+    .split { grid-template-columns: minmax(0, 1fr); }
+    .listpane { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--dp-border); }
+    .detailpane { padding: 14px 16px 0; min-height: 0; }
+  }
+</style>

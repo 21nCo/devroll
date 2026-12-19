@@ -53,7 +53,7 @@ export type ReviewEvent = {
 export type StreamStatus = "connecting" | "live" | "offline";
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code: string | null = null) {
     super(message);
     this.name = "ApiError";
   }
@@ -70,6 +70,16 @@ export interface ReviewClient {
   }): () => void;
 }
 
+/** One owner decision on an item, sent to the daemon against the revision the owner saw. */
+export type DecisionChange =
+  | { type: "decide" | "change"; itemId: string; actionId: string; comment?: string }
+  | { type: "clear"; itemId: string };
+
+export interface DecisionClient {
+  /** Records the change and returns the review's decisions after it. */
+  applyDecision(reviewId: string, revision: number, change: DecisionChange): Promise<ReviewDecisions>;
+}
+
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
 export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
@@ -80,20 +90,24 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient {
+): ReviewClient & DecisionClient {
+  async function failure(response: Response): Promise<ApiError> {
+    let message = `Diffpanel answered ${response.status}`;
+    let code: string | null = null;
+    try {
+      const body = await response.json() as { error?: { message?: unknown; code?: unknown } };
+      if (typeof body.error?.message === "string") message = body.error.message;
+      if (typeof body.error?.code === "string") code = body.error.code;
+    } catch {
+      // Keep the status message when the body is not JSON.
+    }
+    return new ApiError(response.status, message, code);
+  }
+
   async function getJson<T>(path: string): Promise<T | null> {
     const response = await fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
     if (response.status === 404) return null;
-    if (!response.ok) {
-      let message = `Diffpanel answered ${response.status}`;
-      try {
-        const body = await response.json() as { error?: { message?: unknown } };
-        if (typeof body.error?.message === "string") message = body.error.message;
-      } catch {
-        // Keep the status message when the body is not JSON.
-      }
-      throw new ApiError(response.status, message);
-    }
+    if (!response.ok) throw await failure(response);
     return await response.json() as T;
   }
 
@@ -120,6 +134,16 @@ export function createReviewClient(
         if (event && typeof event === "object" && event.reviewId === reviewId) onevent(event);
       };
       return () => source.close();
+    },
+    async applyDecision(reviewId, revision, { type, ...fields }) {
+      const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${type}`, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ revision, ...fields }),
+        cache: "no-store",
+      });
+      if (!response.ok) throw await failure(response);
+      return await response.json() as ReviewDecisions;
     },
   };
 }
