@@ -1,4 +1,5 @@
 import type { ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
+import type { ReviewBasisCheck } from "../stale/model";
 
 /** One row of GET /api/reviews. */
 export interface ReviewSummary {
@@ -85,11 +86,18 @@ export type DecisionChange =
   | { type: "clear"; itemId: string };
 
 /** A change to the whole review: decide the rest as recommended, submit, or reopen after a submit. */
-export type ReviewChange = { type: "accept-rest" } | { type: "submit" } | { type: "reopen" };
+export type ReviewChange = { type: "accept-rest" } | { type: "submit"; seenStale?: string[] } | { type: "reopen" };
+
+export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck };
 
 export interface DecisionClient {
   /** Records the change and returns the review's decisions after it. */
-  applyDecision(reviewId: string, revision: number, change: DecisionChange | ReviewChange): Promise<ReviewDecisions>;
+  applyDecision(reviewId: string, revision: number, change: DecisionChange | ReviewChange): Promise<DecisionAnswer>;
+}
+
+export interface StaleClient {
+  recheck(reviewId: string, revision: number): Promise<{ decisions: ReviewDecisions; basisCheck: ReviewBasisCheck }>;
+  requestRefresh(reviewId: string, revision: number, itemId: string): Promise<void>;
 }
 
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
@@ -102,7 +110,7 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient {
+): ReviewClient & DecisionClient & StaleClient {
   async function failure(response: Response): Promise<ApiError> {
     let message = `Diffpanel answered ${response.status}`;
     let code: string | null = null;
@@ -121,6 +129,17 @@ export function createReviewClient(
     if (response.status === 404) return null;
     if (!response.ok) throw await failure(response);
     return await response.json() as T;
+  }
+
+  async function postReview(reviewId: string, action: string, body: object): Promise<Response> {
+    const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${action}`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    if (!response.ok) throw await failure(response);
+    return response;
   }
 
   return {
@@ -147,18 +166,17 @@ export function createReviewClient(
       };
       return () => source.close();
     },
-    async applyDecision(reviewId, revision, { type, ...fields }) {
-      const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${type}`, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/json" },
-        body: JSON.stringify({ revision, ...fields }),
-        cache: "no-store",
-      });
-      if (!response.ok) throw await failure(response);
-      // A submit also answers with the bases it re-read; the decisions are the rest of the body.
-      const decisions = await response.json() as ReviewDecisions & { basisCheck?: unknown };
-      delete decisions.basisCheck;
-      return decisions;
+    async applyDecision(reviewId, revision, change) {
+      const { type, ...fields } = change;
+      const answer = await (await postReview(reviewId, type, { revision, ...fields })).json() as DecisionAnswer;
+      if (change.type !== "submit" || change.seenStale === undefined) delete answer.basisCheck;
+      return answer;
+    },
+    async recheck(reviewId, revision) {
+      return await (await postReview(reviewId, "recheck", { revision })).json() as Awaited<ReturnType<StaleClient["recheck"]>>;
+    },
+    async requestRefresh(reviewId, revision, itemId) {
+      await postReview(reviewId, "refresh", { revision, itemId });
     },
   };
 }

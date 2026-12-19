@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { isConflict, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type StaleClient, type StoredReview } from "../lib/api";
+  import type { ReviewBasisCheck } from "../stale/model";
   import ReportDetail from "../reports/ReportDetail.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
@@ -9,10 +10,13 @@
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
 
-  let { review, client, onupdate, onreload }: {
+  let { review, client, basisCheck, basisError, onrefresh, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
+    basisCheck?: ReviewBasisCheck;
+    basisError?: string;
+    onrefresh?: StaleClient["requestRefresh"];
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
@@ -40,6 +44,7 @@
 
   let busy = $state(false);
   let error = $state<{ itemId: string; message: string } | null>(null);
+  let refreshed = $state<{ revision: number; items: Set<string> }>();
   /** Unsaved comments by item, kept while the owner looks at other items. */
   let drafts = $state(new Map<string, string>());
   let pane: HTMLElement | undefined = $state();
@@ -100,6 +105,25 @@
       busy = false;
     }
   }
+
+  async function refresh(itemId: string) {
+    if (!onrefresh || busy || locked) return;
+    const { reviewId, revision } = review.request;
+    busy = true;
+    error = null;
+    try {
+      await onrefresh(reviewId, revision, itemId);
+      const sent = refreshed?.revision === revision ? refreshed.items : [];
+      refreshed = { revision, items: new Set([...sent, itemId]) };
+    } catch (failure) {
+      if (review.request.revision === revision) {
+        error = { itemId, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` };
+        if (isConflict(failure)) onreload();
+      }
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="frame">
@@ -114,6 +138,10 @@
           {review}
           {item}
           decision={decided.get(item.id)}
+          checks={basisCheck?.items.find(({ itemId }) => itemId === item.id)?.checks ?? []}
+          basisError={item.basis.some(({ kind }) => kind === "git" || kind === "linear") ? basisError : undefined}
+          refreshRequested={refreshed?.revision === review.request.revision && refreshed.items.has(item.id)}
+          onrefresh={onrefresh && !locked ? () => void refresh(item.id) : undefined}
           {locked}
           {busy}
           error={error?.itemId === item.id ? error.message : null}

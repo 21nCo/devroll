@@ -1,15 +1,16 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick } from "svelte";
-  import type { DecisionClient, ReviewChange, StoredReview } from "../lib/api";
+  import type { DecisionAnswer, DecisionClient, ReviewChange, StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, json, onjson, onupdate, onreload }: {
+  let { review, client, onrecheck, json, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
+    onrecheck?: () => Promise<DecisionAnswer> | undefined;
     /** The JSON drawer is open. */
     json: boolean;
     onjson: () => void;
@@ -27,6 +28,8 @@
   let confirmRest = $state(false);
   let confirmSubmit = $state(false);
   let busy = $state(false);
+  let checking = $state(false);
+  let checkFailed = $state(false);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
@@ -86,8 +89,8 @@
   }
 
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
-  async function send(change: ReviewChange): Promise<boolean> {
-    if (!client || busy) return false;
+  async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
+    if (!client || busy) return null;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
@@ -96,8 +99,9 @@
     conflicted = false;
     keepThroughState = false;
     try {
-      onupdate(await client.applyDecision(reviewId, revision, change));
-      return true;
+      const answer = await client.applyDecision(reviewId, revision, change);
+      onupdate(answer);
+      return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
       if (stillShown()) {
@@ -106,7 +110,7 @@
         keepThroughState = conflict;
       }
       if (conflict) onreload();
-      return false;
+      return null;
     } finally {
       busy = false;
     }
@@ -146,6 +150,27 @@
     error = null;
     shownFor = review.request.revision;
     confirmSubmit = true;
+    checking = false;
+    checkFailed = false;
+    void checkBeforeSubmit();
+  }
+
+  async function checkBeforeSubmit() {
+    if (!onrecheck || checking) return;
+    const openedAt = opening;
+    checking = true;
+    checkFailed = false;
+    error = null;
+    try {
+      await onrecheck();
+    } catch (failure) {
+      if (confirmSubmit && opening === openedAt) {
+        checkFailed = true;
+        error = `Could not re-check the review: ${failure instanceof Error ? failure.message : String(failure)}`;
+      }
+    } finally {
+      if (opening === openedAt) checking = false;
+    }
   }
 
   async function closeSubmit() {
@@ -157,7 +182,15 @@
   }
 
   async function submit() {
-    if (!decidedCount || !(await send({ type: "submit" }))) return;
+    if (checking || busy || !decidedCount) return;
+    if (checkFailed) return checkBeforeSubmit();
+    const sentAt = opening;
+    const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
+    if (!answer || opening !== sentAt) return;
+    if (answer.state === "open") {
+      error = "More items are stale. Review the updated list before submitting.";
+      return;
+    }
     confirmSubmit = false;
     // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
     await refocus();
@@ -255,7 +288,7 @@
 </div>
 {#if error && !confirmRest && !confirmSubmit}<p class="warn xs failure" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
 {#if confirmSubmit && !submitted}
-  <SubmitSheet {review} {busy} {error} onsubmit={submit} oncancel={closeSubmit} />
+  <SubmitSheet {review} {busy} {checking} {checkFailed} {error} onsubmit={submit} oncancel={closeSubmit} />
 {/if}
 
 <style>
