@@ -50,6 +50,50 @@ function linksOf(block: ReportBlock): ReportLink[] {
   return links.filter((link): link is ReportLink => link !== undefined);
 }
 
+function checkSyntheticData(value: unknown): { urlCount: number; problems: string[] } {
+  let urlCount = 0;
+  const problems: string[] = [];
+  const checkUrl = (url: string, path: string): void => {
+    urlCount += 1;
+    let hostname: string;
+    try {
+      hostname = new URL(url).hostname;
+    } catch {
+      problems.push(`${path}: invalid URL ${url}`);
+      return;
+    }
+    if (hostname !== "example.test") problems.push(`${path}: unexpected URL ${url}`);
+  };
+  const checkText = (text: string, path: string, urlField: boolean): void => {
+    const issueKey = text.match(/\b[A-Z][A-Z0-9]*-\d+\b/);
+    if (issueKey) problems.push(`${path}: unexpected issue key ${issueKey[0]}`);
+    const urls = new Set<string>();
+    if (urlField) {
+      urls.add(text);
+    } else {
+      for (const link of inlineReportLinks(text)) {
+        if (link.url !== undefined) urls.add(link.url);
+      }
+    }
+    // Retain the bare URL scan across the original text, including URLs inside other targets.
+    for (const url of text.match(/https?:\/\/[^\s"()]+/gi) ?? []) urls.add(url);
+    for (const url of urls) checkUrl(url, path);
+  };
+  const visit = (entry: unknown, path: string, urlField = false): void => {
+    if (typeof entry === "string") checkText(entry, path, urlField);
+    else if (Array.isArray(entry)) entry.forEach((item, index) => visit(item, `${path}[${index}]`));
+    else if (typeof entry === "object" && entry !== null) {
+      for (const [key, item] of Object.entries(entry)) {
+        const fieldPath = /^[a-z_$][\w$]*$/i.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+        checkText(key, fieldPath, false);
+        visit(item, fieldPath, key === "url");
+      }
+    }
+  };
+  visit(value, "$");
+  return { urlCount, problems };
+}
+
 describe("the Monday bundle example", () => {
   const request = load();
   const reports = request.items.filter((item): item is ReviewReportItem => item.type === "report");
@@ -139,21 +183,49 @@ describe("the Monday bundle example", () => {
   });
 
   it("holds only synthetic data", () => {
-    // Scan decoded string values, so JSON escapes cannot hide a URL or key.
-    const strings: string[] = [];
-    const collect = (value: unknown): void => {
-      if (typeof value === "string") strings.push(value);
-      else if (Array.isArray(value)) value.forEach(collect);
-      else if (typeof value === "object" && value !== null) Object.entries(value).forEach(([key, entry]) => {
-        strings.push(key);
-        collect(entry);
-      });
-    };
-    collect(JSON.parse(raw));
-    const decoded = strings.join("\n");
-    const urls = decoded.match(/https?:\/\/[^\s"()]+/gi) ?? [];
-    expect(urls.length).toBeGreaterThan(0);
-    for (const url of urls) expect(new URL(url).hostname, url).toBe("example.test");
-    expect(decoded).not.toMatch(/\b[A-Z][A-Z0-9]+-\d+\b/);
+    // Scan decoded keys and values, so JSON escapes cannot hide a URL or issue key.
+    const { urlCount, problems } = checkSyntheticData(JSON.parse(raw));
+    expect(problems).toEqual([]);
+    expect(urlCount).toBeGreaterThan(0);
+  });
+});
+
+describe("the Monday example synthetic-data guard", () => {
+  const outsideUrl = ["https://example.test(note)", "outside.invalid/reports"].join("@");
+  const embeddedUrl = "https://outside.invalid/report";
+  const exampleUrlWithSource = `https://example.test/wiki/Foo_(bar)?source=${embeddedUrl}`;
+
+  it.each([
+    { value: { origin: { url: outsideUrl } }, path: "$.origin.url", url: outsideUrl },
+    { value: { context: [{ url: "https:outside.invalid/x" }] }, path: "$.context[0].url", url: "https:outside.invalid/x" },
+    { value: { rows: [{ link: { url: outsideUrl } }] }, path: "$.rows[0].link.url", url: outsideUrl },
+    { value: { text: `[Report](${outsideUrl})` }, path: "$.text", url: outsideUrl },
+    { value: { text: "[Child](r:sample) and https://outside.invalid/x" }, path: "$.text", url: "https://outside.invalid/x" },
+    { value: { context: [{ url: exampleUrlWithSource }] }, path: "$.context[0].url", url: embeddedUrl },
+    { value: { text: `[Report](${exampleUrlWithSource})` }, path: "$.text", url: embeddedUrl },
+    { value: { ask: `[Source](r:${embeddedUrl})` }, path: "$.ask", url: embeddedUrl },
+  ])("reports the full non-example URL in $path", ({ value, path, url }) => {
+    expect(checkSyntheticData(value).problems).toEqual([`${path}: unexpected URL ${url}`]);
+  });
+
+  it("reports an invalid structured URL at its field path", () => {
+    expect(checkSyntheticData({ origin: { url: "missing-scheme" } }).problems).toEqual([
+      "$.origin.url: invalid URL missing-scheme",
+    ]);
+  });
+
+  it("reports one-letter and longer issue keys in decoded strings and keys", () => {
+    expect(checkSyntheticData(JSON.parse(String.raw`{"items":[{"summary":"Open \u0041-1","TEST2-42":true}]}`)).problems).toEqual([
+      "$.items[0].summary: unexpected issue key A-1",
+      '$.items[0]["TEST2-42"]: unexpected issue key TEST2-42',
+    ]);
+  });
+
+  it("allows lowercase run names, internal links, and example URLs with parentheses", () => {
+    expect(checkSyntheticData({
+      run: "example-run-7",
+      origin: { url: "https://example.test/reports/weekly(7)" },
+      text: "See [Report](https://example.test/wiki/Foo_(bar)) or [Child](r:sample).",
+    }).problems).toEqual([]);
   });
 });
