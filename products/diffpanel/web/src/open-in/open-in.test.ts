@@ -31,7 +31,7 @@ afterEach(() => {
 
 describe("Open in", () => {
   it("uses the saved CLI editor and offers only detected editors and the copy action", async () => {
-    render(OpenIn, { ...file, repository: "https://github.com/example/demo.git", host, repositories, onsettings: vi.fn() });
+    render(OpenIn, { ...file, path: `./${path}`, repository: "https://github.com/example/demo.git", host, repositories, onsettings: vi.fn() });
     const primary = screen.getByRole<HTMLAnchorElement>("link", { name: "Open in Cursor" });
     expect(primary.getAttribute("href")).toBe(cursorLink);
     const follow = vi.fn((event: Event) => {
@@ -42,7 +42,7 @@ describe("Open in", () => {
     await fireEvent.click(primary);
     expect(follow).toHaveBeenCalledOnce();
 
-    const trigger = screen.getByRole("button", { name: "More ways to open src/a #.ts:12" });
+    const trigger = screen.getByRole("button", { name: "More ways to open ./src/a #.ts:12" });
     const menu = document.getElementById(trigger.getAttribute("popovertarget")!)!;
     expect(menu.getAttribute("popover")).toBe("auto");
     expect(within(menu).getAllByRole("link", { hidden: true }).map((link) => link.getAttribute("href"))).toEqual([cursorLink, codeLink]);
@@ -84,6 +84,12 @@ describe("Open in", () => {
       + "--- a/src/main.ts\n+++ b/src/main.ts\n@@ -2 +7 @@\n-c\n+d";
     expect(diffView(patch, MAX_DIFF_LINES, "src/main.ts").openLine).toBe(7);
     expect(diffView(patch, MAX_DIFF_LINES, "src/missing.ts").openLine).toBe(1);
+
+    const quoted = String.raw`--- "a/src/caf\303\251.ts"` + "\n"
+      + String.raw`+++ "b/src/caf\303\251.ts"` + "\n@@ -2 +10 @@\n-old\n+new";
+    expect(diffView(`${patch}\n${quoted}`, MAX_DIFF_LINES, "./src/café.ts").openLine).toBe(10);
+    const mnemonic = "--- i/src/main.ts\n+++ w/src/main.ts\n@@ -2 +7 @@\n-c\n+d";
+    expect(diffView(mnemonic, MAX_DIFF_LINES, "src/main.ts").openLine).toBe(7);
   });
 
   it("keeps a review path from resolving outside the host checkout", () => {
@@ -133,6 +139,7 @@ describe("Settings from a review", () => {
       const client: ReviewClient = { listReviews: async () => [], getReview: async () => review, watch: () => () => {} };
       const missing = { repository, folder: null, source: null };
       let current = host;
+      let preferred: HostInfo["currentEditor"] = null;
       let folders: { repositories: { repository: string; folder: string | null; source: string | null }[] } = {
         repositories: [missing],
       };
@@ -143,8 +150,11 @@ describe("Settings from a review", () => {
           return Response.json(current);
         }
         if (url === "/api/settings") {
-          current = { ...current, currentEditor: JSON.parse(String(init?.body)).editor };
-          return Response.json({ kind: "diffpanel.settings/1", editor: current.currentEditor, currentEditor: current.currentEditor });
+          if (init?.method === "PUT") {
+            preferred = JSON.parse(String(init.body)).editor;
+            current = { ...current, currentEditor: preferred };
+          }
+          return Response.json({ kind: "diffpanel.settings/1", editor: preferred, currentEditor: current.currentEditor });
         }
         if (url === "/api/repositories") return Response.json(folders);
         if (url === "/api/repositories/folder") {
@@ -162,8 +172,18 @@ describe("Settings from a review", () => {
       const settings = within(screen.getByRole("dialog", { name: "Settings" }));
       expect(settings.getByText(/cursor on PATH/)).toBeTruthy();
       expect(settings.getByText(/App · .*Visual Studio Code/)).toBeTruthy();
-      await fireEvent.click(settings.getByRole("radio", { name: "VS Code" }));
-      await waitFor(() => expect(settings.getByRole<HTMLInputElement>("radio", { name: "VS Code" }).checked).toBe(true));
+      expect(settings.getByText("Automatic default · Cursor")).toBeTruthy();
+      const cursor = settings.getByRole<HTMLInputElement>("radio", { name: "Cursor" });
+      await waitFor(() => expect(cursor.getAttribute("aria-disabled")).toBeNull());
+      expect(cursor.checked).toBe(false);
+      await fireEvent.click(cursor);
+      await waitFor(() => expect(cursor.checked).toBe(true));
+      expect(fetcher).toHaveBeenCalledWith("/api/settings", expect.objectContaining({ method: "PUT", body: '{"editor":"cursor"}' }));
+
+      const code = settings.getByRole<HTMLInputElement>("radio", { name: "VS Code" });
+      await waitFor(() => expect(code.getAttribute("aria-disabled")).toBeNull());
+      await fireEvent.click(code);
+      await waitFor(() => expect(code.checked).toBe(true));
       expect(fetcher).toHaveBeenCalledWith("/api/settings", expect.objectContaining({ method: "PUT", body: '{"editor":"vscode"}' }));
       const before = settings.getByText(/Detected on this machine by Diffpanel CLI/).textContent;
       const rescan = settings.getByRole("button", { name: "Rescan" });
@@ -196,9 +216,11 @@ describe("Settings from a review", () => {
         .toBe("vscode://file/work/other/src/main.ts:7");
 
       current = { ...current, currentEditor: "cursor" };
+      preferred = "cursor";
+      folders = { repositories: [{ repository, folder: "/work/another-tab", source: "set" }] };
       await fireEvent.focus(window);
-      expect((await screen.findByRole("link", { name: "Open in Cursor" })).getAttribute("href"))
-        .toBe("cursor://file/work/other/src/main.ts:7");
+      await waitFor(() => expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
+        .toBe("cursor://file/work/another-tab/src/main.ts:7"));
     } finally {
       for (const key of Object.keys(methods)) {
         if (native[key]) Object.defineProperty(prototype, key, native[key]);

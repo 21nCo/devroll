@@ -216,7 +216,10 @@
     const onpop = () => (route = parseRoute(location.pathname));
     const onfocus = () => {
       void loadList();
-      if (activeId || settingsOpen) void hostSession?.refreshHost();
+      if (activeId || settingsOpen) {
+        void hostSession?.refreshHost();
+        void hostSession?.refreshFolders();
+      }
     };
     const onvisibility = () => {
       if (!active) return;

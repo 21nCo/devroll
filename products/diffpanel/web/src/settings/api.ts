@@ -7,10 +7,16 @@ export interface RepositoryFolder {
   source: "set" | "found" | null;
 }
 
+interface EditorSettings {
+  editor: EditorId | null;
+  currentEditor: EditorId | null;
+}
+
 export interface HostClient {
   getHost(): Promise<HostInfo>;
+  getSettings(): Promise<EditorSettings>;
   rescan(): Promise<HostInfo>;
-  setEditor(editor: EditorId): Promise<Pick<HostInfo, "currentEditor">>;
+  setEditor(editor: EditorId): Promise<EditorSettings>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
   setFolder(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
 }
@@ -26,6 +32,7 @@ export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(
 
   return {
     getHost: () => request("/api/host"),
+    getSettings: () => request("/api/settings"),
     rescan: () => request("/api/host/rescan", "POST"),
     setEditor: (editor) => request("/api/settings", "PUT", { editor }),
     getRepositories: () => request("/api/repositories"),

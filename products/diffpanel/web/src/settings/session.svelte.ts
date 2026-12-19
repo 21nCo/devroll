@@ -5,6 +5,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 export class HostSession {
   host = $state<HostInfo | null>(null);
+  preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
   editorError = $state<string | null>(null);
   folderError = $state<string | null>(null);
@@ -21,7 +22,11 @@ export class HostSession {
       this.#refreshEditors = true;
       return;
     }
-    return this.updateHost(() => this.client.getHost());
+    return this.updateHost(async () => {
+      const [host, settings] = await Promise.all([this.client.getHost(), this.client.getSettings()]);
+      this.preferredEditor = settings.editor;
+      return host;
+    });
   }
 
   rescan() {
@@ -31,8 +36,9 @@ export class HostSession {
   setEditor(editor: EditorId) {
     const host = this.host;
     if (host) return this.updateHost(async () => {
-      const { currentEditor } = await this.client.setEditor(editor);
-      return { ...host, currentEditor };
+      const saved = await this.client.setEditor(editor);
+      this.preferredEditor = saved.editor;
+      return { ...host, currentEditor: saved.currentEditor };
     });
   }
 

@@ -104,9 +104,44 @@ export interface DiffView {
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
 
-function patchPath(oldHeader: string, newHeader: string): string {
-  const oldPath = oldHeader.slice(4).split("\t", 1)[0]!.replace(/^"(.*)"$/, "$1");
-  const newPath = newHeader.slice(4).split("\t", 1)[0]!.replace(/^"(.*)"$/, "$1");
+/** The initial dot segment is common in evidence paths from command output. */
+export function relativeEvidencePath(path: string): string {
+  return path.replace(/^(?:\.\/)+/, "");
+}
+
+const GIT_PATH_ESCAPES: Record<string, number> = {
+  '"': 34, "\\": 92, a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
+};
+
+function patchHeaderPath(header: string): string | null {
+  const path = header.slice(4).split("\t", 1)[0]!;
+  if (!path.startsWith('"')) return path;
+  if (!path.endsWith('"')) return null;
+  // Git quotes unusual bytes using C escapes, including the individual UTF-8 bytes of a Unicode filename.
+  const quoted = path.slice(1, -1);
+  const encode = new TextEncoder();
+  const bytes: number[] = [];
+  let offset = 0;
+  for (const match of quoted.matchAll(/\\([0-3][0-7]{2}|[^])/g)) {
+    const escape = match[1]!;
+    const byte = escape.length === 3 ? Number.parseInt(escape, 8) : GIT_PATH_ESCAPES[escape];
+    if (byte === undefined) return null;
+    for (const value of encode.encode(quoted.slice(offset, match.index))) bytes.push(value);
+    bytes.push(byte);
+    offset = match.index + match[0].length;
+  }
+  for (const value of encode.encode(quoted.slice(offset))) bytes.push(value);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return null;
+  }
+}
+
+function patchPath(oldHeader: string, newHeader: string): string | null {
+  const oldPath = patchHeaderPath(oldHeader);
+  const newPath = patchHeaderPath(newHeader);
+  if (oldPath === null || newPath === null) return null;
   const path = newPath === "/dev/null" ? oldPath : newPath;
   const prefixed = (oldPath.startsWith("a/") || oldPath === "/dev/null") &&
     (newPath.startsWith("b/") || newPath === "/dev/null");
@@ -125,8 +160,10 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
   const firstHunk = all.findIndex((text) => text.startsWith("@@"));
   let openLine: number | null = null;
-  let firstUnlabelledLine: number | null = null;
-  let sawFileHeader = false;
+  let firstLine: number | null = null;
+  let fileCount = 0;
+  let awaitingHeader = false;
+  const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
   let inTargetFile = false;
   let additions = 0;
   let removals = 0;
@@ -145,12 +182,14 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
       const start = Number(counts?.[2]);
       if (Number.isSafeInteger(start)) {
         if (inTargetFile) openLine ??= Math.max(1, start);
-        if (!sawFileHeader) firstUnlabelledLine ??= Math.max(1, start);
+        firstLine ??= Math.max(1, start);
+        awaitingHeader = false;
       }
       return { kind: "hunk", text };
     }
     if (text.startsWith("diff ")) {
-      sawFileHeader = true;
+      fileCount += 1;
+      awaitingHeader = true;
       inTargetFile = false;
       oldLeft = newLeft = null;
       return { kind: "meta", text };
@@ -158,8 +197,9 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     if (!inHunk()) {
       const next = all[index + 1];
       if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
-        sawFileHeader = true;
-        inTargetFile = patchPath(text, next) === path;
+        if (!awaitingHeader) fileCount += 1;
+        awaitingHeader = false;
+        inTargetFile = patchPath(text, next) === targetPath;
         afterOldHeader = true;
         return { kind: "meta", text };
       }
@@ -184,7 +224,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     if (newLeft !== null) newLeft -= 1;
     return { kind: "context", text };
   });
-  return { lines: lines.slice(0, limit), openLine: openLine ?? (sawFileHeader ? 1 : firstUnlabelledLine ?? 1), additions, removals, hidden: Math.max(0, lines.length - limit) };
+  return { lines: lines.slice(0, limit), openLine: openLine ?? (fileCount <= 1 ? firstLine ?? 1 : 1), additions, removals, hidden: Math.max(0, lines.length - limit) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";

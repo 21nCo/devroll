@@ -1,7 +1,7 @@
 /// <reference lib="es2024.string" />
 import { getContext, setContext } from "svelte";
 import { editorLink, type EditorId } from "diffpanel";
-import { githubRepository } from "../evidence/model";
+import { githubRepository, relativeEvidencePath } from "../evidence/model";
 import type { RepositoryFolder } from "../settings/api";
 import type { HostSession } from "../settings/session.svelte";
 
@@ -38,7 +38,8 @@ export function repositoryName(reference: string | undefined): string | undefine
   return undefined;
 }
 
-export function checkoutPath(repositories: readonly RepositoryFolder[], repo: string | undefined, path: string): string | null {
+export function checkoutPath(repositories: readonly RepositoryFolder[], repo: string | undefined, evidencePath: string): string | null {
+  const path = relativeEvidencePath(evidencePath);
   const folder = repositories.find((entry) => entry.repository.toLowerCase() === repo?.toLowerCase())?.folder;
   // Requests name files relative to a checkout. Only host-provided POSIX folders are used for editor links.
   if (!folder?.startsWith("/") || !path.isWellFormed() || /[\\\0]/.test(path) ||

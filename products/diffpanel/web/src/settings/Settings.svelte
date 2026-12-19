@@ -18,6 +18,8 @@
   let folder = $state("");
   let folderInput: HTMLInputElement | undefined = $state();
   const host = $derived(session.host);
+  const picked = $derived(host?.editors.find((editor) => editor.id === session.preferredEditor)?.id);
+  const automatic = $derived(host?.editors.find((editor) => editor.id === host.currentEditor)?.name);
   const scanTime = $derived(host && new Date(host.scannedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
   const repositories = $derived.by(() => {
     const entries = new Map(session.repositories?.map((entry) => [entry.repository.toLowerCase(), entry]));
@@ -39,7 +41,7 @@
     const input = event.currentTarget as HTMLInputElement;
     input.checked = false;
     const saved = [...(input.form?.elements ?? [])].find(
-      (control): control is HTMLInputElement => control instanceof HTMLInputElement && control.name === titleId && control.value === host?.currentEditor,
+      (control): control is HTMLInputElement => control instanceof HTMLInputElement && control.name === titleId && control.value === picked,
     );
     if (saved) saved.checked = true;
     void session.setEditor(id);
@@ -88,10 +90,13 @@
       {#if host}
         <p class="xs muted">Detected on this machine by {hostName} · last scan {scanTime}</p>
         {#if host.editors.length}
+          {#if !picked && automatic}
+            <p class="xs muted">Automatic default · {automatic}</p>
+          {/if}
           <form aria-label="Default editor" class="editor-list">
             {#each host.editors as editor (editor.id)}
-              <label class:selected={host.currentEditor === editor.id}>
-                <input type="radio" name={titleId} value={editor.id} checked={host.currentEditor === editor.id}
+              <label class:selected={picked === editor.id}>
+                <input type="radio" name={titleId} value={editor.id} checked={picked === editor.id}
                   aria-label={editor.name} aria-describedby={`${titleId}-${editor.id}-found`} aria-disabled={session.editorBusy || undefined} onchange={(event) => changeEditor(event, editor.id)} />
                 <span>{editor.name}</span>
                 <span id={`${titleId}-${editor.id}-found`} class="xs muted mono">{foundHow(editor)}</span>
