@@ -45,7 +45,6 @@
   let review = $state<StoredReview | null>(null);
   let basisCheck = $state<ReviewBasisCheck>();
   let basisError = $state<string>();
-  let basisVersion = 0;
   let reviewState = $state<"idle" | "loading" | "ready" | "missing" | "error">("idle");
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
@@ -60,7 +59,7 @@
   interface Active {
     reviewId: string;
     closed: boolean;
-    loading: boolean;
+    loading: Promise<boolean> | null;
     again: boolean;
     stop: (() => void) | null;
     retry: ReturnType<typeof setTimeout> | null;
@@ -73,23 +72,23 @@
     if (!target || target.closed) return;
     if (target.loading) {
       target.again = true;
-      return;
+      return target.loading;
     }
-    void load(target);
+    target.loading = Promise.resolve().then(() => load(target));
+    return target.loading;
   }
 
   async function load(target: Active) {
-    target.loading = true;
     if (target.retry) clearTimeout(target.retry);
     target.retry = null;
     let failed = false;
     try {
+      if (target.closed) return false;
       do {
         target.again = false;
         try {
-          const beforeCheck = basisVersion;
           const latest = await client.getReview(target.reviewId);
-          if (target.closed) return;
+          if (target.closed) return false;
           failed = false;
           const previous = review;
           const sameRevision = latest?.request.revision === previous?.request.revision;
@@ -97,10 +96,7 @@
             basisCheck = undefined;
             basisError = undefined;
           }
-          // A GET in flight when a basis check completed can still carry the stale list from before it.
-          review = latest && previous && sameRevision && latest.decisions.state === "open" && beforeCheck !== basisVersion
-            ? { ...latest, decisions: { ...latest.decisions, stale: previous.decisions.stale } }
-            : latest;
+          review = latest;
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
@@ -109,16 +105,17 @@
             openStream(target, latest.cursor);
           }
         } catch (error) {
-          if (target.closed) return;
+          if (target.closed) return false;
           failed = true;
           reviewError = message(error);
           if (!review) reviewState = "error";
         }
       } while (target.again && !target.closed);
     } finally {
-      target.loading = false;
+      target.loading = null;
     }
     if (failed) scheduleRetry(target);
+    return !failed;
   }
 
   function scheduleRetry(target: Active) {
@@ -201,19 +198,11 @@
       review = { ...review, decisions: answer };
       loadCount += 1;
     }
-    if (checked) appliedBasis(checked, answer.stale);
-    reload();
-  }
-
-  /** A basis answer can update freshness separately from decisions or replies loaded while it was pending. */
-  function appliedBasis(checked: ReviewBasisCheck, stale: string[]) {
-    basisCheck = checked;
-    basisError = undefined;
-    basisVersion += 1;
-    if (review?.decisions.state === "open") {
-      review = { ...review, decisions: { ...review.decisions, stale } };
-      loadCount += 1;
+    if (checked) {
+      basisCheck = checked;
+      basisError = undefined;
     }
+    return reload();
   }
 
   /** Share the page-open and Submit checks when they overlap on the same revision. */
@@ -223,15 +212,19 @@
     const { reviewId, revision } = review.request;
     if (target.checking?.revision === revision) return target.checking.promise;
     const stillShowing = () => active === target && review?.request.revision === revision && review.decisions.state === "open";
-    const promise = client.recheck(reviewId, revision).then(({ decisions, basisCheck }) => {
-      if (stillShowing()) {
-        appliedBasis(basisCheck, decisions.stale);
-        reload(target);
-      }
+    const promise = client.recheck(reviewId, revision).then(async ({ basisCheck: checked }) => {
+      if (!stillShowing()) return;
+      // Read after the check commits so a concurrent GET or a newer check cannot replace the confirmation list.
+      const loaded = await reload(target);
+      if (!stillShowing()) return;
+      if (!loaded) throw new Error("Could not load the review after checking its basis.");
+      basisCheck = checked;
+      basisError = undefined;
     }).catch((failure: unknown) => {
       if (stillShowing()) {
-        if (isConflict(failure)) reload(target);
-        else basisError = message(failure);
+        const conflict = isConflict(failure);
+        basisError = conflict ? "The review changed during the check." : message(failure);
+        if (conflict) reload(target);
       }
       throw failure;
     }).finally(() => {
@@ -299,7 +292,7 @@
       });
       return;
     }
-    const target: Active = { reviewId, closed: false, loading: false, again: false, stop: null, retry: null, delay: RETRY_MIN_MS };
+    const target: Active = { reviewId, closed: false, loading: null, again: false, stop: null, retry: null, delay: RETRY_MIN_MS };
     active = target;
     untrack(() => {
       review = null;

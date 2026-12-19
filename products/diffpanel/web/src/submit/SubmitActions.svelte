@@ -16,7 +16,7 @@
     json: boolean;
     onjson: () => void;
     /** The daemon accepted a change and answered with the review's decisions. */
-    onupdate: (decisions: ReviewDecisions) => void;
+    onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
     /** The review changed under the page: load it again. */
     onreload: () => void;
   } = $props();
@@ -101,7 +101,8 @@
     keepThroughState = false;
     try {
       const answer = await client.applyDecision(reviewId, revision, change);
-      onupdate(answer);
+      const updated = onupdate(answer);
+      if (change.type === "submit" && answer.state === "open") await updated;
       return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);

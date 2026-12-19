@@ -132,7 +132,7 @@
     {#if stale && !locked}
       <p class="xs muted">Decide anyway below. The decision is marked as made on stale evidence.</p>
     {/if}
-    <DecisionBar {item} {decision} {locked} {busy} {error} {draft} {ondraft} {onchange} />
+    <DecisionBar {item} {decision} {stale} {locked} {busy} {error} {draft} {ondraft} {onchange} />
     {#if !locked && nextId}
       <div class="row xs">
         <span class="grow"></span>
