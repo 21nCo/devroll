@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { StoredReview } from "../lib/api";
 import ReviewScreen from "../review/ReviewScreen.svelte";
 import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
+import { layoutGraph } from "./graph";
 
 /** Synthetic roadmap. The legacy version uses a report item and omits both added fields. */
 function roadmap({ legacy = false, visuals = true }: { legacy?: boolean; visuals?: boolean } = {}): ReviewRequest {
@@ -44,9 +45,9 @@ function roadmap({ legacy = false, visuals = true }: { legacy?: boolean; visuals
           { releaseId: "summer", nodes: ["parser"] },
           { releaseId: "autumn", nodes: ["reader", "notes"] },
         ],
-        externals: [{ id: "upstream", title: "EXAMPLE-1 Upstream change" }],
+        externals: [{ id: "upstream", title: "EXAMPLE-1 Upstream change", url: "https://example.test/issues/1" }],
         edges: [
-          { from: "upstream", to: "parser", kind: "blocks", ...(!legacy && { via: "EXAMPLE-1 blocks EXAMPLE-2" }) },
+          { from: "upstream", to: "parser", kind: "blocks", ...(!legacy && { via: "Source link EXAMPLE-1" }) },
           { from: "parser", to: "reader", kind: "blocks" },
           { from: "reader", to: "winter", kind: "blocks" },
         ],
@@ -59,14 +60,14 @@ function roadmap({ legacy = false, visuals = true }: { legacy?: boolean; visuals
   };
 }
 
-function show(request = roadmap(), container?: HTMLElement) {
+function show(request = roadmap(), target?: HTMLElement) {
   const result = validateReviewRequest(request);
   if (!result.valid) throw new Error(result.errors.join("\n"));
   const review: StoredReview = {
     request: result.request, decisions: createReviewDecisions(result.request, "0".repeat(64)),
     progress: [], replies: [], cursor: 0,
   };
-  return render(ReviewScreen, { props: { review, onupdate: vi.fn(), onreload: vi.fn() }, ...(container && { container }) });
+  return render(ReviewScreen, { props: { review, onupdate: vi.fn(), onreload: vi.fn() }, target });
 }
 
 const band = () => screen.getByRole("region", { name: "Roadmap" });
@@ -83,18 +84,69 @@ it("puts nodes in release lanes and draws directed dependencies, including an ex
   const summer = within(graph()).getByRole("region", { name: "Summer release" });
   const autumn = within(graph()).getByRole("region", { name: "Autumn release" });
   expect(within(summer).getByRole("button", { name: "Ship the parser" })).toBeTruthy();
-  expect(within(summer).getByText("EXAMPLE-1 Upstream change")).toBeTruthy();
+  expect(within(summer).getByRole("link", { name: "EXAMPLE-1 Upstream change" }).getAttribute("href")).toBe("https://example.test/issues/1");
   expect(within(autumn).getByRole("button", { name: "Move the reader" })).toBeTruthy();
   expect(within(graph()).getByRole("region", { name: "Winter release" })).toBeTruthy();
   const arrows = Array.from(graph().querySelectorAll("path[data-from]"), (path) => [
-    path.getAttribute("data-from"), path.getAttribute("data-to"), path.getAttribute("d"), path.querySelector("title")?.textContent,
+    path.getAttribute("data-from"), path.getAttribute("data-to"), path.getAttribute("marker-end"), path.querySelector("title")?.textContent,
   ]);
   expect(arrows).toEqual([
-    ["upstream", "parser", expect.stringMatching(/^M.+/), "EXAMPLE-1 blocks EXAMPLE-2"],
-    ["parser", "reader", expect.stringMatching(/^M.+/), "Ship the parser blocks Move the reader"],
-    ["reader", "winter", expect.stringMatching(/^M.+/), "Move the reader blocks Winter release"],
+    ["upstream", "parser", expect.stringMatching(/^url\(#.+-arrow\)$/), "Source link EXAMPLE-1"],
+    ["parser", "reader", expect.stringMatching(/^url\(#.+-arrow\)$/), "Ship the parser blocks Move the reader"],
+    ["reader", "winter", expect.stringMatching(/^url\(#.+-arrow\)$/), "Move the reader blocks Winter release"],
   ]);
   expect(within(band()).getByText("Dependencies (3)")).toBeTruthy();
+  expect(within(band()).getByText("EXAMPLE-1 Upstream change blocks Ship the parser")).toBeTruthy();
+  expect(within(band()).getByText("Source link EXAMPLE-1")).toBeTruthy();
+});
+
+it("routes dependencies between wrapped rows and releases without sharing routing channels", () => {
+  const request = roadmap();
+  const visual = request.visuals!.find((entry) => entry.type === "graph")!;
+  for (const id of ["helper-one", "helper-two", "helper-three"]) {
+    visual.externals.push({ id, title: id });
+  }
+  visual.lanes[0]!.nodes.push("helper-one", "helper-two", "helper-three", "upstream");
+  visual.edges.push({ from: "helper-one", to: "notes", kind: "blocks" });
+  const { lanes, edges } = layoutGraph(request, visual);
+  const positions = new Map(lanes.flatMap(({ nodes }) => nodes.map((node) => [node.id, node] as const)));
+  const right = Math.max(...[...positions.values()].map(({ x, w }) => x + w));
+  const columns = new Set<number>();
+  for (const { from, to, path } of edges.filter(({ to }) => to !== "winter")) {
+    const source = positions.get(from)!;
+    const target = positions.get(to)!;
+    const coordinates = path.match(/^M([^,]+),(\S+) V(\S+) H(\S+) V(\S+) H(\S+) V(\S+)$/);
+    expect(coordinates).not.toBeNull();
+    const [start, bottom, rail, column, arrival, end, top] = coordinates!.slice(1).map(Number) as
+      [number, number, number, number, number, number, number];
+    expect(start).toBeGreaterThan(source.x);
+    expect(start).toBeLessThan(source.x + source.w);
+    expect(bottom).toBeGreaterThan(source.y);
+    expect(rail).toBeGreaterThan(bottom);
+    expect(column).toBeGreaterThan(right);
+    expect(arrival).toBeLessThan(top);
+    expect(end).toBeGreaterThan(target.x);
+    expect(end).toBeLessThan(target.x + target.w);
+    expect(top).toBe(target.y);
+    columns.add(column);
+  }
+  expect(columns.size).toBe(3);
+});
+
+it("keeps dependencies whose external endpoints were declared in another graph", () => {
+  const request = roadmap();
+  const visual = request.visuals!.find((entry) => entry.type === "graph")!;
+  visual.edges.push({ from: "unplaced", to: "other-external", kind: "blocks" });
+  visual.externals.push({ id: "unplaced", title: "Unplaced issue" });
+  request.visuals!.push({
+    type: "graph", lanes: [], edges: [],
+    externals: [{ id: "other-external", title: "Issue from another graph" }],
+  });
+  expect(validateReviewRequest(request).valid).toBe(true);
+  const { lanes, edges } = layoutGraph(request, visual);
+  expect(lanes.find(({ title }) => title === "Outside releases")?.nodes.map(({ id }) => id))
+    .toEqual(["unplaced", "other-external"]);
+  expect(edges.at(-1)?.relationship).toBe("Unplaced issue blocks Issue from another graph");
 });
 
 it("selects, focuses and reveals a node's item in the review screen", async () => {

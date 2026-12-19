@@ -3,34 +3,52 @@ import type { ReviewRequest } from "diffpanel";
 export type Visual = NonNullable<ReviewRequest["visuals"]>[number];
 export type GraphVisual = Extract<Visual, { type: "graph" }>;
 export type TimelineVisual = Extract<Visual, { type: "timeline" }>;
-export type Release = NonNullable<ReviewRequest["releases"]>[number];
 
 const LANE_LABEL = 176;
 const NODE_WIDTH = 174;
 const NODE_HEIGHT = 38;
-const GAP = 28;
-const ROW_HEIGHT = 70;
+const COLUMN_GAP = 28;
 const COLUMNS = 4;
 const PADDING = 12;
-const EDGE_GUTTER = 32;
+const ROUTE_GAP = 6;
 
-type Box = { x: number; y: number; w: number };
-type Node = { id: string; title: string; item: boolean };
-type Lane = { id: string | null; title: string; y: number; height: number; nodes: (Node & Box)[] };
+type Node = { id: string; title: string; item: boolean; url?: string };
+type Row = { above: number; below: number; y: number };
+type Slot = { x: number; width: number; row: Row; ports: number };
+type Lane = { id: string | null; title: string; rows: Row[]; nodes: { node: Node; slot: Slot }[] };
+
+function graphNodes(request: ReviewRequest, graph: GraphVisual): Map<string, Node> {
+  const nodes = new Map<string, Node>(request.items.map(({ id, title }) => [id, { id, title, item: true }]));
+  for (const issue of graph.externals) nodes.set(issue.id, { ...issue, item: false });
+
+  // The request validator resolves external IDs across all graph blocks.
+  const needed = new Set(graph.lanes.flatMap(({ nodes }) => nodes));
+  for (const { from, to } of graph.edges) {
+    needed.add(from);
+    needed.add(to);
+  }
+  for (const visual of request.visuals ?? []) {
+    if (visual.type !== "graph") continue;
+    for (const issue of visual.externals) {
+      if (needed.has(issue.id)) nodes.set(issue.id, { ...issue, item: false });
+    }
+  }
+  return nodes;
+}
 
 /** Keep the producer's placement. An unplaced endpoint joins the first lane it links to, or the outside lane. */
 export function layoutGraph(request: ReviewRequest, graph: GraphVisual) {
   const releases = request.releases ?? [];
-  const nodes = new Map<string, Node>();
-  for (const item of request.items) nodes.set(item.id, { id: item.id, title: item.title, item: true });
-  for (const issue of graph.externals) nodes.set(issue.id, { id: issue.id, title: issue.title, item: false });
+  const nodes = graphNodes(request, graph);
   const laneNodes = new Map(releases.map(({ id }) => [id, [] as Node[]]));
   const placed = new Map<string, string>();
   for (const lane of graph.lanes) {
+    const entries = laneNodes.get(lane.releaseId);
+    if (!entries) continue;
     for (const id of lane.nodes) {
       const node = nodes.get(id);
       if (!node || placed.has(id)) continue;
-      laneNodes.get(lane.releaseId)?.push(node);
+      entries.push(node);
       placed.set(id, lane.releaseId);
     }
   }
@@ -51,64 +69,68 @@ export function layoutGraph(request: ReviewRequest, graph: GraphVisual) {
   }
 
   const names = new Map([...nodes].map(([id, node]) => [id, node.title]));
-  const positions = new Map<string, Box>();
-  const lanes: Lane[] = [];
-  let height = 0;
+  const slots = new Map<string, Slot>();
   let right = LANE_LABEL;
-  function addLane(id: string | null, title: string, entries: Node[]) {
-    const laneHeight = Math.max(1, Math.ceil(entries.length / COLUMNS)) * ROW_HEIGHT;
+  function makeLane(id: string | null, title: string, entries: Node[]): Lane {
+    const rows = Array.from({ length: Math.max(1, Math.ceil(entries.length / COLUMNS)) }, () => ({ above: 0, below: 0, y: 0 }));
     if (id !== null) {
       // The lane label itself represents the release when an edge references it.
       names.set(id, title);
-      positions.set(id, { x: PADDING, y: height + PADDING, w: LANE_LABEL - PADDING - GAP });
+      slots.set(id, { x: PADDING, width: LANE_LABEL - PADDING - COLUMN_GAP, row: rows[0]!, ports: 0 });
     }
-    const boxes = entries.map((node, index) => {
-      const x = LANE_LABEL + (index % COLUMNS) * (NODE_WIDTH + GAP);
-      const y = height + PADDING + Math.floor(index / COLUMNS) * ROW_HEIGHT;
-      const box = { ...node, x, y, w: NODE_WIDTH };
-      positions.set(node.id, box);
+    const members = entries.map((node, index) => {
+      const x = LANE_LABEL + (index % COLUMNS) * (NODE_WIDTH + COLUMN_GAP);
+      const slot = { x, width: NODE_WIDTH, row: rows[Math.floor(index / COLUMNS)]!, ports: 0 };
+      slots.set(node.id, slot);
       right = Math.max(right, x + NODE_WIDTH);
-      return box;
+      return { node, slot };
     });
-    lanes.push({ id, title, y: height, height: laneHeight, nodes: boxes });
-    height += laneHeight;
+    return { id, title, rows, nodes: members };
   }
 
-  for (const { id, title } of releases) addLane(id, title, laneNodes.get(id) ?? []);
-  if (outside.length) addLane(null, "Outside releases", outside);
+  const lanes = releases.map(({ id, title }) => makeLane(id, title, laneNodes.get(id) ?? []));
+  if (outside.length) lanes.push(makeLane(null, "Outside releases", outside));
 
-  const gutter = right + EDGE_GUTTER / 2;
-  const edges = graph.edges.flatMap((edge) => {
-    const from = positions.get(edge.from);
-    const to = positions.get(edge.to);
+  let gutter = right + PADDING;
+  const routes = graph.edges.flatMap((edge) => {
+    const from = slots.get(edge.from);
+    const to = slots.get(edge.to);
     if (!from || !to) return [];
-    return [{
-      ...edge,
-      path: edgePath(from, to, gutter),
-      label: edge.via ?? `${names.get(edge.from)} ${edge.kind} ${names.get(edge.to)}`,
-    }];
+    const sameRow = from.row === to.row;
+    const departure = ++from.row.below;
+    const arrival = sameRow ? departure : ++to.row.above;
+    const column = sameRow ? null : (gutter += ROUTE_GAP);
+    const fromPort = ++from.ports;
+    const toPort = ++to.ports;
+    return [{ edge, from, to, fromPort, toPort, departure, arrival, column }];
   });
-  return { lanes, edges, width: right + EDGE_GUTTER, height };
-}
 
-function edgePath(from: Box, to: Box, gutter: number): string {
-  const y = from.y + NODE_HEIGHT / 2;
-  const endY = to.y + NODE_HEIGHT / 2;
-  const x = from.x + from.w;
-  if (from === to) return `M${x},${y - 6} C${x + 24},${y - 22} ${x + 24},${y + 22} ${x},${y + 6}`;
-  const next = to.x - x;
-  const previous = from.x - (to.x + to.w);
-  if (y === endY && next > 0 && next <= GAP) return `M${x},${y} H${to.x}`;
-  if (y === endY && previous > 0 && previous <= GAP) return `M${from.x},${y} H${to.x + to.w}`;
+  let height = 0;
+  const positioned = lanes.map(({ rows, nodes, id, title }) => {
+    const y = height;
+    for (const row of rows) {
+      row.y = height + PADDING + row.above * ROUTE_GAP;
+      height = row.y + NODE_HEIGHT + row.below * ROUTE_GAP + PADDING;
+    }
+    return {
+      id, title, y, height: height - y, labelTop: rows[0]!.y - y,
+      nodes: nodes.map(({ node, slot }) => ({ ...node, x: slot.x, y: slot.row.y, w: slot.width })),
+    };
+  });
 
-  // Route through the gap below each row, with cross-row edges travelling outside the node columns.
-  const bottom = from.y + NODE_HEIGHT;
-  const endBottom = to.y + NODE_HEIGHT;
-  const start = from.x + from.w / 2;
-  const end = to.x + to.w / 2;
-  const rail = bottom + 10;
-  const endRail = endBottom + 10;
-  return y === endY
-    ? `M${start},${bottom} V${rail} H${end} V${endBottom}`
-    : `M${start},${bottom} V${rail} H${gutter} V${endRail} H${end} V${endBottom}`;
+  // Each edge owns its rails above/below the rows it touches. Cross-row edges also get separate
+  // columns outside the last node, so no two edges share a segment and no node hides an arrow.
+  const portX = (slot: Slot, port: number) => slot.x + slot.width * port / (slot.ports + 1);
+  const edges = routes.map(({ edge, from, to, fromPort, toPort, departure, arrival, column }) => {
+    const start = portX(from, fromPort);
+    const end = portX(to, toPort);
+    const bottom = from.row.y + NODE_HEIGHT;
+    const rail = bottom + departure * ROUTE_GAP;
+    const route = column === null
+      ? `H${end} V${bottom}`
+      : `H${column} V${to.row.y - arrival * ROUTE_GAP} H${end} V${to.row.y}`;
+    const relationship = `${names.get(edge.from)} ${edge.kind} ${names.get(edge.to)}`;
+    return { ...edge, relationship, path: `M${start},${bottom} V${rail} ${route}` };
+  });
+  return { lanes: positioned, edges, width: gutter + PADDING, height };
 }

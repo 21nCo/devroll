@@ -32,13 +32,13 @@
               marker-end="url(#{arrow})"
               data-from={edge.from}
               data-to={edge.to}
-            ><title>{edge.label}</title></path>
+            ><title>{edge.via ?? edge.relationship}</title></path>
           {/each}
         </svg>
 
         {#each layout.lanes as lane (lane.id)}
           <section class="lane" aria-label={lane.title} style:top="{lane.y}px" style:height="{lane.height}px">
-            <h3 class="lane-title xs trunc" title={lane.title}>{lane.title}</h3>
+            <h3 class="lane-title xs trunc" title={lane.title} style:top="{lane.labelTop}px">{lane.title}</h3>
             {#each lane.nodes as node (node.id)}
               {@const decision = decided.get(node.id)}
               {#if node.item}
@@ -57,8 +57,12 @@
                   {#if decision}<span class="status trunc">{decision.label}</span>{/if}
                 </button>
               {:else}
-                <span class="node external xs trunc" title={node.title} style:left="{node.x}px" style:top="{node.y - lane.y}px" style:width="{node.w}px">
-                  {node.title}
+                <span class="node external xs" title={node.title} style:left="{node.x}px" style:top="{node.y - lane.y}px" style:width="{node.w}px">
+                  {#if node.url}
+                    <a class="trunc" href={node.url} target="_blank" rel="noopener noreferrer">{node.title}</a>
+                  {:else}
+                    <span class="trunc">{node.title}</span>
+                  {/if}
                 </span>
               {/if}
             {/each}
@@ -71,7 +75,9 @@
       <details class="dependencies xs">
         <summary>Dependencies ({layout.edges.length})</summary>
         <ul>
-          {#each layout.edges as edge, index (index)}<li>{edge.label}</li>{/each}
+          {#each layout.edges as edge, index (index)}
+            <li>{edge.relationship}{#if edge.via} <span class="muted">· {edge.via}</span>{/if}</li>
+          {/each}
         </ul>
       </details>
     {/if}
@@ -87,7 +93,7 @@
   .lane { position: absolute; inset-inline: 0; border-bottom: 1px solid var(--dp-border); pointer-events: none; }
   .lane:nth-of-type(even) { background: rgb(0 0 0 / .022); }
   .lane:last-child { border-bottom: 0; }
-  .lane-title { position: absolute; top: 12px; left: 12px; width: 136px; padding-block: 10px; }
+  .lane-title { position: absolute; left: 12px; width: 136px; padding-block: 10px; }
   .edges { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
   .edges > path { pointer-events: stroke; fill: none; stroke: var(--dp-faint); stroke-width: 1.25; }
   .edges > path:hover, .edges > path.active { stroke: var(--dp-accent); stroke-width: 2; }
@@ -100,7 +106,7 @@
   button.node:hover, button.node[aria-current="true"] { border-color: var(--dp-accent); }
   .k-open { border-style: dashed; border-left-width: 1px; }
   .status { font-size: 10px; color: var(--k-text); }
-  .external { border: 1px dashed var(--dp-border-strong); background: var(--dp-sunken); color: var(--dp-muted); display: block; line-height: 36px; }
+  .external { border: 1px dashed var(--dp-border-strong); background: var(--dp-sunken); color: var(--dp-muted); }
   .dependencies { padding: 8px 12px; border-top: 1px solid var(--dp-border); overflow-wrap: anywhere; }
   .dependencies summary { cursor: pointer; }
   .dependencies ul { margin: 6px 0 0; padding-inline-start: 20px; }
