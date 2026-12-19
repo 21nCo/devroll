@@ -1,0 +1,325 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "example-monday-2026-01-05",
+  "revision": 1,
+  "title": "Monday review, 29 December to 5 January",
+  "ask": "Four weekly reports and three things that need you. The reports need nothing from you; open any of them for the full numbers. Decide the three, or accept them as recommended.",
+  "requestedBy": { "agent": "Example agent" },
+  "origin": {
+    "kind": "url",
+    "label": "Weekly pulse, 5 Jan",
+    "title": "Weekly pulse · 2026-01-05",
+    "url": "https://example.test/reports/weekly-pulse/2026-01-05"
+  },
+  "createdAt": "2026-01-05T07:30:00Z",
+  "context": [
+    { "label": "Window", "url": "https://example.test/reports/window/2026-01-05", "note": "Mon 29 Dec to Mon 5 Jan. Each report compares with the 7 days before." },
+    { "label": "Data", "url": "https://example.test/reports/about", "note": "Every routine, number and link in this review is made up for the example." }
+  ],
+  "bundle": { "title": "Monday review", "main": "weekly-pulse", "period": "29 Dec to 5 Jan" },
+  "groups": [
+    { "id": "decisions", "title": "Needs your decision" },
+    { "id": "reports", "title": "This week's reports" }
+  ],
+  "items": [
+    {
+      "id": "weekly-pulse",
+      "type": "report",
+      "group": "reports",
+      "title": "Weekly pulse",
+      "summary": "120 changes merged and 48 tasks closed. Build health ran partly, and three decisions wait on you.",
+      "report": {
+        "source": "Example pulse routine",
+        "icon": "pulse",
+        "run": { "at": "2026-01-05T06:00:00Z", "status": "success", "previous": "2025-12-29T06:00:00Z" },
+        "glance": { "label": "Changes merged", "value": "120", "delta": { "text": "+14", "dir": "up", "good": true } },
+        "blocks": [
+          {
+            "type": "text",
+            "id": "summary",
+            "text": "120 changes merged and 48 tasks closed. [Build health](r:build-health) ran partly, [two tests flaked](r:flaky-tests#flaky-list), [worker runs](r:worker-review) held steady and [site traffic](r:site-traffic) dipped. Three decisions are just below."
+          },
+          {
+            "type": "stats",
+            "items": [
+              { "label": "Changes merged", "value": "120", "note": "6 repos" },
+              { "label": "Tasks closed", "value": "48", "note": "3 canceled" },
+              { "label": "Decisions waiting", "value": "3", "tone": "warn", "link": { "to": "weekly-pulse", "at": "decide" } }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "decide",
+            "title": "Needs your decision",
+            "note": "The asks this week's reports raised. Decide here or in the list.",
+            "blocks": [
+              { "type": "decision", "item": "retry-nightly" },
+              { "type": "decision", "item": "quarantine-test" },
+              { "type": "decision", "item": "trim-sitemap" }
+            ]
+          },
+          {
+            "type": "columns",
+            "blocks": [
+              {
+                "type": "list",
+                "id": "changes",
+                "title": "Since last week",
+                "style": "changes",
+                "items": [
+                  { "id": "change-merged", "text": "Changes merged: 106 to 120", "dir": "up", "good": true },
+                  { "id": "change-flaky", "text": "Flaky tests: 1 to 2", "dir": "up", "good": false, "link": { "to": "flaky-tests", "at": "flaky-list" } },
+                  { "id": "change-visits", "text": "Site visits down 9%", "dir": "down", "good": false, "link": { "to": "site-traffic" } }
+                ]
+              },
+              {
+                "type": "list",
+                "id": "attention",
+                "title": "Needs attention",
+                "style": "attention",
+                "items": [
+                  { "id": "nightly-partial", "text": "The nightly build stopped early on two nights", "tone": "danger", "link": { "to": "build-health", "at": "runs" } },
+                  { "id": "slow-worker", "text": "One worker run took 41 minutes, four times the usual", "tone": "warn", "link": { "to": "worker-review", "at": "slow-run" } },
+                  { "id": "cert-renewal", "text": "The example certificate renews on 12 Jan", "tone": "info" }
+                ],
+                "empty": "Nothing this week."
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "reports",
+            "title": "This week's reports",
+            "blocks": [
+              {
+                "type": "columns",
+                "blocks": [
+                  { "type": "report", "to": "build-health", "note": "Ran partly." },
+                  { "type": "report", "to": "worker-review" },
+                  { "type": "report", "to": "site-traffic" }
+                ]
+              },
+              {
+                "type": "table",
+                "id": "reports-table",
+                "title": "Report runs",
+                "filter": true,
+                "columns": [{ "label": "Report", "sort": "text" }, { "label": "Ran", "sort": "text" }, { "label": "Headline" }],
+                "rows": [
+                  { "id": "row-build", "cells": ["Build health", "5 Jan 06:10, partial", "Nightly stopped early twice"], "tone": "warn", "link": { "to": "build-health" } },
+                  { "id": "row-flaky", "cells": ["Flaky tests", "5 Jan 06:12", "Two tests failed then passed"], "link": { "to": "flaky-tests" } },
+                  { "id": "row-worker", "cells": ["Worker review", "5 Jan 06:20", "Task success 94%"], "link": { "to": "worker-review" } },
+                  { "id": "row-site", "cells": ["Site traffic", "5 Jan 06:25", "Visits down 9%"], "link": { "to": "site-traffic" } }
+                ]
+              }
+            ]
+          },
+          { "type": "link", "label": "Full pulse report", "url": "https://example.test/reports/weekly-pulse/2026-01-05" }
+        ]
+      }
+    },
+    {
+      "id": "build-health",
+      "type": "report",
+      "group": "reports",
+      "title": "Build health",
+      "summary": "38 of 40 nightly and branch builds finished. The nightly build stopped early on Tuesday and Thursday.",
+      "report": {
+        "source": "Example build routine",
+        "icon": "build",
+        "parent": "weekly-pulse",
+        "run": { "at": "2026-01-05T06:10:00Z", "status": "partial", "note": "The cost step timed out." },
+        "blocks": [
+          { "type": "text", "text": "38 of 40 builds finished. The two that stopped early were both nightly; [the flaky tests report](r:flaky-tests) has the tests involved." },
+          {
+            "type": "stats",
+            "items": [
+              { "label": "Builds finished", "value": "38 of 40", "tone": "warn" },
+              { "label": "Median build", "value": "11 min", "delta": { "text": "-1 min", "dir": "down", "good": true } }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "bar",
+            "id": "by-day",
+            "title": "Builds by day",
+            "unit": "builds",
+            "series": [
+              { "label": "Mon", "value": 6, "prev": 5 },
+              { "label": "Tue", "value": 5, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-tue" } },
+              { "label": "Wed", "value": 7, "prev": 6 },
+              { "label": "Thu", "value": 6, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-thu" } }
+            ]
+          },
+          {
+            "type": "table",
+            "id": "runs",
+            "title": "Nightly runs",
+            "columns": [{ "label": "Night", "sort": "text" }, { "label": "Status" }, { "label": "Minutes", "align": "right", "sort": "number" }],
+            "rows": [
+              { "id": "run-tue", "cells": ["Tue", "Stopped early", "4"], "sort": [null, null, 4], "tone": "danger", "link": { "to": "flaky-tests", "at": "flaky-list" } },
+              { "id": "run-thu", "cells": ["Thu", "Stopped early", "6"], "sort": [null, null, 6], "tone": "danger" },
+              { "id": "run-fri", "cells": ["Fri", "Finished", "12"], "sort": [null, null, 12] }
+            ]
+          },
+          { "type": "report", "to": "flaky-tests" },
+          { "type": "decision", "item": "retry-nightly" }
+        ]
+      }
+    },
+    {
+      "id": "flaky-tests",
+      "type": "report",
+      "group": "reports",
+      "title": "Flaky tests",
+      "summary": "Two tests failed and then passed on retry this week, up from one.",
+      "report": {
+        "source": "Example test tool",
+        "icon": "test",
+        "parent": "build-health",
+        "run": { "at": "2026-01-05T06:12:00Z", "status": "success" },
+        "blocks": [
+          {
+            "type": "list",
+            "id": "flaky-list",
+            "title": "Tests that flaked",
+            "style": "attention",
+            "items": [
+              { "id": "flaky-upload", "text": "upload retries after a timeout: 3 of 40 runs", "tone": "warn" },
+              { "id": "flaky-clock", "text": "clock rolls over at midnight: 1 of 40 runs", "tone": "info" }
+            ]
+          },
+          { "type": "decision", "item": "quarantine-test" }
+        ]
+      }
+    },
+    {
+      "id": "worker-review",
+      "type": "report",
+      "group": "reports",
+      "title": "Worker review",
+      "summary": "Task success held at 94%. One run took four times the usual time.",
+      "report": {
+        "source": "Example worker routine",
+        "icon": "worker",
+        "parent": "weekly-pulse",
+        "run": { "at": "2026-01-05T06:20:00Z", "status": "success" },
+        "blocks": [
+          {
+            "type": "stats",
+            "items": [
+              { "label": "Task success", "value": "94%", "delta": { "text": "0 pts", "dir": "flat" } },
+              { "label": "Runs", "value": "212" }
+            ]
+          },
+          {
+            "type": "checklist",
+            "id": "follow-ups",
+            "title": "Last week's follow-ups",
+            "items": [
+              { "text": "Cap retries at two", "done": true },
+              { "text": "Look into [the slow run](r:worker-review#slow-run)", "done": false }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "details",
+            "title": "Run details",
+            "collapsed": true,
+            "blocks": [
+              {
+                "type": "table",
+                "id": "slowest",
+                "title": "Slowest runs",
+                "columns": [{ "label": "Run" }, { "label": "Minutes", "align": "right", "sort": "number" }],
+                "rows": [
+                  { "id": "slow-run", "cells": ["example-run-7", "41"], "sort": [null, 41], "tone": "warn" },
+                  { "id": "next-slow-run", "cells": ["example-run-3", "14"], "sort": [null, 14] }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "site-traffic",
+      "type": "report",
+      "group": "reports",
+      "title": "Site traffic",
+      "summary": "Visits fell 9% over the holiday week. The old sitemap still lists 14 removed pages.",
+      "report": {
+        "source": "Example analytics tool",
+        "icon": "traffic",
+        "parent": "weekly-pulse",
+        "run": { "at": "2026-01-05T06:25:00Z", "status": "success" },
+        "blocks": [
+          {
+            "type": "chart",
+            "kind": "line",
+            "title": "Daily visits",
+            "x": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+            "series": [{ "label": "Visits", "values": [410, 380, 300, 350, 390] }]
+          },
+          {
+            "type": "table",
+            "id": "pages",
+            "title": "Top pages",
+            "columns": [{ "label": "Page" }, { "label": "Visits", "align": "right", "sort": "number" }],
+            "rows": [
+              { "id": "page-home", "cells": ["Home", "920"], "sort": [null, 920], "link": { "url": "https://example.test/" } },
+              { "id": "page-docs", "cells": ["Docs", "610"], "sort": [null, 610], "link": { "url": "https://example.test/docs" } }
+            ]
+          },
+          { "type": "decision", "item": "trim-sitemap" }
+        ]
+      }
+    },
+    {
+      "id": "retry-nightly",
+      "group": "decisions",
+      "fromReport": "build-health",
+      "title": "Retry the nightly build once when it stops early",
+      "summary": "Both early stops this week came from the same flaky upload test; a single retry would have finished them.",
+      "actions": [
+        { "id": "retry", "kind": "accept", "label": "Retry once", "outcome": "The nightly build retries once after an early stop." },
+        { "id": "leave", "kind": "reject", "label": "Leave it", "outcome": "Early stops stay as they are." }
+      ],
+      "recommended": "retry",
+      "recommendationReason": "A retry costs about 10 minutes and would have saved both nights.",
+      "comment": { "requiredFor": [] },
+      "basis": []
+    },
+    {
+      "id": "quarantine-test",
+      "group": "decisions",
+      "fromReport": "flaky-tests",
+      "title": "Quarantine the flaky upload test",
+      "summary": "The upload test failed then passed in 3 of 40 runs.",
+      "actions": [
+        { "id": "quarantine", "kind": "accept", "label": "Quarantine", "outcome": "The test runs but no longer fails the build." },
+        { "id": "keep", "kind": "reject", "label": "Keep it", "outcome": "The test keeps failing builds when it flakes." },
+        { "id": "later", "kind": "later", "label": "Later", "outcome": "Ask again next week." }
+      ],
+      "recommended": "quarantine",
+      "recommendationReason": "It flaked on its own and no change in the week touched it.",
+      "comment": { "requiredFor": ["keep"] },
+      "basis": []
+    },
+    {
+      "id": "trim-sitemap",
+      "group": "decisions",
+      "fromReport": "site-traffic",
+      "title": "Remove 14 removed pages from the sitemap",
+      "summary": "The sitemap still lists 14 pages that now return not found.",
+      "actions": [
+        { "id": "remove", "kind": "accept", "label": "Remove them", "outcome": "The sitemap drops the 14 pages." },
+        { "id": "keep", "kind": "reject", "label": "Keep them", "outcome": "The sitemap stays as it is." }
+      ],
+      "recommended": "remove",
+      "recommendationReason": "Search engines keep crawling pages that no longer exist.",
+      "comment": { "requiredFor": [] },
+      "basis": []
+    }
+  ]
+}
