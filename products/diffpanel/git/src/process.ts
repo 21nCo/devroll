@@ -35,11 +35,17 @@ export async function runProcess(
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("Process timeout must be a positive integer.");
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0) throw new Error("Process output limit must be a positive integer.");
 
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  for (const name of Object.keys(env)) {
+    // Windows environment variable names are case-insensitive.
+    if (name.toUpperCase() === "DIFFPANEL_LINEAR_API_KEY") delete env[name];
+  }
+
   return await new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       detached: process.platform !== "win32",
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const processGroupId = child.pid;
