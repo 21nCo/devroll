@@ -5,7 +5,11 @@ import { z } from "zod";
 const MAX_EXCERPT_LINES = 400;
 export const text = z.string().refine((value) => value.trim().length > 0, "Expected non-blank text");
 export const timestamp = z.iso.datetime({ offset: true });
-export const httpUrl = z.url({ protocol: /^https?$/ });
+// Check the input before z.url() trims or normalizes it. The pattern also appears in the exported schema.
+export const httpUrl = z.string()
+  .regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[\s\S]*\S$/, "Expected an http or https URL without surrounding whitespace")
+  .pipe(z.url({ protocol: /^https?$/ }))
+  .meta({ format: "uri" });
 const line = z.number().int().positive();
 
 export const sourceSchema = z.strictObject({
