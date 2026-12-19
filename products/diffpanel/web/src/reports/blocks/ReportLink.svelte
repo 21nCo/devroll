@@ -1,0 +1,35 @@
+<script lang="ts">
+  import type { ReportLink } from "diffpanel";
+  import type { Snippet } from "svelte";
+  import { getRenderContext, linkHref } from "../model";
+
+  let { link, from, cls = "", children }: {
+    link: ReportLink | undefined;
+    /** The report the link sits in. */
+    from: string;
+    cls?: string;
+    children: Snippet;
+  } = $props();
+  const context = getRenderContext();
+  const href = $derived(link ? linkHref(link) : undefined);
+  const external = $derived(link?.url !== undefined);
+
+  function follow(event: MouseEvent) {
+    // Outgoing links and export mode keep the browser's own behaviour: a new tab, or an in-page anchor.
+    if (!link || external || context.mode !== "app" || !context.navigate) return;
+    event.preventDefault();
+    context.navigate(link, from);
+  }
+</script>
+
+{#if link && href}
+  <a
+    class="rlink {cls}"
+    {href}
+    target={external ? "_blank" : undefined}
+    rel={external ? "noopener noreferrer" : undefined}
+    onclick={follow}
+  >{@render children()}</a>
+{:else}
+  <span class={cls}>{@render children()}</span>
+{/if}
