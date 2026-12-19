@@ -94,21 +94,29 @@ export interface DiffView {
 }
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-const FILE_HEADER = /^(?:diff |index |--- |\+\+\+ |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
 
 /**
  * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
  * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
- * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header.
+ * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. In a
+ * patch with hunks, `+` and `-` lines outside them (a commit message, a `---` separator) are not changes. In an
+ * excerpt without hunks, `---` is a header only when a `+++` line follows it.
  */
 export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
+  // Patches split on line feeds only: a carriage return inside a line is content.
+  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
+  const hasHunks = all.some((text) => text.startsWith("@@"));
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
   let oldLeft: number | null = null;
   let newLeft: number | null = null;
+  let afterOldHeader = false;
   const inHunk = () => oldLeft !== null && newLeft !== null && (oldLeft > 0 || newLeft > 0);
-  const lines = splitLines(patch).map((text): DiffLine => {
+  const lines = all.map((text, index): DiffLine => {
+    const afterOld = afterOldHeader;
+    afterOldHeader = false;
     if (text.startsWith("@@")) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
@@ -116,7 +124,12 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
       return { kind: "hunk", text };
     }
     if (!inHunk()) {
-      if (FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
+      if (text.startsWith("--- ") && all[index + 1]?.startsWith("+++ ")) {
+        afterOldHeader = true;
+        return { kind: "meta", text };
+      }
+      if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
+      if (hasHunks || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
       return { kind: "meta", text };
@@ -157,6 +170,9 @@ export type SequenceRow =
 
 export interface SequenceDiagram {
   title?: string;
+  /** The author's `accTitle` and `accDescr`, for readers who cannot see the drawing. */
+  accessibleTitle?: string;
+  description?: string;
   participants: SequenceParticipant[];
   rows: SequenceRow[];
 }
@@ -170,9 +186,9 @@ const NOTE = /^note\s+(left of|right of|over)\s+([^:]+?)\s*:\s*(.*)$/i;
 /** Blocks drawn as a labelled divider; `rect` and `box` only colour or group, so they draw nothing. */
 const SECTION = /^(loop|alt|else|opt|par|par_over|and|critical|option|break)\b\s*(.*)$/i;
 const SILENT_BLOCK = /^(?:rect|box)\b/i;
-const IGNORED = /^(?:autonumber|activate|deactivate|create|destroy|links?|accTitle|accDescr|properties|details)\b/i;
-/** An id may hold hyphens but no arrow characters, colons, commas or Mermaid configuration. */
-const ID = /^[^<>:,;{}@\s](?:[^<>:,;{}@]*[^<>:,;{}@\s])?$/;
+const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)\b/i;
+/** An id may hold hyphens but no arrow characters, colons, commas, central-connection parentheses or configuration. */
+const ID = /^[^<>:,;{}@()\s](?:[^<>:,;{}@()]*[^<>:,;{}@()\s])?$/;
 
 interface Message {
   from: string;
@@ -220,12 +236,15 @@ function headOf(arrow: Message["arrow"]): ArrowHead {
  * reader can draw; the caller then shows the source as text.
  */
 export function parseSequence(source: string): SequenceDiagram | null {
-  const lines = splitLines(source).map((line) => line.trim()).filter((line) => line && !line.startsWith("%%"));
+  // A semicolon separates statements, like a line break.
+  const lines = splitLines(source).flatMap((line) => line.split(";")).map((line) => line.trim()).filter((line) => line && !line.startsWith("%%"));
   if (lines[0]?.toLowerCase() !== "sequencediagram") return null;
   const participants: SequenceParticipant[] = [];
   const rows: SequenceRow[] = [];
   const blocks: boolean[] = [];
   let title: string | undefined;
+  let accessibleTitle: string | undefined;
+  let description: string | undefined;
   const at = (id: string): number => {
     const found = participants.findIndex((entry) => entry.id === id);
     if (found >= 0) return found;
@@ -236,6 +255,12 @@ export function parseSequence(source: string): SequenceDiagram | null {
     const titled = /^title\s*:?\s+(.+)$/i.exec(line);
     if (titled) {
       title = titled[1];
+      continue;
+    }
+    const accessible = /^(accTitle|accDescr)\s*:\s*(.+)$/i.exec(line);
+    if (accessible) {
+      if (accessible[1]!.toLowerCase() === "acctitle") accessibleTitle = accessible[2];
+      else description = accessible[2];
       continue;
     }
     const participant = PARTICIPANT.exec(line);
@@ -253,6 +278,14 @@ export function parseSequence(source: string): SequenceDiagram | null {
       rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]! });
       continue;
     }
+    const section = SECTION.exec(line);
+    if (section) {
+      const keyword = section[1]!.toLowerCase();
+      // `else`, `and` and `option` continue the open block; the others open one.
+      if (!["else", "and", "option"].includes(keyword)) blocks.push(true);
+      rows.push({ kind: "section", text: section[2] ? `${keyword}: ${section[2]}` : keyword, end: false });
+      continue;
+    }
     const message = readMessage(line);
     if (message) {
       const head = headOf(message.arrow);
@@ -261,14 +294,6 @@ export function parseSequence(source: string): SequenceDiagram | null {
         kind: "message", from: at(message.from), to: at(message.to), text: message.text,
         tone: head === "cross" ? "danger" : dashed ? "muted" : "neutral", dashed, head,
       });
-      continue;
-    }
-    const section = SECTION.exec(line);
-    if (section) {
-      const keyword = section[1]!.toLowerCase();
-      // `else`, `and` and `option` continue the open block; the others open one.
-      if (!["else", "and", "option"].includes(keyword)) blocks.push(true);
-      rows.push({ kind: "section", text: section[2] ? `${keyword}: ${section[2]}` : keyword, end: false });
       continue;
     }
     if (SILENT_BLOCK.test(line)) {
@@ -283,19 +308,21 @@ export function parseSequence(source: string): SequenceDiagram | null {
     return null;
   }
   if (participants.length === 0 || participants.length > MAX_PARTICIPANTS || rows.length > MAX_ROWS) return null;
-  return { title, participants, rows };
+  return { title, accessibleTitle, description, participants, rows };
 }
 
 /** One line per row, for readers who cannot see the drawing. */
 export function sequenceTranscript(diagram: SequenceDiagram): string[] {
   const name = (index: number) => diagram.participants[index]!.label;
-  return diagram.rows.map((row) => {
+  const rows = diagram.rows.map((row) => {
     if (row.kind === "section") return row.end ? "End of block" : row.text;
     if (row.kind === "note") return `Note over ${row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`}: ${row.text}`;
+    if (row.head === "both") return `${name(row.from)} and ${name(row.to)} exchange: ${row.text}`;
     const to = row.from === row.to ? "itself" : name(row.to);
     const kind = row.head === "cross" ? " (failed)" : row.dashed ? " (reply)" : row.head === "open" ? " (async)" : "";
     return `${name(row.from)} to ${to}${kind}: ${row.text}`;
   });
+  return diagram.description ? [diagram.description, ...rows] : rows;
 }
 
 /** A tone for an issue state chip, from the words Linear's workflow states use. */

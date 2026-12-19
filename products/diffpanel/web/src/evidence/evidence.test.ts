@@ -235,6 +235,28 @@ describe("evidence model", () => {
     expect([view.additions, view.removals]).toEqual([2, 2]);
   });
 
+  it("does not count commit-message lines outside hunks, and needs a +++ line to read --- as a header", () => {
+    const formatPatch = diffView("Subject: sample\n\n- first bullet\n- second bullet\n---\n src/x.ts | 1 +\n\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b");
+    expect([formatPatch.additions, formatPatch.removals]).toEqual([1, 1]);
+    const excerpt = diffView("--- comment\n+new comment");
+    expect(excerpt.lines.map((line) => line.kind)).toEqual(["remove", "add"]);
+    const carriage = diffView("@@ -1 +1 @@\n-before\r-still before\n+after");
+    expect(carriage.lines).toHaveLength(3);
+    expect(carriage.removals).toBe(1);
+  });
+
+  it("reads block labels, semicolon statements and accessibility lines, and refuses lifecycle and central connections", () => {
+    const parsed = parseSequence("sequenceDiagram\naccTitle: Sample title\naccDescr: Sample description\nloop Retry UI->>API: on timeout\nUI->>API: request; API-->>UI: response\nend\nA<<-->>B: sync");
+    expect(parsed?.accessibleTitle).toBe("Sample title");
+    expect(sequenceTranscript(parsed!)).toEqual([
+      "Sample description", "loop: Retry UI->>API: on timeout", "UI to API: request", "API to UI (reply): response",
+      "End of block", "A and B exchange: sync",
+    ]);
+    expect(parseSequence("sequenceDiagram\nUI->>()API: connect")).toBeNull();
+    expect(parseSequence("sequenceDiagram\ncreate participant Worker as Sample worker\nA->>Worker: start")).toBeNull();
+    expect(parseSequence("sequenceDiagram\nA->>B: go\ndestroy B")).toBeNull();
+  });
+
   it("tones issue states by whole words, leaving negated states plain", () => {
     expect(["Done", "In Progress", "Canceled", "Blocked", "Backlog", "Incomplete", "Not done", "Not started"].map(stateTone))
       .toEqual(["ok", "info", "danger", "warn", "", "", "", ""]);

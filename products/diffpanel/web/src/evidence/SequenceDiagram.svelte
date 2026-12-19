@@ -21,12 +21,13 @@
   };
   const last = $derived(diagram ? diagram.participants.length - 1 : 0);
   // A self-message on the last lifeline writes past its column, so the drawing widens to keep it in view.
-  const extra = $derived(diagram?.rows.some((row) => row.kind === "message" && row.from === row.to && row.from === last) ? SELF + 38 - COL / 2 : 0);
+  // Labels are cut by an average character width, so wide characters get half as much room again.
+  const extra = $derived(diagram?.rows.some((row) => row.kind === "message" && row.from === row.to && row.from === last) ? SELF * 1.5 + 38 - COL / 2 : 0);
   const width = $derived(diagram ? PAD * 2 + COL * diagram.participants.length + Math.max(0, extra) : 0);
   const height = $derived(diagram ? HEAD + 18 + diagram.rows.length * ROW + 8 : 0);
   const stroke = (tone: string) => (tone === "danger" ? "var(--dp-danger)" : tone === "muted" ? "var(--dp-muted)" : "var(--dp-fg)");
   const label = $derived(diagram
-    ? `Sequence diagram${diagram.title ? `: ${diagram.title}` : ""}, ${diagram.participants.length} participants, ${diagram.rows.filter((row) => row.kind === "message").length} messages`
+    ? `Sequence diagram${diagram.accessibleTitle ?? diagram.title ? `: ${diagram.accessibleTitle ?? diagram.title}` : ""}, ${diagram.participants.length} participants, ${diagram.rows.filter((row) => row.kind === "message").length} messages`
     : "");
   type Message = Extract<SequenceRow, { kind: "message" }>;
   /** The marker key at the arrow's end: a filled, open or cross head in the row's tone, or none. */
@@ -83,7 +84,7 @@
         {/each}
       </svg>
     </div>
-    <ol class="sr" id="{uid}-transcript">
+    <ol hidden id="{uid}-transcript">
       {#each transcript as line, index (index)}<li>{line}</li>{/each}
     </ol>
   </figure>
