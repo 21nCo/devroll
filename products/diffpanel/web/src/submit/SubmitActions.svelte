@@ -313,9 +313,10 @@
 {/if}
 
 <style>
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
   /* The popover places itself against the pinned bar, so it stays inside the review pane at any width. */
-  .pop { position: static; }
+  .pop { position: static; min-width: 0; }
+  .pop > .btn { height: auto; min-height: 30px; padding-block: 4px; white-space: normal; text-align: left; }
   .n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--dp-accent-soft); color: var(--dp-accent); font-size: 11px; }
   .btn[aria-disabled="true"] { cursor: progress; }
   .btn[aria-pressed="true"] { background: var(--dp-hover); color: var(--dp-strong); }

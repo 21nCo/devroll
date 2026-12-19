@@ -182,6 +182,43 @@ describe("sidebar in a narrow window", () => {
   }
   afterEach(() => vi.unstubAllGlobals());
 
+  it("switches an expanded list to an overlay on narrow resize and back on wide resize", async () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen: vi.fn() });
+    const sidebar = screen.getByRole("complementary", { name: "Reviews" });
+    const setNarrow = (matches: boolean) => {
+      media.matches = matches;
+      media.dispatchEvent(Object.assign(new Event("change"), { matches }));
+    };
+
+    expect(sidebar.classList.contains("narrow")).toBe(false);
+    setNarrow(true);
+    await waitFor(() => expect(sidebar.classList.contains("narrow")).toBe(true));
+    expect(screen.getByRole("button", { name: "Hide the review list" }).getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the review list" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    expect(sidebar.classList.contains("narrow")).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+    setNarrow(false);
+    await waitFor(() => expect(sidebar.classList.contains("narrow")).toBe(false));
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+  });
+
+  it("keeps focus on the brand link when it closes the narrow list", async () => {
+    stubWidth(true);
+    const onopen = vi.fn();
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen });
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    const brand = screen.getByRole("link", { name: "Diffpanel" });
+    brand.focus();
+    await fireEvent.click(brand);
+
+    expect(onopen).toHaveBeenCalledWith(null);
+    expect(screen.getByRole("button", { name: "Show the review list" })).toBeTruthy();
+    expect(document.activeElement).toBe(brand);
+  });
+
   it("hands the width back to the review picked from the expanded list", async () => {
     stubWidth(true);
     const onopen = vi.fn();

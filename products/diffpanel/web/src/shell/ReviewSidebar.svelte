@@ -3,7 +3,7 @@
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
   import { groupReviews } from "../lib/sidebar";
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
   let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema }: {
@@ -19,8 +19,15 @@
   } = $props();
 
   // Narrow windows start with the rail, so the review keeps the width.
-  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
-  let collapsed = $state(narrow());
+  const breakpoint = typeof matchMedia === "function" ? matchMedia("(max-width: 640px)") : null;
+  let narrow = $state(breakpoint?.matches ?? false);
+  let collapsed = $state(breakpoint?.matches ?? false);
+  onMount(() => {
+    if (!breakpoint) return;
+    const resize = (event: MediaQueryListEvent) => { narrow = event.matches; };
+    breakpoint.addEventListener?.("change", resize);
+    return () => breakpoint.removeEventListener?.("change", resize);
+  });
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
@@ -44,17 +51,17 @@
   function open(event: MouseEvent, reviewId: string | null, schema = false) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    // In a narrow window the expanded list leaves the review too little width, so picking one hands the width back.
-    if (!collapsed && narrow()) {
+    if (!collapsed && narrow) {
       const side = (event.currentTarget as HTMLElement).closest("aside");
-      const focused = !!side?.contains(document.activeElement);
+      const focused = document.activeElement;
       collapsed = true;
-      // The picked row leaves the page with the list; keep a keyboard reader's place on the rail.
-      if (focused) void tick().then(() => {
-        const rail = [...(side?.querySelectorAll<HTMLElement>(".railitem, .navitem") ?? [])];
+      // The picked row leaves the page with the list. Links that survive the collapse keep focus.
+      if (focused && side && side.contains(focused)) void tick().then(() => {
+        if (focused.isConnected) return;
+        const rail = [...side.querySelectorAll<HTMLElement>(".railitem, .navitem")];
         const href = schema ? SCHEMA_PATH : reviewId === null ? null : reviewPath(reviewId);
         const target = href === null ? null : rail.find((item) => item.getAttribute("href") === href);
-        (target ?? side?.querySelector<HTMLElement>(".iconbtn"))?.focus();
+        (target ?? side.querySelector<HTMLElement>(".iconbtn"))?.focus();
       });
     }
     if (schema) onschema?.();
@@ -73,7 +80,7 @@
   </a>
 {/snippet}
 
-<aside class="side" class:collapsed aria-label="Reviews">
+<aside class="side" class:collapsed class:narrow aria-label="Reviews">
   <div class="brandrow">
     <a class="brand" href="/" aria-label="Diffpanel" onclick={(event) => open(event, null)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -141,8 +148,14 @@
 </aside>
 
 <style>
-  .side { flex: none; width: 248px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--dp-border); background: var(--dp-surface); transition: width .18s; }
-  .side.collapsed { width: 52px; }
+  .side { --rail-width: 52px; --list-width: 248px; flex: none; width: var(--list-width); min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); background: var(--dp-surface); transition: width .18s; }
+  .side.collapsed { width: var(--rail-width); }
+  .side.narrow { max-width: 100vw; transition: none; }
+  .side.narrow:not(.collapsed) {
+    /* Reserve only the rail's width in the flex layout while the list overlaps the pane. */
+    margin-inline-end: calc(var(--rail-width) - min(var(--list-width), 100vw));
+    position: relative; z-index: 20; box-shadow: var(--dp-shadow);
+  }
   .brandrow { display: flex; align-items: center; gap: 6px; height: 50px; padding: 0 8px 0 14px; }
   .collapsed .brandrow { flex-direction: column; justify-content: center; height: auto; padding: 12px 0 6px; gap: 8px; }
   .brand { display: inline-flex; align-items: center; gap: 7px; flex: 1; color: var(--dp-strong); font-weight: 500; }
@@ -159,7 +172,7 @@
   .row { display: grid; gap: 4px; width: 100%; padding: 8px; border-radius: 8px; color: inherit; }
   .row:hover { background: var(--dp-hover); text-decoration: none; }
   .row.on { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
-  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .meta { display: flex; align-items: center; gap: 4px; color: var(--dp-muted); }
   .fold summary { display: flex; align-items: center; gap: 5px; padding: 6px 8px; cursor: pointer; list-style: none; }
   .fold summary::-webkit-details-marker { display: none; }
