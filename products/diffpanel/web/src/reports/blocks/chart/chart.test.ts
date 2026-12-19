@@ -153,6 +153,21 @@ describe("each chart kind", () => {
     expect(timelineAt(day, "18:00")).toBe(50);
   });
 
+  it("labels a run outside the window instead of placing it at a time it did not run", () => {
+    const late: ChartOf<"timeline"> = { ...TIMELINE, rows: [{ label: "late", time: "15:00", status: "success" }, { label: "on time", time: "10:00", status: "success" }] };
+    const chart = show(late);
+    const runs = [...chart.querySelectorAll<HTMLElement>(".run")];
+    expect(runs.map((run) => run.classList.contains("outside"))).toEqual([true, false]);
+    expect(runs[0]!.querySelector(".time")!.textContent).toBe("15:00 · outside the window");
+    expect(chartText(late)).toEqual(["late: ran at 15:00, outside the window", "on time: ran at 10:00"]);
+  });
+
+  it("lets a keyboard reach and scroll the chart's frame", () => {
+    const frame = show(GRAPH).querySelector<HTMLElement>(".frame")!;
+    expect(frame.getAttribute("tabindex")).toBe("0");
+    expect(frame.getAttribute("aria-label")).toBe("Plan (chart)");
+  });
+
   it("keeps a long timeline's axis to a few labels", () => {
     const long: ChartOf<"timeline"> = { ...TIMELINE, from: "06:00", to: "22:00" };
     expect(timelineTicks(long).map((tick) => tick.label)).toEqual(["06:00", "09:00", "12:00", "15:00", "18:00", "21:00"]);
@@ -175,7 +190,10 @@ describe("each chart kind", () => {
     // Edges past the next column arc above the nodes, which move down to make room.
     const chart = show(skip);
     expect(chart.querySelector('[data-node="a"]')!.getAttribute("style")).toContain("top: 32px");
-    expect(chart.querySelector('[data-edge="a>c"]')!.getAttribute("d")).toBe("M101,32 C101,4 525,4 525,32");
+    // Out through the gaps and along the lane above every node.
+    const d = chart.querySelector('[data-edge="a>c"]')!.getAttribute("d")!;
+    expect(d).toBe("M178,53 L189,53 Q195,53 195,47 L195,22 Q195,16 201,16 L425,16 Q431,16 431,22 L431,47 Q431,53 437,53 L448,53");
+    expect(chart.querySelector('[data-node="b"]')!.getAttribute("title")).toBe("Build: step two");
     expect(chart.querySelector('[data-edge="a>b"]')!.getAttribute("d")).toBe("M178,53 C201,53 201,53 224,53");
   });
 

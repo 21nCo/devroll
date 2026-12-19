@@ -2,7 +2,7 @@
   import Icon from "../../../shell/Icon.svelte";
   import { runIcon, runLabel } from "../../model";
   import ReportLink from "../ReportLink.svelte";
-  import { timelineAt, timelineTicks, type ChartOf } from "./model";
+  import { timelineAt, timelineInside, timelineTicks, type ChartOf } from "./model";
 
   // A day's runs: one row each, a pin at the run's time coloured by its status.
   let { chart, from }: { chart: ChartOf<"timeline">; from: string } = $props();
@@ -17,12 +17,14 @@
     </svg>
   </div>
   {#each chart.rows as run, index (index)}
-    <ReportLink link={run.link} {from} cls="row run s-{run.status}">
+    {@const outside = !timelineInside(chart, run.time)}
+    <!-- A run outside the window sits at its nearer end, hollow and labelled, never at a time it did not run. -->
+    <ReportLink link={run.link} {from} cls="row run s-{run.status}{outside ? ' outside' : ''}">
       <span class="xs trunc name" title={run.label}>{run.label}</span>
       <span class="track">
         <span class="at" style:left="{timelineAt(chart, run.time)}%">
           <span class="pin"><Icon name={runIcon(run.status)} size={10} /></span>
-          <span class="xs time">{run.time}{run.status === "success" ? "" : ` ${runLabel(run.status).toLowerCase()}`}</span>
+          <span class="xs time">{run.time}{run.status === "success" ? "" : ` ${runLabel(run.status).toLowerCase()}`}{outside ? " · outside the window" : ""}</span>
         </span>
       </span>
     </ReportLink>
@@ -46,4 +48,5 @@
   .runs > :global(.s-failed .pin) { background: var(--dp-danger); }
   .runs > :global(.s-held .pin) { background: var(--dp-later); }
   .time { color: var(--dp-muted); }
+  .runs > :global(.outside .pin) { opacity: .45; }
 </style>

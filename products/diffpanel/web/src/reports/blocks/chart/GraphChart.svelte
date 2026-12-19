@@ -35,9 +35,12 @@
       return `M${x},${top} C${x + LOOP},${top - 10} ${x + LOOP},${bottom + 10} ${x},${bottom}`;
     }
     if (b.x > a.x + STEP) {
-      // Past the next column: arc above every node, leaving from the top and coming in from above.
-      const [x1, y1, x2, y2, high] = [a.x + NODE_W / 2 + 12, a.y, b.x + NODE_W / 2 - 12, b.y, 4];
-      return `M${x1},${y1} C${x1},${high} ${x2},${high} ${x2},${y2}`;
+      // Past the next column: out into the gap after the source, up that gap to a lane above every node, across, and
+      // down the gap before the target. Gaps and the lane hold no boxes, so no node hides the edge.
+      const [y1, y2, lane, r] = [a.y + NODE_H / 2, b.y + NODE_H / 2, layout.top / 2, 6];
+      const [g1, g2] = [a.x + NODE_W + COL_GAP / 2 - 6, b.x - COL_GAP / 2 + 6];
+      return `M${a.x + NODE_W},${y1} L${g1 - r},${y1} Q${g1},${y1} ${g1},${y1 - r} L${g1},${lane + r} Q${g1},${lane} ${g1 + r},${lane}`
+        + ` L${g2 - r},${lane} Q${g2},${lane} ${g2},${lane + r} L${g2},${y2 - r} Q${g2},${y2} ${g2 + r},${y2} L${b.x},${y2}`;
     }
     if (b.x > a.x) {
       const [x1, y1, x2, y2] = [a.x + NODE_W, a.y + NODE_H / 2, b.x, b.y + NODE_H / 2];
@@ -68,7 +71,7 @@
   {#each chart.nodes as node (node.id)}
     {@const at = layout.pos.get(node.id)!}
     <ReportLink link={node.link} {from} cls="node t-{node.tone ?? 'none'}">
-      <span class="box xs" data-node={node.id} style:left="{at.x}px" style:top="{at.y}px" style:width="{NODE_W}px" style:height="{NODE_H}px">
+      <span class="box xs" data-node={node.id} title={node.sub ? `${node.label}: ${node.sub}` : node.label} style:left="{at.x}px" style:top="{at.y}px" style:width="{NODE_W}px" style:height="{NODE_H}px">
         <b class="trunc">{node.label}</b>{#if node.sub}<span class="faint trunc">{node.sub}</span>{/if}
       </span>
     </ReportLink>

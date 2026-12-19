@@ -30,7 +30,8 @@
     <span id="{uid}-title" class="title">{block.title}</span>
     {#if block.kind === "timeline" && block.day}<span class="muted">{block.day}</span>{/if}
   </figcaption>
-  <div class="frame">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
+  <div class="frame" tabindex="0" role="region" aria-label="{block.title} (chart)">
     {#if !hasData(block)}
       <p class="xs muted">No data.</p>
     {:else if block.kind === "bar"}
@@ -57,6 +58,7 @@
   .label :global(svg) { flex: none; color: var(--dp-muted); }
   .label .muted { font-weight: 400; }
   .title { overflow-wrap: anywhere; }
+  .frame:focus-visible { outline: 2px solid var(--dp-accent); outline-offset: 2px; }
   .frame { padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow-x: auto; }
   .note { margin: 0; overflow-wrap: anywhere; }
 </style>

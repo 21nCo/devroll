@@ -107,6 +107,12 @@ export function timelineSpan(chart: ChartOf<"timeline">): { start: number; end: 
   return { start, end, at: (time) => minutes(time) + (overnight && minutes(time) < start ? 1440 : 0) };
 }
 
+/** Whether a run's time falls inside the timeline's span. */
+export const timelineInside = (chart: ChartOf<"timeline">, time: string): boolean => {
+  const span = timelineSpan(chart);
+  return span.at(time) >= span.start && span.at(time) <= span.end;
+};
+
 /** Where a run sits along a timeline's span, as a percentage clamped to the drawn span. */
 export const timelineAt = (chart: ChartOf<"timeline">, time: string): number => {
   const span = timelineSpan(chart);
@@ -201,7 +207,7 @@ export function chartText(chart: ChartBlock): string[] {
       return stackColumns(chart).columns.map((column) =>
         `${column.category}: ${fmt(column.total)} in all (${column.parts.map((part) => `${part.label} ${fmt(part.value)}`).join(", ")})`);
     case "timeline":
-      return chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}`);
+      return chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}${timelineInside(chart, row.time) ? "" : ", outside the window"}`);
     case "graph": {
       const labels = new Map(chart.nodes.map((node) => [node.id, node.label]));
       const nodes = new Map(chart.nodes.map((node) => [node.id, node]));
