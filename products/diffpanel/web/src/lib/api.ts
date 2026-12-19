@@ -52,6 +52,15 @@ export type ReviewEvent = {
 
 export type StreamStatus = "connecting" | "live" | "offline";
 
+/** Daemon answers that mean the review changed under the page, so the page loads it again. */
+const CONFLICT_CODES = new Set([
+  "invalid_revision", "revision_conflict", "review_submitted", "review_open", "already_decided", "not_decided", "stale_decision",
+]);
+
+export function isConflict(failure: unknown): boolean {
+  return failure instanceof ApiError && failure.code !== null && CONFLICT_CODES.has(failure.code);
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code: string | null = null) {
     super(message);

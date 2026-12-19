@@ -22,7 +22,7 @@
   </div>
   {#if groups.length}
     <ul class="groups">
-      {#each groups as group (`${group.kind}:${group.label}`)}
+      {#each groups as group (`${group.kind}:${group.label}:${group.outcome}`)}
         <li class="k-{group.kind}">
           <div class="row head"><span class="sw"></span><b>{group.items.length} {group.label}</b><span class="muted xs trunc">{group.outcome}</span></div>
           <ul class="items">

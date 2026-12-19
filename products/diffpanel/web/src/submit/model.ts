@@ -1,5 +1,5 @@
 import type { ReviewDecisionItem } from "diffpanel";
-import { ApiError, type ReviewProgress, type StoredReview } from "../lib/api";
+import { isConflict, type ReviewProgress, type StoredReview } from "../lib/api";
 import type { DecisionKind } from "../lib/review";
 import { decisionItems, decisionsByItem } from "../review/model";
 
@@ -51,11 +51,17 @@ export function restPlan(review: StoredReview): RestPlan {
   return plan;
 }
 
-/** The review's undecided items, and its stale ones, in request order. */
-export function openAndStale(review: StoredReview): { open: ReviewDecisionItem[]; stale: ReviewDecisionItem[] } {
+/** The review's undecided items, and its stale ones (open or decided), in request order. */
+export function openAndStale(review: StoredReview): {
+  open: ReviewDecisionItem[];
+  stale: ReviewDecisionItem[];
+  staleDecided: ReviewDecisionItem[];
+} {
   const items = new Map(decisionItems(review).map((item) => [item.id, item]));
   const pick = (ids: readonly string[]) => ids.flatMap((id) => items.get(id) ?? []);
-  return { open: pick(review.decisions.open), stale: pick(review.decisions.stale) };
+  const decided = decisionsByItem(review);
+  const stale = pick(review.decisions.stale);
+  return { open: pick(review.decisions.open), stale, staleDecided: stale.filter((item) => decided.has(item.id)) };
 }
 
 export interface SubmittedGroup {
@@ -73,7 +79,7 @@ export function submittedGroups(review: StoredReview): SubmittedGroup[] {
   for (const decision of review.decisions.decisions) {
     const item = items.get(decision.itemId);
     if (!item) continue;
-    const key = `${decision.kind}\u0000${decision.label}`;
+    const key = `${decision.kind}\u0000${decision.label}\u0000${decision.outcome}`;
     let group = groups.get(key);
     if (!group) {
       group = { label: decision.label, kind: decision.kind, outcome: decision.outcome, items: [] };
@@ -92,11 +98,8 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** Daemon answers that mean the review changed under the page. */
-const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "review_open", "already_decided", "not_decided"]);
-
 export function changeFailure(failure: unknown): { conflict: boolean; message: string } {
-  const conflict = failure instanceof ApiError && failure.code !== null && CONFLICTS.has(failure.code);
+  const conflict = isConflict(failure);
   return {
     conflict,
     message: conflict
