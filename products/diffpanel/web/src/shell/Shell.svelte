@@ -65,6 +65,7 @@
     retry: ReturnType<typeof setTimeout> | null;
     delay: number;
     checking?: { revision: number; promise: Promise<void> };
+    pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
   }
   let active: Active | null = null;
 
@@ -97,6 +98,13 @@
             basisError = undefined;
           }
           review = latest;
+          const pendingBasis = target.pendingSubmittedBasis;
+          target.pendingSubmittedBasis = undefined;
+          if (pendingBasis && latest?.request.revision === pendingBasis.revision && latest.decisions.state === "submitted" &&
+            latest.decisions.submittedAt === pendingBasis.submittedAt && matchesStale(latest.decisions.stale, pendingBasis.stale)) {
+            basisCheck = pendingBasis.checked;
+            basisError = undefined;
+          }
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
@@ -187,8 +195,9 @@
   /** A decision's answer shows at once; the reload after it settles any change that raced with it. */
   function applied(next: DecisionAnswer) {
     const started = answeredAt.get(next);
-    if (started?.target !== active || !review || next.reviewId !== review.request.reviewId ||
+    if (!started?.target || started.target !== active || !review || next.reviewId !== review.request.reviewId ||
         next.revision !== review.request.revision) return;
+    const target = started.target;
     const { basisCheck: checked, ...answer } = next;
     if (started.load === loadCount) {
       if (review.decisions.state === "submitted" && answer.state === "open") {
@@ -198,10 +207,16 @@
       review = { ...review, decisions: answer };
       loadCount += 1;
     }
-    const refreshed = reload();
+    const refreshed = reload(target);
     if (!checked || !refreshed) return refreshed;
     return refreshed.then(async (loaded) => {
-      if (!loaded || active !== started.target || review?.request.revision !== next.revision) return loaded;
+      if (active !== target || review?.request.revision !== next.revision) return loaded;
+      if (!loaded) {
+        if (answer.state === "submitted") {
+          target.pendingSubmittedBasis = { revision: next.revision, submittedAt: answer.submittedAt, stale: answer.stale, checked };
+        }
+        return false;
+      }
       if (matchesStale(review.decisions.stale, answer.stale)) {
         basisCheck = checked;
         basisError = undefined;

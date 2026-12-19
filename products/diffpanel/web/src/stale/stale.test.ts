@@ -53,6 +53,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     ],
   };
   let decisions = createReviewDecisions(request, "0".repeat(64));
+  const basisChecks = { ...checks };
   let stale = initial;
   let checkWait = options.openingCheck;
   let rejectOpeningCheck = options.rejectOpeningCheck;
@@ -71,7 +72,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   };
   const recheck = () => {
     apply({ type: "recheck", staleItemIds: stale });
-    return { items: [...stale, "blocked"].map((itemId) => ({ itemId, checks: checks[itemId] })) };
+    return { items: [...stale, "blocked"].map((itemId) => ({ itemId, checks: basisChecks[itemId] })) };
   };
   const base = `/api/reviews/${encodeURIComponent(reviewId)}`;
   const fetcher: typeof fetch = async (input, init) => {
@@ -123,6 +124,12 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     history,
     decisions: () => decisions,
     move: (...itemIds: string[]) => { stale = itemIds; },
+    moveCodeAgain() {
+      basisChecks.code = [{
+        status: "stale", repository: git.repo, ref: git.ref,
+        change: { files: [{ path: "src/new-sample.ts", additions: 1, deletions: 0 }], commits: [] },
+      }];
+    },
     moveOnNextLoad: (...itemIds: string[]) => { staleOnLoad = itemIds; },
     pauseCheck: (pending: Promise<void>) => { checkWait = pending; },
     pauseSubmit: (pending: Promise<void>) => { submitWait = pending; },
@@ -297,6 +304,25 @@ describe("stale review items", () => {
     await fireEvent.click(retry);
     expect((await sheet().findByTestId("submit-stale")).textContent).toContain("Code sample");
     expect(daemon.history.filter(({ action }) => action === "submit")).toHaveLength(1);
+  });
+
+  it("shows the successful Submit's basis details after a failed snapshot load recovers", async () => {
+    const daemon = setup(["code", "issue"]);
+    await screen.findByText("src/sample.ts");
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+
+    daemon.move("code");
+    daemon.moveCodeAgain();
+    daemon.failNextLoad();
+    await confirmSubmit();
+    await screen.findByText("Could not refresh this review: Snapshot unavailable");
+    expect(daemon.decisions().state).toBe("submitted");
+
+    daemon.reply();
+    await screen.findByText("src/new-sample.ts");
+    expect(screen.queryByText("src/sample.ts")).toBeNull();
   });
 
   it("shows the completed check in the Submit sheet after an overlapping snapshot reload", async () => {
