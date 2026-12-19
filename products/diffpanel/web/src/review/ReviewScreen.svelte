@@ -8,22 +8,24 @@
   import { isReportItem, revealAnchor } from "../reports/model";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionItems, decisionsByItem } from "./model";
+  import { decisionsInListOrder, decisionsByItem } from "./model";
 
-  let { review, client, reportClient, onupdate, onreload }: {
+  let { review, client, reportClient, submitting = false, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
     reportClient?: ReportClient;
+    submitting?: boolean;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
     onreload: () => void;
   } = $props();
 
-  const items = $derived(decisionItems(review));
+  const items = $derived(decisionsInListOrder(review));
   const decided = $derived(decisionsByItem(review));
-  const locked = $derived(!client || review.decisions.state === "submitted");
+  const reportLocked = $derived(submitting || review.decisions.state === "submitted");
+  const locked = $derived(!client || reportLocked);
 
   const reports = $derived(review.request.items.filter(isReportItem));
   const receipts = $derived(new Map(review.decisions.reports?.map((receipt) => [receipt.itemId, receipt])));
@@ -68,9 +70,9 @@
 
   /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
   async function pick(itemId: string, fromDetail = false) {
+    if (picked !== itemId) reportFailure = null;
     picked = itemId;
     error = null;
-    reportFailure = null;
     await tick();
     if (fromDetail) pane?.querySelector<HTMLElement>("h2[tabindex='-1']")?.focus({ preventScroll: true });
     // Bring the item's start into view when the page has scrolled down into the previous item.
@@ -92,7 +94,7 @@
   }
 
   async function change(next: DecisionChange) {
-    if (!client || busy) return;
+    if (!client || busy || locked) return;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
@@ -120,7 +122,7 @@
   async function changeReport(next: ReportChange) {
     const read = next.type === "read-report";
     if (!reportClient || report?.id !== next.itemId) return;
-    if (!read && (busy || review.decisions.state === "submitted")) return;
+    if (!read && (busy || reportLocked)) return;
     const { reviewId, revision } = review.request;
     // Opening another report can record its own receipt while the previous write is still in flight.
     const readKey = read ? JSON.stringify([revision, next.itemId]) : null;
@@ -150,7 +152,7 @@
 </script>
 
 <div class="frame">
-{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pick} />{/if}
+{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={(id) => pick(id, true)} />{/if}
 <div class="split">
   <div class="listpane">
     <ItemList {review} {reports} {receipts} {selected} onpick={pick} />
@@ -177,7 +179,7 @@
           item={report}
           items={review.request.items}
           navigate={(link, from) => void follow(link, from)}
-          receiptControls={reportClient && { receipt: receipts.get(report.id), busy, locked: review.decisions.state === "submitted", onchange: changeReport }}
+          receiptControls={reportClient && { receipt: receipts.get(report.id), busy, locked: reportLocked, onchange: changeReport }}
         />
         {#if reportFailure?.itemId === report.id && reportFailure.revision === review.request.revision}
           <div class="report-error sm" role="alert">

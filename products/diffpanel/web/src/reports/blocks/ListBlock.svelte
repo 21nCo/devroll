@@ -16,7 +16,7 @@
   {/if}
   {#if block.items.length}
     <ul>
-      {#each block.items as line, index (index)}
+      {#each block.items as line, index (line.id ?? index)}
         <li class="sm tone-{line.tone ?? 'none'}" id={line.id === undefined ? undefined : anchorId(from, line.id)}>
           {#if block.style === "changes"}
             <span class="mark change {goodness(line.good)}"><Icon name={directionIcon(line.dir)} size={12} label={directionWord(line.dir)} /></span>
@@ -36,6 +36,7 @@
                 disabled={controls.locked}
                 aria-disabled={controls.busy || undefined}
                 aria-describedby={`${lineLabel}-${index}`}
+                data-report-ask
                 onclick={() => controls?.onchange({ type: asked ? "withdraw-decision-ask" : "ask-decision", itemId: from, line: id })}
               ><Icon name="chat" size={11} /> {asked ? "Withdraw decision ask" : "Ask for a decision"}</button>
             {/if}

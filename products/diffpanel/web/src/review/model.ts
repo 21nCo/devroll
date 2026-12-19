@@ -61,6 +61,13 @@ export function groupItems(review: StoredReview): ItemGroup[] {
     .filter((group) => group.items.length > 0);
 }
 
+/** Mixed reviews use the same report-relative order for the list, initial selection and decision positions. */
+export function decisionsInListOrder(review: StoredReview): ReviewDecisionItem[] {
+  return review.request.items.some((item) => item.type === "report")
+    ? groupItems(review).flatMap((group) => group.items)
+    : decisionItems(review);
+}
+
 export function actionLabel(item: ReviewDecisionItem, actionId: string): string {
   return item.actions.find((action) => action.id === actionId)?.label ?? actionId;
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ReportLink, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+  import { tick } from "svelte";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
@@ -29,9 +30,20 @@
   const run = $derived(report.run);
   const acknowledged = $derived(!!receiptControls?.receipt?.acknowledgedAt);
   const RUN_TONES: Record<RunStatus, string> = { success: "ok", partial: "warn", failed: "danger", held: "later" };
+  let article: HTMLElement | undefined = $state();
+  let heading: HTMLHeadingElement | undefined = $state();
+
+  $effect.pre(() => {
+    void report.blocks;
+    const focused = document.activeElement;
+    if (!focused?.hasAttribute("data-report-ask") || !article?.contains(focused)) return;
+    void tick().then(() => {
+      if (!focused.isConnected && document.activeElement === document.body) heading?.focus();
+    });
+  });
 </script>
 
-<article class="report" id={anchorId(item.id)} aria-labelledby={titleId} data-report={item.id}>
+<article class="report" id={anchorId(item.id)} aria-labelledby={titleId} data-report={item.id} bind:this={article}>
   <header>
     <div class="row xs muted">
       <span class="eyebrow">Report</span>
@@ -40,7 +52,7 @@
         <span class="chip {RUN_TONES[run.status]}" data-run={run.status} title={run.note}><Icon name={runIcon(run.status)} size={11} /> {runLabel(run.status)}</span>
       {/if}
     </div>
-    <h2 id={titleId} tabindex="-1"><span class="icon-box"><Icon name={reportIcon(report.icon)} size={17} /></span><span>{item.title}</span></h2>
+    <h2 id={titleId} tabindex="-1" bind:this={heading}><span class="icon-box"><Icon name={reportIcon(report.icon)} size={17} /></span><span>{item.title}</span></h2>
     <div class="row xs muted meta">
       <span class="source">{report.source}</span>
       {#if run}

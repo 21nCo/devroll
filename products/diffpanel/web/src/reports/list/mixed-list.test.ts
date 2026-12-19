@@ -15,8 +15,12 @@ if (!fixture.valid) throw new Error("The Monday bundle fixture must validate");
 const mondayReview = fixture.request;
 
 type Post = { action: string; body: Record<string, unknown> };
+type Delays = {
+  beforePost?: (post: Post) => Promise<void> | undefined;
+  beforeGet?: (review: StoredReview) => Promise<void> | undefined;
+};
 
-function fixtureApi(request = mondayReview, beforePost?: (post: Post) => Promise<void> | undefined) {
+function fixtureApi(request = mondayReview, delays?: Delays) {
   const { reviewId, revision } = request;
   let review: StoredReview = {
     request, decisions: createReviewDecisions(request, "0".repeat(64)), progress: [], replies: [], cursor: 0,
@@ -26,13 +30,17 @@ function fixtureApi(request = mondayReview, beforePost?: (post: Post) => Promise
   const fetcher: typeof fetch = async (input, init) => {
     const url = String(input);
     if (url === "/api/reviews") return Response.json([]);
-    if (url === path) return Response.json(review);
+    if (url === path) {
+      const current = review;
+      await delays?.beforeGet?.(current);
+      return Response.json(current);
+    }
     if (!url.startsWith(`${path}/`) || init?.method !== "POST" || typeof init.body !== "string") return new Response(null, { status: 404 });
     const action = url.slice(path.length + 1);
     const body = JSON.parse(init.body) as Record<string, unknown>;
     const post = { action, body };
     posts.push(post);
-    await beforePost?.(post);
+    await delays?.beforePost?.(post);
     if (body.revision !== revision) return Response.json({ error: { code: "invalid_revision" } }, { status: 409 });
 
     let operation: ReviewDecisionOperation;
@@ -56,8 +64,8 @@ function fixtureApi(request = mondayReview, beforePost?: (post: Post) => Promise
   return { client, posts, decisions: () => review.decisions };
 }
 
-async function open(request?: ReviewRequest, beforePost?: Parameters<typeof fixtureApi>[1]) {
-  const api = fixtureApi(request, beforePost);
+async function open(request?: ReviewRequest, delays?: Delays) {
+  const api = fixtureApi(request, delays);
   history.replaceState(null, "", reviewPath((request ?? mondayReview).reviewId));
   render(Shell, { client: api.client });
   await screen.findByRole("heading", { level: 1, name: (request ?? mondayReview).title });
@@ -86,6 +94,7 @@ it("puts the report cards and rows first, and orders linked decisions by their r
   expect(within(decisions()).getAllByRole("button").map((row) => row.dataset.item)).toEqual([
     "trim-sitemap", "quarantine-test", "retry-nightly",
   ]);
+  expect(within(screen.getByRole("article", { name: "Remove 14 removed pages from the sitemap" })).getByText("1 of 3")).toBeTruthy();
   expect(screen.getByText("0 of 3 decided")).toBeTruthy();
   expect(screen.getByTestId("count-open").textContent).toBe("3");
   expect(screen.getByText("0 of 5 reports read")).toBeTruthy();
@@ -99,6 +108,7 @@ it("marks a report read on open and saves or undoes each light action", async ()
   expect(within(card).getByRole("img", { name: "Unread" })).toBeTruthy();
   await fireEvent.click(card);
   await screen.findByRole("heading", { name: "Flaky tests" });
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Flaky tests" }));
   await screen.findByText("1 of 5 reports read");
   expect(within(row()).queryByRole("img", { name: "Unread" })).toBeNull();
   expect(within(card).queryByRole("img", { name: "Unread" })).toBeNull();
@@ -150,8 +160,9 @@ it("skips reports with Accept the rest and locks acknowledgements and asks after
 it("marks both reports read when the first receipt is still in flight", async () => {
   let release!: () => void;
   const delayed = new Promise<void>((resolve) => { release = resolve; });
-  const api = await open(mondayReview, ({ action, body }) =>
-    action === "read-report" && body.itemId === "build-health" ? delayed : undefined);
+  const api = await open(mondayReview, {
+    beforePost: ({ action, body }) => action === "read-report" && body.itemId === "build-health" ? delayed : undefined,
+  });
   try {
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Build health/ }));
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
@@ -161,6 +172,61 @@ it("marks both reports read when the first receipt is still in flight", async ()
     release();
   }
   await screen.findByText("2 of 5 reports read");
+});
+
+it("keeps Submit unavailable until a report action has saved", async () => {
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const api = await open(mondayReview, { beforePost: ({ action }) => action === "acknowledge-report" ? delayed : undefined });
+  await fireEvent.click(button(/^Accept the rest as recommended/));
+  await fireEvent.click(button("Accept 3"));
+  await screen.findByText("3 of 3 decided");
+  await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
+  await screen.findByText("1 of 5 reports read");
+  try {
+    await fireEvent.click(button("Acknowledge"));
+    expect(button("Submit").getAttribute("aria-disabled")).toBe("true");
+    await fireEvent.click(button("Submit"));
+    expect(screen.queryByRole("dialog", { name: "Submit 3 decisions" })).toBeNull();
+    expect(api.posts.some(({ action }) => action === "submit")).toBe(false);
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(button("Submit").hasAttribute("aria-disabled")).toBe(false));
+});
+
+it("keeps report actions locked while an overlapping read forces Submit to reload", async () => {
+  let allowRead!: () => void;
+  let allowSubmit!: () => void;
+  let allowRefresh!: () => void;
+  const reading = new Promise<void>((resolve) => { allowRead = resolve; });
+  const submitting = new Promise<void>((resolve) => { allowSubmit = resolve; });
+  const refreshing = new Promise<void>((resolve) => { allowRefresh = resolve; });
+  const api = await open(mondayReview, {
+    beforePost: ({ action }) => action === "read-report" ? reading : action === "submit" ? submitting : undefined,
+    beforeGet: ({ decisions }) => decisions.state === "submitted" ? refreshing : undefined,
+  });
+  try {
+    await fireEvent.click(button(/^Accept the rest as recommended/));
+    await fireEvent.click(button("Accept 3"));
+    await screen.findByText("3 of 3 decided");
+    await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
+    await fireEvent.click(button("Submit"));
+    const sheet = screen.getByRole("dialog", { name: "Submit 3 decisions" });
+    await fireEvent.click(within(sheet).getByRole("button", { name: "Submit" }));
+    allowRead();
+    await within(sheet).findByText(/^1 of 5 reports read\./);
+    allowSubmit();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Submit 3 decisions" })).toBeNull());
+    expect(api.decisions().state).toBe("submitted");
+    expect(screen.queryByTestId("submitted-view")).toBeNull();
+    expect((button("Acknowledge") as HTMLButtonElement).disabled).toBe(true);
+  } finally {
+    allowRead();
+    allowSubmit();
+    allowRefresh();
+  }
+  await screen.findByTestId("submitted-view");
 });
 
 it("shows no report strip, group or read count for a decision-only review", async () => {
