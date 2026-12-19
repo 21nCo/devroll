@@ -11,13 +11,13 @@
   <figcaption class="head xs">
     <span class="path mono trunc" title={diff.path}>{diff.path}</span>
     {#if diff.repo}<span class="faint trunc repo" title={diff.repo}>{diff.repo}</span>{/if}
-    <span class="add" aria-label="{view.additions} added">+{view.additions}</span>
-    <span class="remove" aria-label="{view.removals} removed">−{view.removals}</span>
+    <span class="add"><span aria-hidden="true">+{view.additions}</span><span class="sr">{view.additions} added</span></span>
+    <span class="remove"><span aria-hidden="true">−{view.removals}</span><span class="sr">{view.removals} removed</span></span>
     <span class="grow"></span>
     {#if href}<a {href} target="_blank" rel="noopener noreferrer">Source <Icon name="link" size={12} /></a>{/if}
   </figcaption>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
-  <pre class="lines" tabindex="0" aria-label="Changes to {diff.path}"><code>{#each view.lines as line, index (index)}<span class="ln {line.kind}">{line.text || " "}
+  <pre class="lines" tabindex="0" role="region" aria-label="Changes to {diff.path}"><code>{#each view.lines as line, index (index)}<span class="ln {line.kind}">{line.text || " "}
 </span>{/each}{#if view.hidden}<span class="ln more">… {view.hidden} more {view.hidden === 1 ? "line" : "lines"}{href ? " in the source" : ""}</span>{/if}</code></pre>
 </figure>
 

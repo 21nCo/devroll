@@ -38,9 +38,11 @@
   .link { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; min-width: 0; overflow-wrap: anywhere; }
   .link :global(.icon) { align-self: center; color: var(--dp-muted); }
   /* Shared by every block: a bordered card whose long content scrolls inside it instead of widening the page. */
-  .evidence :global(.block) { min-width: 0; max-width: 100%; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
+  .evidence :global(.block) { position: relative; min-width: 0; max-width: 100%; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
   .evidence :global(.block > .head) { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); color: var(--dp-muted); }
   .evidence :global(.block > .head a) { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .evidence :global(.block .path) { color: var(--dp-strong); }
+  .evidence :global(.block :is(pre.lines, .scroll):focus-visible) { outline-offset: -2px; }
+  .evidence :global(.sr) { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .evidence :global(.block > pre.lines) { margin: 0; padding: 6px 0; max-height: 360px; overflow: auto; background: var(--dp-surface); line-height: 1.55; }
 </style>

@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import EvidenceList from "./EvidenceList.svelte";
-import { codeUrl, diffView, MAX_DIFF_LINES, parseSequence, safeHref, type CodeEvidence, type Evidence } from "./model";
+import { codeLink, diffView, MAX_DIFF_LINES, parseSequence, safeHref, sequenceTranscript, stateTone, type CodeEvidence, type Evidence } from "./model";
 
 // Synthetic evidence only: the repository is public.
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -59,10 +59,12 @@ describe("evidence blocks", () => {
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
-  it("prefers the code's own URL and leaves the link out when there is no GitHub repo", () => {
-    expect(codeUrl(code({ url: "https://example.test/blob" }))).toBe("https://example.test/blob");
-    expect(codeUrl(code({ repo: "not a repo" }))).toBeUndefined();
-    expect(codeUrl(code({ repo: undefined }))).toBeUndefined();
+  it("prefers the code's own URL, names its host, and leaves the link out when there is no GitHub repo", () => {
+    expect(codeLink(code({ url: "https://example.test/blob" }))).toEqual({ href: "https://example.test/blob", label: "Source" });
+    expect(codeLink(code({ url: "https://github.com/sample-org/sample-repo/blob/x" }))?.label).toBe("GitHub");
+    expect(codeLink(code({ repo: "not a repo" }))).toBeUndefined();
+    expect(codeLink(code({ repo: undefined }))).toBeUndefined();
+    expect(codeLink(code({ path: "src/\ud800.ts" }))).toBeUndefined();
     const { container } = show([code({ repo: undefined })]);
     expect(container.querySelector('[data-evidence="code"] a')).toBeNull();
   });
@@ -83,17 +85,34 @@ describe("evidence blocks", () => {
     expect(screen.getByText("Section 2")).toBeTruthy();
   });
 
-  it("draws a sequence diagram as SVG with participants, messages, tones and refs", () => {
+  it("draws a sequence diagram as SVG with participants, messages, tones, refs and blocks", () => {
     const { container } = show([{ type: "diagram", kind: "sequence", source: DIAGRAM }]);
     const block = container.querySelector<HTMLElement>('[data-evidence="diagram"]')!;
     const svg = block.querySelector("svg")!;
     expect(svg.getAttribute("aria-label")).toBe("Sequence diagram: Sample flow, 2 participants, 3 messages");
     const texts = [...svg.querySelectorAll("text")].map((node) => node.lastChild?.textContent);
-    expect(texts).toEqual(["Sample web", "Api", "save decision", "src/sample.ts:42", "conflict", "reload"]);
-    const messages = [...svg.querySelectorAll("line:not(.life)")];
+    expect(texts).toEqual(["Sample web", "Api", "save decision", "src/sample.ts:42", "conflict", "loop: retry", "reload"]);
+    const messages = [...svg.querySelectorAll("line:not(.life):not(.section)")];
     expect(messages.map((line) => line.getAttribute("stroke"))).toEqual(["var(--dp-fg)", "var(--dp-danger)", "var(--dp-muted)"]);
     expect(messages.map((line) => line.getAttribute("stroke-dasharray"))).toEqual([null, "4 3", "4 3"]);
+    expect(messages.map((line) => /-(\w+)\)$/.exec(line.getAttribute("marker-end") ?? "")?.[1])).toEqual(["fn", "x", "fm"]);
     expect(svg.querySelectorAll("rect.note")).toHaveLength(1);
+    expect(svg.querySelectorAll("line.section")).toHaveLength(2);
+    const transcript = document.getElementById(svg.getAttribute("aria-describedby")!)!;
+    expect([...transcript.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+      "Sample web to Api: save decision", "Note over Api: src/sample.ts:42", "Api to Sample web (failed): conflict",
+      "loop: retry", "Sample web to Api (reply): reload", "End of block",
+    ]);
+  });
+
+  it("draws Mermaid's arrow heads: none, open, filled and both ends", () => {
+    const { container } = show([{ type: "diagram", kind: "sequence", source: "sequenceDiagram\nA->B: plain\nA-)B: async\nA<<->>B: sync\nB->>B: self" }]);
+    const svg = container.querySelector("svg")!;
+    const lines = [...svg.querySelectorAll("line:not(.life)")];
+    expect(lines.map((line) => line.getAttribute("marker-end")?.replace(/^.*-(\w+)\)$/, "$1") ?? null)).toEqual([null, "on", "fn"]);
+    expect(lines.map((line) => line.getAttribute("marker-start") !== null)).toEqual([false, false, true]);
+    // The self-message on the last lifeline widens the drawing so its label is not cut off.
+    expect(Number(svg.getAttribute("width"))).toBeGreaterThan(16 * 2 + 180 * 2);
   });
 
   it("shows a diagram it cannot draw as its source text", () => {
@@ -170,23 +189,54 @@ describe("evidence blocks", () => {
 
 describe("evidence model", () => {
   it("reads Mermaid sequence messages, implicit participants and blocks", () => {
-    const parsed = parseSequence("sequenceDiagram\n  autonumber\n  a-b->>c: one: two\n  alt ok\n  c-)a-b: three\n  end\n");
+    const parsed = parseSequence("sequenceDiagram\n  autonumber\n  a-b->>c: one: two\n  alt ok\n  c-)a-b: three\n  else no\n  c--xa-b: four\n  end\n");
     expect(parsed?.participants.map((entry) => entry.id)).toEqual(["a-b", "c"]);
     expect(parsed?.rows).toEqual([
-      { kind: "message", from: 0, to: 1, text: "one: two", tone: "neutral", dashed: false, arrow: "filled" },
-      { kind: "message", from: 1, to: 0, text: "three", tone: "neutral", dashed: false, arrow: "filled" },
+      { kind: "message", from: 0, to: 1, text: "one: two", tone: "neutral", dashed: false, head: "filled" },
+      { kind: "section", text: "alt: ok", end: false },
+      { kind: "message", from: 1, to: 0, text: "three", tone: "neutral", dashed: false, head: "open" },
+      { kind: "section", text: "else: no", end: false },
+      { kind: "message", from: 1, to: 0, text: "four", tone: "danger", dashed: true, head: "cross" },
+      { kind: "section", text: "end", end: true },
     ]);
+  });
+
+  it("keeps hyphens and arrow letters inside ids", () => {
+    const parsed = parseSequence("sequenceDiagram\nsvc-xray->>api: call\nA-->>B: reply\nA<<-->>B: sync\nA--xB: lost");
+    expect(parsed?.participants.map((entry) => entry.id)).toEqual(["svc-xray", "api", "A", "B"]);
+    expect(parsed?.rows.map((row) => row.kind === "message" && [row.from, row.to, row.head])).toEqual([
+      [0, 1, "filled"], [2, 3, "filled"], [2, 3, "both"], [2, 3, "cross"],
+    ]);
+  });
+
+  it("reads critical, option, par_over, rect and accessibility lines without drawing a divider for rect", () => {
+    const parsed = parseSequence("sequenceDiagram\naccTitle: Sample\ncritical connect\nA->>B: open\noption timeout\nA->>B: retry\nend\nrect rgb(0, 0, 0)\npar_over both\nA->>B: x\nend\nend");
+    expect(parsed?.rows.filter((row) => row.kind === "section").map((row) => row.kind === "section" && row.text))
+      .toEqual(["critical: connect", "option: timeout", "end", "par_over: both", "end"]);
+    expect(sequenceTranscript(parsed!)).toContain("A to B: retry");
   });
 
   it("refuses sources it cannot draw", () => {
     expect(parseSequence("flowchart LR\nA-->B")).toBeNull();
     expect(parseSequence("sequenceDiagram\nthis is not a message")).toBeNull();
     expect(parseSequence("sequenceDiagram")).toBeNull();
+    expect(parseSequence('sequenceDiagram\nparticipant DB@{ "type": "database" } as Store\nUI->>DB: Query')).toBeNull();
   });
 
   it("treats '---' inside a hunk as a removed line and outside as a header", () => {
-    const view = diffView("--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- y\n+++ z");
-    expect(view.lines.map((line) => line.kind)).toEqual(["meta", "meta", "hunk", "remove", "add"]);
+    const view = diffView("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n--- y\n+++ z\n same");
+    expect(view.lines.map((line) => line.kind)).toEqual(["meta", "meta", "hunk", "remove", "add", "context"]);
     expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
+  it("reads the next file's headers once a hunk's line counts are used up", () => {
+    const view = diffView("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+d");
+    expect(view.lines.map((line) => line.kind)).toEqual(["meta", "meta", "hunk", "remove", "add", "meta", "meta", "hunk", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([2, 2]);
+  });
+
+  it("tones issue states by whole words, leaving negated states plain", () => {
+    expect(["Done", "In Progress", "Canceled", "Blocked", "Backlog", "Incomplete", "Not done", "Not started"].map(stateTone))
+      .toEqual(["ok", "info", "danger", "warn", "", "", "", ""]);
   });
 });
