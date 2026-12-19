@@ -95,7 +95,7 @@
           <Icon name="refresh" size={13} /> Rescan
         </button>
       </div>
-      {#if session.editorError}<p role="alert" class="xs error">Could not update editors. {session.editorError}</p>{/if}
+      {#if session.editorError}<p role="alert" class="xs error">{session.editorError}</p>{/if}
       {#if host}
         <p class="xs muted">Detected on this machine by {hostName} · last scan {scanTime}</p>
         {#if host.editors.length}

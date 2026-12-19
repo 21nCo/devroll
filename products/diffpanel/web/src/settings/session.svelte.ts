@@ -35,22 +35,30 @@ export class HostSession {
   }
 
   private async readEditors(scan: Promise<HostInfo>) {
-    const [host, { editor }] = await Promise.all([scan, this.client.getSettings()]);
-    return { host, editor };
+    const settings = this.client.getSettings().then(
+      ({ editor }) => ({ editor }),
+      (error: unknown) => ({
+        editor: this.preferredEditor,
+        warning: `Could not read the saved editor preference. ${message(error)}`,
+      }),
+    );
+    const [host, preference] = await Promise.all([scan, settings]);
+    return { host, ...preference };
   }
 
-  private async updateHost(load: () => Promise<{ host: HostInfo; editor: EditorId | null }>) {
+  private async updateHost(load: () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>) {
     if (this.editorBusy) return;
     this.editorBusy = true;
     this.editorError = null;
     try {
-      const { host, editor } = await load();
+      const { host, editor, warning } = await load();
       // The daemon can rescan between requests. Use one editor list for both the picker and Open in.
       const saved = host.editors.find((entry) => entry.id === editor);
       this.preferredEditor = editor;
       this.host = { ...host, currentEditor: (saved ?? host.editors[0])?.id ?? null };
+      this.editorError = warning ?? null;
     } catch (error) {
-      this.editorError = message(error);
+      this.editorError = `Could not update editors. ${message(error)}`;
     } finally {
       this.editorBusy = false;
       if (this.#refreshEditors) {

@@ -140,6 +140,8 @@ describe("Settings from a review", () => {
       const missing = { repository, folder: null, source: null };
       let current = host;
       let earlierScan: HostInfo | undefined;
+      let rescanResult: HostInfo | undefined;
+      let rejectSettingsRead = false;
       let completeRejectedSave: (() => void) | undefined;
       let preferred: HostInfo["currentEditor"] = null;
       let folders: { repositories: { repository: string; folder: string | null; source: string | null }[] } = {
@@ -152,13 +154,15 @@ describe("Settings from a review", () => {
           return Response.json(scanned);
         }
         if (url === "/api/host/rescan") {
-          current = { ...current, scannedAt: "2026-12-10T10:15:00Z" };
+          current = rescanResult ?? { ...current, scannedAt: "2026-12-10T10:15:00Z" };
           return Response.json(current);
         }
         if (url === "/api/settings") {
           if (init?.method === "PUT") {
             preferred = JSON.parse(String(init.body)).editor;
             current = { ...current, currentEditor: preferred };
+          } else if (rejectSettingsRead) {
+            return Response.json({ error: { message: "Try again shortly." } }, { status: 503 });
           }
           return Response.json({ kind: "diffpanel.settings/1", editor: preferred, currentEditor: current.currentEditor });
         }
@@ -220,6 +224,24 @@ describe("Settings from a review", () => {
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/initial/src/main.ts:7");
 
+      rescanResult = {
+        ...current,
+        scannedAt: "2026-12-10T10:30:00Z",
+        editors: [...current.editors, { id: "zed", name: "Zed", command: "zed", found: { via: "app", path: "/Applications/Zed.app" } }],
+      };
+      rejectSettingsRead = true;
+      await fireEvent.click(rescan);
+      expect(await settings.findByRole("radio", { name: "Zed" })).toBeTruthy();
+      expect(code.checked).toBe(true);
+      expect(settings.getByRole("alert").textContent).toContain("Could not read the saved editor preference.");
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/initial/src/main.ts:7");
+
+      rejectSettingsRead = false;
+      await fireEvent.focus(window);
+      await waitFor(() => expect(settings.queryByRole("alert")).toBeNull());
+      await waitFor(() => expect(row.getByRole("button", { name: "Change" }).getAttribute("aria-disabled")).toBeNull());
+
       const rejectFolder = async () => {
         completeRejectedSave = undefined;
         const input = row.getByRole<HTMLInputElement>("textbox", { name: `Folder for ${repository}` });
@@ -268,6 +290,13 @@ describe("Settings from a review", () => {
       expect(reopened.getByText("Automatic default · Cursor")).toBeTruthy();
       expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
         .toBe("cursor://file/work/other/src/main.ts:7");
+
+      current = { ...current, editors: host.editors, currentEditor: "vscode" };
+      await fireEvent.focus(window);
+      await waitFor(() => expect(reopened.getByRole<HTMLInputElement>("radio", { name: "VS Code" }).checked).toBe(true));
+      expect(reopened.getByRole("radio", { name: "Cursor" })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/other/src/main.ts:7");
 
       await fireEvent.click(reopened.getByRole("button", { name: "Close Settings" }));
       earlierScan = current;
