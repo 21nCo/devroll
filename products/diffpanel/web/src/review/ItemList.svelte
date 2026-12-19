@@ -7,12 +7,13 @@
     actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, type ItemFilter,
   } from "./model";
 
-  let { review, reports, receipts, selected, onpick }: {
+  let { review, reports, receipts, selected, onpick, onreportpick }: {
     review: StoredReview;
     reports: readonly ReviewReportItem[];
     receipts: ReadonlyMap<string, ReportReceipt>;
     selected: string | null;
     onpick: (itemId: string) => void;
+    onreportpick: (itemId: string) => void;
   } = $props();
 
   let filter = $state<ItemFilter>("all");
@@ -44,7 +45,7 @@
 <div class="list">
   {#if reports.length}
     <div class="report-scroll" class:with-decisions={groups.length > 0} bind:this={reportScroller}>
-      <ReportList {reports} {receipts} {selected} {onpick} />
+      <ReportList {reports} {receipts} {selected} onpick={onreportpick} />
     </div>
   {/if}
   {#if groups.length || !reports.length}

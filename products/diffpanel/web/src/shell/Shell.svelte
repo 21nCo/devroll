@@ -73,6 +73,7 @@
     return write?.revision === review.request.revision ? write.phase : undefined;
   });
   const submitting = $derived(writePhase === "submit" || writePhase === "refresh-after-submit");
+  const reportWriting = $derived(writePhase === "report");
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const hidden = () => document.visibilityState === "hidden";
 
@@ -106,7 +107,7 @@
       do {
         target.again = false;
         try {
-          const write = writes.get(target.reviewId);
+          const write = untrack(() => writes.get(target.reviewId));
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return;
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
@@ -290,14 +291,14 @@
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} {json} {submitting} reportWriting={writePhase === "report"} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
+              <SubmitActions review={shown} client={decisions} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
             {/key}
           {/snippet}
         </ReviewHeader>
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
         {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
         {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} onreload={() => reload()} onupdate={applied} />
+          <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} onreload={() => reload()} onupdate={applied} />
         {/key}
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
       {:else if reviewState === "missing"}

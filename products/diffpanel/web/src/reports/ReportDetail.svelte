@@ -36,9 +36,11 @@
   $effect.pre(() => {
     void report.blocks;
     const focused = document.activeElement;
-    if (!focused?.hasAttribute("data-report-ask") || !article?.contains(focused)) return;
+    if (!(focused instanceof HTMLButtonElement) || !focused.hasAttribute("data-report-ask") || !article?.contains(focused)) return;
     void tick().then(() => {
-      if (!focused.isConnected && document.activeElement === document.body) heading?.focus();
+      if (document.activeElement !== document.body) return;
+      if (focused.isConnected && !focused.disabled) focused.focus({ preventScroll: true });
+      else heading?.focus();
     });
   });
 </script>

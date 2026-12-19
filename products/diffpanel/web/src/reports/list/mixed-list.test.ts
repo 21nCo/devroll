@@ -174,6 +174,26 @@ it("marks both reports read when the first receipt is still in flight", async ()
   await screen.findByText("2 of 5 reports read");
 });
 
+it("keeps the read retry available after reselection and acknowledgement", async () => {
+  let failed = false;
+  await open(mondayReview, {
+    beforePost: ({ action }) => {
+      if (action !== "read-report" || failed) return;
+      failed = true;
+      throw new Error("Test network interruption");
+    },
+  });
+  const row = within(reports()).getByRole("button", { name: /^Flaky tests/ });
+  await fireEvent.click(row);
+  await screen.findByRole("button", { name: "Retry marking read" });
+  await fireEvent.click(row);
+  await fireEvent.click(button("Acknowledge"));
+  await screen.findByRole("button", { name: "Undo acknowledgement" });
+  await fireEvent.click(button("Retry marking read"));
+  await screen.findByText("1 of 5 reports read");
+  expect(screen.queryByRole("button", { name: "Retry marking read" })).toBeNull();
+});
+
 it("keeps Submit unavailable until a report action has saved", async () => {
   let release!: () => void;
   const delayed = new Promise<void>((resolve) => { release = resolve; });

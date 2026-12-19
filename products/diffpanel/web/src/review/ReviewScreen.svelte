@@ -10,12 +10,13 @@
   import ItemList from "./ItemList.svelte";
   import { decisionsInListOrder, decisionsByItem } from "./model";
 
-  let { review, client, reportClient, submitting = false, onupdate, onreload }: {
+  let { review, client, reportClient, submitting = false, reportWriting = false, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
     reportClient?: ReportClient;
     submitting?: boolean;
+    reportWriting?: boolean;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
@@ -45,7 +46,9 @@
 
   let busy = $state(false);
   let error = $state<{ itemId: string; message: string } | null>(null);
-  let reportFailure = $state<{ itemId: string; revision: number; message: string; read: boolean } | null>(null);
+  type ReportFailure = { itemId: string; revision: number; message: string };
+  let readFailure = $state<ReportFailure | null>(null);
+  let actionFailure = $state<ReportFailure | null>(null);
   let attemptedRead: { itemId: string; revision: number } | undefined;
   const pendingReads = new Set<string>();
 
@@ -70,7 +73,10 @@
 
   /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
   async function pick(itemId: string, fromDetail = false) {
-    if (picked !== itemId) reportFailure = null;
+    if (picked !== itemId) {
+      readFailure = null;
+      actionFailure = null;
+    }
     picked = itemId;
     error = null;
     await tick();
@@ -83,6 +89,10 @@
     // Above the pinned bar, or below the visible part of the page (the stacked layout puts the list first).
     const below = pane.getBoundingClientRect().top > scroller.getBoundingClientRect().bottom - 80;
     if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
+  }
+
+  function pickReport(itemId: string) {
+    return pick(itemId, true);
   }
 
   /** Until linked-report navigation lands, a link opens its target item and then shows the anchor it names. */
@@ -122,26 +132,31 @@
   async function changeReport(next: ReportChange) {
     const read = next.type === "read-report";
     if (!reportClient || report?.id !== next.itemId) return;
-    if (!read && (busy || reportLocked)) return;
+    if (!read && (busy || reportWriting || reportLocked)) return;
     const { reviewId, revision } = review.request;
     // Opening another report can record its own receipt while the previous write is still in flight.
     const readKey = read ? JSON.stringify([revision, next.itemId]) : null;
     if (readKey) {
       if (pendingReads.has(readKey)) return;
       pendingReads.add(readKey);
-    } else busy = true;
-    reportFailure = null;
+      readFailure = null;
+    } else {
+      busy = true;
+      actionFailure = null;
+    }
     try {
       onupdate(await reportClient.applyReportChange(reviewId, revision, next));
     } catch (failure) {
       const conflict = isConflict(failure);
       if (review.request.revision === revision && report?.id === next.itemId) {
-        reportFailure = {
+        const details = {
           itemId: next.itemId, revision, read,
           message: conflict
             ? "The review changed before this was saved. It is loading again."
             : `Could not ${read ? "mark this report read" : "save this report action"}: ${failure instanceof Error ? failure.message : String(failure)}`,
         };
+        if (read) readFailure = details;
+        else actionFailure = details;
       }
       if (conflict) onreload();
     } finally {
@@ -152,10 +167,10 @@
 </script>
 
 <div class="frame">
-{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={(id) => pick(id, true)} />{/if}
+{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
 <div class="split">
   <div class="listpane">
-    <ItemList {review} {reports} {receipts} {selected} onpick={pick} />
+    <ItemList {review} {reports} {receipts} {selected} onpick={pick} onreportpick={pickReport} />
   </div>
   <div class="detailpane" bind:this={pane}>
     {#if item}
@@ -179,15 +194,16 @@
           item={report}
           items={review.request.items}
           navigate={(link, from) => void follow(link, from)}
-          receiptControls={reportClient && { receipt: receipts.get(report.id), busy, locked: reportLocked, onchange: changeReport }}
+          receiptControls={reportClient && { receipt: receipts.get(report.id), busy: busy || reportWriting, locked: reportLocked, onchange: changeReport }}
         />
-        {#if reportFailure?.itemId === report.id && reportFailure.revision === review.request.revision}
+        {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}
           <div class="report-error sm" role="alert">
-            {reportFailure.message}
-            {#if reportFailure.read && !receipts.get(report.id)?.readAt}
-              <button class="btn sm" type="button" onclick={() => changeReport({ type: "read-report", itemId: report.id })}>Retry marking read</button>
-            {/if}
+            {readFailure.message}
+            <button class="btn sm" type="button" onclick={() => changeReport({ type: "read-report", itemId: report.id })}>Retry marking read</button>
           </div>
+        {/if}
+        {#if actionFailure?.itemId === report.id && actionFailure.revision === review.request.revision}
+          <p class="report-error sm" role="alert">{actionFailure.message}</p>
         {/if}
       {/key}
     {:else}
