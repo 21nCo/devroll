@@ -58,6 +58,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   let rejectOpeningCheck = options.rejectOpeningCheck;
   let submitWait: Promise<void> | undefined;
   let failLoad = false;
+  let staleOnLoad: string[] | undefined;
   let loadWait: Promise<void> | undefined;
   let loadStarted: (() => void) | undefined;
   const replies: ReviewReply[] = [];
@@ -79,6 +80,11 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
       if (failLoad) {
         failLoad = false;
         return Response.json({ error: { message: "Snapshot unavailable" } }, { status: 500 });
+      }
+      if (staleOnLoad) {
+        stale = staleOnLoad;
+        staleOnLoad = undefined;
+        recheck();
       }
       const snapshot = Response.json({ request, decisions, progress: [], replies, cursor: replies.length });
       loadStarted?.();
@@ -117,6 +123,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     history,
     decisions: () => decisions,
     move: (...itemIds: string[]) => { stale = itemIds; },
+    moveOnNextLoad: (...itemIds: string[]) => { staleOnLoad = itemIds; },
     pauseCheck: (pending: Promise<void>) => { checkWait = pending; },
     pauseSubmit: (pending: Promise<void>) => { submitWait = pending; },
     failNextLoad: () => { failLoad = true; },
@@ -219,6 +226,20 @@ describe("stale review items", () => {
     await screen.findByText("The review changed during the check.");
     expect(screen.queryByText("Re-checking item bases…")).toBeNull();
     expect(decisionButton().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("re-checks details when a newer snapshot contains a different stale item list", async () => {
+    const check = pause();
+    const daemon = setup([], { openingCheck: check.pending });
+    await screen.findByText("Re-checking item bases…");
+    daemon.moveOnNextLoad("issue");
+    check.release();
+
+    await screen.findByRole("button", { name: "Stale 1" });
+    await pick(/Issue sample/);
+    const time = await screen.findByText(formatDateTime(updatedAt));
+    expect(time.getAttribute("datetime")).toBe(updatedAt);
+    expect(daemon.history.filter(({ action }) => action === "recheck")).toHaveLength(2);
   });
 
   it("shows newly stale decisions at opening and keeps the sheet open when another item moves at confirmation", async () => {

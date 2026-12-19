@@ -15,3 +15,8 @@ export interface BasisCheck {
 export interface ReviewBasisCheck {
   items: Array<{ itemId: string; checks: BasisCheck[] }>;
 }
+
+/** Both daemon responses list stale IDs in the request's item order. */
+export function matchesStale(shown: string[], checked: string[]): boolean {
+  return shown.length === checked.length && shown.every((id, index) => id === checked[index]);
+}

@@ -11,7 +11,7 @@
   import SubmittedView from "../submit/SubmittedView.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
-  import type { ReviewBasisCheck } from "../stale/model";
+  import { matchesStale, type ReviewBasisCheck } from "../stale/model";
 
   const LIST_REFRESH_MS = 15_000;
   const RETRY_MIN_MS = 2_000;
@@ -198,31 +198,52 @@
       review = { ...review, decisions: answer };
       loadCount += 1;
     }
-    if (checked) {
-      basisCheck = checked;
-      basisError = undefined;
-    }
-    return reload();
+    const refreshed = reload();
+    if (!checked || !refreshed) return refreshed;
+    return refreshed.then(async (loaded) => {
+      if (!loaded || active !== started.target || review?.request.revision !== next.revision) return loaded;
+      if (matchesStale(review.decisions.stale, answer.stale)) {
+        basisCheck = checked;
+        basisError = undefined;
+      } else if (answer.state === "open" && review.decisions.state === "open") {
+        // An open guarded Submit is waiting for an updated sheet, so reconcile any newer basis results.
+        try {
+          await recheck();
+        } catch {
+          return false;
+        }
+      }
+      return loaded;
+    });
   }
 
   /** Share the page-open and Submit checks when they overlap on the same revision. */
   function recheck(): Promise<void> | undefined {
     const target = active;
-    if (!client.recheck || !target || !review || review.request.reviewId !== target.reviewId) return;
+    const check = client.recheck?.bind(client);
+    if (!check || !target || !review || review.request.reviewId !== target.reviewId) return;
     const { reviewId, revision } = review.request;
     if (target.checking?.revision === revision) return target.checking.promise;
     const stillShowing = () => active === target && review?.request.revision === revision && review.decisions.state === "open";
-    const promise = client.recheck(reviewId, revision).then(async ({ basisCheck: checked }) => {
-      if (!stillShowing()) return;
-      // Read after the check commits so a concurrent GET or a newer check cannot replace the confirmation list.
-      const loaded = await reload(target);
-      if (!stillShowing()) return;
-      if (!loaded) throw new Error("Could not load the review after checking its basis.");
-      basisCheck = checked;
-      basisError = undefined;
-    }).catch((failure: unknown) => {
+    const promise = (async () => {
+      // Another tab can persist a different stale list between the check and our snapshot GET.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { decisions, basisCheck: checked } = await check(reviewId, revision);
+        if (!stillShowing()) return;
+        const loaded = await reload(target);
+        if (!stillShowing()) return;
+        if (!loaded || !review) throw new Error("Could not load the review after checking its basis.");
+        if (matchesStale(review.decisions.stale, decisions.stale)) {
+          basisCheck = checked;
+          basisError = undefined;
+          return;
+        }
+      }
+      throw new Error("The stale items changed while checking their basis.");
+    })().catch((failure: unknown) => {
       if (stillShowing()) {
         const conflict = isConflict(failure);
+        basisCheck = undefined;
         basisError = conflict ? "The review changed during the check." : message(failure);
         if (conflict) reload(target);
       }
