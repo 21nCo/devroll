@@ -1,7 +1,8 @@
 import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReportReceipt, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
-import { getContext, setContext } from "svelte";
+import { getContext, setContext, type ComponentProps } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { ReportChange } from "../lib/api";
+import type DecisionBar from "../review/DecisionBar.svelte";
 import type { IconName } from "../shell/icons";
 
 // The shared report renderer's model. Everything here returns plain strings; the components render them as text, so
@@ -15,7 +16,7 @@ export type SectionBlock = Extract<ReportBlock, { type: "section" }>;
 export type Tone = NonNullable<StatsBlock["items"][number]["tone"]>;
 export type Direction = "up" | "down" | "flat" | "new";
 
-/** Blocks that render once their own pieces land: until then the renderer shows a placeholder naming them. */
+/** Blocks that can fall back to a placeholder when this renderer cannot show them. */
 export const PLACEHOLDER_BLOCKS = ["report", "decision"] as const;
 export type PlaceholderBlock = Extract<ReportBlock, { type: (typeof PLACEHOLDER_BLOCKS)[number] }>;
 export const isPlaceholder = (block: ReportBlock): block is PlaceholderBlock =>
@@ -59,6 +60,8 @@ export interface ReceiptControls {
   onchange: (change: ReportChange) => void;
 }
 
+export type DecisionControls = (itemId: string) => Omit<ComponentProps<typeof DecisionBar>, "item">;
+
 /** How the shared renderer behaves: live in the app, or static in an HTML export. */
 export interface RenderContext {
   readonly mode: "app" | "export";
@@ -68,6 +71,8 @@ export interface RenderContext {
   readonly navigate?: (link: ReportLink, from: string) => void;
   /** App mode: the selected report's receipt and its available actions. */
   readonly receiptControls?: ReceiptControls;
+  /** App mode: reads and updates the same item decision shown in the list. */
+  readonly decisionControls?: DecisionControls;
 }
 
 const KEY = Symbol("diffpanel-report-render");

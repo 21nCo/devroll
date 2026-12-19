@@ -6,11 +6,11 @@
   import ReportDetail from "../reports/ReportDetail.svelte";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import type { ReportLink } from "diffpanel";
-  import { isReportItem, revealAnchor } from "../reports/model";
+  import { isReportItem, revealAnchor, type DecisionControls } from "../reports/model";
   import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionsInListOrder, decisionsByItem } from "./model";
+  import { decisionsInListOrder, decisionsByItem, matchesFilter, type ItemFilter } from "./model";
 
   let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload }: {
     review: StoredReview;
@@ -31,6 +31,7 @@
 
   const items = $derived(decisionsInListOrder(review));
   const decided = $derived(decisionsByItem(review));
+  const stale = $derived(new Set(review.decisions.stale));
   const reportLocked = $derived(submitting || review.decisions.state === "submitted");
   const locked = $derived(!client || reportLocked);
 
@@ -41,6 +42,7 @@
   const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? reports[0]?.id ?? null;
   // The review opens on its first open item, and the selection stays put while the owner decides.
   let picked = $state<string | null>(untrack(firstOpen));
+  let filter = $state<ItemFilter>("all");
   // An item that a new revision removed falls back to the first open item.
   const selected = $derived(review.request.items.some((item) => item.id === picked) ? picked : firstOpen());
   const item = $derived(items.find((entry) => entry.id === selected));
@@ -80,6 +82,17 @@
     drafts = next;
   }
 
+  const decisionControls: DecisionControls = (itemId) => ({
+    decision: decided.get(itemId),
+    stale: stale.has(itemId),
+    locked,
+    busy: busy || checkingBasis,
+    error: error?.itemId === itemId && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null,
+    draft: drafts.get(itemId) ?? null,
+    ondraft: (text) => setDraft(itemId, text),
+    onchange: change,
+  });
+
   /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
   async function pick(itemId: string, fromDetail = false) {
     if (picked !== itemId) {
@@ -107,6 +120,7 @@
   /** Until linked-report navigation lands, a link opens its target item and then shows the anchor it names. */
   async function follow(link: ReportLink, from: string) {
     if (link.to === undefined) return;
+    if (items.some((item) => item.id === link.to) && !matchesFilter(filter, link.to, decided, stale)) filter = "all";
     // A link to the report itself, with no anchor, goes back to its start.
     if (link.to !== from || link.at === undefined) await pick(link.to, true);
     if (link.at !== undefined && pane) revealAnchor(pane, link.to, link.at);
@@ -201,7 +215,7 @@
 {#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
 <div class="split">
   <div class="listpane">
-    <ItemList {review} {reports} {receipts} {selected} onpick={pick} onreportpick={pickReport} />
+    <ItemList {review} {reports} {receipts} {selected} bind:filter onpick={pick} onreportpick={pickReport} />
   </div>
   <div class="detailpane" bind:this={pane}>
     {#if item}
@@ -209,17 +223,11 @@
         <ItemDetail
           {review}
           {item}
-          decision={decided.get(item.id)}
+          {...decisionControls(item.id)}
           checks={basisCheck?.items.find(({ itemId }) => itemId === item.id)?.checks ?? []}
           basisError={item.basis.some(({ kind }) => kind === "git" || kind === "linear") ? basisError : undefined}
           refreshRequested={refreshed?.revision === review.request.revision && refreshed.items.has(item.id)}
           onrefresh={onrefresh && !locked ? () => void refresh(item.id) : undefined}
-          {locked}
-          busy={busy || checkingBasis}
-          error={error?.itemId === item.id && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null}
-          draft={drafts.get(item.id) ?? null}
-          ondraft={(text) => setDraft(item.id, text)}
-          onchange={change}
           onpick={(itemId) => pick(itemId, true)}
         />
       {/key}
@@ -229,6 +237,7 @@
           item={report}
           items={review.request.items}
           navigate={(link, from) => void follow(link, from)}
+          {decisionControls}
           receiptControls={reportClient && { receipt: receipts.get(report.id), busy: reportBusy, locked: reportLocked, onchange: changeReport }}
         />
         {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}

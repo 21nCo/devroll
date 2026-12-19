@@ -7,16 +7,16 @@
     actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, type ItemFilter,
   } from "./model";
 
-  let { review, reports, receipts, selected, onpick, onreportpick }: {
+  let { review, reports, receipts, selected, filter = $bindable(), onpick, onreportpick }: {
     review: StoredReview;
     reports: readonly ReviewReportItem[];
     receipts: ReadonlyMap<string, ReportReceipt>;
     selected: string | null;
+    filter: ItemFilter;
     onpick: (itemId: string) => void;
     onreportpick: (itemId: string) => void;
   } = $props();
 
-  let filter = $state<ItemFilter>("all");
   const decided = $derived(decisionsByItem(review));
   const stale = $derived(new Set(review.decisions.stale));
   const counts = $derived(filterCounts(review));

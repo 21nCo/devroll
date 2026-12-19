@@ -4,10 +4,10 @@
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
-  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RunStatus } from "./model";
+  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type DecisionControls, type ReceiptControls, type RunStatus } from "./model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", navigate, receiptControls }: {
+  let { item, items, mode = "app", navigate, receiptControls, decisionControls }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -15,6 +15,7 @@
     /** App mode: follows a link to an item or an anchor in place. */
     navigate?: (link: ReportLink, from: string) => void;
     receiptControls?: ReceiptControls;
+    decisionControls?: DecisionControls;
   } = $props();
 
   setRenderContext({
@@ -22,6 +23,7 @@
     get items() { return items; },
     get navigate() { return navigate; },
     get receiptControls() { return mode === "app" ? receiptControls : undefined; },
+    get decisionControls() { return mode === "app" ? decisionControls : undefined; },
   });
 
   const titleId = $props.id();
