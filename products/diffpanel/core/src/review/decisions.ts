@@ -1,9 +1,14 @@
 import { z } from "zod";
+import { text as nonBlankText, timestamp } from "./fields.js";
+import {
+  applyReportReceipt, carryReportReceipts, reportReceiptSchema, reportReceiptsForRequest,
+  type ReportReceipt, type ReportReceiptEvent, type ReportReceiptOperation,
+} from "./report-receipts.js";
 import { canonicalReviewJson, isDecisionItem, type ReviewDecisionItem, type ReviewRequest } from "./request.js";
 
-const timestamp = z.iso.datetime({ offset: true });
+export { reportReceiptsForRequest, type ReportReceipt, type ReportReceiptEvent, type ReportReceiptOperation };
+
 const snapshot = z.string().regex(/^[a-f0-9]{64}$/);
-const nonBlankText = z.string().refine((value) => value.trim().length > 0, "Expected non-blank text");
 const decisionSchema = z.strictObject({
   itemId: nonBlankText,
   actionId: nonBlankText,
@@ -27,10 +32,11 @@ export const reviewDecisionsSchema = z.strictObject({
   open: z.array(z.string()),
   stale: z.array(z.string()),
   summary: z.string(),
+  reports: z.array(reportReceiptSchema).min(1).optional(),
 }).refine(({ state, submittedAt }) => (state === "submitted") === (submittedAt !== null), {
   path: ["submittedAt"],
   message: "Submitted reviews require a timestamp. Open reviews require null.",
-}).superRefine(({ decisions, open }, ctx) => {
+}).superRefine(({ decisions, open, reports }, ctx) => {
   const decidedIds = new Set<string>();
   for (const [index, { itemId }] of decisions.entries()) {
     if (decidedIds.has(itemId)) {
@@ -43,6 +49,13 @@ export const reviewDecisionsSchema = z.strictObject({
       ctx.addIssue({ code: "custom", path: ["open", index], message: "A decided item cannot be open" });
     }
   }
+  const reportIds = new Set<string>();
+  for (const [index, { itemId }] of (reports ?? []).entries()) {
+    if (reportIds.has(itemId) || decidedIds.has(itemId) || open.includes(itemId)) {
+      ctx.addIssue({ code: "custom", path: ["reports", index, "itemId"], message: "Item already has a record" });
+    }
+    reportIds.add(itemId);
+  }
 });
 
 export type ReviewDecision = z.infer<typeof decisionSchema>;
@@ -50,7 +63,7 @@ export type ReviewDecisions = z.infer<typeof reviewDecisionsSchema>;
 
 type ItemDecision = { itemId: string; actionId: string; comment?: string; decidedAt: string };
 
-export type ReviewDecisionOperation = (
+type DecisionOperation = (
   | ({ type: "decide" } & ItemDecision)
   | ({ type: "change" } & ItemDecision)
   | { type: "clear"; itemId: string }
@@ -67,11 +80,15 @@ export type ReviewDecisionOperation = (
   freshness?: { stale: readonly string[]; current: readonly string[] };
 };
 
+export type ReviewDecisionOperation = DecisionOperation | ReportReceiptOperation;
+
 type Rejection =
   | "request-mismatch"
   | "review-submitted"
   | "review-open"
   | "unknown-item"
+  | "unknown-attention-line"
+  | "invalid-comment"
   | "already-decided"
   | "not-decided"
   | "unknown-action"
@@ -81,7 +98,7 @@ type Rejection =
   | "invalid-snapshot";
 
 export type ReviewDecisionResult =
-  | { ok: true; decisions: ReviewDecisions; clearedItemIds: string[] }
+  | { ok: true; decisions: ReviewDecisions; clearedItemIds: string[]; reportEvent?: ReportReceiptEvent }
   | { ok: false; reason: Rejection };
 
 type ReviewState = Pick<ReviewDecisions, "snapshot" | "state" | "submittedAt">;
@@ -91,6 +108,7 @@ function buildDecisions(
   review: ReviewState,
   byItem: ReadonlyMap<string, ReviewDecision>,
   staleIds: ReadonlySet<string>,
+  receipts?: readonly ReportReceipt[],
 ): ReviewDecisions {
   const decisions: ReviewDecision[] = [];
   const open: string[] = [];
@@ -114,6 +132,7 @@ function buildDecisions(
   const decided = `${decisions.length} of ${items.length} decided`;
   const breakdown = labels ? `: ${labels}` : "";
   const remaining = open.length ? `; ${open.length} still open` : "";
+  const reports = reportReceiptsForRequest(request, receipts);
   return {
     schema: "diffpanel.decisions/1",
     reviewId: request.reviewId,
@@ -125,6 +144,7 @@ function buildDecisions(
     open,
     stale,
     summary: `${decided}${breakdown}${remaining}.`,
+    ...(reports.length ? { reports } : {}),
   };
 }
 
@@ -190,7 +210,10 @@ function carryOver(
   }
   return {
     ok: true,
-    decisions: buildDecisions(next, { ...decisions, snapshot: operation.snapshot }, carried, staleIds),
+    decisions: buildDecisions(
+      next, { ...decisions, snapshot: operation.snapshot }, carried, staleIds,
+      carryReportReceipts(request, next, decisions.reports),
+    ),
     clearedItemIds,
   };
 }
@@ -207,9 +230,27 @@ export function reduceReviewDecisions(
   if (request.reviewId !== decisions.reviewId || request.revision !== decisions.revision) {
     return { ok: false, reason: "request-mismatch" };
   }
-  if (decisions.state === "submitted" && operation.type !== "reopen") {
+  if (decisions.state === "submitted" && operation.type !== "reopen" && operation.type !== "read-report") {
     return { ok: false, reason: "review-submitted" };
   }
+  switch (operation.type) {
+    case "read-report":
+    case "acknowledge-report":
+    case "unacknowledge-report":
+    case "ask-decision":
+    case "withdraw-decision-ask": {
+      const result = applyReportReceipt(request, decisions.reports, operation);
+      if (!result.ok) return result;
+      const receipts = (decisions.reports ?? []).filter(({ itemId }) => itemId !== operation.itemId);
+      return {
+        ok: true,
+        decisions: { ...decisions, reports: reportReceiptsForRequest(request, [...receipts, result.receipt]) },
+        clearedItemIds: [],
+        ...(result.event ? { reportEvent: result.event } : {}),
+      };
+    }
+  }
+
   const staleIds = new Set(operation.staleItemIds ?? decisions.stale);
   if (operation.freshness) {
     for (const id of operation.freshness.current) staleIds.delete(id);
@@ -267,5 +308,9 @@ export function reduceReviewDecisions(
       review = { ...review, state: "open", submittedAt: null };
       break;
   }
-  return { ok: true, decisions: buildDecisions(request, review, byItem, staleIds), clearedItemIds: [] };
+  return {
+    ok: true,
+    decisions: buildDecisions(request, review, byItem, staleIds, decisions.reports),
+    clearedItemIds: [],
+  };
 }
