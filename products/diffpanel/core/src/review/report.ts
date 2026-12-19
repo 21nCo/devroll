@@ -1,0 +1,451 @@
+import { z } from "zod";
+import { evidenceSchema, httpUrl, text, timestamp } from "./fields.js";
+
+// Report items in `diffpanel.review/1`: read-only items built from a closed set of generic blocks. Browser-safe.
+
+/** Sections and columns nest at most this deep inside one report. */
+export const MAX_REPORT_NESTING = 4;
+
+const tone = z.enum(["danger", "warn", "info", "ok", "neutral"]);
+const runStatus = z.enum(["success", "partial", "failed", "held"]);
+const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "Expected a time as HH:MM");
+const blockId = text.optional();
+
+type Path = (string | number)[];
+type Issue = (path: Path, message: string) => void;
+
+/**
+ * A link inside Diffpanel or out of it. `to` is an item id in the same review, `at` an anchor inside that report
+ * (a section id, table row id or list line id) and `url` an http or https URL.
+ */
+export const reportLinkSchema = z.strictObject({
+  to: text.optional(),
+  at: text.optional(),
+  url: httpUrl.optional(),
+}).superRefine((link, ctx) => {
+  if (link.url !== undefined && (link.to !== undefined || link.at !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["url"], message: "A link has either to or url, not both" });
+  } else if (link.url === undefined && link.to === undefined) {
+    ctx.addIssue({ code: "custom", path: [link.at === undefined ? "to" : "at"], message: "A link needs to or url" });
+  }
+});
+
+/** The two link shapes reportLinkSchema accepts, for JSON Schema output, which has no form for its refinement. */
+export const reportLinkShapes = z.union([
+  z.strictObject({ to: text, at: text.optional() }),
+  z.strictObject({ url: httpUrl }),
+]);
+
+const statSchema = z.strictObject({
+  label: text,
+  value: text,
+  delta: z.strictObject({ text, dir: z.enum(["up", "down", "flat"]), good: z.boolean().optional() }).optional(),
+  note: text.optional(),
+  tone: tone.optional(),
+  link: reportLinkSchema.optional(),
+});
+
+const listItemSchema = z.strictObject({
+  id: text.optional(),
+  text,
+  dir: z.enum(["up", "down", "flat", "new"]).optional(),
+  good: z.boolean().optional(),
+  tone: tone.optional(),
+  link: reportLinkSchema.optional(),
+});
+
+const chartBase = { type: z.literal("chart"), id: blockId, title: text, note: text.optional() };
+const seriesValues = z.strictObject({ label: text, values: z.array(z.number()), tone: tone.optional() });
+
+function checkSeriesLength(axis: string, length: number, series: { values: number[] }[], ctx: z.RefinementCtx): void {
+  series.forEach(({ values }, index) => {
+    if (values.length !== length) {
+      ctx.addIssue({ code: "custom", path: ["series", index, "values"], message: `Expected one value per entry of ${axis}` });
+    }
+  });
+}
+
+const chartSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    ...chartBase,
+    kind: z.literal("bar"),
+    unit: text.optional(),
+    series: z.array(z.strictObject({
+      label: text, value: z.number(), prev: z.number().optional(), tone: tone.optional(), link: reportLinkSchema.optional(),
+    })),
+  }),
+  z.strictObject({ ...chartBase, kind: z.literal("line"), x: z.array(text), series: z.array(seriesValues) })
+    .superRefine((chart, ctx) => checkSeriesLength("x", chart.x.length, chart.series, ctx)),
+  z.strictObject({ ...chartBase, kind: z.literal("stacked"), categories: z.array(text), series: z.array(seriesValues) })
+    .superRefine((chart, ctx) => checkSeriesLength("categories", chart.categories.length, chart.series, ctx)),
+  z.strictObject({
+    ...chartBase,
+    kind: z.literal("timeline"),
+    day: text.optional(),
+    from: clock,
+    to: clock,
+    rows: z.array(z.strictObject({ label: text, time: clock, status: runStatus, link: reportLinkSchema.optional() })),
+  }),
+  z.strictObject({
+    ...chartBase,
+    kind: z.literal("graph"),
+    nodes: z.array(z.strictObject({
+      id: text, label: text, sub: text.optional(), tone: tone.optional(), link: reportLinkSchema.optional(),
+    })),
+    edges: z.array(z.strictObject({ from: text, to: text })),
+  }).superRefine((chart, ctx) => {
+    const nodeIds = new Set<string>();
+    chart.nodes.forEach(({ id }, index) => {
+      if (nodeIds.has(id)) ctx.addIssue({ code: "custom", path: ["nodes", index, "id"], message: "Duplicate node id in this chart" });
+      nodeIds.add(id);
+    });
+    chart.edges.forEach((edge, index) => {
+      for (const end of ["from", "to"] as const) {
+        if (!nodeIds.has(edge[end])) {
+          ctx.addIssue({ code: "custom", path: ["edges", index, end], message: "Unknown node id in this chart" });
+        }
+      }
+    });
+  }),
+]);
+
+const tableSchema = z.strictObject({
+  type: z.literal("table"),
+  id: blockId,
+  title: text,
+  columns: z.array(z.strictObject({
+    label: text, align: z.literal("right").optional(), sort: z.enum(["text", "number"]).optional(),
+  })).min(1),
+  rows: z.array(z.strictObject({
+    id: text.optional(),
+    cells: z.array(z.string()),
+    sort: z.array(z.number().nullable()).optional(),
+    tone: tone.optional(),
+    link: reportLinkSchema.optional(),
+  })),
+  filter: z.boolean().optional(),
+  note: text.optional(),
+}).superRefine((table, ctx) => {
+  table.rows.forEach((row, index) => {
+    if (row.cells.length !== table.columns.length) {
+      ctx.addIssue({ code: "custom", path: ["rows", index, "cells"], message: "Expected one cell per column" });
+    }
+    if (row.sort && row.sort.length !== table.columns.length) {
+      ctx.addIssue({ code: "custom", path: ["rows", index, "sort"], message: "Expected one sort key per column" });
+    }
+  });
+});
+
+const leafBlocks = [
+  z.strictObject({ type: z.literal("text"), id: blockId, text }),
+  z.strictObject({ type: z.literal("stats"), id: blockId, items: z.array(statSchema).min(1) }),
+  z.strictObject({
+    type: z.literal("list"),
+    id: blockId,
+    title: text.optional(),
+    style: z.enum(["bullets", "changes", "attention"]),
+    items: z.array(listItemSchema),
+    empty: text.optional(),
+  }),
+  chartSchema,
+  tableSchema,
+  z.strictObject({
+    type: z.literal("checklist"),
+    id: blockId,
+    title: text,
+    items: z.array(z.strictObject({ text, done: z.boolean(), note: text.optional(), link: reportLinkSchema.optional() })),
+  }),
+  /** A card for another report item in the same review. */
+  z.strictObject({ type: z.literal("report"), to: text, note: text.optional() }),
+  /** A decision item of the same review, decided in place. */
+  z.strictObject({ type: z.literal("decision"), item: text }),
+  evidenceSchema,
+] as const;
+
+const sectionSchema = z.strictObject({
+  type: z.literal("section"),
+  id: text,
+  title: text,
+  collapsed: z.boolean().optional(),
+  note: text.optional(),
+  get blocks(): z.ZodArray<typeof reportBlockSchema> {
+    return z.array(reportBlockSchema);
+  },
+});
+
+const columnsSchema = z.strictObject({
+  type: z.literal("columns"),
+  id: blockId,
+  get blocks(): z.ZodArray<typeof reportBlockSchema> {
+    return z.array(reportBlockSchema);
+  },
+});
+
+/** The closed set of report blocks: report content plus the five evidence types. */
+export const reportBlockSchema: z.ZodDiscriminatedUnion<
+  [...typeof leafBlocks, typeof sectionSchema, typeof columnsSchema], "type"
+> = z.discriminatedUnion("type", [...leafBlocks, sectionSchema, columnsSchema]);
+
+/** Every block type a report may hold. */
+export const REPORT_BLOCK_TYPES = [
+  "text", "stats", "list", "chart", "table", "checklist", "section", "columns", "report", "decision",
+  "code", "diff", "link", "diagram", "issues",
+] as const;
+
+export const reportSchema = z.strictObject({
+  /** What produced it: a routine, a tool or an agent. */
+  source: text,
+  icon: text.optional(),
+  run: z.strictObject({ at: timestamp, status: runStatus, note: text.optional(), previous: timestamp.optional() }).optional(),
+  /** The report item this one sits under. */
+  parent: text.optional(),
+  /** The number shown on the report's card; defaults to its first stat. */
+  glance: statSchema.optional(),
+  blocks: z.array(reportBlockSchema),
+});
+
+/** A review whose reports form one set, entered at `main`. */
+export const bundleSchema = z.strictObject({ title: text, main: text, period: text.optional() });
+
+const absent = (message: string) => z.never({ error: message }).optional();
+
+export const reportItemSchema = z.strictObject({
+  id: text,
+  type: z.literal("report"),
+  title: text,
+  summary: text,
+  group: text.optional(),
+  report: reportSchema,
+  actions: absent("Report items have no actions"),
+  recommended: absent("Report items have no recommendation"),
+  recommendationReason: absent("Report items have no recommendation"),
+  comment: absent("Report items have no comment rules"),
+});
+
+export type ReportBlock = z.infer<typeof reportBlockSchema>;
+export type ReportLink = z.infer<typeof reportLinkSchema>;
+export type Report = z.infer<typeof reportSchema>;
+export type ReviewBundle = z.infer<typeof bundleSchema>;
+export type ReviewReportItem = z.infer<typeof reportItemSchema>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The path of the first section or columns block nested deeper than MAX_REPORT_NESTING in a decoded request, or
+ * null. It walks without recursion so it can run before parsing an untrusted request.
+ */
+export function findTooDeepReportBlock(input: unknown): Path | null {
+  if (!isRecord(input) || !Array.isArray(input.items)) return null;
+  const stack: { blocks: unknown[]; depth: number; path: Path }[] = [];
+  input.items.forEach((item, index) => {
+    if (isRecord(item) && isRecord(item.report) && Array.isArray(item.report.blocks)) {
+      stack.push({ blocks: item.report.blocks, depth: 0, path: ["items", index, "report", "blocks"] });
+    }
+  });
+  while (stack.length) {
+    const { blocks, depth, path } = stack.pop()!;
+    for (const [index, block] of blocks.entries()) {
+      if (!isRecord(block) || (block.type !== "section" && block.type !== "columns") || !Array.isArray(block.blocks)) continue;
+      if (depth + 1 > MAX_REPORT_NESTING) return [...path, index];
+      stack.push({ blocks: block.blocks, depth: depth + 1, path: [...path, index, "blocks"] });
+    }
+  }
+  return null;
+}
+
+interface CheckedItem {
+  id: string;
+  type?: "decision" | "report";
+  fromReport?: string;
+  report?: Report;
+}
+
+/** Calls `visit` on every block of a report, sections and columns included, with its path. */
+function walkBlocks(blocks: ReportBlock[], path: Path, visit: (block: ReportBlock, path: Path) => void): void {
+  blocks.forEach((block, index) => {
+    const blockPath = [...path, index];
+    visit(block, blockPath);
+    if (block.type === "section" || block.type === "columns") walkBlocks(block.blocks, [...blockPath, "blocks"], visit);
+  });
+}
+
+/** Anchor ids in a report: block, section, list line and table row ids. Reports duplicates. */
+function collectAnchors(report: Report, path: Path, issue: Issue): Set<string> {
+  const anchors = new Set<string>();
+  const add = (id: string | undefined, idPath: Path): void => {
+    if (id === undefined) return;
+    if (anchors.has(id)) issue(idPath, "Duplicate anchor id in this report");
+    anchors.add(id);
+  };
+  walkBlocks(report.blocks, [...path, "blocks"], (block, blockPath) => {
+    if ("id" in block) add(block.id, [...blockPath, "id"]);
+    if (block.type === "list") block.items.forEach((line, index) => add(line.id, [...blockPath, "items", index, "id"]));
+    if (block.type === "table") block.rows.forEach((row, index) => add(row.id, [...blockPath, "rows", index, "id"]));
+  });
+  return anchors;
+}
+
+/** Each link and inline text link in a report block, with the path to check it at. */
+function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: Path }[] {
+  const links: { link: ReportLink; path: Path }[] = [];
+  const add = (link: ReportLink | undefined, linkPath: Path): void => {
+    if (link) links.push({ link, path: linkPath });
+  };
+  const each = <T extends { link?: ReportLink }>(entries: T[], key: string): void => {
+    entries.forEach((entry, index) => add(entry.link, [...path, key, index, "link"]));
+  };
+  switch (block.type) {
+    case "stats": each(block.items, "items"); break;
+    case "list": each(block.items, "items"); break;
+    case "checklist": each(block.items, "items"); break;
+    case "table": each(block.rows, "rows"); break;
+    case "chart":
+      if (block.kind === "bar") each(block.series, "series");
+      else if (block.kind === "timeline") each(block.rows, "rows");
+      else if (block.kind === "graph") each(block.nodes, "nodes");
+      break;
+  }
+  return links;
+}
+
+/**
+ * The target of an inline link whose `(` is at `open`, and the index after its closing `)`. The target runs to the
+ * `)` that balances the opening one and stops at whitespace; it may hold brackets and nested parentheses.
+ */
+function inlineTarget(value: string, open: number): { target: string; end: number } | { end: number } {
+  let depth = 0;
+  for (let index = open + 1; index < value.length; index += 1) {
+    const char = value[index]!;
+    if (/\s/.test(char)) return { end: index };
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      if (depth === 0) return index > open + 1 ? { target: value.slice(open + 1, index), end: index + 1 } : { end: index + 1 };
+      depth -= 1;
+    }
+  }
+  return { end: value.length };
+}
+
+/**
+ * Inline links in report text: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or `[label](https://…)`. A label
+ * holds no square brackets. One pass: a failed link resumes where its scan stopped, so text is read once.
+ */
+export function inlineReportLinks(value: string): ReportLink[] {
+  const links: ReportLink[] = [];
+  let index = value.indexOf("[");
+  while (index !== -1) {
+    let close = index + 1;
+    while (close < value.length && value[close] !== "]" && value[close] !== "[") close += 1;
+    if (value[close] !== "]" || close === index + 1 || value[close + 1] !== "(") {
+      index = value.indexOf("[", value[close] === "[" ? close : close + 1);
+      continue;
+    }
+    const found = inlineTarget(value, close + 1);
+    if ("target" in found) {
+      const target = found.target;
+      if (target.startsWith("r:")) {
+        const hash = target.indexOf("#");
+        const to = target.slice(2, hash === -1 ? undefined : hash);
+        const at = hash === -1 ? undefined : target.slice(hash + 1);
+        links.push({ to, ...(at === undefined ? {} : { at }) });
+      } else if (/^https?:\/\//i.test(target)) {
+        links.push({ url: target });
+      }
+    }
+    index = value.indexOf("[", found.end);
+  }
+  return links;
+}
+
+/** Cross-references of report items: parents, bundle, report and decision blocks, links and anchors. */
+export function checkReportReferences(
+  items: readonly CheckedItem[],
+  bundle: ReviewBundle | undefined,
+  issue: Issue,
+): void {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const reportOf = (id: string): Report | undefined => byId.get(id)?.report;
+  const anchors = new Map<string, Set<string>>();
+  items.forEach((item, index) => {
+    if (item.report) anchors.set(item.id, collectAnchors(item.report, ["items", index, "report"], issue));
+  });
+
+  if (bundle && !reportOf(bundle.main)) issue(["bundle", "main"], "Bundle main must name a report item");
+
+  items.forEach((item, index) => {
+    const path: Path = ["items", index];
+    if (item.fromReport !== undefined && !reportOf(item.fromReport)) {
+      issue([...path, "fromReport"], "fromReport must name a report item");
+    }
+    const report = item.report;
+    if (!report) return;
+    const reportPath = [...path, "report"];
+
+    // Follow the parent chain to a report without a parent.
+    if (report.parent !== undefined) {
+      const seen = new Set([item.id]);
+      let current: string | undefined = report.parent;
+      let root = item.id;
+      while (current !== undefined) {
+        if (!reportOf(current)) {
+          issue([...reportPath, "parent"], current === report.parent ? "Parent must name a report item" : "Parent chain names an item that is not a report");
+          root = "";
+          break;
+        }
+        if (seen.has(current)) {
+          issue([...reportPath, "parent"], "Parent chain has a cycle");
+          root = "";
+          break;
+        }
+        seen.add(current);
+        root = current;
+        current = reportOf(current)!.parent;
+      }
+      if (bundle && root && reportOf(bundle.main) && root !== bundle.main) {
+        issue([...reportPath, "parent"], "Report is not reachable from bundle.main");
+      }
+    } else if (bundle && reportOf(bundle.main) && item.id !== bundle.main) {
+      issue(reportPath, "Report is not reachable from bundle.main: it needs a parent");
+    }
+
+    const checkLink = (link: ReportLink, linkPath: Path, inline: boolean): void => {
+      if (link.url !== undefined) {
+        if (inline && !httpUrl.safeParse(link.url).success) issue(linkPath, `Invalid link URL ${link.url}`);
+        return;
+      }
+      const target = link.to ?? "";
+      if (!byId.has(target)) {
+        issue(inline ? linkPath : [...linkPath, "to"], inline ? `Unknown link target r:${target}` : "Unknown link target");
+        return;
+      }
+      if (link.at === undefined) return;
+      if (!anchors.get(target)?.has(link.at)) {
+        issue(inline ? linkPath : [...linkPath, "at"], inline
+          ? `Unknown anchor r:${target}#${link.at}`
+          : "Unknown anchor in the linked report");
+      }
+    };
+    const checkText = (value: string, textPath: Path): void => {
+      for (const link of inlineReportLinks(value)) checkLink(link, textPath, true);
+    };
+
+    if (report.glance?.link) checkLink(report.glance.link, [...reportPath, "glance", "link"], false);
+    walkBlocks(report.blocks, [...reportPath, "blocks"], (block, blockPath) => {
+      for (const entry of blockLinks(block, blockPath)) checkLink(entry.link, entry.path, false);
+      if (block.type === "text") checkText(block.text, [...blockPath, "text"]);
+      if (block.type === "list" || block.type === "checklist") {
+        block.items.forEach((line, lineIndex) => checkText(line.text, [...blockPath, "items", lineIndex, "text"]));
+      }
+      if (block.type === "report" && !reportOf(block.to)) {
+        issue([...blockPath, "to"], byId.has(block.to) ? "A report card must name a report item, not a decision item" : "Unknown report item");
+      }
+      if (block.type === "decision") {
+        const target = byId.get(block.item);
+        if (!target) issue([...blockPath, "item"], "Unknown decision item");
+        else if (target.report) issue([...blockPath, "item"], "A decision block must name a decision item, not a report item");
+      }
+    });
+  });
+}

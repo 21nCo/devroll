@@ -1,12 +1,17 @@
 import { z } from "zod";
+import { evidenceSchema, httpUrl, sourceSchema, text, timestamp } from "./fields.js";
+import {
+  bundleSchema,
+  checkReportReferences,
+  findTooDeepReportBlock,
+  MAX_REPORT_NESTING,
+  reportItemSchema,
+  reportLinkSchema,
+  reportLinkShapes,
+} from "./report.js";
 
 const MAX_REQUEST_BYTES = 2_000_000;
 const MAX_ITEMS = 200;
-const MAX_EXCERPT_LINES = 400;
-const text = z.string().refine((value) => value.trim().length > 0, "Expected non-blank text");
-const timestamp = z.iso.datetime({ offset: true });
-const httpUrl = z.url({ protocol: /^https?$/ });
-const line = z.number().int().positive();
 
 const originSchema = z.strictObject({
   kind: z.enum(["orca-item", "linear-issue", "github-pr", "url"]),
@@ -15,56 +20,7 @@ const originSchema = z.strictObject({
   url: httpUrl,
 });
 
-const sourceSchema = z.strictObject({
-  label: text,
-  url: httpUrl,
-  note: text.optional(),
-});
-
 const namedEntry = { id: text, title: text };
-
-const codeEvidenceSchema = z.strictObject({
-  type: z.literal("code"),
-  repo: text.optional(),
-  path: text,
-  commit: text,
-  startLine: line,
-  endLine: line,
-  excerpt: z.string().refine((excerpt) => {
-    // A final line terminator ends the last line without starting another.
-    const lines = excerpt.replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/, MAX_EXCERPT_LINES + 1);
-    return lines.length <= MAX_EXCERPT_LINES;
-  }, `Code excerpt exceeds ${MAX_EXCERPT_LINES} lines`),
-  focusLines: z.array(line).optional(),
-  url: httpUrl.optional(),
-}).refine((code) => code.endLine >= code.startLine, {
-  path: ["endLine"],
-  message: "End line must be at or after start line",
-});
-
-const evidenceSchema = z.discriminatedUnion("type", [
-  codeEvidenceSchema,
-  z.strictObject({
-    type: z.literal("diff"),
-    repo: text.optional(),
-    path: text,
-    patch: text,
-    url: httpUrl.optional(),
-  }),
-  sourceSchema.extend({ type: z.literal("link") }),
-  z.strictObject({ type: z.literal("diagram"), kind: z.literal("sequence"), source: text }),
-  z.strictObject({
-    type: z.literal("issues"),
-    issues: z.array(z.strictObject({
-      identifier: text,
-      title: text,
-      url: httpUrl,
-      state: text,
-      team: text,
-      project: text.optional(),
-    })),
-  }),
-]);
 
 const basisSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("git"), repo: text, ref: text, commit: text }),
@@ -78,8 +34,12 @@ const actionSchema = z.strictObject({
   outcome: text,
 });
 
-const itemSchema = z.strictObject({
+const decisionItemSchema = z.strictObject({
   ...namedEntry,
+  /** Leave it out or set "decision"; report items set "report". */
+  type: z.literal("decision").optional(),
+  /** The report item that raised this decision. */
+  fromReport: text.optional(),
   group: text,
   summary: text,
   proposal: text.optional(),
@@ -94,6 +54,9 @@ const itemSchema = z.strictObject({
   comment: z.strictObject({ requiredFor: z.array(text) }),
   basis: z.array(basisSchema),
 });
+
+/** A decision item (the default) or a report item, told apart by `type`. */
+const itemSchema = z.discriminatedUnion("type", [decisionItemSchema, reportItemSchema]);
 
 const releaseSchema = z.strictObject({
   ...namedEntry,
@@ -129,15 +92,23 @@ const requestShape = z.strictObject({
   items: z.array(itemSchema).max(MAX_ITEMS),
   releases: z.array(releaseSchema).optional(),
   visuals: z.array(visualSchema).optional(),
+  /** Present when the review's report items form one linked set. */
+  bundle: bundleSchema.optional(),
 });
 
 export type ReviewRequest = z.infer<typeof requestShape>;
 export type ReviewRequestItem = ReviewRequest["items"][number];
+export type ReviewDecisionItem = Extract<ReviewRequestItem, { actions: unknown }>;
+
+/** Whether an item asks for a decision. Report items are read-only and never open or decided. */
+export function isDecisionItem(item: ReviewRequestItem): item is ReviewDecisionItem {
+  return item.type !== "report";
+}
 
 type RequestPath = (string | number)[];
 type ReportIssue = (path: RequestPath, message: string) => void;
 
-function checkItemActions(item: ReviewRequestItem, path: RequestPath, report: ReportIssue): void {
+function checkItemActions(item: ReviewDecisionItem, path: RequestPath, report: ReportIssue): void {
   const actionIds = new Set<string>();
   item.actions.forEach(({ id }, index) => {
     if (actionIds.has(id)) report([...path, "actions", index, "id"], "Duplicate action id");
@@ -177,12 +148,15 @@ function checkReferences(request: ReviewRequest, report: ReportIssue): void {
   };
   request.items.forEach((item, index) => {
     const path = ["items", index];
-    check(groupIds, item.group, [...path, "group"], "Unknown group id");
+    if (item.group !== undefined) check(groupIds, item.group, [...path, "group"], "Unknown group id");
+    if (!isDecisionItem(item)) return;
     checkItemActions(item, path, report);
     item.links?.forEach((link, linkIndex) => {
       check(targets, link.target, [...path, "links", linkIndex, "target"], "Unknown link target");
     });
   });
+
+  checkReportReferences(request.items, request.bundle, report);
 
   request.visuals?.forEach((visual, index) => {
     const path = ["visuals", index];
@@ -215,6 +189,12 @@ const encoder = new TextEncoder();
 
 /** Validate a decoded JSON request. Measure the request limit on compact UTF-8 JSON. */
 export const reviewRequestSchema = z.preprocess((input, ctx) => {
+  // Bound report nesting first: neither serialization nor the recursive block parser should see a deeper request.
+  const deep = findTooDeepReportBlock(input);
+  if (deep) {
+    ctx.addIssue({ code: "custom", path: deep, message: `Sections and columns nest at most ${MAX_REPORT_NESTING} deep` });
+    return z.NEVER;
+  }
   try {
     const json = JSON.stringify(input);
     if (json !== undefined &&
@@ -236,6 +216,36 @@ export const reviewRequestSchema = z.preprocess((input, ctx) => {
 }, requestShape.superRefine((request, ctx) => {
   checkReferences(request, (path, message) => ctx.addIssue({ code: "custom", path, message }));
 }));
+
+let jsonSchema: Record<string, unknown> | undefined;
+
+/** Express what JSON Schema cannot read from the validator's refinements. */
+function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknown; jsonSchema: Record<string, unknown> }): void {
+  // URI format alone admits any scheme; the validator takes only http and https.
+  if (zodSchema === httpUrl) node.pattern = "^[Hh][Tt][Tt][Pp][Ss]?://";
+  // A link's refinement (to or url, at only with to) has no JSON Schema form of its own; state it as two shapes.
+  if (zodSchema === reportLinkSchema) {
+    const shapes: Record<string, unknown> = z.toJSONSchema(reportLinkShapes, {
+      io: "input", target: "draft-2020-12", override: jsonSchemaOverride,
+    });
+    delete shapes.$schema;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, shapes);
+  }
+}
+
+/**
+ * JSON Schema (draft 2020-12) of a `diffpanel.review/1` request, generated from the validator. It covers the shape;
+ * cross-references, size limits and nesting depth are checked only by validateReviewRequest.
+ */
+export function reviewRequestJsonSchema(): Record<string, unknown> {
+  jsonSchema ??= z.toJSONSchema(reviewRequestSchema, {
+    io: "input",
+    target: "draft-2020-12",
+    override: jsonSchemaOverride,
+  }) as Record<string, unknown>;
+  return structuredClone(jsonSchema);
+}
 
 function jsonPath(path: readonly PropertyKey[]): string {
   return path.reduce<string>((result, part) => {

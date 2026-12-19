@@ -122,6 +122,20 @@ describe("Diffpanel MCP tools", () => {
     expect(await ok("list_reviews")).toEqual({ reviews: [] });
   });
 
+  it("reports an invalid report item with its JSON path", async () => {
+    const request = {
+      ...fixture(),
+      items: [...fixture().items, {
+        id: "weekly", type: "report", title: "Weekly report", summary: "One link is broken.",
+        report: { source: "Test routine", blocks: [{ type: "text", text: "See [the item](r:missing)." }] },
+      }],
+    };
+    const error = await errorOf("publish_review", { request });
+    expect(error.code).toBe("invalid_request");
+    expect(error.issues).toContainEqual({ path: "$.items[2].report.blocks[0].text", rule: "Unknown link target r:missing" });
+    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+  });
+
   it("refuses a revision that is not higher, even when resent unchanged", async () => {
     await publish(2);
     for (const revision of [2, 1]) {

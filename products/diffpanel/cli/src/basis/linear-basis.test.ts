@@ -1,4 +1,4 @@
-import type { ReviewRequest } from "diffpanel";
+import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { describe, expect, it, vi } from "vitest";
 import { cleanEnvironment } from "../host/repositories.js";
 import { checkBases } from "./combine.js";
@@ -6,7 +6,7 @@ import { checkLinearBases, linearKeyFromEnvironment, probeLinear, LINEAR_BATCH_S
 
 const KEY = "test-linear-key-not-real";
 
-type Basis = ReviewRequest["items"][number]["basis"];
+type Basis = ReviewDecisionItem["basis"];
 
 function request(...bases: Basis[]): ReviewRequest {
   return {

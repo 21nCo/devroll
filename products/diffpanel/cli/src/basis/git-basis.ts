@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import type { ReviewRequest, ReviewRequestItem } from "diffpanel";
+import { isDecisionItem, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
 import { cleanEnvironment, repositoryKey } from "../host/repositories.js";
 
 export const FETCH_TIMEOUT_MS = 10_000;
@@ -9,7 +9,7 @@ const GIT_TIMEOUT_MS = 10_000;
 const GIT_CONCURRENCY = 8;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
-type GitBasis = Extract<ReviewRequestItem["basis"][number], { kind: "git" }>;
+type GitBasis = Extract<ReviewDecisionItem["basis"][number], { kind: "git" }>;
 
 export interface BasisChange {
   files: Array<{ path: string; additions: number; deletions: number }>;
@@ -62,7 +62,7 @@ interface EvidenceScope {
   paths: string[];
 }
 
-function evidenceScope(item: ReviewRequestItem, basis: GitBasis): EvidenceScope {
+function evidenceScope(item: ReviewDecisionItem, basis: GitBasis): EvidenceScope {
   const paths = new Set<string>();
   let cited = false;
   for (const evidence of item.evidence ?? []) {
@@ -146,7 +146,7 @@ export async function checkGitBases(
     return roots.get(folder)!;
   };
 
-  const check = async (item: ReviewRequestItem, basis: GitBasis): Promise<BasisCheck> => {
+  const check = async (item: ReviewDecisionItem, basis: GitBasis): Promise<BasisCheck> => {
     const base = { repository: basis.repo, ref: basis.ref };
     const notChecked = (reason: string): BasisCheck => ({ ...base, status: "not-rechecked", reason });
     if (!plainRef(basis.ref) || !/^[0-9a-f]{7,64}$/i.test(basis.commit)) {
@@ -172,7 +172,7 @@ export async function checkGitBases(
     }
   };
 
-  const items = request.items.filter((item) => item.basis.some(({ kind }) => kind === "git"));
+  const items = request.items.filter(isDecisionItem).filter((item) => item.basis.some(({ kind }) => kind === "git"));
   // Items that share a basis and evidence paths share one comparison.
   const tasks = items.flatMap((item) => item.basis.flatMap((basis) => {
     if (basis.kind !== "git") return [];
