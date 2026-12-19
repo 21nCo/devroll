@@ -74,7 +74,7 @@ interface GraphqlBody {
     issues?: { nodes?: Array<{ id?: unknown; identifier?: unknown; updatedAt?: unknown }> };
     issue?: { updatedAt?: unknown } | null;
   } | null;
-  errors?: Array<{ extensions?: { code?: unknown; type?: unknown } }>;
+  errors?: Array<{ message?: unknown; extensions?: { code?: unknown; type?: unknown } }>;
 }
 
 const reference = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/;
@@ -113,10 +113,13 @@ async function lookup(issue: string, options: LinearOptions, signal: AbortSignal
   if (!Array.isArray(errors)) throw new LinearError("Linear reported an error.");
   if (errors.some((error) => error?.extensions?.type === "authentication error")) throw new LinearError("Linear refused the key.");
   if (errors.length > 0) {
-    if (errors.every((error) => error?.extensions?.code === "ENTITY_NOT_FOUND")) return undefined;
+    if (errors.every((error) => error?.extensions?.code === "ENTITY_NOT_FOUND"
+      || (error?.extensions?.code === "INPUT_ERROR" && error.message === "Entity not found: Issue"))) return undefined;
     throw new LinearError("Linear reported an error.");
   }
-  const stamp = body?.data?.issue?.updatedAt;
+  const result = body?.data?.issue;
+  if (result === null) return undefined;
+  const stamp = result?.updatedAt;
   const time = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
   if (Number.isNaN(time)) throw new LinearError("Linear did not return an issue timestamp.");
   return time;

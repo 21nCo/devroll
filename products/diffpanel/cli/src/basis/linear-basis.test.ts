@@ -131,17 +131,28 @@ describe("Linear basis check", () => {
     expect(result[11]).toMatchObject({ status: "not-rechecked", checks: [{ reason: "Linear answered HTTP 429." }] });
   });
 
+  const missingReason = "Linear has no issue by this name for this key.";
+  const failureReason = "Linear reported an error.";
+  const internalError = { message: `Server detail ${KEY}`, extensions: { type: "internal error" } };
+  const notFoundError = { extensions: { code: "ENTITY_NOT_FOUND" } };
+
   it.each([
-    { errors: [{ extensions: { code: "ENTITY_NOT_FOUND" } }], reason: "Linear has no issue by this name for this key." },
-    { errors: [{ extensions: { type: "authentication error" } }], reason: "Linear refused the key." },
-    { errors: [{ extensions: { type: "internal error" } }], reason: "Linear reported an error." },
-    { errors: [{ extensions: { code: "ENTITY_NOT_FOUND" } }, { extensions: { type: "internal error" } }], reason: "Linear reported an error." },
-  ])("reports a failed HTTP 200 lookup as '$reason'", async ({ errors, reason }) => {
+    { name: "an explicitly null issue", body: { data: { issue: null } }, reason: missingReason },
+    { name: "an entity-not-found error", body: { data: null, errors: [notFoundError] }, reason: missingReason },
+    { name: "a missing issue input error", body: { data: null, errors: [{
+      message: "Entity not found: Issue", extensions: { code: "INPUT_ERROR" },
+    }] }, reason: missingReason },
+    { name: "an unrelated input error", body: { data: null, errors: [{
+      message: `Bad input ${KEY}`, extensions: { code: "INPUT_ERROR" },
+    }] }, reason: failureReason },
+    { name: "an authentication error", body: { errors: [{ extensions: { type: "authentication error" } }] }, reason: "Linear refused the key." },
+    { name: "an internal error with partial data", body: {
+      data: { issue: { updatedAt: "2026-06-02T08:00:00Z" } }, errors: [internalError],
+    }, reason: failureReason },
+    { name: "mixed not-found and internal errors", body: { data: null, errors: [notFoundError, internalError] }, reason: failureReason },
+  ])("reports $name in an HTTP 200 lookup without affecting other issues", async ({ body, reason }) => {
     const list = recorded({ "ROLL-2": "2026-06-02T08:00:00Z" });
-    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementationOnce(list).mockResolvedValueOnce(json({
-      data: errors[0]?.extensions.code === "ENTITY_NOT_FOUND" ? null : { issue: { updatedAt: "2026-06-02T08:00:00Z" } },
-      errors: errors.map((error) => ({ ...error, message: `Server detail ${KEY}` })),
-    }));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementationOnce(list).mockResolvedValueOnce(json(body));
     const [missing, found] = await checkLinearBases(request(linear("ROLL-1"), linear("ROLL-2")), { apiKey: KEY, fetch });
     expect(missing).toMatchObject({ status: "not-rechecked", checks: [{ reason }] });
     expect(found).toMatchObject({ status: "stale" });
