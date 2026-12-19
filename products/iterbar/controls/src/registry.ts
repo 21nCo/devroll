@@ -1,6 +1,6 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
-import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
+import { APPLY_CONTROL_TIME, getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import {
   ACTION_LOG_LIMIT, dateProblem, DevControlError, MAX_DEV_CONTROLS, numberProblem, validateDevControlDefinition,
   type ActionControlDefinition, type ActionHandler, type DateControlDefinition, type DateHandler, type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlKind, type DevControlRun, type DevControlsApi,
@@ -33,7 +33,8 @@ interface ControlRecord {
 /** Most unregistered controls whose last state is remembered for when the same id registers again. */
 const MAX_REMEMBERED_STATES = MAX_DEV_CONTROLS;
 
-type TimeMove = (onApplied: (state: DevClockState) => void) => void;
+type TimeMove = () => DevClockState | undefined;
+type StartedRun = DevControlRun & { readonly startSeq: number };
 
 /**
  * The dev controls registered on one page. Controls are kept by id: registering an id again replaces the earlier
@@ -245,21 +246,13 @@ export class DevControlsRegistry {
     const id = definition.id;
     const startSeq = ++this.#startSeq;
     const time = new Date(this.#now()).toISOString();
-    let entry: { -readonly [K in keyof DevControlRun]: DevControlRun[K] } = { seq: 0, startSeq, id, time, ok: true };
+    let entry: { -readonly [K in keyof StartedRun]: StartedRun[K] } = { seq: 0, startSeq, id, time, ok: true };
     if (argument !== undefined) entry.input = argument;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
-      let handlerArgument = thaw(argument);
-      if (move) {
-        const clock = this.#devClock();
-        const recordTime = ({ time, frozen }: DevClockState) => {
-          entry.appliedTime = Object.freeze({ time, frozen });
-        };
-        move(recordTime);
-        // A clock shared by an older bundle may ignore the callback.
-        if (!entry.appliedTime) recordTime(clock.state());
-        handlerArgument = new Date(clock.now()).toISOString();
-      }
+      const applied = move?.();
+      if (applied) entry.appliedTime = Object.freeze({ time: applied.time, frozen: applied.frozen });
+      const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (STATEFUL_KINDS.has(definition.kind)) this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
@@ -308,10 +301,17 @@ export class DevControlsRegistry {
         return invalid(errorMessage(error));
       }
     };
-    if (input === undefined) return (onApplied) => clock.reset(onApplied);
+    const apply = (changes?: { time?: number; frozen?: boolean }): DevClockState | undefined => {
+      if (typeof clock[APPLY_CONTROL_TIME] === "function") return clock[APPLY_CONTROL_TIME](changes);
+      // Older shared clocks cannot capture the state before they notify listeners. Keep the original run input.
+      if (changes) clock.update(changes);
+      else clock.reset();
+      return undefined;
+    };
+    if (input === undefined) return () => apply();
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
       const target = readTime(input as JsonValue);
-      return (onApplied) => clock.update({ time: target }, onApplied);
+      return () => apply({ time: target });
     }
     const keys = Object.keys(input);
     if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
@@ -320,7 +320,7 @@ export class DevControlsRegistry {
     const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
     if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
     const target = time === undefined ? undefined : readTime(time);
-    return (onApplied) => clock.update({ time: target, frozen: frozen as boolean | undefined }, onApplied);
+    return () => apply({ time: target, frozen: frozen as boolean | undefined });
   }
 
   /**

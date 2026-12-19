@@ -131,8 +131,8 @@ export interface DevControlInfo {
 export interface DevControlRun {
   /** Increases by one as each run finishes on the page. */
   readonly seq: number;
-  /** Increases by one as each handler run starts on the page. */
-  readonly startSeq: number;
+  /** Increases by one as each handler run starts on the page. Older shared registries omit it. */
+  readonly startSeq?: number;
   readonly id: string;
   /** The run's input, or for a toggle run without input the flipped setting. */
   readonly input?: JsonValue;

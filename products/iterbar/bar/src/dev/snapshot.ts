@@ -64,7 +64,11 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     // A failed run changed nothing and would fail again on replay, so it is left out, except a time run: the registry
     // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
-    const kept = api.log().filter((run) => run.ok || run.appliedTime || kinds.get(run.id) === "time");
+    const kept = api.log().filter((run) => {
+      const isTime = kinds.get(run.id) === "time";
+      // A new control may have registered under the old time control's id after the run.
+      return isTime || (run.ok && run.appliedTime === undefined);
+    });
     // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
     // The snapshot requires a start timestamp even when a sequence is available.
     const started = kept.map((run) => ({ run, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))

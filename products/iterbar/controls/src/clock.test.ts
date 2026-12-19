@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { APPLY_CONTROL_TIME } from "./clock.js";
 import {
   createDevControlsRegistry,
   DevClock,
@@ -453,6 +454,46 @@ describe("the time control", () => {
     const run = await api.run("clock", { time, frozen: true });
     expect(run.appliedTime).toEqual({ time, frozen: true });
     expect(clock.now()).toBe(START);
+  });
+
+  it("delivers the applied time before a listener's reentrant reset", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.onChange(({ frozen }) => {
+      if (frozen) clock.reset();
+    });
+    const changes: Array<[number, boolean]> = [];
+    clock.onChange(({ time, frozen }) => changes.push([time, frozen]));
+    const time = START + HOUR;
+    const run = await api.run("clock", { time, frozen: true });
+    expect(changes).toEqual([[time, true], [START, false]]);
+    expect(run.appliedTime).toEqual({ time, frozen: true });
+  });
+
+  it("keeps the original input when an older clock cannot report the applied state", async () => {
+    const { clock, registry, api } = setup();
+    Object.defineProperty(clock, APPLY_CONTROL_TIME, { value: undefined });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.onChange(({ frozen }) => {
+      if (frozen) clock.reset();
+    });
+    const input = { time: START + HOUR, frozen: true };
+    const run = await api.run("clock", input);
+    expect(run).toMatchObject({ ok: true, input });
+    expect(run.appliedTime).toBeUndefined();
+    expect(clock.now()).toBe(START);
+  });
+
+  it("can reset the clock with a bound event listener", () => {
+    const { clock } = setup();
+    clock.setTime(START + HOUR);
+    clock.freeze();
+    const changed = vi.fn();
+    clock.onChange(changed);
+    const reset = clock.reset.bind(clock);
+    Reflect.apply(reset, undefined, [new Event("click")]);
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ time: START, offset: 0, frozen: false });
+    expect(clock.state()).toEqual({ time: START, offset: 0, frozen: false });
   });
 
   it("notifies subscribers when the app moves the clock, until the control is unregistered", () => {

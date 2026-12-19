@@ -117,6 +117,17 @@ describe("captureDevState", () => {
     expect(snapshot.actions.map(({ id }) => id)).toEqual(["travel", "slow.clock", "seed"]);
   });
 
+  it.each([false, true])("keeps a time run from becoming a replacement action (failed=%s)", async (failed) => {
+    const { registry } = page();
+    registry.register({ id: "replaceable", label: "Clock", kind: "time" }, () => {
+      if (failed) throw new Error("test failure");
+    });
+    const run = await registry.run("replaceable", { time: START + 3_600_000, frozen: true });
+    expect(run.ok).toBe(!failed);
+    registry.register({ id: "replaceable", label: "Seed", kind: "action" }, () => {});
+    expect(captureDevState(api(registry))!.actions).toEqual([]);
+  });
+
   it("holds states and inputs only: no handler code, no page data and no oversized values", async () => {
     const { registry } = page();
     const big = "x".repeat(MAX_DEV_STATE_VALUE_BYTES + 10);
