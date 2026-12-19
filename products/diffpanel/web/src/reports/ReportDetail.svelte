@@ -1,0 +1,69 @@
+<script lang="ts">
+  import type { ReportLink, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+  import { formatDateTime } from "../lib/review";
+  import Icon from "../shell/Icon.svelte";
+  import Blocks from "./blocks/Blocks.svelte";
+  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type RunStatus } from "./model";
+
+  // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
+  let { item, items, mode = "app", navigate }: {
+    item: ReviewReportItem;
+    /** Every item of the request, for link targets and placeholders. */
+    items: readonly ReviewRequestItem[];
+    mode?: "app" | "export";
+    /** App mode: follows a link to an item or an anchor in place. */
+    navigate?: (link: ReportLink, from: string) => void;
+  } = $props();
+
+  setRenderContext({
+    get mode() { return mode; },
+    get items() { return items; },
+    get navigate() { return navigate; },
+  });
+
+  const titleId = $props.id();
+  const report = $derived(item.report);
+  const run = $derived(report.run);
+  const RUN_TONES: Record<RunStatus, string> = { success: "ok", partial: "warn", failed: "danger", held: "later" };
+</script>
+
+<article class="report" id={anchorId(item.id)} aria-labelledby={titleId} data-report={item.id}>
+  <header>
+    <div class="row xs muted">
+      <span class="eyebrow">Report</span>
+      <span class="grow"></span>
+      {#if run}
+        <span class="chip {RUN_TONES[run.status]}" data-run={run.status} title={run.note}><Icon name={runIcon(run.status)} size={11} /> {runLabel(run.status)}</span>
+      {/if}
+    </div>
+    <h2 id={titleId} tabindex="-1"><span class="icon-box"><Icon name={reportIcon(report.icon)} size={17} /></span><span>{item.title}</span></h2>
+    <div class="row xs muted meta">
+      <span class="source">{report.source}</span>
+      {#if run}
+        <span class="faint">·</span><span>{run.status === "held" ? "Was due" : "Ran"} <time datetime={run.at}>{formatDateTime(run.at)}</time></span>
+        {#if run.previous}<span class="faint">·</span><span>compared with <time datetime={run.previous}>{formatDateTime(run.previous)}</time></span>{/if}
+      {/if}
+    </div>
+    {#if run?.note}<p class="run-note xs">{run.note}</p>{/if}
+  </header>
+
+  <Blocks blocks={report.blocks} from={item.id} />
+
+  {#if mode === "app"}
+    <footer class="xs muted"><Icon name="info" size={13} /> No decision needed.</footer>
+  {/if}
+</article>
+
+<style>
+  .report { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-bottom: 4px; }
+  header { display: grid; gap: 6px; }
+  /* Anchors land below the review's pinned header. */
+  .report :global([id]) { scroll-margin-top: 72px; }
+  h2 { display: flex; align-items: center; gap: 8px; font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
+  h2:focus { outline: none; }
+  .icon-box { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--dp-info-soft); color: var(--dp-info-text); }
+  .meta { flex-wrap: wrap; gap: 4px 8px; }
+  .source { overflow-wrap: anywhere; }
+  .run-note { color: var(--dp-fg); overflow-wrap: anywhere; }
+  footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }
+</style>

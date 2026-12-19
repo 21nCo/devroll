@@ -2,6 +2,9 @@
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
   import { isConflict, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import ReportDetail from "../reports/ReportDetail.svelte";
+  import type { ReportLink } from "diffpanel";
+  import { isReportItem, revealAnchor } from "../reports/model";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
@@ -20,13 +23,16 @@
   const decided = $derived(decisionsByItem(review));
   const locked = $derived(!client || review.decisions.state === "submitted");
 
-  /** The first open item, otherwise the first item. */
-  const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? null;
+  const reports = $derived(review.request.items.filter(isReportItem));
+
+  /** The first open item, otherwise the first item; a review without decision items opens on its first report. */
+  const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? reports[0]?.id ?? null;
   // The review opens on its first open item, and the selection stays put while the owner decides.
   let picked = $state<string | null>(untrack(firstOpen));
   // An item that a new revision removed falls back to the first open item.
-  const selected = $derived(items.some((item) => item.id === picked) ? picked : firstOpen());
+  const selected = $derived(review.request.items.some((item) => item.id === picked) ? picked : firstOpen());
   const item = $derived(items.find((entry) => entry.id === selected));
+  const report = $derived(item ? undefined : reports.find((entry) => entry.id === selected));
   // Keep the fallback once it is shown, so deciding that item does not move the selection on.
   $effect(() => {
     if (selected !== picked) picked = selected;
@@ -50,7 +56,7 @@
     picked = itemId;
     error = null;
     await tick();
-    if (fromDetail) pane?.querySelector<HTMLElement>("#item-title")?.focus({ preventScroll: true });
+    if (fromDetail) pane?.querySelector<HTMLElement>("h2[tabindex='-1']")?.focus({ preventScroll: true });
     // Bring the item's start into view when the page has scrolled down into the previous item.
     const scroller = pane?.closest("main");
     if (!pane || !scroller) return;
@@ -59,6 +65,14 @@
     // Above the pinned bar, or below the visible part of the page (the stacked layout puts the list first).
     const below = pane.getBoundingClientRect().top > scroller.getBoundingClientRect().bottom - 80;
     if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
+  }
+
+  /** Until linked-report navigation lands, a link opens its target item and then shows the anchor it names. */
+  async function follow(link: ReportLink, from: string) {
+    if (link.to === undefined) return;
+    // A link to the report itself, with no anchor, goes back to its start.
+    if (link.to !== from || link.at === undefined) await pick(link.to, true);
+    if (link.at !== undefined && pane) revealAnchor(pane, link.to, link.at);
   }
 
   async function change(next: DecisionChange) {
@@ -108,6 +122,10 @@
           onchange={change}
           onpick={(itemId) => pick(itemId, true)}
         />
+      {/key}
+    {:else if report}
+      {#key report.id}
+        <ReportDetail item={report} items={review.request.items} navigate={(link, from) => void follow(link, from)} />
       {/key}
     {:else}
       <p class="muted sm">This review has no items.</p>

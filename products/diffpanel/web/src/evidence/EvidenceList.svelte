@@ -6,12 +6,16 @@
   import { safeHref, type Evidence } from "./model";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
-  let { evidence }: { evidence: readonly Evidence[] } = $props();
+  let { evidence, label = "Evidence" }: {
+    evidence: readonly Evidence[];
+    /** The heading above the blocks; null leaves it out, as inside a report, where each block stands alone. */
+    label?: string | null;
+  } = $props();
 </script>
 
 {#if evidence.length}
-  <section class="evidence" aria-label="Evidence">
-    <div class="eyebrow">Evidence</div>
+  <section class="evidence" aria-label={label ?? undefined}>
+    {#if label}<div class="eyebrow">{label}</div>{/if}
     {#each evidence as entry, index (index)}
       {#if entry.type === "code"}
         <CodeBlock code={entry} />

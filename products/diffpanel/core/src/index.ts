@@ -1,11 +1,13 @@
 export * from "./review/decisions.js";
 export {
   inlineReportLinks,
+  inlineReportSegments,
   MAX_REPORT_NESTING,
   REPORT_BLOCK_TYPES,
   type Report,
   type ReportBlock,
   type ReportLink,
+  type ReportTextSegment,
   type ReviewBundle,
   type ReviewReportItem,
 } from "./review/report.js";
