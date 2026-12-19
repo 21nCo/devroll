@@ -19,8 +19,8 @@ to 0.6.0 with it and are otherwise the same as 0.5.0. The controls API is unchan
   - Sections are split by a hairline, and each group's heading shows how many controls it has.
   - Actions sit in two columns as full-width buttons, and long labels wrap. An action whose last run failed takes the
     whole row while its error shows.
-  - Each control's result sits next to who ran it, such as "Done · Run by you" or the agent's name, on one line when
-    there's room. Steps of a preset started from the Dev sheet also say "Run by you".
+  - When the sheet knows who ran a control, its result sits next to that, such as "Done · Run by you" or the agent's
+    name, on one line when there's room. Steps of a preset started from the Dev sheet also say "Run by you".
   - The control that ran most recently is marked "Last run". An input the control refused doesn't move the mark.
   - The clock's Freeze or Run on and Reset buttons sit beside its label, with a dot that shows whether the clock is at
     real time, moved or frozen.
