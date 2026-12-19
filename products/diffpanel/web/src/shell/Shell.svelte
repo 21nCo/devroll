@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import type { ReviewDecisions } from "diffpanel";
-  import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionClient, ReportClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
   import type { HostClient } from "../settings/api";
@@ -21,7 +22,7 @@
   const RETRY_MAX_MS = 30_000;
 
   let { client, now, hostClient, editorBridge }: {
-    client: ReviewClient & Partial<DecisionClient>;
+    client: ReviewClient & Partial<DecisionClient & ReportClient>;
     now?: Date;
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
@@ -38,17 +39,35 @@
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
   const answeredAt = new WeakMap<object, number>();
-  const decisions = $derived.by((): DecisionClient | undefined => {
-    const apply = client.applyDecision?.bind(client);
-    if (!apply) return undefined;
-    return {
-      async applyDecision(reviewId, revision, change) {
-        const before = loadCount;
-        const answer = await apply(reviewId, revision, change);
+  type WritePhase = "report" | "submit" | "refresh-after-submit";
+  const writes = new SvelteMap<string, { revision: number; phase: WritePhase }>();
+
+  function trackAnswer<Change>(
+    apply: (id: string, revision: number, change: Change) => Promise<ReviewDecisions>,
+    phaseFor: (change: Change) => WritePhase | undefined,
+  ) {
+    return async (id: string, revision: number, change: Change) => {
+      const before = loadCount;
+      const phase = phaseFor(change);
+      const pending = phase && { revision, phase };
+      if (pending) writes.set(id, pending);
+      try {
+        const answer = await apply(id, revision, change);
         answeredAt.set(answer, before);
+        // A concurrent snapshot or write may make the submit answer unsafe to apply directly. Keep writes locked
+        // until a GET started after the submit has reconciled the state, even if that GET needs a retry.
+        if (phase === "submit" && writes.get(id) === pending) writes.set(id, { revision, phase: "refresh-after-submit" });
         return answer;
-      },
+      } finally {
+        if (pending && writes.get(id) === pending) writes.delete(id);
+      }
     };
+  }
+  const decisions = $derived(client.applyDecision && {
+    applyDecision: trackAnswer(client.applyDecision.bind(client), (change) => change.type === "submit" ? "submit" : undefined),
+  });
+  const reportClient = $derived(client.applyReportChange && {
+    applyReportChange: trackAnswer(client.applyReportChange.bind(client), (change) => change.type === "read-report" ? undefined : "report"),
   });
 
   let mainPane = $state<HTMLElement | null>(null);
@@ -66,6 +85,13 @@
   let barHeight = $state(56);
 
   const activeId = $derived(route.kind === "review" ? route.reviewId : null);
+  const writePhase = $derived.by(() => {
+    if (!review) return undefined;
+    const write = writes.get(review.request.reviewId);
+    return write?.revision === review.request.revision ? write.phase : undefined;
+  });
+  const submitting = $derived(writePhase === "submit" || writePhase === "refresh-after-submit");
+  const reportWriting = $derived(writePhase === "report");
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const hidden = () => document.visibilityState === "hidden";
 
@@ -99,8 +125,10 @@
       do {
         target.again = false;
         try {
+          const write = untrack(() => writes.get(target.reviewId));
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return;
+          if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
           review = latest;
           loadCount += 1;
@@ -192,7 +220,11 @@
   /** A decision's answer shows at once; the reload after it settles any change that raced with it. */
   function applied(next: ReviewDecisions) {
     if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision &&
-        answeredAt.get(next) === loadCount) review = { ...review, decisions: next };
+        answeredAt.get(next) === loadCount) {
+      // Concurrent writes can answer out of order. Once one answer applies, reload for the rest.
+      loadCount += 1;
+      review = { ...review, decisions: next };
+    }
     reload();
   }
 
@@ -291,14 +323,14 @@
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} {json} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
+              <SubmitActions review={shown} client={decisions} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
             {/key}
           {/snippet}
         </ReviewHeader>
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
         {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
         {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} onreload={() => reload()} onupdate={applied} />
+          <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} onreload={() => reload()} onupdate={applied} />
         {/key}
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
       {:else if reviewState === "missing"}

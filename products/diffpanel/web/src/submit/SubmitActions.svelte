@@ -6,12 +6,14 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, json, onjson, onupdate, onreload }: {
+  let { review, client, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
     /** The JSON drawer is open. */
     json: boolean;
+    submitting?: boolean;
+    reportWriting?: boolean;
     onjson: () => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
@@ -22,11 +24,13 @@
   const submitted = $derived(review.decisions.state === "submitted");
   const decidedCount = $derived(review.decisions.decisions.length);
   const plan = $derived(restPlan(review));
+  const hasReports = $derived(review.request.items.some((item) => item.type === "report"));
   const skipped = $derived([...plan.stale, ...plan.needComment]);
 
   let confirmRest = $state(false);
   let confirmSubmit = $state(false);
   let busy = $state(false);
+  const submitBlocked = $derived(busy || submitting || reportWriting);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
@@ -87,7 +91,7 @@
 
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
   async function send(change: ReviewChange): Promise<boolean> {
-    if (!client || busy) return false;
+    if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return false;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
@@ -113,6 +117,7 @@
   }
 
   async function openRest() {
+    if (submitting) return;
     opening += 1;
     confirmSubmit = false;
     confirmRest = !confirmRest;
@@ -141,6 +146,7 @@
   }
 
   function openSubmit() {
+    if (submitBlocked) return;
     opening += 1;
     confirmRest = false;
     error = null;
@@ -201,6 +207,7 @@
           class="btn"
           bind:this={restButton}
           disabled={!plan.itemIds.length}
+          aria-disabled={submitting || undefined}
           aria-expanded={confirmRest}
           aria-controls="accept-rest"
           onclick={openRest}
@@ -232,6 +239,7 @@
               </div>
             {/if}
             <p class="xs muted">Items you already decided keep your decision. You can change any of these before you submit.</p>
+            {#if hasReports}<p class="xs muted">Accept the rest skips reports.</p>{/if}
             {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
             <div class="row end">
               <button type="button" class="btn sm ghost" onclick={closeRest}>Cancel</button>
@@ -245,6 +253,7 @@
         class="btn primary"
         bind:this={submitButton}
         disabled={!decidedCount}
+        aria-disabled={submitBlocked || undefined}
         aria-haspopup="dialog"
         onclick={openSubmit}
       >
@@ -255,7 +264,7 @@
 </div>
 {#if error && !confirmRest && !confirmSubmit}<p class="warn xs failure" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
 {#if confirmSubmit && !submitted}
-  <SubmitSheet {review} {busy} {error} onsubmit={submit} oncancel={closeSubmit} />
+  <SubmitSheet {review} busy={submitBlocked} {error} onsubmit={submit} oncancel={closeSubmit} />
 {/if}
 
 <style>

@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import type { StoredReview, StreamStatus } from "../lib/api";
   import { DECISION_KINDS, formatDateTime, originSource, reviewProgress } from "../lib/review";
+  import { reportReadLabel } from "../reports/list/model";
   import Icon from "./Icon.svelte";
 
   let { review, stream = "connecting", actions, barHeight = $bindable(56) }: {
@@ -24,6 +25,7 @@
 
   const request = $derived(review.request);
   const progress = $derived(reviewProgress(review));
+  const reportRead = $derived(reportReadLabel(review));
   const submitted = $derived(review.decisions.state === "submitted");
   let scopeOpen = $state(false);
 </script>
@@ -67,6 +69,7 @@
     </div>
     <div class="row xs">
       <strong data-testid="progress">{progress.decided} of {progress.total} decided</strong>
+      {#if reportRead}<span class="muted">{reportRead}</span>{/if}
       <span class="grow"></span>
       {#if submitted}
         <span class="chip ok"><Icon name="check" size={11} /> Submitted{#if review.decisions.submittedAt} {formatDateTime(review.decisions.submittedAt)}{/if}</span>
