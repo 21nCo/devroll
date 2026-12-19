@@ -61,6 +61,7 @@ const itemSchema = z.discriminatedUnion("type", [decisionItemSchema, reportItemS
 const releaseSchema = z.strictObject({
   ...namedEntry,
   done: z.boolean(),
+  doneLine: text.optional(),
   forecast: text.nullable(),
   forecastSource: text.nullable(),
 });
@@ -70,7 +71,7 @@ const visualSchema = z.discriminatedUnion("type", [
     type: z.literal("graph"),
     lanes: z.array(z.strictObject({ releaseId: text, nodes: z.array(text) })),
     externals: z.array(z.strictObject({ ...namedEntry, url: httpUrl.optional() })),
-    edges: z.array(z.strictObject({ from: text, to: text, kind: text })),
+    edges: z.array(z.strictObject({ from: text, to: text, kind: text, via: text.optional() })),
   }),
   z.strictObject({
     type: z.literal("timeline"),

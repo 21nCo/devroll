@@ -83,6 +83,11 @@
 
   <section class="card" id="request" aria-labelledby="request-title">
     <h2 id="request-title">Request</h2>
+    <p class="sm muted">
+      In a roadmap review, a release's optional <code>doneLine</code> describes what completion looks like.
+      The <code>done</code> boolean records whether it is complete. An optional graph edge <code>via</code> labels
+      the specific link behind its <code>kind</code>, such as “EXAMPLE-1 blocks EXAMPLE-2”.
+    </p>
     {@render fields(docs.request)}
   </section>
 

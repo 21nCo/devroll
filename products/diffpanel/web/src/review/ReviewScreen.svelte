@@ -1,22 +1,28 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type StaleClient, type StoredReview } from "../lib/api";
+  import type { ReviewBasisCheck } from "../stale/model";
   import ReportDetail from "../reports/ReportDetail.svelte";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
+  import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionsInListOrder, decisionsByItem } from "./model";
 
-  let { review, client, reportClient, submitting = false, reportWriting = false, onupdate, onreload }: {
+  let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
     reportClient?: ReportClient;
     submitting?: boolean;
     reportWriting?: boolean;
+    checkingBasis?: boolean;
+    basisCheck?: ReviewBasisCheck;
+    basisError?: string;
+    onrefresh?: StaleClient["requestRefresh"];
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
@@ -47,7 +53,8 @@
   let busy = $state(false);
   let reportWriteRevision = $state<number | null>(null);
   const reportBusy = $derived(reportWriting || reportWriteRevision === review.request.revision);
-  let error = $state<{ itemId: string; message: string } | null>(null);
+  let error = $state<{ itemId: string; message: string; revision?: number } | null>(null);
+  let refreshed = $state<{ revision: number; items: Set<string> }>();
   type ReportFailure = { itemId: string; revision: number; message: string };
   let readFailure = $state<ReportFailure | null>(null);
   let actionFailure = $state<ReportFailure | null>(null);
@@ -106,7 +113,7 @@
   }
 
   async function change(next: DecisionChange) {
-    if (!client || busy || locked) return;
+    if (!client || busy || locked || checkingBasis) return;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
@@ -126,6 +133,25 @@
           : `Could not save: ${failure instanceof Error ? failure.message : String(failure)}`,
       };
       if (conflict) onreload();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function refresh(itemId: string) {
+    if (!onrefresh || busy || locked || checkingBasis) return;
+    const { reviewId, revision } = review.request;
+    busy = true;
+    error = null;
+    try {
+      await onrefresh(reviewId, revision, itemId);
+      const sent = refreshed?.revision === revision ? refreshed.items : [];
+      refreshed = { revision, items: new Set([...sent, itemId]) };
+    } catch (failure) {
+      if (review.request.revision === revision) {
+        error = { itemId, revision, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` };
+        if (isConflict(failure)) onreload();
+      }
     } finally {
       busy = false;
     }
@@ -169,6 +195,9 @@
 </script>
 
 <div class="frame">
+{#if review.request.visuals?.length}
+  <RoadmapBand {review} {selected} onpick={(itemId) => pick(itemId, true)} />
+{/if}
 {#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
 <div class="split">
   <div class="listpane">
@@ -181,9 +210,13 @@
           {review}
           {item}
           decision={decided.get(item.id)}
+          checks={basisCheck?.items.find(({ itemId }) => itemId === item.id)?.checks ?? []}
+          basisError={item.basis.some(({ kind }) => kind === "git" || kind === "linear") ? basisError : undefined}
+          refreshRequested={refreshed?.revision === review.request.revision && refreshed.items.has(item.id)}
+          onrefresh={onrefresh && !locked ? () => void refresh(item.id) : undefined}
           {locked}
-          {busy}
-          error={error?.itemId === item.id ? error.message : null}
+          busy={busy || checkingBasis}
+          error={error?.itemId === item.id && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null}
           draft={drafts.get(item.id) ?? null}
           ondraft={(text) => setDraft(item.id, text)}
           onchange={change}

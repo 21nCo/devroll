@@ -5,13 +5,19 @@
   import { formatDateTime } from "../lib/review";
   import { repositoryName } from "../open-in/model";
   import Icon from "../shell/Icon.svelte";
+  import StaleBanner from "../stale/StaleBanner.svelte";
+  import type { BasisCheck } from "../stale/model";
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, decisionsInListOrder, itemThread, nextOpen } from "./model";
 
-  let { review, item, decision, locked, busy, error, draft, ondraft, onchange, onpick }: {
+  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick }: {
     review: StoredReview;
     item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
+    checks: BasisCheck[];
+    basisError?: string;
+    refreshRequested: boolean;
+    onrefresh?: () => void;
     locked: boolean;
     busy: boolean;
     error: string | null;
@@ -73,6 +79,8 @@
     {/if}
   </header>
 
+  <StaleBanner {stale} {checks} error={basisError} requested={refreshRequested} {busy} {onrefresh} />
+
   <section class="body">
     <p class="summary">{item.summary}</p>
     <p class="rec sm"><Icon name="robot" size={14} /> <span><b>Recommended: {actionLabel(item, item.recommended)}.</b> {item.recommendationReason}</span></p>
@@ -129,7 +137,13 @@
   <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} /></div>
 
   <footer>
-    <DecisionBar {item} {decision} {locked} {busy} {error} {draft} {ondraft} {onchange} />
+    {#if decision?.basis === "stale"}
+      <p class="xs"><span class="chip warn">Decided on a stale basis</span></p>
+    {/if}
+    {#if stale && !locked}
+      <p class="xs muted">Decide anyway below. The decision is marked as made on stale evidence.</p>
+    {/if}
+    <DecisionBar {item} {decision} {stale} {locked} {busy} {error} {draft} {ondraft} {onchange} />
     {#if !locked && nextId}
       <div class="row xs">
         <span class="grow"></span>

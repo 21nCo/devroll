@@ -1,22 +1,24 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick } from "svelte";
-  import type { DecisionClient, ReviewChange, StoredReview } from "../lib/api";
+  import type { DecisionAnswer, DecisionClient, ReviewChange, StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
+    checkingBasis?: boolean;
+    onrecheck?: () => Promise<void> | undefined;
     /** The JSON drawer is open. */
     json: boolean;
     submitting?: boolean;
     reportWriting?: boolean;
     onjson: () => void;
     /** The daemon accepted a change and answered with the review's decisions. */
-    onupdate: (decisions: ReviewDecisions) => void;
+    onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
     /** The review changed under the page: load it again. */
     onreload: () => void;
   } = $props();
@@ -30,6 +32,8 @@
   let confirmRest = $state(false);
   let confirmSubmit = $state(false);
   let busy = $state(false);
+  let checking = $state(false);
+  let checkFailed = $state(false);
   const submitBlocked = $derived(busy || submitting || reportWriting);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
@@ -90,8 +94,8 @@
   }
 
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
-  async function send(change: ReviewChange): Promise<boolean> {
-    if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return false;
+  async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
+    if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return null;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
@@ -100,8 +104,16 @@
     conflicted = false;
     keepThroughState = false;
     try {
-      onupdate(await client.applyDecision(reviewId, revision, change));
-      return true;
+      const answer = await client.applyDecision(reviewId, revision, change);
+      const updated = onupdate(answer);
+      if (change.type === "submit" && answer.state === "open" && await updated === false) {
+        if (stillShown() && confirmSubmit && review.request.revision === revision) {
+          checkFailed = true;
+          error = "Could not load the newly checked items. Retry the re-check before submitting.";
+        }
+        return null;
+      }
+      return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
       if (stillShown()) {
@@ -110,7 +122,7 @@
         keepThroughState = conflict;
       }
       if (conflict) onreload();
-      return false;
+      return null;
     } finally {
       busy = false;
     }
@@ -140,6 +152,7 @@
   }
 
   async function acceptRest() {
+    if (checkingBasis) return;
     // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
     const sentAt = opening;
     if (await send({ type: "accept-rest" }) && confirmRest && opening === sentAt) await closeRest();
@@ -152,6 +165,27 @@
     error = null;
     shownFor = review.request.revision;
     confirmSubmit = true;
+    checking = false;
+    checkFailed = false;
+    void checkBeforeSubmit();
+  }
+
+  async function checkBeforeSubmit() {
+    if (!onrecheck || checking) return;
+    const openedAt = opening;
+    checking = true;
+    checkFailed = false;
+    error = null;
+    try {
+      await onrecheck();
+    } catch (failure) {
+      if (confirmSubmit && opening === openedAt) {
+        checkFailed = true;
+        error = `Could not re-check the review: ${failure instanceof Error ? failure.message : String(failure)}`;
+      }
+    } finally {
+      if (opening === openedAt) checking = false;
+    }
   }
 
   async function closeSubmit() {
@@ -163,7 +197,18 @@
   }
 
   async function submit() {
-    if (!decidedCount || !(await send({ type: "submit" }))) return;
+    if (checking || busy || !decidedCount) return;
+    // Retry may fetch the snapshot that releases a Submit write lock after a failed load.
+    if (checkFailed) return checkBeforeSubmit();
+    if (submitBlocked) return;
+    const sentAt = opening;
+    const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
+    if (!answer || opening !== sentAt) return;
+    if (answer.state === "open") {
+      if (!confirmSubmit || review.request.revision !== answer.revision) return;
+      error = "More items are stale. Review the updated list before submitting.";
+      return;
+    }
     confirmSubmit = false;
     // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
     await refocus();
@@ -206,7 +251,7 @@
           type="button"
           class="btn"
           bind:this={restButton}
-          disabled={!plan.itemIds.length}
+          disabled={checkingBasis || !plan.itemIds.length}
           aria-disabled={submitting || undefined}
           aria-expanded={confirmRest}
           aria-controls="accept-rest"
@@ -264,7 +309,7 @@
 </div>
 {#if error && !confirmRest && !confirmSubmit}<p class="warn xs failure" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
 {#if confirmSubmit && !submitted}
-  <SubmitSheet {review} busy={submitBlocked} {error} onsubmit={submit} oncancel={closeSubmit} />
+  <SubmitSheet {review} busy={checkFailed ? busy : submitBlocked} {checking} {checkFailed} {error} onsubmit={submit} oncancel={closeSubmit} />
 {/if}
 
 <style>

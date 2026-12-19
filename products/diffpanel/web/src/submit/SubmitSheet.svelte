@@ -6,9 +6,11 @@
   import { openAndStale, plural } from "./model";
   import { portal } from "./portal";
 
-  let { review, busy, error, onsubmit, oncancel }: {
+  let { review, busy, checking, checkFailed, error, onsubmit, oncancel }: {
     review: StoredReview;
     busy: boolean;
+    checking: boolean;
+    checkFailed: boolean;
     error: string | null;
     onsubmit: () => void;
     oncancel: () => void;
@@ -49,6 +51,7 @@
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="submit-title" tabindex="-1" bind:this={sheet} {onkeydown}>
   <h2 id="submit-title">Submit {plural(decidedCount, "decision")}</h2>
   <p class="sm muted">The agent has been getting each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
+  {#if checking}<p class="sm muted" role="status">Re-checking item bases…</p>{/if}
   {#if reportRead}<p class="sm muted">{reportRead}. Report acknowledgements and asks will be locked after submitting.</p>{/if}
   {#if listed.open.length}
     <div class="note sm" data-testid="submit-open">
@@ -69,7 +72,9 @@
   {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
   <div class="row end">
     <button type="button" class="btn ghost" onclick={oncancel}>Keep reviewing</button>
-    <button type="button" class="btn primary" disabled={!decidedCount} aria-disabled={busy || undefined} onclick={onsubmit}><Icon name="send" size={15} /> Submit</button>
+    <button type="button" class="btn primary" disabled={!decidedCount} aria-disabled={busy || checking || undefined} onclick={onsubmit}>
+      <Icon name={checkFailed ? "refresh" : "send"} size={15} /> {checkFailed ? "Retry re-check" : "Submit"}
+    </button>
   </div>
 </div>
 </div>
