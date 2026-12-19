@@ -1,0 +1,227 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "vite-week-example",
+  "revision": 1,
+  "title": "vitejs/vite this week, 7 to 13 December (example)",
+  "ask": "A standalone report: one invented week in an open-source build tool's repository. Nothing to decide.",
+  "requestedBy": { "agent": "Example activity digest" },
+  "createdAt": "2026-12-14T08:00:00Z",
+  "origin": { "kind": "url", "label": "github.com/vitejs/vite", "title": "vitejs/vite", "url": "https://github.com/vitejs/vite" },
+  "context": [
+    { "label": "Repository", "url": "https://github.com/vitejs/vite", "note": "Public repository root; every figure below is invented." },
+    { "label": "Method", "url": "https://example.com/digest/method", "note": "Window: Mon 7 Dec to Sun 13 Dec, against the 7 days before." }
+  ],
+  "groups": [],
+  "items": [
+    {
+      "id": "vite-week",
+      "type": "report",
+      "title": "vitejs/vite this week",
+      "summary": "31 PRs merged (26 last week); 18 issues opened and 9 closed; 7.9.1 and one plugin patch shipped.",
+      "report": {
+        "source": "Example activity digest",
+        "icon": "report",
+        "run": {
+          "at": "2026-12-14T08:00:00Z",
+          "status": "partial",
+          "note": "Open PR count is an estimate: the example API stopped paging early.",
+          "previous": "2026-12-07T08:00:00Z"
+        },
+        "glance": { "label": "PRs merged", "value": "31", "delta": { "text": "was 26", "dir": "up", "good": true }, "link": { "to": "vite-week", "at": "merged" } },
+        "blocks": [
+          {
+            "type": "text",
+            "id": "overview",
+            "text": "31 pull requests merged this week, 11 of them on Tuesday. Issues outpaced closes: 18 opened and 9 closed. 7.9.1 shipped on Wednesday with [the plugin patch](r:vite-week#releases) a day later; the [full changelog](https://example.com/vite/changelog) has every entry."
+          },
+          {
+            "type": "stats",
+            "id": "headline",
+            "items": [
+              { "label": "PRs merged", "value": "31", "delta": { "text": "was 26", "dir": "up", "good": true }, "link": { "to": "vite-week", "at": "merged" } },
+              { "label": "Issues opened", "value": "18", "delta": { "text": "was 12", "dir": "up", "good": false }, "tone": "warn" },
+              { "label": "Issues closed", "value": "9", "delta": { "text": "was 15", "dir": "down", "good": false }, "tone": "danger" },
+              { "label": "CI pass rate", "value": "94%", "delta": { "text": "flat", "dir": "flat" }, "note": "Main branch only", "tone": "ok" }
+            ]
+          },
+          {
+            "type": "columns",
+            "id": "trends",
+            "blocks": [
+              {
+                "type": "chart",
+                "kind": "line",
+                "id": "daily-merges",
+                "title": "Merged PRs per day",
+                "note": "This week against last week.",
+                "x": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                "series": [
+                  { "label": "This week", "values": [4, 11, 6, 5, 3, 1, 1], "tone": "info" },
+                  { "label": "Last week", "values": [5, 6, 4, 5, 4, 1, 1], "tone": "neutral" }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "stacked",
+                "id": "issue-flow",
+                "title": "Issues opened and closed",
+                "categories": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                "series": [
+                  { "label": "Opened", "values": [3, 5, 4, 4, 2], "tone": "warn" },
+                  { "label": "Closed", "values": [2, 1, 3, 2, 1], "tone": "ok" }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "bar",
+            "id": "areas",
+            "title": "Merged PRs by area",
+            "unit": "PRs",
+            "series": [
+              { "label": "core", "value": 12, "prev": 10, "tone": "info", "link": { "to": "vite-week", "at": "pr-core-hmr" } },
+              { "label": "plugins", "value": 8, "prev": 5 },
+              { "label": "docs", "value": 7, "prev": 8 },
+              { "label": "ci", "value": 4, "prev": 3, "tone": "warn" }
+            ]
+          },
+          {
+            "type": "list",
+            "id": "attention",
+            "title": "Needs attention",
+            "style": "attention",
+            "items": [
+              { "id": "flaky-windows", "text": "The Windows test job failed 3 times on [one flaky test](r:vite-week#ci-day).", "tone": "danger", "link": { "to": "vite-week", "at": "ci-day" } },
+              { "id": "issue-backlog", "text": "Open issues grew by 9 this week.", "tone": "warn" }
+            ],
+            "empty": "Nothing needs attention."
+          },
+          {
+            "type": "list",
+            "id": "moves",
+            "title": "Compared with last week",
+            "style": "changes",
+            "items": [
+              { "text": "Median time to merge fell from 2.1 to 1.6 days.", "dir": "down", "good": true },
+              { "text": "Docs PRs dipped by one.", "dir": "down", "good": false },
+              { "text": "First release candidate of the new CSS pipeline.", "dir": "new" },
+              { "text": "Reviewer count held at 9.", "dir": "flat" }
+            ]
+          },
+          {
+            "type": "table",
+            "id": "merged",
+            "title": "Largest merged PRs",
+            "columns": [
+              { "label": "PR", "sort": "text" },
+              { "label": "Area", "sort": "text" },
+              { "label": "Lines changed", "align": "right", "sort": "number" },
+              { "label": "Days open", "align": "right", "sort": "number" }
+            ],
+            "rows": [
+              { "id": "pr-core-hmr", "cells": ["Batch HMR updates per module graph", "core", "+412 / -188", "3"], "sort": [null, null, 600, 3], "link": { "url": "https://example.com/vite/pull/9001" } },
+              { "id": "pr-css-pipeline", "cells": ["New CSS pipeline behind a flag", "core", "+380 / -40", "9"], "sort": [null, null, 420, 9], "tone": "info" },
+              { "id": "pr-legacy-patch", "cells": ["Legacy plugin: fix polyfill order", "plugins", "+36 / -12", "1"], "sort": [null, null, 48, 1] },
+              { "id": "pr-docs-ssr", "cells": ["Rewrite the SSR guide", "docs", "+220 / -205", "6"], "sort": [null, null, 425, 6] }
+            ],
+            "filter": true,
+            "note": "Lines changed are additions and deletions; sort uses their sum."
+          },
+          {
+            "type": "section",
+            "id": "ci",
+            "title": "CI and releases",
+            "collapsed": true,
+            "note": "Folded by default: the timeline, release steps and the flaky test.",
+            "blocks": [
+              {
+                "type": "chart",
+                "kind": "timeline",
+                "id": "ci-day",
+                "title": "Main branch runs on Tuesday",
+                "day": "Tue 8 Dec",
+                "from": "06:00",
+                "to": "22:00",
+                "rows": [
+                  { "label": "Linux tests", "time": "07:10", "status": "success" },
+                  { "label": "Windows tests", "time": "09:45", "status": "failed", "link": { "url": "https://example.com/vite/actions/runs/101" } },
+                  { "label": "Windows tests (retry)", "time": "10:20", "status": "success" },
+                  { "label": "Ecosystem check", "time": "14:00", "status": "partial" },
+                  { "label": "Nightly publish", "time": "21:30", "status": "held" }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "graph",
+                "id": "release-flow",
+                "title": "How 7.9.1 reached users",
+                "nodes": [
+                  { "id": "merge", "label": "Fixes merged", "sub": "Mon to Tue" },
+                  { "id": "rc", "label": "7.9.1-beta.0", "sub": "Tue", "tone": "info" },
+                  { "id": "release", "label": "7.9.1", "sub": "Wed", "tone": "ok", "link": { "to": "vite-week", "at": "releases" } },
+                  { "id": "plugin", "label": "Legacy plugin patch", "sub": "Thu", "tone": "ok" }
+                ],
+                "edges": [{ "from": "merge", "to": "rc" }, { "from": "rc", "to": "release" }, { "from": "release", "to": "plugin" }]
+              },
+              {
+                "type": "list",
+                "id": "releases",
+                "title": "Releases",
+                "style": "bullets",
+                "items": [
+                  { "id": "release-core", "text": "7.9.1 on Wed 9 Dec: [release notes](https://example.com/vite/releases/7.9.1).", "link": { "url": "https://example.com/vite/releases/7.9.1" } },
+                  { "id": "release-plugin", "text": "Legacy plugin 5.4.2 on Thu 10 Dec." }
+                ]
+              },
+              {
+                "type": "checklist",
+                "id": "release-steps",
+                "title": "7.9.1 release steps",
+                "items": [
+                  { "text": "Changelog drafted", "done": true },
+                  { "text": "Ecosystem check green", "done": false, "note": "Two downstream suites timed out; rerun later.", "link": { "to": "vite-week", "at": "ci-day" } },
+                  { "text": "Tag pushed and [packages published](https://example.com/vite/releases/7.9.1)", "done": true }
+                ]
+              },
+              {
+                "type": "code",
+                "path": "packages/vite/src/node/server/hmr.test.ts",
+                "commit": "0000000000000000000000000000000000000001",
+                "startLine": 40,
+                "endLine": 44,
+                "excerpt": "it('batches updates', async () => {\n  const updates = await collect(graph)\n  await sleep(50)\n  expect(updates).toHaveLength(2)\n})\n",
+                "focusLines": [42],
+                "url": "https://example.com/vite/blob/hmr.test.ts"
+              },
+              {
+                "type": "diff",
+                "path": "packages/vite/src/node/server/hmr.test.ts",
+                "patch": "@@ -42 +42 @@\n-  await sleep(50)\n+  await waitForUpdates(graph, 2)\n"
+              }
+            ]
+          },
+          {
+            "type": "issues",
+            "issues": [
+              { "identifier": "#9101", "title": "HMR drops CSS updates after a rename", "url": "https://example.com/vite/issues/9101", "state": "Open", "team": "core" },
+              { "identifier": "#9102", "title": "Legacy plugin polyfills load out of order", "url": "https://example.com/vite/issues/9102", "state": "Closed", "team": "plugins" },
+              { "identifier": "#9103", "title": "SSR guide example fails on Windows", "url": "https://example.com/vite/issues/9103", "state": "Open", "team": "docs", "project": "Docs refresh" }
+            ]
+          },
+          {
+            "type": "diagram",
+            "kind": "sequence",
+            "source": "participant Browser\nparticipant Server\nServer->>Browser: update batch\nBrowser->>Server: fetch changed modules\nServer-->>Browser: modules"
+          },
+          {
+            "type": "link",
+            "label": "Weekly digest method",
+            "url": "https://example.com/digest/method",
+            "note": "How the counts above are gathered."
+          }
+        ]
+      }
+    }
+  ]
+}
