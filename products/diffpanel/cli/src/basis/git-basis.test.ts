@@ -2,9 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReviewRequest } from "diffpanel";
+import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkGitBases, freshnessOf } from "./git-basis.js";
+
+type DecisionRequest = ReviewRequest & { items: ReviewDecisionItem[] };
 
 const REPOSITORY = "octo/widget";
 
@@ -23,7 +25,7 @@ describe("git basis check", () => {
     return git(folder, "rev-parse", "HEAD");
   };
 
-  function request(basisCommit: string, evidencePaths: string[] | null, repo = REPOSITORY): ReviewRequest {
+  function request(basisCommit: string, evidencePaths: string[] | null, repo = REPOSITORY): DecisionRequest {
     return {
       schema: "diffpanel.review/1", reviewId: "r", revision: 1, title: "Test", ask: "Choose.",
       requestedBy: { agent: "Test" }, createdAt: "2026-06-01T08:00:00Z",

@@ -6,6 +6,7 @@ import {
   hashReviewSnapshot,
   reviewRequestSchema,
   validateReviewRequest,
+  type ReviewDecisionItem,
   type ReviewRequest,
 } from "../index.js";
 
@@ -146,7 +147,7 @@ describe("diffpanel.review/1", () => {
     delete request.context;
     delete request.releases;
     delete request.visuals;
-    delete request.items[0]!.links;
+    delete (request.items[0] as ReviewDecisionItem).links;
     expectValid(request);
   });
 

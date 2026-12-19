@@ -1,4 +1,4 @@
-import type { ReviewRequest, ReviewRequestItem } from "diffpanel";
+import { isDecisionItem, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
 import type { BasisCheck, ItemBasisCheck } from "./git-basis.js";
 
 export const LINEAR_KEY_VARIABLE = "DIFFPANEL_LINEAR_API_KEY";
@@ -7,7 +7,7 @@ export const LINEAR_BATCH_SIZE = 50;
 const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
-type LinearBasis = Extract<ReviewRequestItem["basis"][number], { kind: "linear" }>;
+type LinearBasis = Extract<ReviewDecisionItem["basis"][number], { kind: "linear" }>;
 
 export interface LinearOptions {
   /** The read-only key, read once from `DIFFPANEL_LINEAR_API_KEY` when the host starts. */
@@ -119,8 +119,8 @@ async function lookup(issue: string, options: LinearOptions, signal: AbortSignal
 export async function checkLinearBases(
   request: ReviewRequest, options: LinearOptions, signal?: AbortSignal,
 ): Promise<ItemBasisCheck[]> {
-  const items = request.items.filter((item) => item.basis.some(({ kind }) => kind === "linear"));
-  const linearBases = (item: ReviewRequestItem) => item.basis.filter((basis): basis is LinearBasis => basis.kind === "linear");
+  const items = request.items.filter(isDecisionItem).filter((item) => item.basis.some(({ kind }) => kind === "linear"));
+  const linearBases = (item: ReviewDecisionItem) => item.basis.filter((basis): basis is LinearBasis => basis.kind === "linear");
   const key = (issue: string) => issue.toUpperCase();
 
   const references = new Map<string, string>();

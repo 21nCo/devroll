@@ -3,6 +3,7 @@ import {
   createReviewDecisions,
   reduceReviewDecisions,
   reviewDecisionsSchema,
+  type ReviewDecisionItem,
   type ReviewDecisionOperation,
   type ReviewDecisions,
   type ReviewRequest,
@@ -14,7 +15,7 @@ const later = "2026-01-01T00:01:00Z";
 const snapshot = "a".repeat(64);
 const nextSnapshot = "b".repeat(64);
 
-function item(id: string, overrides: Partial<ReviewRequestItem> = {}): ReviewRequestItem {
+function item(id: string, overrides: Partial<ReviewDecisionItem> = {}): ReviewDecisionItem {
   return {
     id,
     title: id,
