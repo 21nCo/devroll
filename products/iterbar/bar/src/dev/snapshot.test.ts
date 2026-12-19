@@ -160,6 +160,65 @@ describe("replaying a snapshot", () => {
     }
   }
 
+  it("replays same-millisecond runs in start order when a clock handler finishes last", async () => {
+    function setup() {
+      const clock = new DevClock({ realNow: () => START });
+      const registry = createDevControlsRegistry({ now: () => START, clock });
+      const seededAt: number[] = [];
+      registry.register({ id: "seed", label: "Seed", kind: "action" }, () => {
+        seededAt.push(clock.now());
+      });
+      return { registry, seededAt };
+    }
+
+    const source = setup();
+    let finishClock!: () => void;
+    source.registry.register({ id: "clock", label: "Clock", kind: "time" }, () => new Promise<void>((resolve) => {
+      finishClock = resolve;
+    }));
+    const target = START + 3_600_000;
+    const move = source.registry.run("clock", { time: target, frozen: true });
+    await source.registry.run("seed");
+    finishClock();
+    await move;
+
+    expect(source.registry.log().map(({ id, seq, startSeq }) => [id, seq, startSeq]))
+      .toEqual([["seed", 1, 2], ["clock", 2, 1]]);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ id, at }) => [id, at])).toEqual([
+      ["clock", new Date(START).toISOString()],
+      ["seed", new Date(START).toISOString()],
+    ]);
+
+    const fresh = setup();
+    fresh.registry.register({ id: "clock", label: "Clock", kind: "time" });
+    await replay(fresh.registry, snapshot);
+    expect(source.seededAt).toEqual([target]);
+    expect(fresh.seededAt).toEqual(source.seededAt);
+  });
+
+  it.each([false, true])("replays a time of day on a later date with frozen=%s", async (frozen) => {
+    function setup(realTime: number) {
+      const clock = new DevClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    if (frozen) source.clock.freeze();
+    const run = await source.registry.run("clock", "17:00");
+    const target = new Date(START).setHours(17, 0, 0, 0);
+    expect(run.input).toBe("17:00");
+    expect(source.clock.now()).toBe(target);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions[0]!.input).toEqual({ time: target, frozen });
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.state()).toMatchObject({ time: target, frozen });
+  });
+
   it("reaches the same control states on a fresh page", async () => {
     const before = page();
     await before.registry.run("theme", "dark");

@@ -16,6 +16,8 @@ export interface DevClockState {
   readonly frozen: boolean;
 }
 
+type ClockStateListener = (state: DevClockState) => void;
+
 export interface DevClockOptions {
   /** The real time the dev time follows; defaults to `Date.now`. */
   readonly realNow?: () => number;
@@ -78,14 +80,18 @@ export class DevClock {
   /**
    * Sets the time and freezes or unfreezes the clock in one change, so listeners hear only the end result. `time` is
    * read as {@link setTime} reads it; with `frozen` alone it is {@link freeze} or {@link unfreeze}. Throws a
-   * `RangeError`, changing nothing, for a time it cannot read.
+   * `RangeError`, changing nothing, for a time it cannot read. `onApplied` receives the applied state before
+   * any change listeners can move the clock again.
    */
-  update(changes: { readonly time?: DevClockTime; readonly frozen?: boolean }): void {
+  update(changes: { readonly time?: DevClockTime; readonly frozen?: boolean }, onApplied?: ClockStateListener): void {
     const { time, frozen } = changes;
     if (frozen !== undefined && typeof frozen !== "boolean") throw new TypeError("frozen must be true or false");
     const target = time === undefined ? undefined : resolveDevClockTime(time, this.now());
     // Without a time, a clock already frozen or running as asked is left alone (re-reading it could move it by a tick).
-    if (target === undefined && (frozen === undefined || frozen === (this.#frozenAt !== undefined))) return;
+    if (target === undefined && (frozen === undefined || frozen === (this.#frozenAt !== undefined))) {
+      onApplied?.(this.state());
+      return;
+    }
     this.#change(() => {
       const at = target ?? this.now();
       if (frozen ?? this.#frozenAt !== undefined) {
@@ -94,7 +100,7 @@ export class DevClock {
         this.#offset = at - this.#realNow();
         this.#frozenAt = undefined;
       }
-    });
+    }, onApplied);
   }
 
   /** Stops the dev time where it is now. Does nothing when it is already frozen. */
@@ -107,12 +113,12 @@ export class DevClock {
     if (this.#frozenAt !== undefined) this.update({ frozen: false });
   }
 
-  /** Back to the real time, running. */
-  reset(): void {
+  /** Back to the real time, running. Reports the applied state to `onApplied` before notifying listeners. */
+  reset(onApplied?: ClockStateListener): void {
     this.#change(() => {
       this.#offset = 0;
       this.#frozenAt = undefined;
-    });
+    }, onApplied);
   }
 
   /**
@@ -132,14 +138,17 @@ export class DevClock {
    * Applies `update` and notifies the listeners when it changed what the clock reads: the frozen time, or while
    * running the offset. A running clock's offset left over from before a freeze does not count.
    */
-  #change(update: () => void): void {
+  #change(update: () => void, onApplied?: ClockStateListener): void {
     const before = this.#setting();
     update();
-    if (before === this.#setting()) return;
-    if (!this.#listeners.size) return;
+    const notify = before !== this.#setting() && this.#listeners.size > 0;
+    if (!onApplied && !notify) return;
+    const applied = this.state();
+    onApplied?.(applied);
+    if (!notify) return;
     // One state per change, delivered in order: a change a listener makes is delivered once the current state has
     // reached every listener, so no listener sees an older state after a newer one.
-    this.#pending.push(this.state());
+    this.#pending.push(applied);
     if (this.#notifying) return;
     this.#notifying = true;
     try {

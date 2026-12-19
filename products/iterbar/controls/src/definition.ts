@@ -129,11 +129,15 @@ export interface DevControlInfo {
 
 /** One entry of the action log. */
 export interface DevControlRun {
-  /** Increases by one with each run on the page. */
+  /** Increases by one as each run finishes on the page. */
   readonly seq: number;
+  /** Increases by one as each handler run starts on the page. */
+  readonly startSeq: number;
   readonly id: string;
-  /** The value the handler was called with: the run's input, or for a toggle run without input the flipped setting. */
+  /** The run's input, or for a toggle run without input the flipped setting. */
   readonly input?: JsonValue;
+  /** The absolute clock setting applied by a time run, before its handler runs. */
+  readonly appliedTime?: { readonly time: number; readonly frozen: boolean };
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time: string;
   readonly ok: boolean;

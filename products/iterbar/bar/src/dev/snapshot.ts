@@ -64,15 +64,18 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     // A failed run changed nothing and would fail again on replay, so it is left out, except a time run: the registry
     // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
-    const kept = api.log().filter((run) => run.ok || kinds.get(run.id) === "time");
-    // The log is in the order runs finished; replay follows the order they started (a stable sort keeps ties in log order).
-    // A run without a valid start time cannot be placed, and the snapshot could not say when it ran, so it is left out.
-    const started = kept.map((run, index) => ({ run, index, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))
-      .filter(({ at }) => !Number.isNaN(at))
-      .sort((left, right) => left.at - right.at || left.index - right.index)
-      .map(({ run }) => run);
-    const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap((run): DevStateAction[] => {
-      const input = run.input === undefined ? undefined : jsonValue(run.input);
+    const kept = api.log().filter((run) => run.ok || run.appliedTime || kinds.get(run.id) === "time");
+    // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
+    // The snapshot requires a start timestamp even when a sequence is available.
+    const started = kept.map((run) => ({ run, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))
+      .filter(({ at }) => !Number.isNaN(at));
+    if (started.every(({ run }) => Number.isSafeInteger(run.startSeq))) {
+      started.sort((left, right) => left.run.startSeq! - right.run.startSeq!);
+    } else {
+      started.sort((left, right) => left.at - right.at);
+    }
+    const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap(({ run }): DevStateAction[] => {
+      const input = jsonValue(run.appliedTime ?? run.input);
       const parsed = devStateActionSchema.safeParse({
         id: run.id,
         ...(input === undefined ? {} : { input }),

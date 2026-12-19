@@ -442,6 +442,19 @@ describe("the time control", () => {
     expect(clock.state()).toEqual({ time: START, offset: 0, frozen: false });
   });
 
+  it("records the time a run applied before a listener moves the clock again", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const stop = clock.onChange(() => {
+      stop();
+      clock.reset();
+    });
+    const time = START + HOUR;
+    const run = await api.run("clock", { time, frozen: true });
+    expect(run.appliedTime).toEqual({ time, frozen: true });
+    expect(clock.now()).toBe(START);
+  });
+
   it("notifies subscribers when the app moves the clock, until the control is unregistered", () => {
     const { clock, registry, api } = setup();
     const unregister = registry.register({ id: "clock", label: "App time", kind: "time" });
