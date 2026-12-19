@@ -22,6 +22,8 @@ export interface BasisCheck {
   ref?: string;
   /** Set for a Linear basis. */
   issue?: string;
+  /** The latest Linear update, when it made the basis stale. */
+  updatedAt?: string;
   status: "current" | "stale" | "not-rechecked";
   /** Why the basis was not re-checked. */
   reason?: string;

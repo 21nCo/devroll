@@ -4,9 +4,10 @@
   import Icon from "../shell/Icon.svelte";
   import { actionLabel } from "./model";
 
-  let { item, decision, locked, busy, error, draft, ondraft, onchange }: {
+  let { item, decision, stale = false, locked, busy, error, draft, ondraft, onchange }: {
     item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
+    stale?: boolean;
     /** The review is submitted, or decisions cannot be sent from this page. */
     locked: boolean;
     busy: boolean;
@@ -45,7 +46,8 @@
       return;
     }
     refused = null;
-    if (decision?.actionId === actionId && !commentChanged) return;
+    const confirmsStale = stale && decision?.basis === "current";
+    if (decision?.actionId === actionId && !commentChanged && !confirmsStale) return;
     onchange({ type: decision ? "change" : "decide", itemId: item.id, actionId, ...(text && { comment }) });
   }
 

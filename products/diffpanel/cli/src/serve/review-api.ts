@@ -250,10 +250,17 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
     });
     case "submit": return serialized(reviewId, async () => {
-      // Submit re-reads the git bases first. A failed check never blocks the submit.
-      const checked = await recheck(store, host, reviewId, revision, shutdown).catch(() => null);
+      const seen = body.seenStale;
+      if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
+        throw invalidRequest("Expected seenStale to be a list of item IDs");
+      }
+      // Older callers submit directly. The web sheet confirms every stale item before closing the review.
+      const checking = recheck(store, host, reviewId, revision, shutdown);
+      const checked = await (seen === undefined ? checking.catch(() => null) : checking);
+      const seenIds = new Set(seen);
+      const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
       const result = await store.applyDecision(reviewId, revision, {
-        ...operation(route, body), ...(checked && { freshness: checked.freshness }),
+        ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, checked
@@ -270,7 +277,7 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
 
 async function recheck(
   store: ReviewStore, host: HostServices, reviewId: string, revision: number, shutdown: AbortSignal, strict = false,
-): Promise<{ freshness: { stale: string[]; current: string[] }; newlyStale: string[]; items: ItemBasisCheck[] }> {
+): Promise<{ freshness: { stale: string[]; current: string[] }; newlyStale: string[]; stale: string[]; items: ItemBasisCheck[] }> {
   const current = await store.getReview(reviewId);
   if (!current) throw notFound();
   // Only the latest revision takes decisions. Refuse others before any git work.
@@ -278,14 +285,17 @@ async function recheck(
   // Refuse before any git work when the operation will be refused anyway.
   if (current.decisions.state === "submitted") {
     if (strict) throw reviewError("review-submitted");
-    return { freshness: { stale: [], current: [] }, newlyStale: [], items: [] };
+    return { freshness: { stale: [], current: [] }, newlyStale: [], stale: [], items: [] };
   }
   // A damaged settings file must not hide the check: every repository is then "no folder".
   const folderOf = await folderLookup(host).catch(() => () => null);
   const items = await checkBases(current.request, folderOf, host.linear ?? {}, shutdown);
   const freshness = freshnessOf(items);
   const before = new Set(current.decisions.stale);
-  return { freshness, newlyStale: freshness.stale.filter((id) => !before.has(id)), items };
+  const newlyStale = freshness.stale.filter((id) => !before.has(id));
+  const nowCurrent = new Set(freshness.current);
+  const stale = [...current.decisions.stale.filter((id) => !nowCurrent.has(id)), ...newlyStale];
+  return { freshness, newlyStale, stale, items };
 }
 
 const queues = new Map<string, Promise<unknown>>();

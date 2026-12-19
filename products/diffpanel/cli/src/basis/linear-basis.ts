@@ -171,7 +171,9 @@ export async function checkLinearBases(
       if (Number.isNaN(recorded)) return notChecked("The recorded time is not a date.");
       // A recorded time without fractional seconds is compared at second precision: Linear answers in milliseconds.
       const whole = !/\.\d/.test(basis.updatedAt);
-      return (whole ? Math.floor(current / 1000) * 1000 : current) > recorded ? { ...base, status: "stale" } : { ...base, status: "current" };
+      return (whole ? Math.floor(current / 1000) * 1000 : current) > recorded
+        ? { ...base, status: "stale", updatedAt: new Date(current).toISOString() }
+        : { ...base, status: "current" };
     });
     const status = checks.some((entry) => entry.status === "stale") ? "stale"
       : checks.some((entry) => entry.status === "not-rechecked") ? "not-rechecked" : "current";
