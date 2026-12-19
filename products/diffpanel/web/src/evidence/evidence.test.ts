@@ -485,6 +485,12 @@ describe("evidence model edge cases", () => {
     expect([view.additions, view.removals]).toEqual([1, 1]);
   });
 
+  it("keeps edits that resemble file headers in a Subject-prefixed hunk", () => {
+    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n--- old\n+++ new");
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
   it("keeps edits that follow a dash-space deletion in a Subject-prefixed excerpt", () => {
     const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n-- \n+tail");
     expect(view.lines.slice(-2)).toEqual([{ kind: "remove", text: "-- " }, { kind: "add", text: "+tail" }]);

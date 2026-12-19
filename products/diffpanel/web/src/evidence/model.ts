@@ -124,8 +124,8 @@ function mailBodyStart(lines: readonly string[], start: number, end: number): nu
     if (fileNames === undefined && hasFileNames(lines, index, end)) fileNames = index;
     if (!hasFrom && hunk === undefined && HUNK.test(line)) hunk = index;
   }
-  // An excerpt may retain its Subject line but omit the file headers.
-  return fileNames ?? hunk ?? end;
+  // A Subject-only excerpt can start at a hunk, whose edits may look like file headers.
+  return Math.min(fileNames ?? end, hunk ?? end);
 }
 
 function readDiffBody(
