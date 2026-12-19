@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
-import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionOperation, type ReviewRequest } from "diffpanel";
+import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionOperation, type ReviewReportItem, type ReviewRequest } from "diffpanel";
 import { afterEach, expect, it } from "vitest";
 import { createReviewClient, type StoredReview } from "../../../lib/api";
 import { reviewPath } from "../../../lib/route";
@@ -10,15 +10,16 @@ const TITLE = "Update the sample";
 const REPORT = "Sample report";
 const ITEM_ID = "sample-item";
 const COMMENT = "Keep the original example as well.";
-const request: ReviewRequest = {
+const sampleReport: ReviewReportItem = {
+  id: "sample-report", type: "report", group: "sample", title: REPORT, summary: "A synthetic report.",
+  report: { source: "sample-agent", blocks: [{ type: "decision", item: ITEM_ID }] },
+};
+const sampleRequest: ReviewRequest = {
   schema: "diffpanel.review/1", reviewId: "sample-inline-decision", revision: 2, title: "Sample review",
   ask: "Review the sample update.", requestedBy: { agent: "sample-agent" }, createdAt: AT,
   groups: [{ id: "sample", title: "Sample changes" }],
   items: [
-    {
-      id: "sample-report", type: "report", group: "sample", title: REPORT, summary: "A synthetic report.",
-      report: { source: "sample-agent", blocks: [{ type: "decision", item: ITEM_ID }] },
-    },
+    sampleReport,
     {
       id: ITEM_ID, group: "sample", title: TITLE, summary: "Update the example.", fromReport: "sample-report",
       actions: [
@@ -32,7 +33,7 @@ const request: ReviewRequest = {
   ],
 };
 
-async function openReview() {
+async function openReview(request = sampleRequest) {
   let review: StoredReview = {
     request, decisions: createReviewDecisions(request, "0".repeat(64)), progress: [], replies: [], cursor: 0,
   };
@@ -125,12 +126,27 @@ it("requires a comment in the block and keeps its draft when opening evidence", 
   expect(writes).toEqual([]);
 });
 
-it("keeps the decision and comment visible and read-only after Submit", async () => {
+it("clears a required-comment warning when another block supplies the comment", async () => {
+  const report = { ...sampleReport.report, blocks: [...sampleReport.report.blocks, ...sampleReport.report.blocks] };
+  const writes = await openReview({ ...sampleRequest, items: [{ ...sampleReport, report }, ...sampleRequest.items.slice(1)] });
+  await showReport();
+  const [first, second] = screen.getAllByRole("region", { name: TITLE }).map((block) => within(block));
+  await fireEvent.click(first!.getByRole("button", { name: "Revise" }));
+  expect(first!.getByRole("alert").textContent).toContain("Add a comment to choose Revise");
+  await fireEvent.input(second!.getByRole("textbox"), { target: { value: COMMENT } });
+  expect(first!.queryByRole("alert")).toBeNull();
+  expect(first!.getByRole("textbox").getAttribute("aria-invalid")).toBe("false");
+  expect(writes).toEqual([]);
+});
+
+it("shows the stored comment after Submit and restores the unsaved draft after Reopen", async () => {
   const writes = await openReview();
   await showReport();
   await fireEvent.input(reportBlock().getByRole("textbox"), { target: { value: COMMENT } });
   await fireEvent.click(reportBlock().getByRole("button", { name: "Revise" }));
   await reportBlock().findByRole("button", { name: "Clear decision" });
+  const draft = "An unsaved draft.";
+  await fireEvent.input(reportBlock().getByRole("textbox"), { target: { value: draft } });
   await fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   const sheet = screen.getByRole("dialog", { name: "Submit 1 decision" });
   await fireEvent.click(within(sheet).getByRole("button", { name: "Submit" }));
@@ -144,4 +160,9 @@ it("keeps the decision and comment visible and read-only after Submit", async ()
   expect(comment.value).toBe(COMMENT);
   expect(reportBlock().queryByRole("button", { name: "Clear decision" })).toBeNull();
   expect(writes.map(({ type }) => type)).toEqual(["decide", "submit"]);
+
+  await fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+  await reportBlock().findByRole("button", { name: "Save comment" });
+  expect(comment.value).toBe(draft);
+  expect(comment.disabled).toBe(false);
 });

@@ -6,11 +6,11 @@
   import ReportDetail from "../reports/ReportDetail.svelte";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import type { ReportLink } from "diffpanel";
-  import { isReportItem, revealAnchor, type DecisionControls } from "../reports/model";
+  import { isReportItem, revealAnchor } from "../reports/model";
   import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionsInListOrder, decisionsByItem, matchesFilter, type ItemFilter } from "./model";
+  import { decisionsInListOrder, decisionsByItem, matchesFilter, type DecisionControls, type ItemFilter } from "./model";
 
   let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload }: {
     review: StoredReview;
@@ -32,7 +32,8 @@
   const items = $derived(decisionsInListOrder(review));
   const decided = $derived(decisionsByItem(review));
   const stale = $derived(new Set(review.decisions.stale));
-  const reportLocked = $derived(submitting || review.decisions.state === "submitted");
+  const submitted = $derived(review.decisions.state === "submitted");
+  const reportLocked = $derived(submitting || submitted);
   const locked = $derived(!client || reportLocked);
 
   const reports = $derived(review.request.items.filter(isReportItem));
@@ -82,13 +83,13 @@
     drafts = next;
   }
 
-  const decisionControls: DecisionControls = (itemId) => ({
+  const decisionControls = (itemId: string): DecisionControls => ({
     decision: decided.get(itemId),
     stale: stale.has(itemId),
     locked,
     busy: busy || checkingBasis,
     error: error?.itemId === itemId && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null,
-    draft: drafts.get(itemId) ?? null,
+    draft: submitted ? null : drafts.get(itemId) ?? null,
     ondraft: (text) => setDraft(itemId, text),
     onchange: change,
   });

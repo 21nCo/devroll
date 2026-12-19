@@ -1,8 +1,8 @@
 import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReportReceipt, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
-import { getContext, setContext, type ComponentProps } from "svelte";
+import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { ReportChange } from "../lib/api";
-import type DecisionBar from "../review/DecisionBar.svelte";
+import type { DecisionControls } from "../review/model";
 import type { IconName } from "../shell/icons";
 
 // The shared report renderer's model. Everything here returns plain strings; the components render them as text, so
@@ -60,8 +60,6 @@ export interface ReceiptControls {
   onchange: (change: ReportChange) => void;
 }
 
-export type DecisionControls = (itemId: string) => Omit<ComponentProps<typeof DecisionBar>, "item">;
-
 /** How the shared renderer behaves: live in the app, or static in an HTML export. */
 export interface RenderContext {
   readonly mode: "app" | "export";
@@ -72,7 +70,7 @@ export interface RenderContext {
   /** App mode: the selected report's receipt and its available actions. */
   readonly receiptControls?: ReceiptControls;
   /** App mode: reads and updates the same item decision shown in the list. */
-  readonly decisionControls?: DecisionControls;
+  readonly decisionControls?: (itemId: string) => DecisionControls;
 }
 
 const KEY = Symbol("diffpanel-report-render");
