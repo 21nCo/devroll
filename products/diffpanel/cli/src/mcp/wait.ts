@@ -1,3 +1,4 @@
+import type { ReportReceipt, ReviewDecisions } from "diffpanel";
 import { z } from "zod";
 import { apiReviewId, type DaemonEvent } from "./daemon-client.js";
 import { DiffpanelToolError } from "./errors.js";
@@ -8,12 +9,15 @@ const MAX_TIMEOUT_SECONDS = 1800;
 // After the first event that wakes the agent, events that follow at once go into the same return.
 const BATCH_IDLE_MS = 150;
 const HEARTBEAT_MS = 20_000;
-// The owner's changes. The agent's own progress and replies never wake it.
-const WAKING = new Set(["decided", "changed", "cleared", "refresh_requested", "submitted", "reopened"]);
+const WAKING = new Set([
+  "decided", "changed", "cleared", "refresh_requested", "submitted", "reopened", "decision_asked", "decision_ask_withdrawn",
+]);
 
 export interface WaitDeps {
   /** Reads the stored review and remembers what this session saw, as get_decisions does. */
-  readonly read: (reviewId: string, cancelled?: AbortSignal) => Promise<{ decisions: unknown; progress: unknown[]; replies: unknown[]; cursor: number }>;
+  readonly read: (reviewId: string, cancelled?: AbortSignal) => Promise<{
+    decisions: ReviewDecisions; reports: ReportReceipt[]; progress: unknown[]; replies: unknown[]; cursor: number;
+  }>;
   readonly run: (body: () => Promise<Record<string, unknown>>) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>;
 }
 
@@ -40,10 +44,12 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
   const { server, client } = context;
   server.registerTool("wait_for_decisions", {
     title: "Wait for decisions",
-    description: "Waits until the owner decides, changes or clears an item, asks for a refresh, submits or reopens the review, then returns " +
-      "{outcome: \"events\", events, decisions, progress, replies, cursor}. Act on the decisions you get, even when the review is not complete, " +
+    description: "Waits until the owner decides, changes or clears an item, asks for a refresh, submits or reopens the review, " +
+      "or asks for or withdraws a decision on a report line. Returns {outcome: \"events\", events, decisions, reports, progress, replies, cursor}. " +
+      "Act on the decisions you get, even when the review is not complete, " +
       "and call again with the returned cursor. Without a cursor it returns at once with the current decisions and a cursor. " +
-      "When nothing happens in time it returns outcome \"timeout\" and the same cursor. Your own progress and replies never end the wait.",
+      "When nothing actionable happens in time it returns outcome \"timeout\" and the same cursor. " +
+      "Report reads, acknowledgments, and your own progress and replies never end the wait.",
     inputSchema: {
       reviewId: z.string().min(1).describe("The review's reviewId."),
       cursor: z.string().optional().describe("The cursor of the last return; omit it for the first call."),
@@ -56,8 +62,8 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
     let seen = after ?? 0;
     let outcome: "events" | "timeout" = "events";
     if (after === null) {
-      const first = await deps.read(id, extra.signal);
-      return { outcome, events, decisions: first.decisions, progress: first.progress, replies: first.replies, cursor: encodeCursor(id, first.cursor) };
+      const { cursor: sequence, ...current } = await deps.read(id, extra.signal);
+      return { outcome, events, ...current, cursor: encodeCursor(id, sequence) };
     }
     const path = `/api/reviews/${apiReviewId(id)}`;
     const abort = new AbortController();
@@ -100,10 +106,10 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
       await stream.return(undefined).catch(() => undefined);
     }
     if (extra.signal.aborted) throw new DiffpanelToolError("cancelled", "The wait was cancelled.");
-    // The agent's own events it skipped stay behind the cursor, so a timeout returns the cursor it was given.
+    // A timeout preserves the input cursor, even when the stream delivered events that do not wake the agent.
     if (events.length === 0) outcome = "timeout";
-    // Read after the events: the decisions are current, and the cursor names the last event returned.
+    // Read after the events for current receipts and decisions. Resume from the stream, not the newer snapshot.
     const current = await deps.read(id, extra.signal);
-    return { outcome, events, decisions: current.decisions, progress: current.progress, replies: current.replies, cursor: outcome === "timeout" ? cursor! : encodeCursor(id, seen) };
+    return { outcome, events, ...current, cursor: outcome === "timeout" ? cursor! : encodeCursor(id, seen) };
   }));
 }
