@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { ReviewDecisions } from "diffpanel";
-  import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionClient, ReportClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
@@ -15,23 +15,21 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient & Partial<DecisionClient>; now?: Date } = $props();
+  let { client, now }: { client: ReviewClient & Partial<DecisionClient & ReportClient>; now?: Date } = $props();
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
   const answeredAt = new WeakMap<object, number>();
-  const decisions = $derived.by((): DecisionClient | undefined => {
-    const apply = client.applyDecision?.bind(client);
-    if (!apply) return undefined;
-    return {
-      async applyDecision(reviewId, revision, change) {
-        const before = loadCount;
-        const answer = await apply(reviewId, revision, change);
-        answeredAt.set(answer, before);
-        return answer;
-      },
+  function trackAnswer<Change>(apply: (id: string, revision: number, change: Change) => Promise<ReviewDecisions>) {
+    return async (id: string, revision: number, change: Change) => {
+      const before = loadCount;
+      const answer = await apply(id, revision, change);
+      answeredAt.set(answer, before);
+      return answer;
     };
-  });
+  }
+  const decisions = $derived(client.applyDecision && { applyDecision: trackAnswer(client.applyDecision.bind(client)) });
+  const reportClient = $derived(client.applyReportChange && { applyReportChange: trackAnswer(client.applyReportChange.bind(client)) });
 
   let mainPane = $state<HTMLElement | null>(null);
   let route = $state<Route>(parseRoute(location.pathname));
@@ -174,7 +172,11 @@
   /** A decision's answer shows at once; the reload after it settles any change that raced with it. */
   function applied(next: ReviewDecisions) {
     if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision &&
-        answeredAt.get(next) === loadCount) review = { ...review, decisions: next };
+        answeredAt.get(next) === loadCount) {
+      // Concurrent writes can answer out of order. Once one answer applies, reload for the rest.
+      loadCount += 1;
+      review = { ...review, decisions: next };
+    }
     reload();
   }
 
@@ -266,7 +268,7 @@
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
         {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
         {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} onreload={() => reload()} onupdate={applied} />
+          <ReviewScreen review={shown} client={decisions} {reportClient} onreload={() => reload()} onupdate={applied} />
         {/key}
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
       {:else if reviewState === "missing"}

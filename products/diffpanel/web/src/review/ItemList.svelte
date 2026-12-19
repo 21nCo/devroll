@@ -1,11 +1,19 @@
 <script lang="ts">
+  import type { ReportReceipt, ReviewReportItem } from "diffpanel";
   import type { StoredReview } from "../lib/api";
+  import ReportList from "../reports/list/ReportList.svelte";
   import Icon from "../shell/Icon.svelte";
   import {
     actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, type ItemFilter,
   } from "./model";
 
-  let { review, selected, onpick }: { review: StoredReview; selected: string | null; onpick: (itemId: string) => void } = $props();
+  let { review, reports, receipts, selected, onpick }: {
+    review: StoredReview;
+    reports: readonly ReviewReportItem[];
+    receipts: ReadonlyMap<string, ReportReceipt>;
+    selected: string | null;
+    onpick: (itemId: string) => void;
+  } = $props();
 
   let filter = $state<ItemFilter>("all");
   const decided = $derived(decisionsByItem(review));
@@ -14,13 +22,15 @@
   const groups = $derived(groupItems(review));
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
 
-  let scroller: HTMLElement | undefined = $state();
+  let decisionScroller: HTMLElement | undefined = $state();
+  let reportScroller: HTMLElement | undefined = $state();
   // Whenever the selection changes, its row scrolls into view inside the list. Only the list scrolls, never
   // the page around it, so opening a review leaves the owner at its header.
   // A filter change counts too: the selected row may have been hidden when it was picked.
   $effect(() => {
     const id = selected;
     void filter;
+    const scroller = reports.some((report) => report.id === id) ? reportScroller : decisionScroller;
     if (!scroller || id === null) return;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
     if (!row) return;
@@ -31,7 +41,14 @@
   });
 </script>
 
-<nav class="list" aria-label="Items">
+<div class="list">
+  {#if reports.length}
+    <div class="report-scroll" class:with-decisions={groups.length > 0} bind:this={reportScroller}>
+      <ReportList {reports} {receipts} {selected} {onpick} />
+    </div>
+  {/if}
+  {#if groups.length || !reports.length}
+  <nav aria-label="Items">
   <div class="tabs" role="group" aria-label="Show items">
     {#each FILTERS as { id, label } (id)}
       <button type="button" aria-pressed={filter === id} class:on={filter === id} onclick={() => (filter = id)}>
@@ -39,7 +56,7 @@
       </button>
     {/each}
   </div>
-  <div class="scroll" bind:this={scroller}>
+  <div class="scroll" bind:this={decisionScroller}>
     {#each groups as group (group.id)}
       {@const shown = group.items.filter((item) => matchesFilter(filter, item.id, decided, stale))}
       {#if shown.length}
@@ -86,15 +103,20 @@
       <p class="xs muted none">No {filter} items.</p>
     {/if}
   </div>
-</nav>
+  </nav>
+  {/if}
+</div>
 
 <style>
-  .list { display: flex; flex-direction: column; min-height: 0; background: var(--dp-surface); }
+  .list, nav { display: flex; flex-direction: column; min-height: 0; background: var(--dp-surface); }
+  nav { flex: 1; }
   .tabs { display: flex; gap: 2px; padding: 8px 8px 6px; border-bottom: 1px solid var(--dp-border); }
   .tabs button { flex: 1; height: 26px; white-space: nowrap; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
   .tabs button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
   .n { color: var(--dp-faint); margin-left: 2px; }
   .scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px 16px; }
+  .report-scroll { overflow: auto; padding: 4px 6px; }
+  .report-scroll.with-decisions { max-height: 48%; border-bottom: 1px solid var(--dp-border); }
   .ghead { display: flex; justify-content: space-between; padding: 10px 8px 4px; font-weight: 500; color: var(--dp-muted); }
   .item { display: flex; gap: 9px; width: 100%; padding: 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; cursor: pointer; align-items: flex-start; }
   .item:hover { background: var(--dp-hover); }
@@ -107,4 +129,7 @@
   .sub { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; color: var(--dp-muted); }
   .dl { color: var(--k-text); font-weight: 500; }
   .none { padding: 12px 8px; }
+  @container (max-width: 720px) {
+    .report-scroll.with-decisions { max-height: 18vh; }
+  }
 </style>

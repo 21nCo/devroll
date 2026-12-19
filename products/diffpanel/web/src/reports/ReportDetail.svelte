@@ -3,27 +3,31 @@
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
+  import type { ReceiptControls } from "./list/model";
   import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type RunStatus } from "./model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", navigate }: {
+  let { item, items, mode = "app", navigate, receiptControls }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
     mode?: "app" | "export";
     /** App mode: follows a link to an item or an anchor in place. */
     navigate?: (link: ReportLink, from: string) => void;
+    receiptControls?: ReceiptControls;
   } = $props();
 
   setRenderContext({
     get mode() { return mode; },
     get items() { return items; },
     get navigate() { return navigate; },
+    get receiptControls() { return mode === "app" ? receiptControls : undefined; },
   });
 
   const titleId = $props.id();
   const report = $derived(item.report);
   const run = $derived(report.run);
+  const acknowledged = $derived(!!receiptControls?.receipt?.acknowledgedAt);
   const RUN_TONES: Record<RunStatus, string> = { success: "ok", partial: "warn", failed: "danger", held: "later" };
 </script>
 
@@ -50,7 +54,20 @@
   <Blocks blocks={report.blocks} from={item.id} />
 
   {#if mode === "app"}
-    <footer class="xs muted"><Icon name="info" size={13} /> No decision needed.</footer>
+    <footer class="xs muted">
+      <span class="row"><Icon name="info" size={13} /> No decision needed.{#if receiptControls?.receipt?.readAt} Marked read.{/if}</span>
+      {#if receiptControls}
+        <button
+          type="button"
+          class="btn sm"
+          class:acknowledged
+          disabled={receiptControls.locked}
+          aria-disabled={receiptControls.busy || undefined}
+          title={acknowledged ? "Undo acknowledgement" : "Tell the agent you've seen this report"}
+          onclick={() => receiptControls?.onchange({ type: acknowledged ? "unacknowledge-report" : "acknowledge-report", itemId: item.id })}
+        ><Icon name="check" size={13} /> {acknowledged ? "Undo acknowledgement" : "Acknowledge"}</button>
+      {/if}
+    </footer>
   {/if}
 </article>
 
@@ -65,5 +82,6 @@
   .meta { flex-wrap: wrap; gap: 4px 8px; }
   .source { overflow-wrap: anywhere; }
   .run-note { color: var(--dp-fg); overflow-wrap: anywhere; }
-  footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }
+  footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }
+  .acknowledged { background: var(--dp-ok-soft); color: var(--dp-ok-text); }
 </style>

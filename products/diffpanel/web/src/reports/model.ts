@@ -2,6 +2,7 @@ import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, t
 import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { IconName } from "../shell/icons";
+import type { ReceiptControls } from "./list/model";
 
 // The shared report renderer's model. Everything here returns plain strings; the components render them as text, so
 // nothing from a request is ever interpreted as HTML.
@@ -58,6 +59,8 @@ export interface RenderContext {
   readonly items: readonly ReviewRequestItem[];
   /** App mode: follows a link to an item or anchor in place. `from` is the report the link sits in. */
   readonly navigate?: (link: ReportLink, from: string) => void;
+  /** App mode: the selected report's receipt and its available actions. */
+  readonly receiptControls?: ReceiptControls;
 }
 
 const KEY = Symbol("diffpanel-report-render");

@@ -1,0 +1,179 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import {
+  createReviewDecisions, isDecisionItem, reduceReviewDecisions, validateReviewRequest,
+  type ReviewDecisionOperation, type ReviewRequest,
+} from "diffpanel";
+import { afterEach, expect, it, vi } from "vitest";
+import monday from "../../../../examples/reports/monday-bundle.json";
+import { createReviewClient, type StoredReview } from "../../lib/api";
+import { reviewPath } from "../../lib/route";
+import Shell from "../../shell/Shell.svelte";
+
+const AT = "2026-01-05T09:30:00Z";
+const fixture = validateReviewRequest(monday);
+if (!fixture.valid) throw new Error("The Monday bundle fixture must validate");
+const mondayReview = fixture.request;
+
+type Post = { action: string; body: Record<string, unknown> };
+
+function fixtureApi(request = mondayReview, beforePost?: (post: Post) => Promise<void> | undefined) {
+  const { reviewId, revision } = request;
+  let review: StoredReview = {
+    request, decisions: createReviewDecisions(request, "0".repeat(64)), progress: [], replies: [], cursor: 0,
+  };
+  const path = `/api/reviews/${reviewId}`;
+  const posts: Post[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === "/api/reviews") return Response.json([]);
+    if (url === path) return Response.json(review);
+    if (!url.startsWith(`${path}/`) || init?.method !== "POST" || typeof init.body !== "string") return new Response(null, { status: 404 });
+    const action = url.slice(path.length + 1);
+    const body = JSON.parse(init.body) as Record<string, unknown>;
+    const post = { action, body };
+    posts.push(post);
+    await beforePost?.(post);
+    if (body.revision !== revision) return Response.json({ error: { code: "invalid_revision" } }, { status: 409 });
+
+    let operation: ReviewDecisionOperation;
+    const itemId = String(body.itemId);
+    const line = String(body.line);
+    switch (action) {
+      case "read-report": case "acknowledge-report": operation = { type: action, itemId, at: AT }; break;
+      case "unacknowledge-report": operation = { type: action, itemId }; break;
+      case "ask-decision": operation = { type: action, itemId, line, at: AT }; break;
+      case "withdraw-decision-ask": operation = { type: action, itemId, line }; break;
+      case "accept-rest": operation = { type: action, decidedAt: AT }; break;
+      case "submit": operation = { type: action, submittedAt: AT }; break;
+      default: return new Response(null, { status: 404 });
+    }
+    const result = reduceReviewDecisions(request, review.decisions, operation);
+    if (!result.ok) return Response.json({ error: { message: result.reason } }, { status: 409 });
+    review = { ...review, decisions: result.decisions, cursor: review.cursor + 1 };
+    return Response.json(review.decisions);
+  };
+  const client = createReviewClient(fetcher, () => ({ close: vi.fn() }) as unknown as EventSource);
+  return { client, posts, decisions: () => review.decisions };
+}
+
+async function open(request?: ReviewRequest, beforePost?: Parameters<typeof fixtureApi>[1]) {
+  const api = fixtureApi(request, beforePost);
+  history.replaceState(null, "", reviewPath((request ?? mondayReview).reviewId));
+  render(Shell, { client: api.client });
+  await screen.findByRole("heading", { level: 1, name: (request ?? mondayReview).title });
+  return api;
+}
+
+const cards = () => screen.getByRole("region", { name: "Report cards" });
+const reports = () => screen.getByRole("region", { name: "This week's reports" });
+const decisions = () => screen.getByRole("region", { name: "Needs your decision" });
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, "", "/");
+});
+
+it("puts the report cards and rows first, and orders linked decisions by their reports", async () => {
+  const reversedReports = mondayReview.items.filter((item) => item.type === "report").reverse();
+  const request = { ...mondayReview, items: [...mondayReview.items.filter(isDecisionItem), ...reversedReports] };
+  const api = await open(request);
+  expect(cards().compareDocumentPosition(reports()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(reports().compareDocumentPosition(decisions()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(cards()).getAllByRole("button")).toHaveLength(5);
+  expect(within(cards()).getByRole("button", { name: /Build health.*Partial run/ })).toBeTruthy();
+  expect(within(reports()).getByRole("button", { name: /Build health.*Example build routine/ })).toBeTruthy();
+  expect(within(decisions()).getAllByRole("button").map((row) => row.dataset.item)).toEqual([
+    "trim-sitemap", "quarantine-test", "retry-nightly",
+  ]);
+  expect(screen.getByText("0 of 3 decided")).toBeTruthy();
+  expect(screen.getByTestId("count-open").textContent).toBe("3");
+  expect(screen.getByText("0 of 5 reports read")).toBeTruthy();
+  expect(api.posts).toEqual([]);
+});
+
+it("marks a report read on open and saves or undoes each light action", async () => {
+  const api = await open();
+  const row = () => within(reports()).getByRole("button", { name: /^Flaky tests/ });
+  const card = within(cards()).getByRole("button", { name: /^Flaky tests/ });
+  expect(within(card).getByRole("img", { name: "Unread" })).toBeTruthy();
+  await fireEvent.click(card);
+  await screen.findByRole("heading", { name: "Flaky tests" });
+  await screen.findByText("1 of 5 reports read");
+  expect(within(row()).queryByRole("img", { name: "Unread" })).toBeNull();
+  expect(within(card).queryByRole("img", { name: "Unread" })).toBeNull();
+  expect(row().getAttribute("aria-current")).toBe("true");
+
+  await fireEvent.click(button("Acknowledge"));
+  await waitFor(() => expect(within(row()).getByText("acknowledged")).toBeTruthy());
+  await fireEvent.click(button("Undo acknowledgement"));
+  await waitFor(() => expect(within(row()).queryByText("acknowledged")).toBeNull());
+
+  const ask = screen.getByRole("button", { name: "Ask for a decision", description: /upload retries/ });
+  await fireEvent.click(ask);
+  await waitFor(() => expect(within(row()).getByText("1 asked")).toBeTruthy());
+  await fireEvent.click(button("Withdraw decision ask"));
+  await waitFor(() => expect(within(row()).queryByText("1 asked")).toBeNull());
+  const { revision } = mondayReview;
+  const itemId = "flaky-tests";
+  expect(api.posts).toEqual([
+    { action: "read-report", body: { revision, itemId } },
+    { action: "acknowledge-report", body: { revision, itemId } },
+    { action: "unacknowledge-report", body: { revision, itemId } },
+    { action: "ask-decision", body: { revision, itemId, line: "flaky-upload" } },
+    { action: "withdraw-decision-ask", body: { revision, itemId, line: "flaky-upload" } },
+  ]);
+});
+
+it("skips reports with Accept the rest and locks acknowledgements and asks after Submit", async () => {
+  const api = await open();
+  await fireEvent.click(within(reports()).getByRole("button", { name: /^Flaky tests/ }));
+  await screen.findByText("1 of 5 reports read");
+  await fireEvent.click(button(/^Accept the rest as recommended/));
+  const rest = screen.getByRole("dialog", { name: "Accept the rest as recommended" });
+  expect(within(rest).getByText("Accept the rest skips reports.")).toBeTruthy();
+  await fireEvent.click(within(rest).getByRole("button", { name: "Accept 3" }));
+  await screen.findByText("3 of 3 decided");
+  expect(api.decisions().decisions.map((decision) => decision.itemId).sort()).toEqual([
+    "quarantine-test", "retry-nightly", "trim-sitemap",
+  ]);
+
+  await fireEvent.click(button("Submit"));
+  const submit = screen.getByRole("dialog", { name: "Submit 3 decisions" });
+  expect(within(submit).getByText(/^1 of 5 reports read\./)).toBeTruthy();
+  await fireEvent.click(within(submit).getByRole("button", { name: "Submit" }));
+  await screen.findByTestId("submitted-view");
+  expect((button("Acknowledge") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getAllByRole<HTMLButtonElement>("button", { name: "Ask for a decision" }).every((ask) => ask.disabled)).toBe(true);
+});
+
+it("marks both reports read when the first receipt is still in flight", async () => {
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const api = await open(mondayReview, ({ action, body }) =>
+    action === "read-report" && body.itemId === "build-health" ? delayed : undefined);
+  try {
+    await fireEvent.click(within(cards()).getByRole("button", { name: /^Build health/ }));
+    await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
+    await screen.findByText("1 of 5 reports read");
+    expect(api.decisions().reports?.filter(({ readAt }) => readAt).map(({ itemId }) => itemId)).toEqual(["flaky-tests"]);
+  } finally {
+    release();
+  }
+  await screen.findByText("2 of 5 reports read");
+});
+
+it("shows no report strip, group or read count for a decision-only review", async () => {
+  const items = mondayReview.items.filter(isDecisionItem).map((item) => {
+    const decision = { ...item };
+    delete decision.fromReport;
+    return decision;
+  });
+  const request = { ...mondayReview, items };
+  delete request.bundle;
+  await open(request);
+  expect(screen.queryByRole("region", { name: "Report cards" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "This week's reports" })).toBeNull();
+  expect(screen.queryByText(/reports read/)).toBeNull();
+  expect(screen.getByText("0 of 3 decided")).toBeTruthy();
+});

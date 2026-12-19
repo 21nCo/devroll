@@ -1,18 +1,20 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { isConflict, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type StoredReview } from "../lib/api";
   import ReportDetail from "../reports/ReportDetail.svelte";
+  import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
 
-  let { review, client, onupdate, onreload }: {
+  let { review, client, reportClient, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
+    reportClient?: ReportClient;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
@@ -24,6 +26,7 @@
   const locked = $derived(!client || review.decisions.state === "submitted");
 
   const reports = $derived(review.request.items.filter(isReportItem));
+  const receipts = $derived(new Map(review.decisions.reports?.map((receipt) => [receipt.itemId, receipt])));
 
   /** The first open item, otherwise the first item; a review without decision items opens on its first report. */
   const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? reports[0]?.id ?? null;
@@ -40,6 +43,18 @@
 
   let busy = $state(false);
   let error = $state<{ itemId: string; message: string } | null>(null);
+  let reportFailure = $state<{ itemId: string; revision: number; message: string; read: boolean } | null>(null);
+  let attemptedRead: { itemId: string; revision: number } | undefined;
+  const pendingReads = new Set<string>();
+
+  $effect(() => {
+    const itemId = report?.id;
+    const revision = review.request.revision;
+    if (attemptedRead?.itemId !== itemId || attemptedRead?.revision !== revision) attemptedRead = undefined;
+    if (!itemId || !reportClient || receipts.get(itemId)?.readAt || attemptedRead) return;
+    attemptedRead = { itemId, revision };
+    untrack(() => void changeReport({ type: "read-report", itemId }));
+  });
   /** Unsaved comments by item, kept while the owner looks at other items. */
   let drafts = $state(new Map<string, string>());
   let pane: HTMLElement | undefined = $state();
@@ -55,6 +70,7 @@
   async function pick(itemId: string, fromDetail = false) {
     picked = itemId;
     error = null;
+    reportFailure = null;
     await tick();
     if (fromDetail) pane?.querySelector<HTMLElement>("h2[tabindex='-1']")?.focus({ preventScroll: true });
     // Bring the item's start into view when the page has scrolled down into the previous item.
@@ -100,12 +116,44 @@
       busy = false;
     }
   }
+
+  async function changeReport(next: ReportChange) {
+    const read = next.type === "read-report";
+    if (!reportClient || report?.id !== next.itemId) return;
+    if (!read && (busy || review.decisions.state === "submitted")) return;
+    const { reviewId, revision } = review.request;
+    // Opening another report can record its own receipt while the previous write is still in flight.
+    const readKey = read ? JSON.stringify([revision, next.itemId]) : null;
+    if (readKey) {
+      if (pendingReads.has(readKey)) return;
+      pendingReads.add(readKey);
+    } else busy = true;
+    reportFailure = null;
+    try {
+      onupdate(await reportClient.applyReportChange(reviewId, revision, next));
+    } catch (failure) {
+      const conflict = isConflict(failure);
+      if (review.request.revision === revision && report?.id === next.itemId) {
+        reportFailure = {
+          itemId: next.itemId, revision, read,
+          message: conflict
+            ? "The review changed before this was saved. It is loading again."
+            : `Could not ${read ? "mark this report read" : "save this report action"}: ${failure instanceof Error ? failure.message : String(failure)}`,
+        };
+      }
+      if (conflict) onreload();
+    } finally {
+      if (readKey) pendingReads.delete(readKey);
+      else busy = false;
+    }
+  }
 </script>
 
 <div class="frame">
+{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pick} />{/if}
 <div class="split">
   <div class="listpane">
-    <ItemList {review} {selected} onpick={pick} />
+    <ItemList {review} {reports} {receipts} {selected} onpick={pick} />
   </div>
   <div class="detailpane" bind:this={pane}>
     {#if item}
@@ -125,7 +173,20 @@
       {/key}
     {:else if report}
       {#key report.id}
-        <ReportDetail item={report} items={review.request.items} navigate={(link, from) => void follow(link, from)} />
+        <ReportDetail
+          item={report}
+          items={review.request.items}
+          navigate={(link, from) => void follow(link, from)}
+          receiptControls={reportClient && { receipt: receipts.get(report.id), busy, locked: review.decisions.state === "submitted", onchange: changeReport }}
+        />
+        {#if reportFailure?.itemId === report.id && reportFailure.revision === review.request.revision}
+          <div class="report-error sm" role="alert">
+            {reportFailure.message}
+            {#if reportFailure.read && !receipts.get(report.id)?.readAt}
+              <button class="btn sm" type="button" onclick={() => changeReport({ type: "read-report", itemId: report.id })}>Retry marking read</button>
+            {/if}
+          </div>
+        {/if}
       {/key}
     {:else}
       <p class="muted sm">This review has no items.</p>
@@ -143,6 +204,7 @@
   .listpane > :global(*) { flex: 1; min-height: 0; }
   .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }
   .detailpane > :global(*) { flex: 1; }
+  .report-error { flex: none; padding: 8px 0; color: var(--dp-danger-text); }
   @container (max-width: 720px) {
     .split { grid-template-columns: minmax(0, 1fr); }
     .listpane { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--dp-border); }

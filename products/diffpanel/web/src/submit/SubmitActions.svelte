@@ -22,6 +22,7 @@
   const submitted = $derived(review.decisions.state === "submitted");
   const decidedCount = $derived(review.decisions.decisions.length);
   const plan = $derived(restPlan(review));
+  const hasReports = $derived(review.request.items.some((item) => item.type === "report"));
   const skipped = $derived([...plan.stale, ...plan.needComment]);
 
   let confirmRest = $state(false);
@@ -232,6 +233,7 @@
               </div>
             {/if}
             <p class="xs muted">Items you already decided keep your decision. You can change any of these before you submit.</p>
+            {#if hasReports}<p class="xs muted">Accept the rest skips reports.</p>{/if}
             {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
             <div class="row end">
               <button type="button" class="btn sm ghost" onclick={closeRest}>Cancel</button>

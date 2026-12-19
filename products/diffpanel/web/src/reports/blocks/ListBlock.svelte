@@ -1,10 +1,13 @@
 <script lang="ts">
   import Icon from "../../shell/Icon.svelte";
-  import { anchorId, directionIcon, directionWord, goodness, type ListBlock } from "../model";
+  import { anchorId, directionIcon, directionWord, getRenderContext, goodness, type ListBlock } from "../model";
   import ReportLink from "./ReportLink.svelte";
   import RichText from "./RichText.svelte";
 
   let { block, from }: { block: ListBlock; from: string } = $props();
+  const context = getRenderContext();
+  const controls = $derived(context?.receiptControls);
+  const lineLabel = $props.id();
 </script>
 
 <section class="panel style-{block.style}" id={block.id === undefined ? undefined : anchorId(from, block.id)} data-block="list" aria-label={block.title}>
@@ -22,7 +25,21 @@
           {:else}
             <span class="mark dot" aria-hidden="true"></span>
           {/if}
-          <span class="text"><RichText text={line.text} {from} />{#if line.link} <ReportLink link={line.link} {from} cls="more xs">{line.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
+          <div class="text">
+            <span id={`${lineLabel}-${index}`}><RichText text={line.text} {from} />{#if line.link} <ReportLink link={line.link} {from} cls="more xs">{line.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
+            {#if block.style === "attention" && line.id !== undefined && controls}
+              {@const id = line.id}
+              {@const asked = controls.receipt?.decisionAsked.some((ask) => ask.line === id)}
+              <button
+                type="button"
+                class="btn ghost xs ask"
+                disabled={controls.locked}
+                aria-disabled={controls.busy || undefined}
+                aria-describedby={`${lineLabel}-${index}`}
+                onclick={() => controls?.onchange({ type: asked ? "withdraw-decision-ask" : "ask-decision", itemId: from, line: id })}
+              ><Icon name="chat" size={11} /> {asked ? "Withdraw decision ask" : "Ask for a decision"}</button>
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>
@@ -46,4 +63,5 @@
   .tone-ok .bar { background: var(--dp-ok); }
   .dot { width: 5px; height: 5px; margin-top: 8px; border-radius: 50%; background: var(--dp-faint); }
   .text :global(.more) { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; white-space: nowrap; }
+  .ask { margin-left: 4px; }
 </style>
