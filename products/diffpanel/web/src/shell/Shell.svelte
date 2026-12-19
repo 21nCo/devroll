@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import type { ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, type Route } from "../lib/route";
+  import ReviewScreen from "../review/ReviewScreen.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
 
@@ -9,7 +10,8 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient; now?: Date } = $props();
+  let { client, now }: { client: ReviewClient & Partial<DecisionClient>; now?: Date } = $props();
+  const decisions = $derived<DecisionClient | undefined>(client.applyDecision ? { applyDecision: client.applyDecision.bind(client) } : undefined);
 
   let route = $state<Route>(parseRoute(location.pathname));
   let reviews = $state<ReviewSummary[]>([]);
@@ -217,6 +219,11 @@
       {#if reviewState === "ready" && review}
         <ReviewHeader {review} {stream} />
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
+        {#key review.request.reviewId}
+          <ReviewScreen {review} client={decisions} onreload={() => reload()} onupdate={(next) => {
+            if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision) review = { ...review, decisions: next };
+          }} />
+        {/key}
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
       {:else if reviewState === "error"}

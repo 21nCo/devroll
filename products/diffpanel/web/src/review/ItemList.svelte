@@ -1,0 +1,103 @@
+<script lang="ts">
+  import type { StoredReview } from "../lib/api";
+  import Icon from "../shell/Icon.svelte";
+  import {
+    actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, type ItemFilter,
+  } from "./model";
+
+  let { review, selected, onpick }: { review: StoredReview; selected: string | null; onpick: (itemId: string) => void } = $props();
+
+  let filter = $state<ItemFilter>("all");
+  const decided = $derived(decisionsByItem(review));
+  const stale = $derived(new Set(review.decisions.stale));
+  const counts = $derived(filterCounts(review));
+  const groups = $derived(groupItems(review));
+  const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
+
+  let scroller: HTMLElement | undefined = $state();
+  // Whenever the selection changes, its row scrolls into view inside the list.
+  $effect(() => {
+    const id = selected;
+    if (!scroller || id === null) return;
+    const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
+    row?.scrollIntoView?.({ block: "nearest" });
+  });
+</script>
+
+<nav class="list" aria-label="Items">
+  <div class="tabs" role="tablist" aria-label="Filter items">
+    {#each FILTERS as { id, label } (id)}
+      <button type="button" role="tab" aria-selected={filter === id} class:on={filter === id} onclick={() => (filter = id)}>
+        {label} <span class="n" data-testid="count-{id}">{counts[id]}</span>
+      </button>
+    {/each}
+  </div>
+  <div class="scroll" bind:this={scroller}>
+    {#each groups as group (group.id)}
+      {@const shown = group.items.filter((item) => matchesFilter(filter, item.id, decided, stale))}
+      {#if shown.length}
+        <section class="group" aria-label={group.title}>
+          <div class="ghead xs">
+            <span>{group.title}</span>
+            <span class="faint">{group.items.filter((item) => decided.has(item.id)).length}/{group.items.length}</span>
+          </div>
+          {#each shown as item (item.id)}
+            {@const decision = decided.get(item.id)}
+            {@const status = itemStatus(item.id, decided, stale)}
+            <button
+              type="button"
+              class="item k-{status}"
+              class:sel={selected === item.id}
+              aria-current={selected === item.id ? "true" : undefined}
+              data-item={item.id}
+              onclick={() => onpick(item.id)}
+            >
+              <span class="mark" title={status === "open" ? "Open" : status === "stale" ? "Stale" : decision?.label}>
+                {#if status !== "open"}<Icon name={icon[status]} size={11} />{/if}
+              </span>
+              <span class="txt">
+                <span class="t">{item.title}</span>
+                <span class="sub xs">
+                  {#each item.badges ?? [] as badge, index (index)}<span class="chip">{badge}</span>{/each}
+                  {#if stale.has(item.id)}<span class="chip warn">stale</span>{/if}
+                  {#if decision}
+                    <span class="dl">{decision.label}{decision.via === "accept-rest" ? " · as recommended" : ""}</span>
+                    {#if decision.comment?.trim()}<Icon name="chat" size={11} label="Has a comment" />{/if}
+                  {:else}
+                    <span class="faint">Recommended: {actionLabel(item, item.recommended)}</span>
+                  {/if}
+                </span>
+              </span>
+            </button>
+          {/each}
+        </section>
+      {/if}
+    {:else}
+      <p class="xs muted none">This review has no items.</p>
+    {/each}
+    {#if groups.length && !counts[filter]}
+      <p class="xs muted none">No {filter} items.</p>
+    {/if}
+  </div>
+</nav>
+
+<style>
+  .list { display: flex; flex-direction: column; min-height: 0; background: var(--dp-surface); }
+  .tabs { display: flex; gap: 2px; padding: 8px 8px 6px; border-bottom: 1px solid var(--dp-border); }
+  .tabs button { flex: 1; height: 26px; white-space: nowrap; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
+  .tabs button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
+  .n { color: var(--dp-faint); margin-left: 2px; }
+  .scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px 16px; }
+  .ghead { display: flex; justify-content: space-between; padding: 10px 8px 4px; font-weight: 500; color: var(--dp-muted); }
+  .item { display: flex; gap: 9px; width: 100%; padding: 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; cursor: pointer; align-items: flex-start; }
+  .item:hover { background: var(--dp-hover); }
+  .item.sel { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
+  .mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--k); background: var(--k-soft); color: var(--k-text); }
+  .k-accept .mark, .k-reject .mark, .k-later .mark, .k-custom .mark { background: var(--k); color: #fff; }
+  .k-open .mark { border-style: dashed; }
+  .txt { display: grid; gap: 3px; min-width: 0; }
+  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sub { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; color: var(--dp-muted); }
+  .dl { color: var(--k-text); font-weight: 500; }
+  .none { padding: 12px 8px; }
+</style>
