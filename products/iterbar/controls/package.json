@@ -1,6 +1,6 @@
 {
   "name": "@iterbar/controls",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Framework-neutral Iterbar dev controls: register actions, selects, toggles and value readouts in code and expose them on window.__ITERBAR__.controls.",
   "type": "module",
   "license": "MIT",
