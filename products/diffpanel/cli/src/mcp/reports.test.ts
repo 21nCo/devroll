@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReportReceipt, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
@@ -105,8 +106,9 @@ async function mutate(route: string, fields = {}): Promise<ReportReceipt> {
 }
 
 async function mcp(name: string, args: Record<string, unknown> = {}) {
-  const result = await client!.callTool({ name, arguments: { reviewId, ...args } });
+  const result = await client!.callTool({ name, arguments: { reviewId, ...args } }) as CallToolResult;
   expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(result.structuredContent).toBeDefined();
   return result.structuredContent!;
 }
 
