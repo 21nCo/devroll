@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ReviewStore, type ReviewEvent, type StoredDecisionReview } from "@diffpanel/storage/reviews";
-import type { ReviewRequest } from "diffpanel";
+import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
 
@@ -36,7 +36,7 @@ function settlesWithin(...promises: Promise<unknown>[]) {
   return Promise.race([...promises, sleep(1_000, "pending", { ref: false })]);
 }
 
-function fixture(revision = 1, id = reviewId): ReviewRequest {
+function fixture(revision = 1, id = reviewId): ReviewRequest & { items: ReviewDecisionItem[] } {
   return {
     schema: "diffpanel.review/1",
     reviewId: id,

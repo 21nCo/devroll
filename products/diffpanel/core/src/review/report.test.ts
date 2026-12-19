@@ -1,0 +1,362 @@
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { describe, expect, it } from "vitest";
+import {
+  createReviewDecisions,
+  inlineReportLinks,
+  REPORT_BLOCK_TYPES,
+  reduceReviewDecisions,
+  reviewRequestJsonSchema,
+  validateReviewRequest,
+  type ReportBlock,
+  type ReviewRequest,
+  type ReviewRequestItem,
+} from "../index.js";
+
+const at = "2026-01-05T06:00:00Z";
+const url = "https://example.test/report";
+
+type Json = Record<string, unknown>;
+
+/** A bundle with a main report, a child report and one decision raised by the child. */
+function makeRequest(blocks: unknown[] = []): Json {
+  return {
+    schema: "diffpanel.review/1",
+    reviewId: "example-bundle",
+    revision: 1,
+    title: "Example weekly bundle",
+    ask: "Read the reports and decide the open item.",
+    requestedBy: { agent: "Example agent" },
+    createdAt: at,
+    bundle: { title: "Example week", main: "main-report", period: "1 to 5 Jan" },
+    groups: [{ id: "follow-ups", title: "Follow-ups" }],
+    items: [
+      {
+        id: "main-report",
+        type: "report",
+        title: "Example pulse",
+        summary: "Everything ran.",
+        report: {
+          source: "Example routine",
+          icon: "pulse",
+          run: { at, status: "success", note: "On time.", previous: "2025-12-29T06:00:00Z" },
+          glance: { label: "Runs", value: "12", link: { to: "child-report" } },
+          blocks: [
+            { type: "text", id: "intro", text: "See [the child](r:child-report) and [its rows](r:child-report#row-a)." },
+            { type: "report", to: "child-report", note: "One partial run." },
+            ...blocks,
+          ],
+        },
+      },
+      {
+        id: "child-report",
+        type: "report",
+        title: "Example child",
+        summary: "One run was partial.",
+        report: {
+          source: "Example tool",
+          parent: "main-report",
+          blocks: [
+            {
+              type: "table",
+              title: "Runs",
+              columns: [{ label: "Name", sort: "text" }, { label: "Minutes", align: "right", sort: "number" }],
+              rows: [{ id: "row-a", cells: ["Alpha", "3"], sort: [null, 3], tone: "warn" }],
+              filter: true,
+            },
+            { type: "decision", item: "rerun" },
+          ],
+        },
+      },
+      {
+        id: "rerun",
+        group: "follow-ups",
+        fromReport: "child-report",
+        title: "Rerun the partial job",
+        summary: "One job stopped early.",
+        actions: [
+          { id: "run", kind: "accept", label: "Run", outcome: "Run it now." },
+          { id: "skip", kind: "reject", label: "Skip", outcome: "Wait for next week." },
+        ],
+        recommended: "run",
+        recommendationReason: "It is cheap.",
+        comment: { requiredFor: [] },
+        basis: [],
+      },
+    ],
+  };
+}
+
+const link = { to: "child-report", at: "row-a" };
+
+/** One valid example of every block type, sections and columns holding others. */
+const exampleBlocks: Record<(typeof REPORT_BLOCK_TYPES)[number], unknown[]> = {
+  text: [{ type: "text", text: "Plain text with [a page](https://example.test/page)." }],
+  stats: [{
+    type: "stats",
+    items: [{ label: "Merged", value: "5", delta: { text: "+2", dir: "up", good: true }, note: "Week", tone: "ok", link }],
+  }],
+  list: [
+    { type: "list", style: "bullets", items: [{ text: "One line" }] },
+    { type: "list", title: "Moves", style: "changes", items: [{ id: "move-a", text: "Up a bit", dir: "up", good: true }] },
+    { type: "list", style: "attention", items: [{ id: "watch-a", text: "See [row](r:child-report#row-a)", tone: "warn", link }], empty: "Nothing" },
+  ],
+  chart: [
+    { type: "chart", kind: "bar", title: "Bars", unit: "runs", series: [{ label: "A", value: 3, prev: 2, tone: "info", link }] },
+    { type: "chart", kind: "line", title: "Lines", x: ["Mon", "Tue"], series: [{ label: "A", values: [1, 2] }] },
+    { type: "chart", kind: "stacked", title: "Stacks", categories: ["Mon"], series: [{ label: "A", values: [4], tone: "ok" }] },
+    {
+      type: "chart", kind: "timeline", title: "Day", day: "Mon", from: "06:00", to: "18:00",
+      rows: [{ label: "Job", time: "06:30", status: "partial", link }],
+    },
+    {
+      type: "chart", kind: "graph", title: "Graph",
+      nodes: [{ id: "n1", label: "Start", sub: "first" }, { id: "n2", label: "End", link }],
+      edges: [{ from: "n1", to: "n2" }],
+    },
+  ],
+  table: [{ type: "table", title: "Table", columns: [{ label: "Name" }], rows: [{ cells: ["x"] }], note: "Note" }],
+  checklist: [{ type: "checklist", title: "Steps", items: [{ text: "Step", done: true, note: "ok", link }] }],
+  section: [{ type: "section", id: "more", title: "More", collapsed: true, note: "Extra", blocks: [{ type: "text", text: "Inside" }] }],
+  columns: [{ type: "columns", blocks: [{ type: "text", text: "Left" }, { type: "text", text: "Right" }] }],
+  report: [{ type: "report", to: "child-report" }],
+  decision: [{ type: "decision", item: "rerun" }],
+  code: [{ type: "code", path: "src/example.ts", commit: "example-commit", startLine: 1, endLine: 1, excerpt: "x" }],
+  diff: [{ type: "diff", path: "src/example.ts", patch: "-a\n+b" }],
+  link: [{ type: "link", label: "Page", url }],
+  diagram: [{ type: "diagram", kind: "sequence", source: "A->>B: hi" }],
+  issues: [{ type: "issues", issues: [{ identifier: "EXAMPLE-1", title: "Example", url, state: "Done", team: "Example" }] }],
+};
+
+function expectValid(input: unknown): void {
+  expect(validateReviewRequest(input).errors).toEqual([]);
+}
+
+function expectError(input: unknown, path: string, message?: RegExp): void {
+  const result = validateReviewRequest(input);
+  expect(result.valid).toBe(false);
+  const found = result.errors.filter((error) => error.split(": ", 1)[0] === path);
+  expect(found, result.errors.join("\n")).not.toEqual([]);
+  if (message) expect(found.join("\n")).toMatch(message);
+}
+
+/** The request with `edit` applied to a fresh copy. */
+function edited(edit: (request: Json & { items: Json[] }) => void): Json {
+  const request = makeRequest() as Json & { items: Json[] };
+  edit(request);
+  return request;
+}
+
+const reportOf = (item: Json) => item.report as Json & { blocks: Json[] };
+
+describe("report items in diffpanel.review/1", () => {
+  it.each(REPORT_BLOCK_TYPES)("accepts a %s block", (type) => {
+    expectValid(makeRequest(exampleBlocks[type]));
+  });
+
+  it("keeps decision items without a type as decision items", () => {
+    const result = validateReviewRequest(makeRequest());
+    expect(result.valid).toBe(true);
+    if (!result.valid) return;
+    expect(result.request.items.map((item: ReviewRequestItem) => item.type ?? "decision"))
+      .toEqual(["report", "report", "decision"]);
+  });
+
+  it("accepts a standalone report without a bundle", () => {
+    expectValid(edited((request) => {
+      delete request.bundle;
+      request.items = [request.items[0]!];
+      reportOf(request.items[0]!).blocks = [{ type: "text", text: "Alone" }];
+      delete reportOf(request.items[0]!).glance;
+    }));
+  });
+
+  it("rejects an unknown block type", () => {
+    expectError(makeRequest([{ type: "poll", text: "Pick one" }]), "$.items[0].report.blocks[2].type");
+  });
+
+  it("rejects a link to that names no item", () => {
+    expectError(makeRequest([{ type: "stats", items: [{ label: "A", value: "1", link: { to: "missing" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.to", /Unknown link target/);
+  });
+
+  it("rejects an inline link that names no item", () => {
+    expectError(makeRequest([{ type: "text", text: "See [it](r:missing)." }]),
+      "$.items[0].report.blocks[2].text", /r:missing/);
+  });
+
+  it("rejects a link at that names no anchor in its target report", () => {
+    expectError(makeRequest([{ type: "checklist", title: "Steps", items: [{ text: "A", done: false, link: { to: "child-report", at: "missing" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.at", /Unknown anchor/);
+    expectError(makeRequest([{ type: "list", style: "bullets", items: [{ text: "See [x](r:child-report#missing)" }] }]),
+      "$.items[0].report.blocks[2].items[0].text", /Unknown anchor/);
+  });
+
+  it("rejects a link at that points into a decision item", () => {
+    expectError(makeRequest([{ type: "stats", items: [{ label: "A", value: "1", link: { to: "rerun", at: "row-a" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.at");
+  });
+
+  it("finds anchors inside sections and columns, and rejects duplicate anchors", () => {
+    expectValid(edited((request) => {
+      reportOf(request.items[1]!).blocks.push({
+        type: "section", id: "deep", title: "Deep",
+        blocks: [{ type: "columns", blocks: [{ type: "list", style: "bullets", items: [{ id: "line-b", text: "B" }] }] }],
+      });
+      reportOf(request.items[0]!).blocks.push({ type: "text", text: "[b](r:child-report#line-b) [d](r:child-report#deep)" });
+    }));
+    expectError(edited((request) => {
+      reportOf(request.items[1]!).blocks.push({ type: "list", style: "bullets", items: [{ id: "row-a", text: "Again" }] });
+    }), "$.items[1].report.blocks[2].items[0].id", /Duplicate anchor/);
+  });
+
+  it("rejects a cycle in parent", () => {
+    const request = edited((request) => {
+      delete request.bundle;
+      reportOf(request.items[0]!).parent = "child-report";
+    });
+    expectError(request, "$.items[0].report.parent", /cycle/);
+    expectError(request, "$.items[1].report.parent", /cycle/);
+  });
+
+  it("rejects a parent that is not a report item", () => {
+    expectError(edited((request) => {
+      reportOf(request.items[1]!).parent = "rerun";
+    }), "$.items[1].report.parent", /report item/);
+  });
+
+  it("rejects a bundle report that main cannot reach", () => {
+    expectError(edited((request) => {
+      delete reportOf(request.items[1]!).parent;
+    }), "$.items[1].report", /reachable from bundle\.main/);
+  });
+
+  it("rejects bundle.main that is not a report item", () => {
+    expectError(edited((request) => {
+      (request.bundle as Json).main = "rerun";
+    }), "$.bundle.main", /report item/);
+  });
+
+  it("rejects a report item with actions or a recommendation", () => {
+    const action = { id: "a", kind: "accept", label: "A", outcome: "A" };
+    expectError(edited((request) => {
+      request.items[0]!.actions = [action, { ...action, id: "b" }];
+    }), "$.items[0].actions", /no actions/);
+    expectError(edited((request) => {
+      request.items[0]!.recommended = "a";
+    }), "$.items[0].recommended", /no recommendation/);
+    expectError(edited((request) => {
+      request.items[0]!.comment = { requiredFor: [] };
+    }), "$.items[0].comment");
+  });
+
+  it("rejects a decision block naming a report item", () => {
+    expectError(makeRequest([{ type: "decision", item: "child-report" }]), "$.items[0].report.blocks[2].item", /decision item/);
+  });
+
+  it("rejects a report card naming a decision item", () => {
+    expectError(makeRequest([{ type: "report", to: "rerun" }]), "$.items[0].report.blocks[2].to", /report item/);
+  });
+
+  it("rejects a non-http(s) url", () => {
+    expectError(makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: { url: "ftp://example.test/a" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.url");
+    expectError(makeRequest([{ type: "list", style: "bullets", items: [{ text: "Plain", link: { url: "javascript:alert(1)" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.url");
+  });
+
+  it("rejects a link with both to and url, or with neither", () => {
+    expectError(makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: { to: "rerun", url } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.url");
+    expectError(makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: { at: "row-a" } }] }]),
+      "$.items[0].report.blocks[2].items[0].link.at");
+  });
+
+  it("reads only the three inline link forms and leaves other brackets as text", () => {
+    expect(inlineReportLinks("[a](r:x) [b](r:x#y) [c](https://example.test/c) [d](mailto:d@example.test) [e]")).toEqual([
+      { to: "x" }, { to: "x", at: "y" }, { url: "https://example.test/c" },
+    ]);
+    expectValid(makeRequest([{ type: "text", text: "Not a link: [d](mailto:d@example.test)" }]));
+  });
+
+  it("rejects a fromReport that names no report item", () => {
+    expectError(edited((request) => {
+      request.items[2]!.fromReport = "rerun";
+    }), "$.items[2].fromReport");
+  });
+
+  it("checks chart, table and graph shapes", () => {
+    expectError(makeRequest([{ type: "chart", kind: "line", title: "L", x: ["a", "b"], series: [{ label: "A", values: [1] }] }]),
+      "$.items[0].report.blocks[2].series[0].values");
+    expectError(makeRequest([{ type: "chart", kind: "graph", title: "G", nodes: [{ id: "n", label: "N" }], edges: [{ from: "n", to: "x" }] }]),
+      "$.items[0].report.blocks[2].edges[0].to");
+    expectError(makeRequest([{ type: "table", title: "T", columns: [{ label: "A" }], rows: [{ cells: ["a", "b"] }] }]),
+      "$.items[0].report.blocks[2].rows[0].cells");
+    expectError(makeRequest([{ type: "chart", kind: "timeline", title: "T", from: "6:00", to: "18:00", rows: [] }]),
+      "$.items[0].report.blocks[2].from");
+  });
+
+  it("allows sections and columns four deep and rejects a fifth level", () => {
+    const nest = (depth: number): ReportBlock => depth === 0
+      ? { type: "text", text: "Leaf" }
+      : depth % 2 ? { type: "section", id: `s${depth}`, title: "S", blocks: [nest(depth - 1)] } : { type: "columns", blocks: [nest(depth - 1)] };
+    expectValid(makeRequest([nest(4)]));
+    expectError(makeRequest([nest(5)]), "$.items[0].report.blocks[2].blocks[0].blocks[0].blocks[0].blocks[0]", /at most 4 deep/);
+  });
+
+  it("counts report items toward the item cap", () => {
+    const report = makeRequest().items as Json[];
+    expectError(edited((request) => {
+      request.items = Array.from({ length: 201 }, (_, index) => ({ ...report[1]!, id: `report-${index}` }));
+    }), "$.items", /200 items/);
+  });
+
+  it("never lists report items as open, and refuses to decide one", () => {
+    const result = validateReviewRequest(makeRequest());
+    if (!result.valid) throw new Error(result.errors.join("\n"));
+    const request: ReviewRequest = result.request;
+    const decisions = createReviewDecisions(request, "a".repeat(64));
+    expect(decisions.open).toEqual(["rerun"]);
+    expect(decisions.summary).toBe("0 of 1 decided; 1 still open.");
+    expect(reduceReviewDecisions(request, decisions, { type: "decide", itemId: "main-report", actionId: "run", decidedAt: at }))
+      .toEqual({ ok: false, reason: "unknown-item" });
+    const rest = reduceReviewDecisions(request, decisions, { type: "accept-rest", decidedAt: at });
+    expect(rest.ok && rest.decisions.decisions.map(({ itemId }) => itemId)).toEqual(["rerun"]);
+  });
+});
+
+describe("review request JSON Schema", () => {
+  const schema = reviewRequestJsonSchema();
+  const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(schema);
+
+  it.each(REPORT_BLOCK_TYPES)("accepts the valid request with a %s block", (type) => {
+    const request = makeRequest(exampleBlocks[type]);
+    expect(validate(request), JSON.stringify(validate.errors)).toBe(true);
+  });
+
+  it("rejects an unknown block type and a report item with actions", () => {
+    expect(validate(makeRequest([{ type: "poll" }]))).toBe(false);
+    expect(validate(edited((request) => {
+      request.items[0]!.actions = [];
+    }))).toBe(false);
+  });
+
+  it("lists every block type", () => {
+    const constants = new Set<string>();
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) node.forEach(visit);
+      else if (node && typeof node === "object") {
+        const record = node as Json;
+        const type = (record.properties as Json | undefined)?.type as Json | undefined;
+        if (typeof type?.const === "string") constants.add(type.const);
+        Object.values(record).forEach(visit);
+      }
+    };
+    visit(schema);
+    expect([...constants]).toEqual(expect.arrayContaining([...REPORT_BLOCK_TYPES]));
+  });
+
+  it("returns a fresh copy each call", () => {
+    (reviewRequestJsonSchema() as Json).title = "changed";
+    expect(reviewRequestJsonSchema()).not.toHaveProperty("title", "changed");
+  });
+});

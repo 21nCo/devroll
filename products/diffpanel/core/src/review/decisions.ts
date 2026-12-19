@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canonicalReviewJson, type ReviewRequest, type ReviewRequestItem } from "./request.js";
+import { canonicalReviewJson, isDecisionItem, type ReviewDecisionItem, type ReviewRequest } from "./request.js";
 
 const timestamp = z.iso.datetime({ offset: true });
 const snapshot = z.string().regex(/^[a-f0-9]{64}$/);
@@ -97,7 +97,8 @@ function buildDecisions(
   const stale: string[] = [];
   const counts = new Map<string, number>();
 
-  for (const { id } of request.items) {
+  const items = request.items.filter(isDecisionItem);
+  for (const { id } of items) {
     if (staleIds.has(id)) stale.push(id);
     const decision = byItem.get(id);
     if (decision) {
@@ -110,7 +111,7 @@ function buildDecisions(
   }
 
   const labels = [...counts].map(([label, count]) => `${count} ${label}`).join(", ");
-  const decided = `${decisions.length} of ${request.items.length} decided`;
+  const decided = `${decisions.length} of ${items.length} decided`;
   const breakdown = labels ? `: ${labels}` : "";
   const remaining = open.length ? `; ${open.length} still open` : "";
   return {
@@ -142,7 +143,7 @@ export function createReviewDecisions(
 
 function recordDecision(
   itemId: string,
-  action: ReviewRequestItem["actions"][number],
+  action: ReviewDecisionItem["actions"][number],
   decidedAt: string,
   via: ReviewDecision["via"],
   basis: ReviewDecision["basis"],
@@ -173,8 +174,8 @@ function carryOver(
   }
   if (!snapshot.safeParse(operation.snapshot).success) return { ok: false, reason: "invalid-snapshot" };
 
-  const previousItems = new Map(request.items.map((item) => [item.id, item]));
-  const nextItems = new Map(next.items.map((item) => [item.id, item]));
+  const previousItems = new Map(request.items.filter(isDecisionItem).map((item) => [item.id, item]));
+  const nextItems = new Map(next.items.filter(isDecisionItem).map((item) => [item.id, item]));
   const carried = new Map<string, ReviewDecision>();
   const clearedItemIds: string[] = [];
   for (const decision of decisions.decisions) {
@@ -223,7 +224,7 @@ export function reduceReviewDecisions(
     case "decide":
     case "change":
     case "clear": {
-      const item = request.items.find(({ id }) => id === operation.itemId);
+      const item = request.items.filter(isDecisionItem).find(({ id }) => id === operation.itemId);
       if (!item) return { ok: false, reason: "unknown-item" };
       if (operation.type === "decide") {
         if (byItem.has(item.id)) return { ok: false, reason: "already-decided" };
@@ -248,7 +249,7 @@ export function reduceReviewDecisions(
     }
     case "accept-rest":
       if (!timestamp.safeParse(operation.decidedAt).success) return { ok: false, reason: "invalid-timestamp" };
-      for (const item of request.items) {
+      for (const item of request.items.filter(isDecisionItem)) {
         if (byItem.has(item.id) || staleIds.has(item.id) ||
             item.comment.requiredFor.includes(item.recommended)) continue;
         const action = item.actions.find(({ id }) => id === item.recommended);
