@@ -3,6 +3,7 @@
   import EvidenceList from "../../evidence/EvidenceList.svelte";
   import Icon from "../../shell/Icon.svelte";
   import { anchorId, isPlaceholder } from "../model";
+  import ChartBlock from "./chart/ChartBlock.svelte";
   import Self from "./Blocks.svelte";
   import ChecklistBlock from "./ChecklistBlock.svelte";
   import ListBlock from "./ListBlock.svelte";
@@ -23,6 +24,8 @@
       <StatsBlock {block} {from} />
     {:else if block.type === "list"}
       <ListBlock {block} {from} />
+    {:else if block.type === "chart"}
+      <ChartBlock {block} {from} />
     {:else if block.type === "checklist"}
       <ChecklistBlock {block} {from} />
     {:else if block.type === "section"}

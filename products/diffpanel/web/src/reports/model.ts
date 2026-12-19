@@ -15,7 +15,7 @@ export type Tone = NonNullable<StatsBlock["items"][number]["tone"]>;
 export type Direction = "up" | "down" | "flat" | "new";
 
 /** Blocks that render once their own pieces land: until then the renderer shows a placeholder naming them. */
-export const PLACEHOLDER_BLOCKS = ["chart", "table", "report", "decision"] as const;
+export const PLACEHOLDER_BLOCKS = ["table", "report", "decision"] as const;
 export type PlaceholderBlock = Extract<ReportBlock, { type: (typeof PLACEHOLDER_BLOCKS)[number] }>;
 export const isPlaceholder = (block: ReportBlock): block is PlaceholderBlock =>
   (PLACEHOLDER_BLOCKS as readonly string[]).includes(block.type);
@@ -95,7 +95,6 @@ export function itemTitle(items: readonly ReviewRequestItem[], id: string): stri
 /** What a placeholder says about a block that does not render yet. */
 export function placeholderLabel(block: PlaceholderBlock, items: readonly ReviewRequestItem[]): string {
   switch (block.type) {
-    case "chart": return `Chart: ${block.title}`;
     case "table": return `Table: ${block.title}`;
     case "report": return `Report card: ${itemTitle(items, block.to)}`;
     case "decision": return `Decision: ${itemTitle(items, block.item)}`;
