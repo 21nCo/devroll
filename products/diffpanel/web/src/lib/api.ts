@@ -52,6 +52,15 @@ export type ReviewEvent = {
 
 export type StreamStatus = "connecting" | "live" | "offline";
 
+/** Daemon answers that mean the review changed under the page, so the page loads it again. */
+const CONFLICT_CODES = new Set([
+  "invalid_revision", "revision_conflict", "review_submitted", "review_open", "already_decided", "not_decided", "stale_decision",
+]);
+
+export function isConflict(failure: unknown): boolean {
+  return failure instanceof ApiError && failure.code !== null && CONFLICT_CODES.has(failure.code);
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code: string | null = null) {
     super(message);
@@ -75,9 +84,12 @@ export type DecisionChange =
   | { type: "decide" | "change"; itemId: string; actionId: string; comment?: string }
   | { type: "clear"; itemId: string };
 
+/** A change to the whole review: decide the rest as recommended, submit, or reopen after a submit. */
+export type ReviewChange = { type: "accept-rest" } | { type: "submit" } | { type: "reopen" };
+
 export interface DecisionClient {
   /** Records the change and returns the review's decisions after it. */
-  applyDecision(reviewId: string, revision: number, change: DecisionChange): Promise<ReviewDecisions>;
+  applyDecision(reviewId: string, revision: number, change: DecisionChange | ReviewChange): Promise<ReviewDecisions>;
 }
 
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
@@ -143,7 +155,10 @@ export function createReviewClient(
         cache: "no-store",
       });
       if (!response.ok) throw await failure(response);
-      return await response.json() as ReviewDecisions;
+      // A submit also answers with the bases it re-read; the decisions are the rest of the body.
+      const decisions = await response.json() as ReviewDecisions & { basisCheck?: unknown };
+      delete decisions.basisCheck;
+      return decisions;
     },
   };
 }

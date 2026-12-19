@@ -1,0 +1,510 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisionOperation, type ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewChange, type ReviewClient, type ReviewEvent,
+  type ReviewProgress, type StoredReview,
+} from "../lib/api";
+import { reviewPath } from "../lib/route";
+import Shell from "../shell/Shell.svelte";
+import { restPlan } from "./model";
+
+// Synthetic review only: the repository is public.
+const CREATED = "2026-12-16T09:30:00.000Z";
+const DECIDED = "2026-12-17T10:00:00.000Z";
+const SNAPSHOT = "0".repeat(64);
+
+function request(): ReviewRequest {
+  const actions = [
+    { id: "ship", kind: "accept" as const, label: "Ship it", outcome: "The sample change ships as proposed." },
+    { id: "drop", kind: "reject" as const, label: "Drop it", outcome: "The sample change is dropped." },
+    { id: "rework", kind: "custom" as const, label: "Rework", outcome: "The agent reworks the sample change." },
+  ];
+  const item = (id: string, extra: Partial<ReviewDecisionItem> = {}): ReviewDecisionItem => ({
+    id, title: `Sample item ${id}`, group: "main", summary: `What sample item ${id} is about.`, actions,
+    recommended: "ship", recommendationReason: "The sample is small.", comment: { requiredFor: ["rework"] }, basis: [],
+    ...extra,
+  });
+  return {
+    schema: "diffpanel.review/1", reviewId: "sample-review", revision: 2, title: "Sample review",
+    ask: "Decide each sample item.", requestedBy: { agent: "sample-agent" }, createdAt: CREATED,
+    groups: [{ id: "main", title: "Main group" }],
+    items: [
+      item("one"),
+      item("two", { recommended: "drop" }),
+      item("three"),
+      item("four", { recommended: "rework" }),
+      item("five"),
+    ],
+  };
+}
+
+/** A fake daemon: it applies changes with the same reducer the store uses and streams progress events. */
+function fakeDaemon(options: { stale?: string[] } = {}) {
+  const req = request();
+  let current: StoredReview = {
+    request: req, decisions: createReviewDecisions(req, SNAPSHOT, options.stale ?? []), progress: [], replies: [], cursor: 1,
+  };
+  const handlers: Parameters<ReviewClient["watch"]>[2][] = [];
+  const changes: (DecisionChange | ReviewChange)[] = [];
+  const operation = (change: DecisionChange | ReviewChange): ReviewDecisionOperation => {
+    switch (change.type) {
+      case "accept-rest": return { type: change.type, decidedAt: DECIDED };
+      case "submit": return { type: change.type, submittedAt: DECIDED };
+      case "reopen":
+      case "clear": return change;
+      default: return { ...change, decidedAt: DECIDED };
+    }
+  };
+  const client: ReviewClient & DecisionClient = {
+    listReviews: vi.fn(async () => []),
+    getReview: vi.fn(async () => current),
+    watch: vi.fn((_reviewId, _cursor, handler) => {
+      handlers.push(handler);
+      handler.onstatus("live");
+      return () => undefined;
+    }),
+    applyDecision: vi.fn(async (_reviewId: string, revision: number, change: DecisionChange | ReviewChange) => {
+      changes.push(change);
+      if (revision !== current.request.revision) throw new ApiError(409, "Stale revision", "invalid_revision");
+      const result = reduceReviewDecisions(current.request, current.decisions, operation(change));
+      if (!result.ok) throw new ApiError(409, result.reason, result.reason.replaceAll("-", "_"));
+      current = { ...current, decisions: result.decisions };
+      return current.decisions;
+    }),
+  };
+  const emit = (event: ReviewEvent) => {
+    current = { ...current, cursor: event.sequence };
+    for (const handler of handlers) handler.onevent(event);
+  };
+  return {
+    client,
+    changes,
+    get current() { return current; },
+    decide(itemId: string, actionId: string, comment?: string) {
+      const result = reduceReviewDecisions(current.request, current.decisions, { type: "decide", itemId, actionId, comment, decidedAt: DECIDED });
+      if (!result.ok) throw new Error(result.reason);
+      current = { ...current, decisions: result.decisions };
+    },
+    progress(entry: ReviewProgress) {
+      current = { ...current, progress: [...current.progress.filter((p) => p.itemId !== entry.itemId), entry] };
+      emit({ kind: "progress", ...entry, sequence: current.cursor + 1, reviewId: current.request.reviewId, revision: current.request.revision, createdAt: DECIDED });
+    },
+  };
+}
+
+async function open(daemon: ReturnType<typeof fakeDaemon>) {
+  render(Shell, { client: daemon.client });
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Sample review" })).toBeTruthy());
+}
+
+const restButton = () => screen.getByRole("button", { name: /^Accept the rest as recommended/ });
+const submitButton = () => screen.getByRole("button", { name: /^Submit/ });
+const popover = () => screen.getByRole("dialog", { name: "Accept the rest as recommended" });
+const sheet = () => screen.getByRole("dialog", { name: /^Submit/ });
+const decided = () => screen.getByTestId("progress").textContent;
+
+beforeEach(() => history.replaceState(null, "", reviewPath("sample-review")));
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, "", "/");
+});
+
+describe("accept the rest as recommended", () => {
+  it("counts the open items it decides and names the stale items it skips", async () => {
+    const daemon = fakeDaemon({ stale: ["three"] });
+    daemon.decide("one", "drop");
+    await open(daemon);
+    // Two is open, three is stale, four's recommended action needs a comment, five is open.
+    expect(screen.getByTestId("rest-count").textContent).toBe("2");
+    await fireEvent.click(restButton());
+    expect(restButton().getAttribute("aria-expanded")).toBe("true");
+    expect(within(popover()).getByText(/^Decide 2 open items as recommended/)).toBeTruthy();
+    const plan = within(popover()).getAllByRole("listitem").map((item) => item.textContent!.replace(/\s+/g, " ").trim());
+    expect(plan.slice(0, 2)).toEqual(["1 × Drop it", "1 × Ship it"]);
+    const skipped = screen.getByTestId("rest-skipped");
+    expect(skipped.textContent).toContain("Leaves 2 items for you to decide");
+    expect(within(skipped).getByText(/Sample item three/).textContent).toContain("stale");
+    expect(within(skipped).getByText(/Sample item four/).textContent).toContain("needs a comment");
+    expect(document.activeElement).toBe(within(popover()).getByRole("button", { name: "Accept 2" }));
+
+    await fireEvent.click(within(popover()).getByRole("button", { name: "Accept 2" }));
+    await waitFor(() => expect(decided()).toBe("3 of 5 decided"));
+    expect(daemon.changes).toEqual([{ type: "accept-rest" }]);
+    expect(daemon.current.decisions.open).toEqual(["three", "four"]);
+    expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull();
+    // Nothing is left to accept, so focus moves on to Submit.
+    expect(document.activeElement).toBe(submitButton());
+    expect(screen.queryByTestId("rest-count")).toBeNull();
+    expect((restButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("matches the daemon's choice of items", () => {
+    const daemon = fakeDaemon({ stale: ["five"] });
+    daemon.decide("two", "ship");
+    const planned = restPlan(daemon.current).itemIds;
+    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "accept-rest", decidedAt: DECIDED });
+    if (!result.ok) throw new Error(result.reason);
+    const accepted = result.decisions.decisions.filter((d) => d.via === "accept-rest").map((d) => d.itemId);
+    expect(planned).toEqual(accepted);
+    expect(planned).toEqual(["one", "three"]);
+  });
+
+  it("leaves focus alone when its answer arrives after the owner dismissed it", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    let release!: () => void;
+    const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" });
+    await fireEvent.click(box);
+    box.focus();
+    expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull();
+    release();
+    await waitFor(() => expect(decided()).toBe("4 of 5 decided"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("closes on Escape and returns focus to its button", async () => {
+    await open(fakeDaemon());
+    await fireEvent.click(restButton());
+    await fireEvent.keyDown(popover(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
+    expect(document.activeElement).toBe(restButton());
+  });
+});
+
+describe("submit", () => {
+  it("lists the open and stale items and the summary line before submitting", async () => {
+    const daemon = fakeDaemon({ stale: ["three"] });
+    daemon.decide("one", "ship");
+    daemon.decide("two", "drop");
+    await open(daemon);
+    expect(submitButton().textContent!.trim()).toBe("Submit 2");
+    await fireEvent.click(submitButton());
+    expect(within(sheet()).getByRole("heading", { name: "Submit 2 decisions" })).toBeTruthy();
+    const listed = screen.getByTestId("submit-open");
+    expect(listed.textContent).toContain("3 items stay open and undecided");
+    // Nothing brings them back by itself: the owner reopens the review to decide them.
+    expect(listed.textContent).toContain("reopen this review to decide them");
+    expect(listed.textContent).not.toContain("next revision");
+    expect(within(listed).getAllByRole("listitem").map((item) => item.textContent!.replace(/\s+/g, " ").trim()))
+      .toEqual(["Sample item three · stale", "Sample item four", "Sample item five"]);
+    expect(screen.getByTestId("summary").textContent).toBe("2 of 5 decided: 1 ship it, 1 drop it; 3 still open.");
+    expect(document.activeElement).toBe(within(sheet()).getByRole("button", { name: "Submit" }));
+
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Keep reviewing" }));
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(daemon.changes).toEqual([]);
+    expect(document.activeElement).toBe(submitButton());
+  });
+
+  it("lists decided items that have gone stale since", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    const rechecked = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "recheck", freshness: { stale: ["one"], current: [] } });
+    if (!rechecked.ok) throw new Error(rechecked.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: rechecked.decisions });
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const stale = screen.getByTestId("submit-stale");
+    expect(stale.textContent).toContain("1 decided item is stale");
+    expect(within(stale).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Sample item one"]);
+  });
+
+  it("makes the page behind the sheet inert while it is open", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const app = screen.getByRole("main").closest("body > *") as HTMLElement;
+    expect(app.inert).toBe(true);
+    expect(sheet().closest("body > *")).not.toBe(app);
+    await fireEvent.keyDown(sheet(), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(app.inert).toBe(false);
+    expect(document.activeElement).toBe(submitButton());
+  });
+
+  it("closes the sheet when the decisions under it are all cleared", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: cleared.decisions, cursor: 5 });
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    expect(daemon.changes).toEqual([]);
+  });
+
+  it("clears a failed save's message when the confirmation is dismissed", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new Error("network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(within(popover()).getByRole("alert").textContent).toContain("Could not save: network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // The same holds when a click outside dismisses it.
+    await fireEvent.click(restButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new Error("network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(within(popover()).getByRole("alert")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("heading", { level: 1, name: "Sample review" }));
+    expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("cannot submit before anything is decided", async () => {
+    await open(fakeDaemon());
+    expect((submitButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows the submitted review read-only with the summary line", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(daemon.changes).toEqual([{ type: "submit" }]);
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(screen.getByTestId("submitted-summary").textContent).toBe("1 of 5 decided: 1 ship it; 4 still open.");
+    const done = screen.getByTestId("submitted-view");
+    expect(within(done).getByText("1 Ship it")).toBeTruthy();
+    expect(done.querySelector('[data-submitted-item="one"]')!.textContent).toContain("Sample item one");
+    // Read-only: no decision buttons work, and the review actions are gone apart from Reopen.
+    for (const button of within(screen.getByRole("group", { name: /^Decision for/ })).getAllByRole("button")) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.queryByRole("button", { name: /^Accept the rest/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Submit/ })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reopen" }));
+  });
+
+  it("reloads and explains when the review changed before the submit", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new ApiError(409, "Stale revision", "invalid_revision"));
+    const loads = vi.mocked(daemon.client.getReview).mock.calls.length;
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(within(sheet()).getByRole("alert").textContent).toContain("The review changed before this was saved"));
+    await waitFor(() => expect(vi.mocked(daemon.client.getReview).mock.calls.length).toBeGreaterThan(loads));
+  });
+
+  it("keeps the explanation when a new revision closes the sheet after a refused submit", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    // The agent published revision 3 before the submit arrived.
+    const next = { ...daemon.current, request: { ...daemon.current.request, revision: 3 } };
+    next.decisions = createReviewDecisions(next.request, SNAPSHOT);
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview).mockResolvedValue(next);
+      throw new ApiError(409, "Stale revision", "invalid_revision");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+    expect(screen.queryByTestId("submitted-view")).toBeNull();
+  });
+});
+
+describe("refusals that race a reload", () => {
+  it("keeps the refusal visible when another tab submitted first", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    // Another tab submitted the review before this tab's submit arrived.
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+      if (!result.ok) throw new Error(result.reason);
+      vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions });
+      throw new ApiError(409, "Already submitted", "review_submitted");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+  });
+
+  it("still explains a refused submit when the new revision lands first", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new ApiError(409, "Stale revision", "invalid_revision"));
+    }));
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(refuse).toBeTypeOf("function"));
+    // The agent's revision 3 arrives through the stream and closes the sheet before the refusal comes back.
+    const next = { ...daemon.current, request: { ...daemon.current.request, revision: 3 } };
+    next.decisions = createReviewDecisions(next.request, SNAPSHOT);
+    vi.mocked(daemon.client.getReview).mockResolvedValue(next);
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    refuse();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
+  });
+
+  it("does not show an earlier request's refusal in a confirmation opened again", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new Error("network down"));
+    }));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
+    await fireEvent.click(restButton());
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(popover()).toBeTruthy();
+  });
+});
+
+describe("reopen", () => {
+  it("returns a submitted review to open decisions", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await waitFor(() => expect(screen.queryByTestId("submitted-view")).toBeNull());
+    expect(daemon.changes).toEqual([{ type: "submit" }, { type: "reopen" }]);
+    expect(daemon.current.decisions.state).toBe("open");
+    await waitFor(() => expect(document.activeElement).toBe(submitButton()));
+    expect(within(screen.getByRole("group", { name: /^Decision for/ })).getAllByRole("button")
+      .every((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
+  });
+});
+
+describe("progress in the submitted view", () => {
+  it("updates the chips and notes from streamed progress events", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    daemon.decide("two", "drop");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(screen.queryByTestId("progress-one")).toBeNull();
+
+    daemon.progress({ itemId: "one", status: "working", note: null });
+    await waitFor(() => expect(screen.getByTestId("progress-one").textContent!.trim()).toBe("Working"));
+    expect(screen.getByTestId("progress-one").classList).toContain("info");
+
+    daemon.progress({ itemId: "one", status: "applied", note: "Shipped in the sample branch." });
+    await waitFor(() => expect(screen.getByTestId("progress-one").textContent!.trim()).toBe("Applied"));
+    expect(screen.getByTestId("progress-one").classList).toContain("ok");
+    const row = screen.getByTestId("submitted-view").querySelector('[data-submitted-item="one"]')!;
+    expect(row.textContent).toContain("Shipped in the sample branch.");
+    expect(screen.queryByTestId("progress-two")).toBeNull();
+  });
+});
+
+describe("pinned header", () => {
+  it("pins the item list under the bar's rendered height when its actions wrap", async () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) { observers.push(() => this.callback()); }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      await open(fakeDaemon());
+      const bar = screen.getByTestId("progress").closest<HTMLElement>(".bar")!;
+      Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 104 });
+      for (const notify of observers) notify();
+      await waitFor(() => expect(document.querySelector("main")!.style.getPropertyValue("--dp-bar-height")).toBe("104px"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("JSON drawer", () => {
+  it("shows the current decisions and the request", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const drawer = screen.getByRole("complementary", { name: "JSON" });
+    const shown = () => JSON.parse(within(drawer).getByTestId("json").textContent!);
+    expect(shown()).toEqual(daemon.current.decisions);
+    expect(document.activeElement).toBe(within(drawer).getByRole("button", { name: "Close JSON" }));
+
+    // It follows the decisions as they change (Accept the rest closes it, so it is opened again).
+    await fireEvent.click(restButton());
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(decided()).toBe("4 of 5 decided"));
+    // A click focuses the button it lands on in a browser; jsdom needs it done by hand.
+    screen.getByRole("button", { name: "JSON" }).focus();
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const reopened = screen.getByRole("complementary", { name: "JSON" });
+    expect(JSON.parse(within(reopened).getByTestId("json").textContent!)).toEqual(daemon.current.decisions);
+
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Request" }));
+    expect(within(reopened).getByRole("button", { name: "Request" }).getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(within(reopened).getByTestId("json").textContent!)).toEqual(request());
+
+    within(reopened).getByRole("button", { name: "Close JSON" }).focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    // Focus returns to the JSON button, which opened the drawer.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "JSON" })));
+  });
+
+  it("leaves focus where the owner moved it when the drawer closes", async () => {
+    await open(fakeDaemon());
+    screen.getByRole("button", { name: "JSON" }).focus();
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" });
+    box.focus();
+    await fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("closes when the Accept-the-rest confirmation opens, so it cannot cover it", async () => {
+    await open(fakeDaemon());
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    await fireEvent.click(restButton());
+    expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(within(popover()).getByRole("button", { name: /^Accept/ })));
+  });
+
+});
+
+describe("review client", () => {
+  it("posts review changes and leaves the basis check out of the decisions", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    const submitted = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+    if (!submitted.ok) throw new Error(submitted.reason);
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ ...submitted.decisions, basisCheck: { newlyStale: [], items: [] } }), { status: 200 }));
+    const client = createReviewClient(fetcher as unknown as typeof fetch, () => { throw new Error("no stream in this test"); });
+    expect(await client.applyDecision("sample-review", 2, { type: "submit" })).toEqual(submitted.decisions);
+    expect(fetcher).toHaveBeenCalledWith("/api/reviews/sample-review/submit", expect.objectContaining({ method: "POST", body: JSON.stringify({ revision: 2 }) }));
+  });
+});

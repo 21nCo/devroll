@@ -1,9 +1,26 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { StoredReview, StreamStatus } from "../lib/api";
   import { DECISION_KINDS, formatDateTime, originSource, reviewProgress } from "../lib/review";
   import Icon from "./Icon.svelte";
 
-  let { review, stream = "connecting" }: { review: StoredReview; stream?: StreamStatus } = $props();
+  let { review, stream = "connecting", actions, barHeight = $bindable(56) }: {
+    review: StoredReview;
+    stream?: StreamStatus;
+    /** The review's own actions, at the end of the pinned bar. */
+    actions?: Snippet;
+    /** The pinned bar's rendered height: it grows when its actions wrap, and what pins under it moves down. */
+    barHeight?: number;
+  } = $props();
+
+  let bar: HTMLElement | undefined = $state();
+  $effect(() => {
+    const element = bar;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => (barHeight = element.offsetHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
 
   const request = $derived(review.request);
   const progress = $derived(reviewProgress(review));
@@ -41,7 +58,7 @@
   {/if}
 </header>
 
-<div class="bar">
+<div class="bar" bind:this={bar}>
   <div class="progress">
     <div class="meter" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.decided} aria-label="Items decided">
       {#each DECISION_KINDS as kind (kind)}
@@ -63,6 +80,7 @@
       {/if}
     </div>
   </div>
+  {#if actions}{@render actions()}{/if}
 </div>
 
 <style>
@@ -75,8 +93,8 @@
   .ctx summary { cursor: pointer; }
   dl { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 12px; margin: 6px 0 0; max-width: 980px; }
   dd { margin: 0; }
-  .bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 8px 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
-  .progress { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  .bar { position: sticky; top: 0; z-index: 15; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 56px; padding: 8px 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
+  .progress { flex: 1 1 240px; min-width: 0; display: grid; gap: 6px; }
   .progress .row { flex-wrap: wrap; }
   .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
   .seg { background: var(--k); transition: width .35s; }

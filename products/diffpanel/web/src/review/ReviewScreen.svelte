@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { ApiError, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
   import ReportDetail from "../reports/ReportDetail.svelte";
   import type { ReportLink } from "diffpanel";
   import { isReportItem, revealAnchor } from "../reports/model";
@@ -75,8 +75,6 @@
     if (link.at !== undefined && pane) revealAnchor(pane, link.to, link.at);
   }
 
-  const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "already_decided", "not_decided"]);
-
   async function change(next: DecisionChange) {
     if (!client || busy) return;
     const { reviewId, revision } = review.request;
@@ -90,7 +88,7 @@
       const draft = drafts.get(next.itemId);
       if (sent !== null && draft !== undefined && draft.trim() === sent.trim()) setDraft(next.itemId, null);
     } catch (failure) {
-      const conflict = failure instanceof ApiError && failure.code !== null && CONFLICTS.has(failure.code);
+      const conflict = isConflict(failure);
       error = {
         itemId: next.itemId,
         message: conflict
@@ -140,7 +138,7 @@
   /* The review header's progress bar pins at the top of the page; the list pins under it. */
   /* The layout follows the width the shell leaves beside its sidebar, not the window's. */
   .frame { container-type: inline-size; }
-  .split { --pin-top: 56px; display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
+  .split { --pin-top: var(--dp-bar-height, 56px); display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
   .listpane { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); }
   .listpane > :global(*) { flex: 1; min-height: 0; }
   .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }
