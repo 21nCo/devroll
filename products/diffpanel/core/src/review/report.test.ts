@@ -278,6 +278,22 @@ describe("report items in diffpanel.review/1", () => {
     expectValid(makeRequest([{ type: "text", text: "Not a link: [d](mailto:d@example.test)" }]));
   });
 
+  it("keeps one level of balanced parentheses in an inline URL", () => {
+    expect(inlineReportLinks("[page](https://example.test/wiki/Foo_(bar)) after")).toEqual([
+      { url: "https://example.test/wiki/Foo_(bar)" },
+    ]);
+  });
+
+  it.each([
+    ["unmatched brackets", "[".repeat(1_000_000)],
+    ["unclosed links", "[a](".repeat(250_000)],
+    ["unclosed targets", "[a](r:x".repeat(150_000)],
+  ])("scans %s in linear time", (_, value) => {
+    const started = performance.now();
+    expect(inlineReportLinks(value)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("rejects a fromReport that names no report item", () => {
     expectError(edited((request) => {
       request.items[2]!.fromReport = "rerun";
@@ -303,6 +319,13 @@ describe("report items in diffpanel.review/1", () => {
     expectError(makeRequest([nest(5)]), "$.items[0].report.blocks[2].blocks[0].blocks[0].blocks[0].blocks[0]", /at most 4 deep/);
   });
 
+  it("names the too-deep block even when the request is too deep to serialize", () => {
+    let block: Json = { type: "text", text: "Leaf" };
+    for (let depth = 0; depth < 20_000; depth += 1) block = { type: "columns", blocks: [block] };
+    const result = validateReviewRequest(makeRequest([block]));
+    expect(result.errors).toEqual(["$.items[0].report.blocks[2].blocks[0].blocks[0].blocks[0].blocks[0]: Sections and columns nest at most 4 deep"]);
+  });
+
   it("counts report items toward the item cap", () => {
     const report = makeRequest().items as Json[];
     expectError(edited((request) => {
@@ -322,6 +345,22 @@ describe("report items in diffpanel.review/1", () => {
     const rest = reduceReviewDecisions(request, decisions, { type: "accept-rest", decidedAt: at });
     expect(rest.ok && rest.decisions.decisions.map(({ itemId }) => itemId)).toEqual(["rerun"]);
   });
+
+  it("carries a decision over when the next revision only spells out type decision", () => {
+    const result = validateReviewRequest(makeRequest());
+    if (!result.valid) throw new Error(result.errors.join("\n"));
+    const request = result.request;
+    const decided = reduceReviewDecisions(request, createReviewDecisions(request, "a".repeat(64)),
+      { type: "decide", itemId: "rerun", actionId: "run", decidedAt: at });
+    if (!decided.ok) throw new Error(decided.reason);
+    const next = structuredClone(request);
+    next.revision = 2;
+    next.items[2] = { ...next.items[2]!, type: "decision" } as ReviewRequestItem;
+    const carried = reduceReviewDecisions(request, decided.decisions,
+      { type: "carry-over", request: next, snapshot: "b".repeat(64) });
+    expect(carried).toMatchObject({ ok: true, clearedItemIds: [] });
+    expect(carried.ok && carried.decisions.open).toEqual([]);
+  });
 });
 
 describe("review request JSON Schema", () => {
@@ -338,6 +377,16 @@ describe("review request JSON Schema", () => {
     expect(validate(edited((request) => {
       request.items[0]!.actions = [];
     }))).toBe(false);
+  });
+
+  it.each([
+    ["no target", {}],
+    ["both to and url", { to: "child-report", url }],
+    ["at without to", { at: "row-a" }],
+  ])("rejects a link with %s", (_, badLink) => {
+    const request = makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: badLink }] }]);
+    expect(validate(request)).toBe(false);
+    expect(validateReviewRequest(request).valid).toBe(false);
   });
 
   it("lists every block type", () => {

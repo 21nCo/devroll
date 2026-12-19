@@ -182,7 +182,7 @@ function carryOver(
     const previous = previousItems.get(decision.itemId);
     const item = nextItems.get(decision.itemId);
     if (previous && item?.actions.some(({ id }) => id === decision.actionId) &&
-        canonicalReviewJson(previous) === canonicalReviewJson(item)) {
+        canonicalReviewJson({ ...previous, type: undefined }) === canonicalReviewJson({ ...item, type: undefined })) {
       carried.set(decision.itemId, decision);
     } else {
       clearedItemIds.push(decision.itemId);

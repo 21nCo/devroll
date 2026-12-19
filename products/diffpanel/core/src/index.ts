@@ -1,5 +1,14 @@
 export * from "./review/decisions.js";
-export * from "./review/report.js";
+export {
+  inlineReportLinks,
+  MAX_REPORT_NESTING,
+  REPORT_BLOCK_TYPES,
+  type Report,
+  type ReportBlock,
+  type ReportLink,
+  type ReviewBundle,
+  type ReviewReportItem,
+} from "./review/report.js";
 export * from "./review/request.js";
 export * from "./schemas.js";
 export * from "./title.js";

@@ -30,6 +30,12 @@ export const reportLinkSchema = z.strictObject({
   }
 });
 
+/** The two link shapes reportLinkSchema accepts, for JSON Schema output, which has no form for its refinement. */
+export const reportLinkShapes = z.union([
+  z.strictObject({ to: text, at: text.optional() }),
+  z.strictObject({ url: httpUrl }),
+]);
+
 const statSchema = z.strictObject({
   label: text,
   value: text,
@@ -304,7 +310,9 @@ function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: P
   return links;
 }
 
-const INLINE_LINK = /\[([^\]]+)\]\(([^)\s]+)\)/g;
+// Labels and targets hold no square brackets, and a target holds one level of balanced parentheses, so a failed
+// match never rescans text another attempt has read: the scan stays linear on long runs of brackets.
+const INLINE_LINK = /\[([^[\]]+)\]\(((?:[^()[\]\s]|\([^()[\]\s]*\))+)\)/g;
 
 /** Inline links in report text: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or `[label](https://…)`. */
 export function inlineReportLinks(value: string): ReportLink[] {

@@ -6,6 +6,8 @@ import {
   findTooDeepReportBlock,
   MAX_REPORT_NESTING,
   reportItemSchema,
+  reportLinkSchema,
+  reportLinkShapes,
 } from "./report.js";
 
 const MAX_REQUEST_BYTES = 2_000_000;
@@ -187,6 +189,12 @@ const encoder = new TextEncoder();
 
 /** Validate a decoded JSON request. Measure the request limit on compact UTF-8 JSON. */
 export const reviewRequestSchema = z.preprocess((input, ctx) => {
+  // Bound report nesting first: neither serialization nor the recursive block parser should see a deeper request.
+  const deep = findTooDeepReportBlock(input);
+  if (deep) {
+    ctx.addIssue({ code: "custom", path: deep, message: `Sections and columns nest at most ${MAX_REPORT_NESTING} deep` });
+    return z.NEVER;
+  }
   try {
     const json = JSON.stringify(input);
     if (json !== undefined &&
@@ -204,12 +212,6 @@ export const reviewRequestSchema = z.preprocess((input, ctx) => {
     ctx.addIssue({ code: "custom", path: ["items"], message: `Request exceeds ${MAX_ITEMS} items` });
     return z.NEVER;
   }
-  // Bound report nesting before the recursive block parser sees the request.
-  const deep = findTooDeepReportBlock(input);
-  if (deep) {
-    ctx.addIssue({ code: "custom", path: deep, message: `Sections and columns nest at most ${MAX_REPORT_NESTING} deep` });
-    return z.NEVER;
-  }
   return input;
 }, requestShape.superRefine((request, ctx) => {
   checkReferences(request, (path, message) => ctx.addIssue({ code: "custom", path, message }));
@@ -222,7 +224,18 @@ let jsonSchema: Record<string, unknown> | undefined;
  * cross-references, size limits and nesting depth are checked only by validateReviewRequest.
  */
 export function reviewRequestJsonSchema(): Record<string, unknown> {
-  jsonSchema ??= z.toJSONSchema(reviewRequestSchema, { io: "input", target: "draft-2020-12" }) as Record<string, unknown>;
+  jsonSchema ??= z.toJSONSchema(reviewRequestSchema, {
+    io: "input",
+    target: "draft-2020-12",
+    // A link's refinement (to or url, at only with to) has no JSON Schema form of its own; state it as two shapes.
+    override: ({ zodSchema, jsonSchema: node }) => {
+      if (zodSchema !== reportLinkSchema) return;
+      const shapes: Record<string, unknown> = z.toJSONSchema(reportLinkShapes, { io: "input", target: "draft-2020-12" });
+      delete shapes.$schema;
+      for (const key of Object.keys(node)) delete (node as Record<string, unknown>)[key];
+      Object.assign(node, shapes);
+    },
+  }) as Record<string, unknown>;
   return structuredClone(jsonSchema);
 }
 
