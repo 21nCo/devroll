@@ -56,6 +56,8 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   let stale = initial;
   let checkWait = options.openingCheck;
   let rejectOpeningCheck = options.rejectOpeningCheck;
+  let submitWait: Promise<void> | undefined;
+  let failLoad = false;
   let loadWait: Promise<void> | undefined;
   let loadStarted: (() => void) | undefined;
   const replies: ReviewReply[] = [];
@@ -74,6 +76,10 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   const fetcher: typeof fetch = async (input, init) => {
     if (input === "/api/reviews") return Response.json([]);
     if (input === base) {
+      if (failLoad) {
+        failLoad = false;
+        return Response.json({ error: { message: "Snapshot unavailable" } }, { status: 500 });
+      }
       const snapshot = Response.json({ request, decisions, progress: [], replies, cursor: replies.length });
       loadStarted?.();
       await loadWait;
@@ -94,6 +100,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     if (action === "refresh") return new Response(null, { status: 204 });
     if (action === "decide" || action === "change") apply({ type: action, itemId: body.itemId, actionId: body.actionId, decidedAt: updatedAt });
     else if (action === "submit") {
+      await submitWait;
       const basisCheck = recheck();
       if (stale.every((id) => body.seenStale.includes(id))) apply({ type: "submit", submittedAt: updatedAt });
       return Response.json({ ...decisions, basisCheck });
@@ -111,6 +118,8 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     decisions: () => decisions,
     move: (...itemIds: string[]) => { stale = itemIds; },
     pauseCheck: (pending: Promise<void>) => { checkWait = pending; },
+    pauseSubmit: (pending: Promise<void>) => { submitWait = pending; },
+    failNextLoad: () => { failLoad = true; },
     pauseLoads(pending: Promise<void>) {
       loadWait = pending;
       return new Promise<void>((resolve) => { loadStarted = resolve; });
@@ -246,6 +255,27 @@ describe("stale review items", () => {
     await decide();
     await screen.findByText("Decided on a stale basis");
     expect(daemon.decisions().decisions).toMatchObject([{ itemId: "code", actionId: "keep", basis: "stale" }]);
+  });
+
+  it("requires refreshing the sheet again when the guarded Submit snapshot cannot load", async () => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    await openSubmit();
+    daemon.move("code");
+    const submission = pause();
+    daemon.pauseSubmit(submission.pending);
+    await confirmSubmit();
+    daemon.reply();
+    await screen.findByText("Test reply arrived during the check.");
+    daemon.failNextLoad();
+    submission.release();
+
+    const retry = await sheet().findByRole("button", { name: "Retry re-check" });
+    expect(daemon.decisions().state).toBe("open");
+    await fireEvent.click(retry);
+    expect((await sheet().findByTestId("submit-stale")).textContent).toContain("Code sample");
+    expect(daemon.history.filter(({ action }) => action === "submit")).toHaveLength(1);
   });
 
   it("shows the completed check in the Submit sheet after an overlapping snapshot reload", async () => {

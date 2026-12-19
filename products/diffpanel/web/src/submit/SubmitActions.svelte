@@ -102,7 +102,13 @@
     try {
       const answer = await client.applyDecision(reviewId, revision, change);
       const updated = onupdate(answer);
-      if (change.type === "submit" && answer.state === "open") await updated;
+      if (change.type === "submit" && answer.state === "open" && await updated === false) {
+        if (stillShown() && confirmSubmit && review.request.revision === revision) {
+          checkFailed = true;
+          error = "Could not load the newly checked items. Retry the re-check before submitting.";
+        }
+        return null;
+      }
       return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
@@ -191,6 +197,7 @@
     const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
     if (!answer || opening !== sentAt) return;
     if (answer.state === "open") {
+      if (!confirmSubmit || review.request.revision !== answer.revision) return;
       error = "More items are stale. Review the updated list before submitting.";
       return;
     }
