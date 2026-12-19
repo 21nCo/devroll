@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { text, timestamp } from "./fields.js";
-import { reportAttentionText } from "./report.js";
+import type { ReportBlock } from "./report.js";
 import { canonicalReviewJson, type ReviewRequest } from "./request.js";
 
 const decisionAskSchema = z.strictObject({
@@ -48,6 +48,19 @@ type ReceiptResult =
 
 function emptyReceipt(itemId: string): ReportReceipt {
   return { itemId, decisionAsked: [] };
+}
+
+function attentionLineText(blocks: readonly ReportBlock[], lineId: string): string | undefined {
+  for (const block of blocks) {
+    if (block.type === "section" || block.type === "columns") {
+      const nested = attentionLineText(block.blocks, lineId);
+      if (nested !== undefined) return nested;
+    } else if (block.type === "list" && block.style === "attention") {
+      const line = block.items.find(({ id }) => id !== undefined && id === lineId);
+      if (line) return line.text;
+    }
+  }
+  return undefined;
 }
 
 /** Order receipts by the current request and supply empty records for newly published or older stored reports. */
@@ -99,7 +112,7 @@ export function applyReportReceipt(
     case "ask-decision":
     case "withdraw-decision-ask": {
       const { line } = operation;
-      const lineText = reportAttentionText(item.report, line);
+      const lineText = attentionLineText(item.report.blocks, line);
       if (lineText === undefined) return { ok: false, reason: "unknown-attention-line" };
       const asked = receipt.decisionAsked.some((ask) => ask.line === line);
       if (operation.type === "withdraw-decision-ask") {

@@ -78,6 +78,16 @@ describe("report receipts", () => {
       .toMatchObject({ acknowledgedAt: later, decisionAsked: [{ at: later }] });
   });
 
+  it("keeps submitted decision freshness unchanged even if a caller attaches it to a report read", () => {
+    const stale = createReviewDecisions(request, snapshot, ["retry-nightly"]);
+    const submitted = apply(apply(stale, read), { type: "submit", submittedAt: at });
+    const retry = { ...read, at: later, freshness: { current: ["retry-nightly"], stale: [] }, staleItemIds: [] };
+    expect(submitted.stale).toEqual(["retry-nightly"]);
+    expect(reduceReviewDecisions(request, submitted, retry)).toEqual({
+      ok: true, decisions: submitted, clearedItemIds: [],
+    });
+  });
+
   it.each([
     { operation: { ...read, itemId: "missing" }, reason: "unknown-item" },
     { operation: { ...acknowledge, itemId: "retry-nightly" }, reason: "unknown-item" },

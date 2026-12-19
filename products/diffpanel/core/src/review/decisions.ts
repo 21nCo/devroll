@@ -63,7 +63,7 @@ export type ReviewDecisions = z.infer<typeof reviewDecisionsSchema>;
 
 type ItemDecision = { itemId: string; actionId: string; comment?: string; decidedAt: string };
 
-export type ReviewDecisionOperation = (
+type DecisionOperation = (
   | ({ type: "decide" } & ItemDecision)
   | ({ type: "change" } & ItemDecision)
   | { type: "clear"; itemId: string }
@@ -73,13 +73,14 @@ export type ReviewDecisionOperation = (
   /** Store the freshness the caller checked, with no other change. */
   | { type: "recheck" }
   | { type: "carry-over"; request: ReviewRequest; snapshot: string }
-  | ReportReceiptOperation
 ) & {
   /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
   staleItemIds?: readonly string[];
   /** Freshness results merged into the stored stale list, so a concurrent check's marks survive. */
   freshness?: { stale: readonly string[]; current: readonly string[] };
 };
+
+export type ReviewDecisionOperation = DecisionOperation | ReportReceiptOperation;
 
 type Rejection =
   | "request-mismatch"
@@ -232,6 +233,24 @@ export function reduceReviewDecisions(
   if (decisions.state === "submitted" && operation.type !== "reopen" && operation.type !== "read-report") {
     return { ok: false, reason: "review-submitted" };
   }
+  switch (operation.type) {
+    case "read-report":
+    case "acknowledge-report":
+    case "unacknowledge-report":
+    case "ask-decision":
+    case "withdraw-decision-ask": {
+      const result = applyReportReceipt(request, decisions.reports, operation);
+      if (!result.ok) return result;
+      const receipts = (decisions.reports ?? []).filter(({ itemId }) => itemId !== operation.itemId);
+      return {
+        ok: true,
+        decisions: { ...decisions, reports: reportReceiptsForRequest(request, [...receipts, result.receipt]) },
+        clearedItemIds: [],
+        ...(result.event ? { reportEvent: result.event } : {}),
+      };
+    }
+  }
+
   const staleIds = new Set(operation.staleItemIds ?? decisions.stale);
   if (operation.freshness) {
     for (const id of operation.freshness.current) staleIds.delete(id);
@@ -241,8 +260,6 @@ export function reduceReviewDecisions(
 
   const byItem = new Map(decisions.decisions.map((decision) => [decision.itemId, decision]));
   let review: ReviewState = decisions;
-  let receipts = decisions.reports;
-  let reportEvent: ReportReceiptEvent | undefined;
 
   switch (operation.type) {
     case "decide":
@@ -286,17 +303,6 @@ export function reduceReviewDecisions(
       break;
     case "recheck":
       break;
-    case "read-report":
-    case "acknowledge-report":
-    case "unacknowledge-report":
-    case "ask-decision":
-    case "withdraw-decision-ask": {
-      const result = applyReportReceipt(request, receipts, operation);
-      if (!result.ok) return result;
-      receipts = [...(receipts ?? []).filter(({ itemId }) => itemId !== operation.itemId), result.receipt];
-      reportEvent = result.event;
-      break;
-    }
     case "reopen":
       if (decisions.state === "open") return { ok: false, reason: "review-open" };
       review = { ...review, state: "open", submittedAt: null };
@@ -304,8 +310,7 @@ export function reduceReviewDecisions(
   }
   return {
     ok: true,
-    decisions: buildDecisions(request, review, byItem, staleIds, receipts),
+    decisions: buildDecisions(request, review, byItem, staleIds, decisions.reports),
     clearedItemIds: [],
-    ...(reportEvent ? { reportEvent } : {}),
   };
 }
