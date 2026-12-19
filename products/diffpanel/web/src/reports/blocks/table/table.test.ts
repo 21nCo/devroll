@@ -45,8 +45,8 @@ afterEach(cleanup);
 
 describe("table model", () => {
   it("reads the number in a cell, or none", () => {
-    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", ".5 s", "-.25", "12, 14", "1\u202f204", "1 204 500", "", "—", "n/a"].map(parseNumber))
-      .toEqual([1204, -3.5, 12, -2, 1000, 0.5, -0.25, 12, 1204, 1204500, undefined, undefined, undefined]);
+    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", ".5 s", "-.25", "12, 14", "1\u202f204", "1 204 500", "1e2 345", "Mar 3 2026", "", "—", "n/a"].map(parseNumber))
+      .toEqual([1204, -3.5, 12, -2, 1000, 0.5, -0.25, 12, 1204, 1204500, 100, 3, undefined, undefined, undefined]);
   });
 
   it("uses a row's sort key for number columns, falling back to the cell", () => {
@@ -77,6 +77,7 @@ describe("table model", () => {
     expect(matchesFilter(TABLE.rows[2]!, "  ")).toBe(true);
     expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδος")).toBe(true);
     expect(matchesFilter({ cells: ["Straße"] }, "STRASSE")).toBe(true);
+    expect(matchesFilter({ cells: ["\u039f\u03a3"] }, "\u03a3")).toBe(true);
     expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδoς")).toBe(false);
   });
 });

@@ -10,16 +10,18 @@ export interface TableSort { readonly column: number; readonly dir: SortDir }
 
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
+const SEPARATOR = /[,_ \u00a0\u2009\u202f]/g;
+const NUMBER = /[-+]?(?:\d+(?:[,_ \u00a0\u2009\u202f]\d{3}(?!\d))*(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/i;
+
 /**
  * The first number in a cell such as "1,204", "-3.5%", ".5 s", "12 ms" or "−2" (a typographic minus); undefined when
- * the cell has none, so it sorts as empty. A separator (comma, underscore or space) counts only before a group of
- * three digits, so "1 204" reads as 1204 and "12, 14" as 12.
+ * the cell has none, so it sorts as empty. Inside the number's integer part a separator (comma, underscore or space)
+ * counts only before a group of three digits, so "1 204" reads as 1204 and "12, 14" as 12.
  */
 export function parseNumber(cell: string): number | undefined {
-  const digits = cell.replace(/(\d)[,_ \u00a0\u2009\u202f](?=\d{3}(?!\d))/g, "$1").replace(/−/g, "-");
-  const match = /[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/i.exec(digits);
+  const match = NUMBER.exec(cell.replace(/\u2212/g, "-"));
   if (!match) return undefined;
-  const value = Number(match[0]);
+  const value = Number(match[0].replace(SEPARATOR, ""));
   return Number.isFinite(value) ? value : undefined;
 }
 
@@ -40,8 +42,11 @@ export function matchesFilter(row: TableRow, query: string): boolean {
   return needle === "" || row.cells.some((cell) => fold(cell).includes(needle));
 }
 
-/** Text without case for matching; upper-casing first folds "ß" to "ss" and "ς" to "σ". */
-const fold = (text: string): string => text.toUpperCase().toLowerCase();
+/**
+ * Text without case for matching: upper-casing first folds "ß" to "ss", and final sigma (which lower-casing produces
+ * at the end of a word) counts as sigma, so "Σ" matches "ΟΣ".
+ */
+const fold = (text: string): string => text.toUpperCase().toLowerCase().replace(/\u03c2/g, "\u03c3");
 
 /**
  * The rows in display order: sorted by the column when there is one, ties kept in the agent's order, and empty values
