@@ -257,6 +257,17 @@ describe("evidence model", () => {
     expect(parseSequence("sequenceDiagram\nA->>B: go\ndestroy B")).toBeNull();
   });
 
+  it("keeps counting changes after a hunk whose counts are too small", () => {
+    const view = diffView("@@ -1,2 +1,2 @@\n-a\n+b\n c\n-d\n+e");
+    expect(view.lines.map((line) => line.kind)).toEqual(["hunk", "remove", "add", "context", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([2, 2]);
+  });
+
+  it("does not split comments or entity codes on semicolons", () => {
+    const parsed = parseSequence("sequenceDiagram\n%% retries; A--xB: give up\nA->>B: Save#59; then retry");
+    expect(parsed?.rows).toEqual([{ kind: "message", from: 0, to: 1, text: "Save#59; then retry", tone: "neutral", dashed: false, head: "filled" }]);
+  });
+
   it("tones issue states by whole words, leaving negated states plain", () => {
     expect(["Done", "In Progress", "Canceled", "Blocked", "Backlog", "Incomplete", "Not done", "Not started"].map(stateTone))
       .toEqual(["ok", "info", "danger", "warn", "", "", "", ""]);

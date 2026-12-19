@@ -99,14 +99,14 @@ const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimil
 /**
  * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
  * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
- * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. In a
- * patch with hunks, `+` and `-` lines outside them (a commit message, a `---` separator) are not changes. In an
- * excerpt without hunks, `---` is a header only when a `+++` line follows it.
+ * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. Lines
+ * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
+ * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
  */
 export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
   // Patches split on line feeds only: a carriage return inside a line is content.
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
-  const hasHunks = all.some((text) => text.startsWith("@@"));
+  const firstHunk = all.findIndex((text) => text.startsWith("@@"));
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
@@ -129,7 +129,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
         return { kind: "meta", text };
       }
       if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
-      if (hasHunks || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
+      // Before the first hunk of a patch that has one, everything is preamble (a commit message, a `---` separator).
+      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
       return { kind: "meta", text };
@@ -236,8 +237,13 @@ function headOf(arrow: Message["arrow"]): ArrowHead {
  * reader can draw; the caller then shows the source as text.
  */
 export function parseSequence(source: string): SequenceDiagram | null {
-  // A semicolon separates statements, like a line break.
-  const lines = splitLines(source).flatMap((line) => line.split(";")).map((line) => line.trim()).filter((line) => line && !line.startsWith("%%"));
+  // A semicolon separates statements, like a line break, except in a `%%` comment line or ending an entity code
+  // such as `#59;`.
+  const lines = splitLines(source)
+    .filter((line) => !line.trimStart().startsWith("%%"))
+    .flatMap((line) => line.split(/(?<!#\w+);/))
+    .map((line) => line.trim())
+    .filter(Boolean);
   if (lines[0]?.toLowerCase() !== "sequencediagram") return null;
   const participants: SequenceParticipant[] = [];
   const rows: SequenceRow[] = [];
