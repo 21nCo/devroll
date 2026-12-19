@@ -353,7 +353,9 @@ describe("Diffpanel review HTTP contract", () => {
     const before = await getReview();
     const refused = await mutate("decide", { itemId: "east", actionId: "now" });
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({ error: { code: "already_decided", message: "already-decided" } });
+    expect(await refused.json()).toEqual({
+      schemaVersion: 1, error: { code: "already_decided", message: "already-decided" },
+    });
     expect(await getReview()).toEqual(before);
   });
 
