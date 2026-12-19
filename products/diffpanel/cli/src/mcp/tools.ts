@@ -130,12 +130,12 @@ export function registerTools(context: ToolContext): void {
     reads.set(id, new Map([...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)].map((itemId) => [
       itemId, { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor },
     ])));
-    return { decisions, progress, replies, cursor };
+    return { decisions, reports: decisions.reports ?? [], progress, replies, cursor };
   };
 
   server.registerTool("get_decisions", {
     title: "Get decisions",
-    description: "Reads a review's current decisions (diffpanel.decisions/1), progress and replies without waiting. " +
+    description: "Reads a review's current decisions (diffpanel.decisions/1), report receipts, progress and replies without waiting. " +
       "mark_working and mark_applied compare against what you read here.",
     inputSchema: { reviewId },
   }, ({ reviewId: id }) => run(context, () => readAndRemember(id)));

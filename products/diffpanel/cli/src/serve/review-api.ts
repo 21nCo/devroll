@@ -18,6 +18,7 @@ const reviewEndpoint = `${collectionPath}/:reviewId`;
 const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
+  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask",
 ] as const;
 
 type ReviewAction = typeof actions[number];
@@ -141,6 +142,18 @@ function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies
     case "accept-rest": return { type: route, decidedAt: new Date().toISOString() };
     case "submit": return { type: route, submittedAt: new Date().toISOString() };
     case "reopen": return { type: route };
+    case "read-report":
+    case "acknowledge-report":
+      return { type: route, itemId: text(body.itemId, "itemId"), at: new Date().toISOString() };
+    case "unacknowledge-report":
+      return { type: route, itemId: text(body.itemId, "itemId") };
+    case "ask-decision":
+      return {
+        type: route, itemId: text(body.itemId, "itemId"), line: text(body.line, "line"), at: new Date().toISOString(),
+        comment: body.comment === undefined ? undefined : text(body.comment, "comment"),
+      };
+    case "withdraw-decision-ask":
+      return { type: route, itemId: text(body.itemId, "itemId"), line: text(body.line, "line") };
   }
 }
 
