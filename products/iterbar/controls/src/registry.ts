@@ -148,6 +148,26 @@ export class DevControlsRegistry {
     return this.#stateOf(this.#record(id));
   }
 
+  /**
+   * Sets a select's or toggle's state immediately, without invoking its handler or adding a run to the log.
+   * Subscribers receive one snapshot per change. A toggle needs an explicit boolean.
+   */
+  setState(id: string, value: JsonValue): void {
+    const record = this.#record(id);
+    const { definition } = record;
+    const state = checkedInput(id, value);
+    if (definition.kind === "select") {
+      assertSelectOption(definition, state);
+    } else if (definition.kind !== "toggle") {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": only select and toggle states can be set directly`);
+    } else if (typeof state !== "boolean") {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}" takes true or false when setting state`);
+    }
+    if (record.state === state) return;
+    record.state = state;
+    this.#notify();
+  }
+
   log(): DevControlRun[] {
     return [...this.#log];
   }
@@ -155,21 +175,12 @@ export class DevControlsRegistry {
   async run(id: string, input?: JsonValue): Promise<DevControlRun> {
     const record = this.#record(id);
     const { definition } = record;
-    const frozenInput = input === undefined ? undefined : frozenJsonCopy(input);
-    if (input !== undefined && frozenInput === undefined) {
-      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": input must be JSON`);
-    }
+    const frozenInput = checkedInput(id, input);
     switch (definition.kind) {
       case "value":
         throw new DevControlError("not_runnable", `Iterbar dev control "${id}" is a read-only value and cannot run`);
       case "select":
-        if (typeof input !== "string" || !definition.options!.some((option) => option.id === input)) {
-          throw new DevControlError(
-            "invalid_option",
-            `Iterbar dev control "${id}" has no option ${JSON.stringify(frozenInput ?? null)}; `
-            + `its options are ${definition.options!.map((option) => option.id).join(", ")}`,
-          );
-        }
+        assertSelectOption(definition, frozenInput);
         break;
       case "toggle":
         if (input !== undefined && typeof input !== "boolean") {
@@ -501,6 +512,24 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
 
 /** The kinds whose state is the value their last run applied. */
 const STATEFUL_KINDS: ReadonlySet<DevControlKind> = new Set(["select", "toggle", "number", "date"]);
+
+function checkedInput(id: string, input: JsonValue | undefined): JsonValue | undefined {
+  if (input === undefined) return undefined;
+  const frozen = frozenJsonCopy(input);
+  if (frozen === undefined) {
+    throw new DevControlError("invalid_input", `Iterbar dev control "${id}": input must be JSON`);
+  }
+  return frozen;
+}
+
+function assertSelectOption(definition: ValidDefinition, input: JsonValue | undefined): asserts input is string {
+  if (takes(definition, input)) return;
+  throw new DevControlError(
+    "invalid_option",
+    `Iterbar dev control "${definition.id}" has no option ${JSON.stringify(input ?? null)}; `
+    + `its options are ${definition.options!.map((option) => option.id).join(", ")}`,
+  );
+}
 
 /** Why a number or date control refuses `input`, or `null` when it takes it. */
 function inputProblem(definition: ValidDefinition, input: JsonValue | undefined): string | null {
