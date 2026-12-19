@@ -61,15 +61,18 @@ export type ThreadEntry =
   | { kind: "owner"; key: string; text: string; at: string; label: string }
   | { kind: "agent"; key: string; text: string; at: string };
 
-/** The item's conversation in time order: the owner's decision comment and the agent's replies. */
+/**
+ * The item's conversation: the owner's decision comment first, then the agent's replies in time order. The
+ * comment leads because a changed decision gets a new timestamp even when its comment is the one replied to.
+ */
 export function itemThread(itemId: string, decision: ReviewDecision | undefined, replies: readonly ReviewReply[]): ThreadEntry[] {
-  const entries: ThreadEntry[] = replies
+  const agent: ThreadEntry[] = replies
     .filter((reply) => reply.itemId === itemId)
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id - right.id)
     .map((reply) => ({ kind: "agent", key: `reply-${reply.id}`, text: reply.text, at: reply.createdAt }));
-  if (decision?.comment?.trim()) {
-    entries.push({ kind: "owner", key: "comment", text: decision.comment, at: decision.decidedAt, label: decision.label });
-  }
-  return entries.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+  return decision?.comment?.trim()
+    ? [{ kind: "owner", key: "comment", text: decision.comment, at: decision.decidedAt, label: decision.label }, ...agent]
+    : agent;
 }
 
 /** The first undecided item after `itemId`, wrapping round; null when every other item is decided. */

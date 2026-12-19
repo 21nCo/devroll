@@ -1,24 +1,26 @@
 <script lang="ts">
   import type { ReviewDecision, ReviewRequestItem } from "diffpanel";
+  import { untrack } from "svelte";
   import type { DecisionChange } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { actionLabel } from "./model";
 
-  let { item, decision, locked, busy, error, onchange }: {
+  let { item, decision, locked, busy, error, draft, ondraft, onchange }: {
     item: ReviewRequestItem;
     decision: ReviewDecision | undefined;
     /** The review is submitted, or decisions cannot be sent from this page. */
     locked: boolean;
     busy: boolean;
     error: string | null;
+    /** The owner's unsaved comment for this item; null while the box shows the stored comment. */
+    draft: string | null;
+    ondraft: (text: string | null) => void;
     onchange: (change: DecisionChange) => void;
   } = $props();
 
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom" } as const;
 
   let hover = $state<string | null>(null);
-  // The comment draft starts from the stored comment and follows it until the owner types.
-  let draft = $state<string | null>(null);
   let refused = $state<string | null>(null);
   const stored = $derived(decision?.comment ?? "");
   const comment = $derived(draft ?? stored);
@@ -57,18 +59,33 @@
   function clear() {
     if (!decision || locked || busy) return;
     refused = null;
-    draft = null;
+    refocus = true;
+    // The draft stays: a refused clear keeps the decision, and after a clear the text is ready for the next choice.
     onchange({ type: "clear", itemId: item.id });
   }
 
-  // Once the stored comment catches up with the draft (the comment was saved), the draft follows it again.
+  // When the stored comment changes to what the owner typed (the comment was saved), the box follows it again.
+  // Only a change counts, so text typed while a save is in flight is never dropped.
+  let lastStored = untrack(() => stored);
   $effect(() => {
-    if (draft !== null && draft === stored) draft = null;
+    const now = stored;
+    if (now === lastStored) return;
+    lastStored = now;
+    if (untrack(() => draft) === now) ondraft(null);
+  });
+
+  // Clearing removes the focused Clear button: keep keyboard focus in the bar.
+  let group: HTMLElement | undefined = $state();
+  let refocus = false;
+  $effect(() => {
+    if (decision || !refocus) return;
+    refocus = false;
+    group?.querySelector<HTMLButtonElement>("button.act")?.focus();
   });
 </script>
 
 <div class="decide">
-  <div class="buttons" role="group" aria-label="Decision for {item.title}">
+  <div class="buttons" role="group" aria-label="Decision for {item.title}" bind:this={group}>
     {#each item.actions as action (action.id)}
       {@const chosen = decision?.actionId === action.id}
       <button
@@ -77,7 +94,8 @@
         class:chosen
         class:rec={action.id === item.recommended}
         aria-pressed={chosen}
-        disabled={locked || busy}
+        disabled={locked}
+        aria-disabled={busy || undefined}
         onmouseenter={() => (hover = action.id)}
         onmouseleave={() => (hover = null)}
         onfocus={() => (hover = action.id)}
@@ -90,7 +108,7 @@
       </button>
     {/each}
     {#if decision && !locked}
-      <button type="button" class="btn ghost sm clear" disabled={busy} onclick={clear}>Clear decision</button>
+      <button type="button" class="btn ghost sm clear" aria-disabled={busy || undefined} onclick={clear}>Clear decision</button>
     {/if}
   </div>
   {#if shownAction}
@@ -106,13 +124,14 @@
         disabled={locked}
         aria-invalid={refused !== null || commentMissing}
         oninput={(event) => {
-          draft = event.currentTarget.value;
-          if (draft.trim()) refused = null;
+          const text = event.currentTarget.value;
+          ondraft(text);
+          if (text.trim()) refused = null;
         }}
       ></textarea>
     </label>
     {#if commentChanged && !locked}
-      <button type="button" class="btn sm" disabled={busy || commentMissing} onclick={saveComment}>Save comment</button>
+      <button type="button" class="btn sm" disabled={commentMissing} aria-disabled={busy || undefined} onclick={saveComment}>Save comment</button>
     {/if}
   </div>
   {#if refused !== null}
@@ -133,11 +152,13 @@
   }
   .act:hover:not(:disabled) { border-color: var(--k); background: var(--k-soft); }
   .act.rec { border-color: var(--k); }
-  .act.chosen, .act.chosen:hover:not(:disabled) { background: var(--k); border-color: var(--k); color: #fff; }
+  /* The text tone of each kind keeps white labels at 4.5:1 or better. */
+  .act.chosen, .act.chosen:hover:not(:disabled) { background: var(--k-text); border-color: var(--k-text); color: #fff; }
+  .act[aria-disabled="true"] { cursor: progress; }
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
-  .chosen .recmark { background: rgb(255 255 255 / .22); color: #fff; }
+  .chosen .recmark { background: rgb(0 0 0 / .2); color: #fff; }
   .clear { margin-left: auto; }
   .outcome { color: var(--dp-fg); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

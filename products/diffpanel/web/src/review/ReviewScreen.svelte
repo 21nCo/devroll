@@ -27,20 +27,33 @@
   // An item that a new revision removed falls back to the first open item.
   const selected = $derived(items.some((item) => item.id === picked) ? picked : firstOpen());
   const item = $derived(items.find((entry) => entry.id === selected));
+  // Keep the fallback once it is shown, so deciding that item does not move the selection on.
+  $effect(() => {
+    if (selected !== picked) picked = selected;
+  });
 
   let busy = $state(false);
   let error = $state<{ itemId: string; message: string } | null>(null);
-  let split: HTMLElement | undefined = $state();
+  /** Unsaved comments by item, kept while the owner looks at other items. */
+  let drafts = $state<Record<string, string>>({});
+  let pane: HTMLElement | undefined = $state();
 
-  async function pick(itemId: string) {
+  function setDraft(itemId: string, text: string | null) {
+    const rest = Object.fromEntries(Object.entries(drafts).filter(([id]) => id !== itemId));
+    drafts = text === null ? rest : { ...rest, [itemId]: text };
+  }
+
+  /** Opens an item. From inside the detail, focus moves to the new item's title, since the old detail is gone. */
+  async function pick(itemId: string, fromDetail = false) {
     picked = itemId;
     error = null;
     await tick();
+    if (fromDetail) pane?.querySelector<HTMLElement>("#item-title")?.focus({ preventScroll: true });
     // Bring the item's start into view when the page has scrolled down into the previous item.
-    const scroller = split?.closest("main");
-    if (!split || !scroller) return;
-    const top = parseFloat(getComputedStyle(split).getPropertyValue("--pin-top")) || 0;
-    const gap = split.getBoundingClientRect().top - top;
+    const scroller = pane?.closest("main");
+    if (!pane || !scroller) return;
+    const top = parseFloat(getComputedStyle(pane).getPropertyValue("--pin-top")) || 0;
+    const gap = pane.getBoundingClientRect().top - top;
     if (gap < 0) scroller.scrollBy?.({ top: gap });
   }
 
@@ -68,11 +81,12 @@
   }
 </script>
 
-<div class="split" bind:this={split}>
+<div class="frame">
+<div class="split">
   <div class="listpane">
     <ItemList {review} {selected} onpick={pick} />
   </div>
-  <div class="detailpane">
+  <div class="detailpane" bind:this={pane}>
     {#if item}
       {#key item.id}
         <ItemDetail
@@ -82,8 +96,10 @@
           {locked}
           {busy}
           error={error?.itemId === item.id ? error.message : null}
+          draft={drafts[item.id] ?? null}
+          ondraft={(text) => setDraft(item.id, text)}
           onchange={change}
-          onpick={pick}
+          onpick={(itemId) => pick(itemId, true)}
         />
       {/key}
     {:else}
@@ -91,15 +107,18 @@
     {/if}
   </div>
 </div>
+</div>
 
 <style>
   /* The review header's progress bar pins at the top of the page; the list pins under it. */
+  /* The layout follows the width the shell leaves beside its sidebar, not the window's. */
+  .frame { container-type: inline-size; }
   .split { --pin-top: 56px; display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
   .listpane { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); }
   .listpane > :global(*) { flex: 1; min-height: 0; }
   .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }
   .detailpane > :global(*) { flex: 1; }
-  @media (max-width: 720px) {
+  @container (max-width: 720px) {
     .split { grid-template-columns: minmax(0, 1fr); }
     .listpane { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--dp-border); }
     .detailpane { padding: 14px 16px 0; min-height: 0; }

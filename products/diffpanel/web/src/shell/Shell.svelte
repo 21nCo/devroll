@@ -220,8 +220,10 @@
         <ReviewHeader {review} {stream} />
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
         {#key review.request.reviewId}
+          <!-- A decision's answer shows at once; the reload after it settles any change that raced with it. -->
           <ReviewScreen {review} client={decisions} onreload={() => reload()} onupdate={(next) => {
             if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision) review = { ...review, decisions: next };
+            reload();
           }} />
         {/key}
       {:else if reviewState === "missing"}

@@ -6,13 +6,15 @@
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, itemThread, nextOpen } from "./model";
 
-  let { review, item, decision, locked, busy, error, onchange, onpick }: {
+  let { review, item, decision, locked, busy, error, draft, ondraft, onchange, onpick }: {
     review: StoredReview;
     item: ReviewRequestItem;
     decision: ReviewDecision | undefined;
     locked: boolean;
     busy: boolean;
     error: string | null;
+    draft: string | null;
+    ondraft: (text: string | null) => void;
     onchange: (change: DecisionChange) => void;
     onpick: (itemId: string) => void;
   } = $props();
@@ -46,7 +48,7 @@
         </span>
       {/if}
     </div>
-    <h2 id="item-title">{item.title}</h2>
+    <h2 id="item-title" tabindex="-1">{item.title}</h2>
     {#if item.badges?.length || item.meta?.length || stale}
       <div class="row wrap">
         {#each item.badges ?? [] as badge, badgeIndex (badgeIndex)}<span class="chip">{badge}</span>{/each}
@@ -114,7 +116,7 @@
   <div class="evidence"></div>
 
   <footer>
-    <DecisionBar {item} {decision} {locked} {busy} {error} {onchange} />
+    <DecisionBar {item} {decision} {locked} {busy} {error} {draft} {ondraft} {onchange} />
     {#if !locked && nextId}
       <div class="row xs">
         <span class="grow"></span>
@@ -128,6 +130,7 @@
   .detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 100%; }
   header { display: grid; gap: 7px; }
   h2 { font-size: 19px; line-height: 1.3; }
+  h2:focus { outline: none; }
   .wrap { flex-wrap: wrap; }
   .body { display: grid; gap: 10px; }
   .summary { color: var(--dp-fg); white-space: pre-line; }
@@ -138,6 +141,7 @@
   .proposal .eyebrow { color: var(--dp-accent); }
   .related ul { margin: 4px 0 0; padding-left: 18px; }
   .links { display: grid; gap: 4px; }
+  .links .btn { white-space: normal; height: auto; min-height: 26px; text-align: left; }
   .thread { display: grid; gap: 6px; }
   .thread ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .thread li { padding: 8px 10px; border-radius: var(--dp-radius); border: 1px solid var(--dp-border); background: var(--dp-card); display: grid; gap: 3px; }

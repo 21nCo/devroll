@@ -15,19 +15,24 @@
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
 
   let scroller: HTMLElement | undefined = $state();
-  // Whenever the selection changes, its row scrolls into view inside the list.
+  // Whenever the selection changes, its row scrolls into view inside the list. Only the list scrolls, never
+  // the page around it, so opening a review leaves the owner at its header.
   $effect(() => {
     const id = selected;
     if (!scroller || id === null) return;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
-    row?.scrollIntoView?.({ block: "nearest" });
+    if (!row) return;
+    const box = scroller.getBoundingClientRect();
+    const at = row.getBoundingClientRect();
+    if (at.top < box.top) scroller.scrollTop -= box.top - at.top;
+    else if (at.bottom > box.bottom) scroller.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top);
   });
 </script>
 
 <nav class="list" aria-label="Items">
-  <div class="tabs" role="tablist" aria-label="Filter items">
+  <div class="tabs" role="group" aria-label="Show items">
     {#each FILTERS as { id, label } (id)}
-      <button type="button" role="tab" aria-selected={filter === id} class:on={filter === id} onclick={() => (filter = id)}>
+      <button type="button" aria-pressed={filter === id} class:on={filter === id} onclick={() => (filter = id)}>
         {label} <span class="n" data-testid="count-{id}">{counts[id]}</span>
       </button>
     {/each}

@@ -111,26 +111,38 @@ describe("item list", () => {
     expect(row("four").classList).toContain("k-stale");
     expect(row("one").classList).toContain("k-open");
 
-    await fireEvent.click(screen.getByRole("tab", { name: /^Decided/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Decided \d/ }));
     expect([...list().querySelectorAll("[data-item]")].map((element) => (element as HTMLElement).dataset.item)).toEqual(["two"]);
-    await fireEvent.click(screen.getByRole("tab", { name: /^Stale/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Stale \d/ }));
     expect([...list().querySelectorAll("[data-item]")].map((element) => (element as HTMLElement).dataset.item)).toEqual(["four"]);
-    await fireEvent.click(screen.getByRole("tab", { name: /^Open/ }));
+    expect(screen.getByRole("button", { name: /^Stale \d/ }).getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(screen.getByRole("button", { name: /^Open \d/ }));
     expect([...list().querySelectorAll("[data-item]")].map((element) => (element as HTMLElement).dataset.item)).toEqual(["one", "three", "four"]);
   });
 
-  it("selects the first open item, shows the picked one, and scrolls the selection into view", async () => {
-    const scrolled = vi.fn();
-    Element.prototype.scrollIntoView = scrolled;
+  it("selects the first open item and shows the picked one", async () => {
+    renderScreen();
+    expect(row("one").getAttribute("aria-current")).toBe("true");
+    await fireEvent.click(row("three"));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Sample item three");
+    expect(row("three").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("scrolls the selected row into view inside the list only", async () => {
+    renderScreen();
+    const scroller = list().querySelector<HTMLElement>(".scroll")!;
+    const rects = new Map<Element, { top: number; bottom: number }>([[scroller, { top: 0, bottom: 100 }]]);
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const rect = rects.get(this) ?? { top: 0, bottom: 0 };
+      return { ...rect, left: 0, right: 0, width: 0, height: rect.bottom - rect.top, x: 0, y: rect.top, toJSON: () => rect } as DOMRect;
+    };
     try {
-      renderScreen();
-      expect(row("one").getAttribute("aria-current")).toBe("true");
-      await fireEvent.click(row("three"));
-      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Sample item three");
-      expect(row("three").getAttribute("aria-current")).toBe("true");
-      await waitFor(() => expect(scrolled.mock.contexts.at(-1)).toBe(row("three")));
+      rects.set(row("four"), { top: 300, bottom: 340 });
+      await fireEvent.click(row("four"));
+      await waitFor(() => expect(scroller.scrollTop).toBe(240));
     } finally {
-      delete (Element.prototype as Partial<Element>).scrollIntoView;
+      Element.prototype.getBoundingClientRect = original;
     }
   });
 });
@@ -147,7 +159,7 @@ describe("detail", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Sample item three");
   });
 
-  it("renders the owner's comment and the agent's replies in time order", async () => {
+  it("renders the owner's comment first, then the agent's replies in time order", async () => {
     const review = stored({
       replies: [
         { id: 2, itemId: "one", text: "The sample is reworked now.", createdAt: "2026-12-16T12:00:00.000Z" },
@@ -164,7 +176,7 @@ describe("detail", () => {
     await fireEvent.click(row("one"));
     const thread = screen.getByRole("region", { name: "Replies" });
     expect(within(thread).getAllByRole("listitem").map((entry) => entry.querySelector("p")!.textContent))
-      .toEqual(["Which part should change?", "Keep the old name.", "The sample is reworked now."]);
+      .toEqual(["Keep the old name.", "Which part should change?", "The sample is reworked now."]);
     expect(within(thread).getAllByText(/sample-agent/)).toHaveLength(2);
     expect(within(thread).queryByText("A reply on another item.")).toBeNull();
   });
@@ -254,6 +266,68 @@ describe("decision bar", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
     expect(onreload).toHaveBeenCalledTimes(1);
     expect(action("Ship it").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps an unsaved comment while the owner looks at another item", async () => {
+    renderScreen();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Comment for the agent" }), { target: { value: "Half a thought." } });
+    await fireEvent.click(row("two"));
+    expect((screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement).value).toBe("");
+    await fireEvent.click(row("one"));
+    expect((screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement).value).toBe("Half a thought.");
+  });
+
+  it("keeps the edited comment when a clear is refused", async () => {
+    const review = stored();
+    const { client } = fakeDaemon(review);
+    renderScreen(review, client);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    vi.mocked(client.applyDecision).mockRejectedValueOnce(new ApiError(500, "Disk full"));
+    const comment = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(comment, { target: { value: "Not lost." } });
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not save: Disk full"));
+    expect(comment.value).toBe("Not lost.");
+    expect(action("Ship it").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps text typed while a comment save is in flight", async () => {
+    const review = stored();
+    const { client } = fakeDaemon(review);
+    renderScreen(review, client);
+    const comment = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(comment, { target: { value: "First." } });
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    let release!: () => void;
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.input(comment, { target: { value: "Second." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await fireEvent.input(comment, { target: { value: "First." } });
+    release();
+    await waitFor(() => expect(within(row("one")).queryByText("Ship it")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save comment" })).toBeTruthy());
+    expect(comment.value).toBe("First.");
+  });
+
+  it("keeps keyboard focus in the screen when deciding, clearing and moving on", async () => {
+    renderScreen();
+    action("Ship it").focus();
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    expect(document.activeElement).toBe(action("Ship it"));
+    within(bar()).getByRole("button", { name: "Clear decision" }).focus();
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(within(bar()).queryByRole("button", { name: "Clear decision" })).toBeNull());
+    await waitFor(() => expect(bar().contains(document.activeElement)).toBe(true));
+    await fireEvent.click(screen.getByRole("button", { name: /Next undecided/ }));
+    await waitFor(() => expect(document.activeElement?.id).toBe("item-title"));
+    expect(document.activeElement?.textContent).toBe("Sample item two");
   });
 
   it("is read-only once the review is submitted", () => {
