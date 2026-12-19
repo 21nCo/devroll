@@ -159,6 +159,9 @@ describe("each chart kind", () => {
     const runs = [...chart.querySelectorAll<HTMLElement>(".run")];
     expect(runs.map((run) => run.classList.contains("outside"))).toEqual([true, false]);
     expect(runs[0]!.querySelector(".time")!.textContent).toBe("15:00 · outside the window");
+    // At the right end the label sits left of the pin, inside the frame.
+    expect(runs.map((run) => run.querySelector(".at")!.classList.contains("flip"))).toEqual([true, true]);
+    expect(show(TIMELINE).querySelector(".run .at")!.classList.contains("flip")).toBe(false);
     expect(chartText(late)).toEqual(["late: ran at 15:00, outside the window", "on time: ran at 10:00"]);
   });
 
@@ -190,9 +193,10 @@ describe("each chart kind", () => {
     // Edges past the next column arc above the nodes, which move down to make room.
     const chart = show(skip);
     expect(chart.querySelector('[data-node="a"]')!.getAttribute("style")).toContain("top: 32px");
-    // Out through the gaps and along the lane above every node.
-    const d = chart.querySelector('[data-edge="a>c"]')!.getAttribute("d")!;
-    expect(d).toBe("M178,53 L189,53 Q195,53 195,47 L195,22 Q195,16 201,16 L425,16 Q431,16 431,22 L431,47 Q431,53 437,53 L448,53");
+    // Out through the gaps and along a lane above every node; each such edge has its own lane and gap tracks.
+    const path = (edge: string) => chart.querySelector(`[data-edge="${edge}"]`)!.getAttribute("d")!;
+    expect(path("a>c")).toBe("M178,53 L182,53 Q186,53 186,49 L186,12 Q186,8 190,8 L436,8 Q440,8 440,12 L440,49 Q440,53 444,53 L448,53");
+    expect(path("a>d")).toBe("M178,53 L187,53 Q191,53 191,49 L191,20 Q191,16 195,16 L655,16 Q659,16 659,20 L659,49 Q659,53 663,53 L672,53");
     expect(chart.querySelector('[data-node="b"]')!.getAttribute("title")).toBe("Build: step two");
     expect(chart.querySelector('[data-edge="a>b"]')!.getAttribute("d")).toBe("M178,53 C201,53 201,53 224,53");
   });

@@ -7,14 +7,17 @@
   // side. Arrowheads show each edge's direction.
   let { chart, from }: { chart: ChartOf<"graph">; from: string } = $props();
   const uid = $props.id();
-  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8, BACK = 28, LOOP = 24, STEP = NODE_W + COL_GAP;
+  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8, BACK = 28, LOOP = 24, STEP = NODE_W + COL_GAP, LANE = 8, SHIFT = 5;
   type Point = { x: number; y: number };
   const layout = $derived.by(() => {
     const { layers, back } = graphLayout(chart);
     const tallest = layers.reduce((most, layer) => Math.max(most, layer.length), 1);
     const depth = new Map(layers.flatMap((layer, li) => layer.map((id) => [id, li] as const)));
-    const skips = chart.edges.some((edge) => depth.get(edge.to)! - depth.get(edge.from)! > 1);
-    const top = skips ? BACK + 4 : 0;
+    // Each edge past the next column gets its own lane above the nodes and its own track through each gap, so two
+    // such edges never share a line.
+    const lanes = new Map<number, number>();
+    chart.edges.forEach((edge, index) => { if (depth.get(edge.to)! - depth.get(edge.from)! > 1) lanes.set(index, lanes.size); });
+    const top = lanes.size > 0 ? lanes.size * LANE + 16 : 0;
     const pos = new Map<string, Point>();
     layers.forEach((layer, li) => {
       const offset = ((tallest - layer.length) * (NODE_H + ROW_GAP)) / 2;
@@ -24,21 +27,22 @@
     const loops = chart.edges.some((edge) => edge.from === edge.to);
     const backs = chart.edges.some((edge, index) => back.has(index) && edge.from !== edge.to);
     return {
-      pos, nodesH, top,
+      pos, nodesH, top, lanes,
       w: Math.max(NODE_W, layers.length * (NODE_W + COL_GAP) - COL_GAP) + (loops ? LOOP + 4 : 0),
       h: top + nodesH + (backs ? BACK + 4 : 0),
     };
   });
-  function edgePath(a: Point, b: Point, self: boolean): string {
+  function edgePath(a: Point, b: Point, self: boolean, index: number): string {
     if (self) {
       const [x, top, bottom] = [a.x + NODE_W, a.y + NODE_H * 0.3, a.y + NODE_H * 0.7];
       return `M${x},${top} C${x + LOOP},${top - 10} ${x + LOOP},${bottom + 10} ${x},${bottom}`;
     }
-    if (b.x > a.x + STEP) {
-      // Past the next column: out into the gap after the source, up that gap to a lane above every node, across, and
-      // down the gap before the target. Gaps and the lane hold no boxes, so no node hides the edge.
-      const [y1, y2, lane, r] = [a.y + NODE_H / 2, b.y + NODE_H / 2, layout.top / 2, 6];
-      const [g1, g2] = [a.x + NODE_W + COL_GAP / 2 - 6, b.x - COL_GAP / 2 + 6];
+    const k = layout.lanes.get(index);
+    if (k !== undefined) {
+      // Past the next column: out into the gap after the source, up that gap to the edge's lane above every node,
+      // across, and down the gap before the target. Gaps and lanes hold no boxes, so no node hides the edge.
+      const [y1, y2, lane, r, shift] = [a.y + NODE_H / 2, b.y + NODE_H / 2, 8 + k * LANE, 4, (k * SHIFT) % (COL_GAP - 16)];
+      const [g1, g2] = [a.x + NODE_W + 8 + shift, b.x - 8 - shift];
       return `M${a.x + NODE_W},${y1} L${g1 - r},${y1} Q${g1},${y1} ${g1},${y1 - r} L${g1},${lane + r} Q${g1},${lane} ${g1 + r},${lane}`
         + ` L${g2 - r},${lane} Q${g2},${lane} ${g2},${lane + r} L${g2},${y2 - r} Q${g2},${y2} ${g2 + r},${y2} L${b.x},${y2}`;
     }
@@ -63,7 +67,7 @@
       <path
         data-edge="{edge.from}>{edge.to}"
         class="edge"
-        d={edgePath(layout.pos.get(edge.from)!, layout.pos.get(edge.to)!, edge.from === edge.to)}
+        d={edgePath(layout.pos.get(edge.from)!, layout.pos.get(edge.to)!, edge.from === edge.to, index)}
         marker-end="url(#{uid}-head)"
       />
     {/each}

@@ -22,7 +22,8 @@
     <ReportLink link={run.link} {from} cls="row run s-{run.status}{outside ? ' outside' : ''}">
       <span class="xs trunc name" title={run.label}>{run.label}</span>
       <span class="track">
-        <span class="at" style:left="{timelineAt(chart, run.time)}%">
+        <!-- Past the middle, the label sits left of the pin so it stays inside the frame. -->
+        <span class="at" class:flip={timelineAt(chart, run.time) > 50} style:left="{timelineAt(chart, run.time)}%">
           <span class="pin"><Icon name={runIcon(run.status)} size={10} /></span>
           <span class="xs time">{run.time}{run.status === "success" ? "" : ` ${runLabel(run.status).toLowerCase()}`}{outside ? " · outside the window" : ""}</span>
         </span>
@@ -43,6 +44,7 @@
   .track::before { content: ""; position: absolute; left: 0; right: -90px; top: 50%; border-top: 1px dashed var(--dp-border); }
   .name { color: var(--dp-strong); }
   .at { position: absolute; top: 50%; margin-top: -8px; display: inline-flex; align-items: center; gap: 5px; transform: translateX(-8px); white-space: nowrap; }
+  .at.flip { flex-direction: row-reverse; transform: translateX(calc(8px - 100%)); }
   .pin { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: #fff; background: var(--dp-ok); }
   .runs > :global(.s-partial .pin) { background: var(--dp-warn); }
   .runs > :global(.s-failed .pin) { background: var(--dp-danger); }
