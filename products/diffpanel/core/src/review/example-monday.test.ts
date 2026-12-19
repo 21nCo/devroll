@@ -87,8 +87,9 @@ describe("the Monday bundle example", () => {
     expect(carded.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("raises every decision item (at least two) from a report, with a decision block in the report that raised it", () => {
-    expect(decisions.length).toBeGreaterThanOrEqual(2);
+  it("raises every decision item (three) from a report, with a decision block in the report that raised it", () => {
+    // The main report's stats and decide section promise three.
+    expect(decisions.length).toBe(3);
     for (const item of decisions) {
       expect(item.fromReport, item.id).toBeTypeOf("string");
       const source = reportById.get(item.fromReport!);
@@ -125,7 +126,10 @@ describe("the Monday bundle example", () => {
           ...block.type === "list" ? block.items.flatMap((line) => line.id === undefined ? [] : [line.id]) : [],
         ]),
     );
-    const deepLinks = reports.flatMap((item) => blocksOf(item.report.blocks).flatMap(({ block }) => linksOf(block))
+    const deepLinks = reports.flatMap((item) => [
+      ...item.report.glance?.link ? [item.report.glance.link] : [],
+      ...blocksOf(item.report.blocks).flatMap(({ block }) => linksOf(block)),
+    ]
       .filter((link) => link.to !== undefined && link.to !== item.id && link.at !== undefined)
       .filter((link) => {
         const target = reportById.get(link.to!);
@@ -135,9 +139,21 @@ describe("the Monday bundle example", () => {
   });
 
   it("holds only synthetic data", () => {
-    const urls = raw.match(/https?:\/\/[^\s"()]+/gi) ?? [];
+    // Scan decoded string values, so JSON escapes cannot hide a URL or key.
+    const strings: string[] = [];
+    const collect = (value: unknown): void => {
+      if (typeof value === "string") strings.push(value);
+      else if (Array.isArray(value)) value.forEach(collect);
+      else if (typeof value === "object" && value !== null) Object.entries(value).forEach(([key, entry]) => {
+        strings.push(key);
+        collect(entry);
+      });
+    };
+    collect(JSON.parse(raw));
+    const decoded = strings.join("\n");
+    const urls = decoded.match(/https?:\/\/[^\s"()]+/gi) ?? [];
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) expect(new URL(url).hostname, url).toBe("example.test");
-    expect(raw).not.toMatch(/\b[A-Z][A-Z0-9]+-\d+\b/);
+    expect(decoded).not.toMatch(/\b[A-Z][A-Z0-9]+-\d+\b/);
   });
 });
