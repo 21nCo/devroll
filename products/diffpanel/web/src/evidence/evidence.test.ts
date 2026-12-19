@@ -503,6 +503,21 @@ describe("evidence model edge cases", () => {
     expect([view.additions, view.removals]).toEqual([1, 1]);
   });
 
+  it.each([
+    ["a non-diff row", "@@ -12,3 +12,3 @@\nfrom the old change.\n"],
+    ["an exhausted old line count", "@@ -12 +12,2 @@\n-old\n+new"],
+  ])("starts at the file headers after a quoted hunk with %s", (_reason, quote) => {
+    const view = diffView(`Subject: sample\n\n${quote}\n--- a/sample.ts\n+++ b/sample.ts\n@@ -1 +1 @@\n-a\n+b`);
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["meta", "meta", "hunk", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
+  it("counts header-like edits after context within a Subject-prefixed hunk", () => {
+    const view = diffView("Subject: sample\n\n@@ -1,2 +1,2 @@\n same\n--- old\n+++ new");
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "context", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
   it("keeps edits that follow a dash-space deletion in a Subject-prefixed excerpt", () => {
     const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n-- \n+tail");
     expect(view.lines.slice(-2)).toEqual([{ kind: "remove", text: "-- " }, { kind: "add", text: "+tail" }]);
