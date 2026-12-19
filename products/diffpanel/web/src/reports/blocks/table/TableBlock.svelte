@@ -14,9 +14,11 @@
   let sort = $state<TableSort | undefined>(undefined);
   let query = $state("");
   let section = $state<HTMLElement>();
+  // A live revision may drop the table's filter; a query typed before then no longer applies.
+  const active = $derived(block.filter ? query : "");
   const rows = $derived(sortRows(block, sort));
-  const shown = $derived(block.rows.filter((row) => matchesFilter(row, query)).length);
-  const filtering = $derived(query.trim() !== "");
+  const shown = $derived(block.rows.filter((row) => matchesFilter(row, active)).length);
+  const filtering = $derived(active.trim() !== "");
   const ariaSort = (column: number) =>
     sort?.column === column ? (sort.dir === "asc" ? "ascending" : "descending") : undefined;
   const arrow = (column: number) => (sort?.column === column ? (sort.dir === "asc" ? "↑" : "↓") : "↕");
@@ -55,7 +57,7 @@
     <span id="{uid}-title" class="title">{block.title}</span>
     <span class="grow"></span>
     {#if block.filter}
-      {#if filtering}<span class="muted count" data-count aria-live="polite">{shown} of {block.rows.length} rows</span>{/if}
+      <span class="muted count" data-count aria-live="polite">{filtering ? `${shown} of ${block.rows.length} rows` : ""}</span>
       <label class="filter">
         <Icon name="search" size={12} />
         <input type="search" placeholder="Filter {block.rows.length} rows" aria-label="Filter {block.title}" bind:value={query} data-filter />
@@ -84,13 +86,13 @@
             class="tone-{row.tone ?? 'none'}"
             class:linked={row.link !== undefined}
             id={row.id === undefined ? undefined : anchorId(from, row.id)}
-            hidden={!matchesFilter(row, query)}
+            hidden={!matchesFilter(row, active)}
             onclick={row.link ? followRow : undefined}
           >
             {#each row.cells as cell, index (index)}
               <td class:right={block.columns[index]?.align === "right"} class:first={index === 0} data-v={exportValue(row, index, block.columns[index]?.sort)}>
                 {#if index === 0 && row.link}
-                  <ReportLink link={row.link} {from}>{cell}</ReportLink>{#if row.link.url === undefined}<span class="go" aria-hidden="true"><Icon name="arrowRight" size={11} /></span>{/if}
+                  <ReportLink link={row.link} {from}>{cell.trim() === "" ? (row.link.url === undefined ? "Open" : "Link") : cell}</ReportLink>{#if row.link.url === undefined}<span class="go" aria-hidden="true"><Icon name="arrowRight" size={11} /></span>{/if}
                 {:else}{cell}{/if}
               </td>
             {/each}
@@ -99,7 +101,7 @@
         {#if block.rows.length === 0}
           <tr><td colspan={block.columns.length} class="muted">No rows.</td></tr>
         {:else if shown === 0}
-          <tr data-empty><td colspan={block.columns.length} class="muted">No rows match “{query.trim()}”.</td></tr>
+          <tr data-empty><td colspan={block.columns.length} class="muted">No rows match “{active.trim()}”.</td></tr>
         {/if}
       </tbody>
     </table>

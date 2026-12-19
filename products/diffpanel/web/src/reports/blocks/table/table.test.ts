@@ -45,8 +45,8 @@ afterEach(cleanup);
 
 describe("table model", () => {
   it("reads the number in a cell, or none", () => {
-    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", "", "—", "n/a"].map(parseNumber))
-      .toEqual([1204, -3.5, 12, -2, 1000, undefined, undefined, undefined]);
+    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", ".5 s", "-.25", "12, 14", "", "—", "n/a"].map(parseNumber))
+      .toEqual([1204, -3.5, 12, -2, 1000, 0.5, -0.25, 12, undefined, undefined, undefined]);
   });
 
   it("uses a row's sort key for number columns, falling back to the cell", () => {
@@ -75,6 +75,8 @@ describe("table model", () => {
     expect(matchesFilter(TABLE.rows[2]!, "OTHER")).toBe(true);
     expect(matchesFilter(TABLE.rows[2]!, "alpha")).toBe(false);
     expect(matchesFilter(TABLE.rows[2]!, "  ")).toBe(true);
+    expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδος")).toBe(true);
+    expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδoς")).toBe(false);
   });
 });
 
@@ -115,7 +117,7 @@ describe("the table block", () => {
   it("narrows rows with the filter, ignoring case, and shows a count", async () => {
     const table = show(TABLE);
     const filter = within(table).getByRole("searchbox", { name: "Filter Repositories" });
-    expect(table.querySelector("[data-count]")).toBeNull();
+    expect(table.querySelector("[data-count]")!.textContent).toBe("");
     await fireEvent.input(filter, { target: { value: "OTHER team" } });
     expect(firstCells(table)).toEqual(["gamma", ""]);
     expect(table.querySelector("[data-count]")!.textContent).toBe("2 of 5 rows");
@@ -127,7 +129,7 @@ describe("the table block", () => {
     expect(within(table).getByText("No rows match “nothing like this”.")).toBeTruthy();
     await fireEvent.input(filter, { target: { value: "" } });
     expect(firstCells(table)).toHaveLength(5);
-    expect(table.querySelector("[data-count]")).toBeNull();
+    expect(table.querySelector("[data-count]")!.textContent).toBe("");
   });
 
   it("has no filter box unless the table asks for one", () => {
@@ -188,6 +190,24 @@ describe("the table block", () => {
     const rows = [...show(TABLE).querySelectorAll<HTMLTableRowElement>("tbody tr")];
     expect(rows.map((row) => row.cells[1]!.dataset.v)).toEqual(["1204", "", "9", "-3", ""]);
     expect(rows.map((row) => row.cells[0]!.dataset.v)).toEqual(["beta", "Alpha", "gamma", "", "delta"]);
+  });
+
+  it("stops filtering when a revision turns the table's filter off", async () => {
+    const item = report([TABLE]);
+    const view = render(ReportDetail, { item, items: [item, OTHER] });
+    const table = () => view.container.querySelector<HTMLElement>('[data-block="table"]')!;
+    await fireEvent.input(within(table()).getByRole("searchbox"), { target: { value: "alpha" } });
+    expect(firstCells(table())).toEqual(["Alpha"]);
+    const revised = report([{ ...TABLE, filter: false }]);
+    await view.rerender({ item: revised, items: [revised, OTHER] });
+    expect(within(table()).queryByRole("searchbox")).toBeNull();
+    expect(firstCells(table())).toHaveLength(5);
+  });
+
+  it("names a linked row whose first cell is blank", () => {
+    const table = show({ ...TABLE, rows: [{ cells: [" ", "1", "x"], link: { to: "other" } }, { cells: ["", "2", "y"], link: { url: "https://example.com/y" } }] });
+    expect(within(table).getByRole("link", { name: "Open" })).toBeTruthy();
+    expect(within(table).getByRole("link", { name: "Link" })).toBeTruthy();
   });
 
   it("says when a table has no rows", () => {

@@ -11,11 +11,12 @@ export interface TableSort { readonly column: number; readonly dir: SortDir }
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
 /**
- * The number in a cell such as "1,204", "-3.5%", "12 ms" or "−2" (a typographic minus); undefined when the cell has
- * none, so it sorts as empty.
+ * The first number in a cell such as "1,204", "-3.5%", ".5 s", "12 ms" or "−2" (a typographic minus); undefined when
+ * the cell has none, so it sorts as empty. Separators count only between digits, so "12, 14" reads as 12.
  */
 export function parseNumber(cell: string): number | undefined {
-  const match = /[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?/i.exec(cell.replace(/[,_\s]/g, "").replace(/−/g, "-"));
+  const digits = cell.replace(/(\d)[,_](?=\d)/g, "$1").replace(/−/g, "-");
+  const match = /[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/i.exec(digits);
   if (!match) return undefined;
   const value = Number(match[0]);
   return Number.isFinite(value) ? value : undefined;
@@ -34,9 +35,12 @@ export function sortKey(row: TableRow, column: number, kind: SortKind): number |
 
 /** Whether a row has a cell holding `query`, ignoring case. A blank query matches every row. */
 export function matchesFilter(row: TableRow, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  return needle === "" || row.cells.some((cell) => cell.toLowerCase().includes(needle));
+  const needle = fold(query.trim());
+  return needle === "" || row.cells.some((cell) => fold(cell).includes(needle));
 }
+
+/** Text without case for matching; final sigma counts as sigma, since "Σ" lowercases to "σ". */
+const fold = (text: string): string => text.toLowerCase().replace(/ς/g, "σ");
 
 /**
  * The rows in display order: sorted by the column when there is one, ties kept in the agent's order, and empty values
