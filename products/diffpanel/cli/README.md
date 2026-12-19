@@ -38,6 +38,9 @@ whole repository at a ref (`--repo [ref]`); with none of these it picks one auto
 
 The library lives in `~/Library/Application Support/Diffpanel` on macOS; set `DIFFPANEL_HOME` to use another folder.
 
+Start `diffpanel serve` and open the localhost URL it prints. The review app lists review requests sent over MCP
+and lets you read reports, make decisions and submit them from your browser.
+
 Set a read-only Linear API key in `DIFFPANEL_LINEAR_API_KEY` before `diffpanel serve` so reviews can tell when a Linear issue changed after an item was written. Without it, Linear bases show as not re-checked, never stale.
 
 ## License
