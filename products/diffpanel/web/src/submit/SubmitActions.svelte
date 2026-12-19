@@ -28,9 +28,12 @@
   let confirmSubmit = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
+  /** The error is a refusal because the review changed. */
+  let conflicted = false;
   let restButton: HTMLButtonElement | undefined = $state();
   let submitButton: HTMLButtonElement | undefined = $state();
   let reopenButton: HTMLButtonElement | undefined = $state();
+  let jsonButton: HTMLButtonElement | undefined = $state();
   let popover: HTMLElement | undefined = $state();
   /** The revision the open confirmation was shown for. */
   let shownFor = $state<number | null>(null);
@@ -38,10 +41,10 @@
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
   // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss();
+    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
   });
   $effect(() => {
-    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) dismiss();
+    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
@@ -55,10 +58,14 @@
     lastState = state;
   });
 
-  function dismiss() {
+  /**
+   * Closes the open confirmation. A refusal it just got because the review changed stays on as the bar's message,
+   * so a closing sheet never reads as a success.
+   */
+  function dismiss(keepConflict = false) {
     confirmRest = false;
     confirmSubmit = false;
-    error = null;
+    if (!(keepConflict && conflicted)) error = null;
     void refocus();
   }
 
@@ -66,21 +73,26 @@
   async function refocus() {
     await tick();
     if (document.activeElement && document.activeElement !== document.body) return;
-    const target = [reopenButton, submitButton, restButton].find((button) => button?.isConnected && !button.disabled);
+    const target = [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
   }
 
-  async function send(change: ReviewChange): Promise<boolean> {
+  /** Sends a review change. A failure shows only while the confirmation that sent it is still open. */
+  async function send(change: ReviewChange, stillShown: () => boolean = () => true): Promise<boolean> {
     if (!client || busy) return false;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
+    conflicted = false;
     try {
       onupdate(await client.applyDecision(reviewId, revision, change));
       return true;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
-      error = message;
+      if (stillShown()) {
+        error = message;
+        conflicted = conflict;
+      }
       if (conflict) onreload();
       return false;
     } finally {
@@ -94,6 +106,8 @@
     error = null;
     if (!confirmRest) return;
     shownFor = review.request.revision;
+    // The drawer would cover the confirmation.
+    if (json) onjson();
     await tick();
     popover?.querySelector<HTMLButtonElement>("button.primary")?.focus();
   }
@@ -107,7 +121,8 @@
   }
 
   async function acceptRest() {
-    if (await send({ type: "accept-rest" })) await closeRest();
+    // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
+    if (await send({ type: "accept-rest" }, () => confirmRest) && confirmRest) await closeRest();
   }
 
   function openSubmit() {
@@ -125,7 +140,7 @@
   }
 
   async function submit() {
-    if (!decidedCount || !(await send({ type: "submit" }))) return;
+    if (!decidedCount || !(await send({ type: "submit" }, () => confirmSubmit))) return;
     confirmSubmit = false;
     // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
     await refocus();
@@ -153,7 +168,7 @@
 <svelte:window onclick={onwindowclick} onkeydowncapture={onwindowkeydown} />
 
 <div class="actions">
-  <button type="button" class="btn ghost sm" data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
+  <button type="button" class="btn ghost sm" bind:this={jsonButton} data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>
   {#if client}
