@@ -8,7 +8,9 @@ export class HostSession {
   preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
   editorError = $state<string | null>(null);
-  folderError = $state<string | null>(null);
+  folderReadError = $state<string | null>(null);
+  folderSaveError = $state<string | null>(null);
+  folderError = $derived(this.folderSaveError ?? this.folderReadError);
   editorBusy = $state(false);
   folderBusy = $state(false);
 
@@ -25,7 +27,7 @@ export class HostSession {
     return this.updateHost(async () => {
       const [host, settings] = await Promise.all([this.client.getHost(), this.client.getSettings()]);
       this.preferredEditor = settings.editor;
-      return host;
+      return { ...host, currentEditor: settings.currentEditor };
     });
   }
 
@@ -68,18 +70,23 @@ export class HostSession {
   }
 
   setFolder(repository: string, folder: string) {
-    return this.updateFolders(() => this.client.setFolder(repository, folder));
+    return this.updateFolders(() => this.client.setFolder(repository, folder), "folderSaveError");
   }
 
-  private async updateFolders(load: () => Promise<{ repositories: RepositoryFolder[] }>): Promise<boolean> {
+  private async updateFolders(
+    load: () => Promise<{ repositories: RepositoryFolder[] }>,
+    errorField: "folderReadError" | "folderSaveError" = "folderReadError",
+  ): Promise<boolean> {
     if (this.folderBusy) return false;
     this.folderBusy = true;
-    this.folderError = null;
+    this[errorField] = null;
     try {
       this.repositories = (await load()).repositories;
+      // A successful write also returns a fresh repository report.
+      this.folderReadError = null;
       return true;
     } catch (error) {
-      this.folderError = message(error);
+      this[errorField] = message(error);
       return false;
     } finally {
       this.folderBusy = false;

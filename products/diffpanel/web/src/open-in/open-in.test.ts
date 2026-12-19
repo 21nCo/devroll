@@ -139,12 +139,18 @@ describe("Settings from a review", () => {
       const client: ReviewClient = { listReviews: async () => [], getReview: async () => review, watch: () => () => {} };
       const missing = { repository, folder: null, source: null };
       let current = host;
+      let earlierScan: HostInfo | undefined;
+      let completeRejectedSave: (() => void) | undefined;
       let preferred: HostInfo["currentEditor"] = null;
       let folders: { repositories: { repository: string; folder: string | null; source: string | null }[] } = {
         repositories: [missing],
       };
       const fetcher = vi.fn<typeof fetch>(async (url, init) => {
-        if (url === "/api/host") return Response.json(current);
+        if (url === "/api/host") {
+          const scanned = earlierScan ?? current;
+          earlierScan = undefined;
+          return Response.json(scanned);
+        }
         if (url === "/api/host/rescan") {
           current = { ...current, scannedAt: "2026-12-10T10:15:00Z" };
           return Response.json(current);
@@ -159,6 +165,10 @@ describe("Settings from a review", () => {
         if (url === "/api/repositories") return Response.json(folders);
         if (url === "/api/repositories/folder") {
           const { repository, folder } = JSON.parse(String(init?.body));
+          if (folder === "relative") {
+            await new Promise<void>((resolve) => (completeRejectedSave = resolve));
+            return Response.json({ error: { message: "Expected an absolute folder path" } }, { status: 400 });
+          }
           folders = { repositories: folders.repositories.map((entry) => entry.repository === repository ? { ...entry, folder, source: "set" } : entry) };
           return Response.json(folders);
         }
@@ -210,11 +220,30 @@ describe("Settings from a review", () => {
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/initial/src/main.ts:7");
 
-      await changeFolder("Change", "/work/other");
+      await fireEvent.click(row.getByRole("button", { name: "Change" }));
+      const folderInput = row.getByRole("textbox", { name: `Folder for ${repository}` });
+      const form = folderInput.closest("form")!;
+      await fireEvent.input(folderInput, { target: { value: "relative" } });
+      await fireEvent.submit(form);
+      await waitFor(() => expect(completeRejectedSave).toBeTypeOf("function"));
+      const loads = () => fetcher.mock.calls.filter(([url]) => url === "/api/repositories").length;
+      const initialLoads = loads();
+      await fireEvent.focus(window);
+      completeRejectedSave!();
+      await waitFor(() => expect(loads()).toBeGreaterThan(initialLoads));
+      expect(settings.getByRole("alert").textContent).toContain("Expected an absolute folder path");
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/initial/src/main.ts:7");
+
+      await fireEvent.input(folderInput, { target: { value: "/work/other" } });
+      await fireEvent.submit(form);
+      await row.findByText("/work/other");
+      expect(settings.queryByRole("alert")).toBeNull();
       await fireEvent.click(settings.getByRole("button", { name: "Close Settings" }));
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/other/src/main.ts:7");
 
+      earlierScan = current;
       current = { ...current, currentEditor: "cursor" };
       preferred = "cursor";
       folders = { repositories: [{ repository, folder: "/work/another-tab", source: "set" }] };
