@@ -342,6 +342,48 @@ describe("refusals that race a reload", () => {
     expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
   });
 
+  it("shows another tab's submit refusal when the submitted state streams in first", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new ApiError(409, "Already submitted", "review_submitted"));
+    }));
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(refuse).toBeTypeOf("function"));
+    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+    if (!result.ok) throw new Error(result.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions });
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    refuse();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
+    // Another tab reopens later: the old refusal no longer applies.
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current });
+    daemon.progress({ itemId: "three", status: "working", note: null });
+    await waitFor(() => expect(screen.queryByTestId("submitted-view")).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops a revision refusal once another tab later submits", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new ApiError(409, "Stale revision", "invalid_revision"));
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(within(sheet()).getByRole("alert")).toBeTruthy());
+    // The reload kept the review open; much later another tab submits it.
+    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+    if (!result.ok) throw new Error(result.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions });
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("still explains a refused submit when the new revision lands first", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick } from "svelte";
-  import type { DecisionClient, ReviewChange, StoredReview } from "../lib/api";
+  import { ApiError, type DecisionClient, type ReviewChange, type StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
@@ -30,8 +30,12 @@
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
-  /** The refusal outlasts the next change of the review's state: a submit from another tab is what refused it. */
+  /**
+   * The refusal outlasts the next change of the review's state: a submit or reopen from elsewhere refused it, and
+   * the reload it starts shows that change. Set only while that change has not shown yet.
+   */
   let keepThroughState = false;
+  const STATE_CONFLICTS = new Set(["review_submitted", "review_open"]);
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
    * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
@@ -91,6 +95,7 @@
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
+    const stateAtSend = review.decisions.state;
     busy = true;
     error = null;
     conflicted = false;
@@ -103,7 +108,8 @@
       if (stillShown()) {
         error = message;
         conflicted = conflict;
-        keepThroughState = conflict;
+        keepThroughState = failure instanceof ApiError && STATE_CONFLICTS.has(failure.code ?? "") &&
+          review.decisions.state === stateAtSend;
       }
       if (conflict) onreload();
       return false;
