@@ -30,6 +30,8 @@
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
+  /** The refusal outlasts the next change of the review's state: a submit from another tab is what refused it. */
+  let keepThroughState = false;
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
    * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
@@ -57,7 +59,8 @@
   $effect(() => {
     const state = review.decisions.state;
     if (lastState !== null && state !== lastState) {
-      error = null;
+      if (keepThroughState) keepThroughState = false;
+      else error = null;
       void refocus();
     }
     lastState = state;
@@ -91,6 +94,7 @@
     busy = true;
     error = null;
     conflicted = false;
+    keepThroughState = false;
     try {
       onupdate(await client.applyDecision(reviewId, revision, change));
       return true;
@@ -99,6 +103,7 @@
       if (stillShown()) {
         error = message;
         conflicted = conflict;
+        keepThroughState = conflict;
       }
       if (conflict) onreload();
       return false;

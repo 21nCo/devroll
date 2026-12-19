@@ -190,7 +190,10 @@ describe("submit", () => {
     await fireEvent.click(submitButton());
     expect(within(sheet()).getByRole("heading", { name: "Submit 2 decisions" })).toBeTruthy();
     const listed = screen.getByTestId("submit-open");
-    expect(listed.textContent).toContain("3 items stay open");
+    expect(listed.textContent).toContain("3 items stay open and undecided");
+    // Nothing brings them back by itself: the owner reopens the review to decide them.
+    expect(listed.textContent).toContain("reopen this review to decide them");
+    expect(listed.textContent).not.toContain("next revision");
     expect(within(listed).getAllByRole("listitem").map((item) => item.textContent!.replace(/\s+/g, " ").trim()))
       .toEqual(["Sample item three · stale", "Sample item four", "Sample item five"]);
     expect(screen.getByTestId("summary").textContent).toBe("2 of 5 decided: 1 ship it, 1 drop it; 3 still open.");
@@ -321,6 +324,24 @@ describe("submit", () => {
 });
 
 describe("refusals that race a reload", () => {
+  it("keeps the refusal visible when another tab submitted first", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    // Another tab submitted the review before this tab's submit arrived.
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+      if (!result.ok) throw new Error(result.reason);
+      vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions });
+      throw new ApiError(409, "Already submitted", "review_submitted");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+  });
+
   it("still explains a refused submit when the new revision lands first", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");
@@ -399,6 +420,26 @@ describe("progress in the submitted view", () => {
     const row = screen.getByTestId("submitted-view").querySelector('[data-submitted-item="one"]')!;
     expect(row.textContent).toContain("Shipped in the sample branch.");
     expect(screen.queryByTestId("progress-two")).toBeNull();
+  });
+});
+
+describe("pinned header", () => {
+  it("pins the item list under the bar's rendered height when its actions wrap", async () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) { observers.push(() => this.callback()); }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      await open(fakeDaemon());
+      const bar = screen.getByTestId("progress").closest<HTMLElement>(".bar")!;
+      Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 104 });
+      for (const notify of observers) notify();
+      await waitFor(() => expect(document.querySelector("main")!.style.getPropertyValue("--dp-bar-height")).toBe("104px"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

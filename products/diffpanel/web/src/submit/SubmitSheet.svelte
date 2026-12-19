@@ -49,7 +49,7 @@
   <p class="sm muted">The agent has been getting each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
   {#if listed.open.length}
     <div class="note sm" data-testid="submit-open">
-      <p><Icon name="warning" size={14} /> {listed.open.length === 1 ? "1 item stays" : `${listed.open.length} items stay`} open. The agent brings {listed.open.length === 1 ? "it" : "them"} back in the next revision.</p>
+      <p><Icon name="warning" size={14} /> {listed.open.length === 1 ? "1 item stays" : `${listed.open.length} items stay`} open and undecided. Submitting does not send {listed.open.length === 1 ? "it" : "them"} back to you: reopen this review to decide {listed.open.length === 1 ? "it" : "them"}.</p>
       <ul>{#each listed.open as item (item.id)}<li>{item.title}{#if listed.stale.includes(item)}<span class="muted">{" · stale"}</span>{/if}</li>{/each}</ul>
     </div>
   {/if}

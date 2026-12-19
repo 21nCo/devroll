@@ -4,12 +4,23 @@
   import { DECISION_KINDS, formatDateTime, originSource, reviewProgress } from "../lib/review";
   import Icon from "./Icon.svelte";
 
-  let { review, stream = "connecting", actions }: {
+  let { review, stream = "connecting", actions, barHeight = $bindable(56) }: {
     review: StoredReview;
     stream?: StreamStatus;
     /** The review's own actions, at the end of the pinned bar. */
     actions?: Snippet;
+    /** The pinned bar's rendered height: it grows when its actions wrap, and what pins under it moves down. */
+    barHeight?: number;
   } = $props();
+
+  let bar: HTMLElement | undefined = $state();
+  $effect(() => {
+    const element = bar;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => (barHeight = element.offsetHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
 
   const request = $derived(review.request);
   const progress = $derived(reviewProgress(review));
@@ -47,7 +58,7 @@
   {/if}
 </header>
 
-<div class="bar">
+<div class="bar" bind:this={bar}>
   <div class="progress">
     <div class="meter" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.decided} aria-label="Items decided">
       {#each DECISION_KINDS as kind (kind)}

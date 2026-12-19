@@ -45,6 +45,7 @@
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
   let json = $state(false);
+  let barHeight = $state(56);
 
   const activeId = $derived(route.kind === "review" ? route.reviewId : null);
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -248,14 +249,14 @@
 
 <div class="app">
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
-  <main bind:this={mainPane}>
+  <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
       {#if reviewState === "ready" && review}
         {@const shown = review}
-        <ReviewHeader review={shown} {stream}>
+        <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
               <SubmitActions review={shown} client={decisions} {json} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
