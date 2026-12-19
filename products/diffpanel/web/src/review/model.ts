@@ -19,7 +19,7 @@ export interface ItemGroup {
   items: ReviewDecisionItem[];
 }
 
-/** The items that ask for a decision. Report items are read-only and not part of this screen. */
+/** The items that ask for a decision. Reports have their own list and receipts. */
 export function decisionItems(review: StoredReview): ReviewDecisionItem[] {
   return review.request.items.filter(isDecisionItem);
 }
@@ -51,12 +51,21 @@ export function filterCounts(review: StoredReview): Record<ItemFilter, number> {
   return counts;
 }
 
-/** The request's groups in order, each with its items in request order. Empty groups are left out. */
+/** The request's groups in order, with linked decisions following their reports' order in each group. */
 export function groupItems(review: StoredReview): ItemGroup[] {
   const items = decisionItems(review);
+  const rank = new Map(review.request.items.filter((item) => item.type === "report").map(({ id }, index) => [id, index]));
+  const reportOrder = ({ fromReport }: ReviewDecisionItem) => (fromReport === undefined ? rank.size : rank.get(fromReport) ?? rank.size);
   return review.request.groups
-    .map((group) => ({ ...group, items: items.filter((item) => item.group === group.id) }))
+    .map((group) => ({ ...group, items: items.filter((item) => item.group === group.id).sort((a, b) => reportOrder(a) - reportOrder(b)) }))
     .filter((group) => group.items.length > 0);
+}
+
+/** Mixed reviews use the same report-relative order for the list, initial selection and decision positions. */
+export function decisionsInListOrder(review: StoredReview): ReviewDecisionItem[] {
+  return review.request.items.some((item) => item.type === "report")
+    ? groupItems(review).flatMap((group) => group.items)
+    : decisionItems(review);
 }
 
 export function actionLabel(item: ReviewDecisionItem, actionId: string): string {
