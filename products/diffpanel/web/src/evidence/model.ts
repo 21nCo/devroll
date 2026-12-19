@@ -1,0 +1,345 @@
+import type { ReviewDecisionItem } from "diffpanel";
+
+// Pure helpers behind the evidence blocks. Everything here returns plain strings and numbers; the components render
+// them as text, so nothing from a request is ever interpreted as HTML.
+
+export type Evidence = NonNullable<ReviewDecisionItem["evidence"]>[number];
+export type CodeEvidence = Extract<Evidence, { type: "code" }>;
+export type DiffEvidence = Extract<Evidence, { type: "diff" }>;
+export type IssuesEvidence = Extract<Evidence, { type: "issues" }>;
+
+/** The most lines a diff block draws; the rest is counted and left to the linked source. */
+export const MAX_DIFF_LINES = 400;
+
+const LINE_BREAK = /\r\n|\r|\n/;
+
+/** Only http and https links leave the page; anything else is shown without a link. */
+export function safeHref(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Splits text into lines; a final line terminator ends the last line without starting another. */
+export function splitLines(text: string): string[] {
+  return text.replace(/(?:\r\n|\r|\n)$/, "").split(LINE_BREAK);
+}
+
+export interface CodeLine {
+  number: number;
+  text: string;
+  focus: boolean;
+}
+
+/** The excerpt's lines numbered from `startLine`, each marked when it is one of the focus lines. */
+export function codeLines(code: CodeEvidence): CodeLine[] {
+  const focus = new Set(code.focusLines ?? []);
+  return splitLines(code.excerpt).map((text, index) => {
+    const number = code.startLine + index;
+    return { number, text, focus: focus.has(number) };
+  });
+}
+
+/** "L12" or "L12–L20". */
+export function lineRange(code: Pick<CodeEvidence, "startLine" | "endLine">): string {
+  return code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}–L${code.endLine}`;
+}
+
+/** A commit shortened for display; a ref that is not a hex hash is shown whole. */
+export function shortCommit(commit: string): string {
+  return /^[0-9a-f]{12,64}$/i.test(commit) ? commit.slice(0, 9) : commit;
+}
+
+const GITHUB_REPO = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+
+export interface CodeLink {
+  href: string;
+  /** "GitHub" when the link goes to github.com, else "Source". */
+  label: string;
+}
+
+/** The code's own URL, or a GitHub blob link built from an `owner/name` repo, the commit and the line range. */
+export function codeLink(code: CodeEvidence): CodeLink | undefined {
+  const own = safeHref(code.url);
+  if (own) return { href: own, label: new URL(own).hostname === "github.com" ? "GitHub" : "Source" };
+  const match = code.repo ? GITHUB_REPO.exec(code.repo.trim()) : null;
+  if (!match) return undefined;
+  try {
+    const path = code.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    const lines = code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}-L${code.endLine}`;
+    return { href: `https://github.com/${match[1]}/${match[2]}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
+  } catch {
+    // A lone surrogate cannot be encoded; the excerpt still renders, without a link.
+    return undefined;
+  }
+}
+
+export type DiffLineKind = "add" | "remove" | "hunk" | "meta" | "context";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
+export interface DiffView {
+  lines: DiffLine[];
+  additions: number;
+  removals: number;
+  /** Lines past MAX_DIFF_LINES that are not drawn. */
+  hidden: number;
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+
+/**
+ * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
+ * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
+ * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. Lines
+ * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
+ * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
+ */
+export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
+  // Patches split on line feeds only: a carriage return inside a line is content.
+  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
+  const firstHunk = all.findIndex((text) => text.startsWith("@@"));
+  let additions = 0;
+  let removals = 0;
+  // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
+  let oldLeft: number | null = null;
+  let newLeft: number | null = null;
+  let afterOldHeader = false;
+  const inHunk = () => oldLeft !== null && newLeft !== null && (oldLeft > 0 || newLeft > 0);
+  const lines = all.map((text, index): DiffLine => {
+    const afterOld = afterOldHeader;
+    afterOldHeader = false;
+    if (text.startsWith("@@")) {
+      const counts = HUNK.exec(text);
+      oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
+      newLeft = counts ? Number(counts[2] ?? 1) : Infinity;
+      return { kind: "hunk", text };
+    }
+    if (!inHunk()) {
+      if (text.startsWith("--- ") && all[index + 1]?.startsWith("+++ ")) {
+        afterOldHeader = true;
+        return { kind: "meta", text };
+      }
+      if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
+      // Before the first hunk of a patch that has one, everything is preamble (a commit message, a `---` separator).
+      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
+      // The `-- ` line that opens a format-patch signature, after the last hunk.
+      if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
+    } else if (text.startsWith("diff ")) {
+      oldLeft = newLeft = null;
+      return { kind: "meta", text };
+    }
+    if (text.startsWith("+")) {
+      additions += 1;
+      if (newLeft !== null) newLeft -= 1;
+      return { kind: "add", text };
+    }
+    if (text.startsWith("-")) {
+      removals += 1;
+      if (oldLeft !== null) oldLeft -= 1;
+      return { kind: "remove", text };
+    }
+    if (text.startsWith("\\")) return { kind: "meta", text };
+    if (oldLeft !== null) oldLeft -= 1;
+    if (newLeft !== null) newLeft -= 1;
+    return { kind: "context", text };
+  });
+  return { lines: lines.slice(0, limit), additions, removals, hidden: Math.max(0, lines.length - limit) };
+}
+
+export type Tone = "neutral" | "muted" | "danger";
+
+/** Mermaid's arrow heads: `->>` filled, `->` none, `-)` open (async), `-x` cross, `<<->>` filled at both ends. */
+export type ArrowHead = "filled" | "none" | "open" | "cross" | "both";
+
+export interface SequenceParticipant {
+  id: string;
+  label: string;
+}
+
+export type SequenceRow =
+  | { kind: "message"; from: number; to: number; text: string; tone: Tone; dashed: boolean; head: ArrowHead }
+  | { kind: "note"; from: number; to: number; text: string }
+  /** The start of a block (`alt`, `else`, `loop`, …) with its label, or its `end`. */
+  | { kind: "section"; text: string; end: boolean };
+
+export interface SequenceDiagram {
+  title?: string;
+  /** The author's `accTitle` and `accDescr`, for readers who cannot see the drawing. */
+  accessibleTitle?: string;
+  description?: string;
+  participants: SequenceParticipant[];
+  rows: SequenceRow[];
+}
+
+const MAX_PARTICIPANTS = 12;
+const MAX_ROWS = 200;
+// Longest operators first, so `-->>` is not read as `-->` followed by `>`.
+const ARROWS = ["<<-->>", "<<->>", "-->>", "->>", "--x", "-x", "--)", "-)", "-->", "->"] as const;
+const PARTICIPANT = /^(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/i;
+const NOTE = /^note\s+(left of|right of|over)\s+([^:]+?)\s*:\s*(.*)$/i;
+/** Blocks drawn as a labelled divider; `rect` and `box` only colour or group, so they draw nothing. */
+const SECTION = /^(loop|alt|else|opt|par|par_over|and|critical|option|break)\b\s*(.*)$/i;
+const SILENT_BLOCK = /^(?:rect|box)\b/i;
+const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)\b/i;
+/** An id may hold hyphens but no arrow characters, colons, commas, central-connection parentheses or configuration. */
+const ID = /^[^<>:,;{}@()\s](?:[^<>:,;{}@()]*[^<>:,;{}@()\s])?$/;
+
+interface Message {
+  from: string;
+  to: string;
+  text: string;
+  arrow: (typeof ARROWS)[number];
+}
+
+/**
+ * Finds the message's operator. Hyphens may appear inside ids, so every operator position is tried and the reading
+ * whose sender and receiver are both valid ids wins. A non-cross operator is preferred over a `-x` that may be part
+ * of an id such as `svc-xray`.
+ */
+function readMessage(line: string): Message | null {
+  const colon = line.indexOf(":");
+  if (colon < 0) return null;
+  const head = line.slice(0, colon);
+  const text = line.slice(colon + 1).trim();
+  const readings: Message[] = [];
+  for (let at = 1; at < head.length; at += 1) {
+    const arrow = ARROWS.find((candidate) => head.startsWith(candidate, at));
+    if (!arrow) continue;
+    const from = head.slice(0, at).trim();
+    const to = head.slice(at + arrow.length).trim().replace(/^[+-]\s*/, "");
+    if (ID.test(from) && ID.test(to)) readings.push({ from, to, text, arrow });
+  }
+  // A non-cross operator first, then the longest operator, then the earliest: `A-->>B` is never `A-` `->>` `B`.
+  const rank = (reading: Message) => (reading.arrow.endsWith("x") ? 0 : 10) + reading.arrow.length;
+  return readings.reduce<Message | null>((best, reading) => (best && rank(best) >= rank(reading) ? best : reading), null);
+}
+
+function headOf(arrow: Message["arrow"]): ArrowHead {
+  if (arrow.startsWith("<<")) return "both";
+  if (arrow.endsWith("x")) return "cross";
+  if (arrow.endsWith(")")) return "open";
+  if (arrow.endsWith(">>")) return "filled";
+  return "none";
+}
+
+/**
+ * Reads the subset of Mermaid's sequence syntax agents write: participants (with `as` labels), messages, notes and
+ * blocks. Cross arrows (`-x`) are failures and draw in the danger tone; dashed arrows are replies and draw muted.
+ * Notes are the diagram's refs and draw as small labels over their participants. Blocks such as `alt` and `loop`
+ * draw as labelled dividers so branches stay apart. Returns null when the source is not a sequence diagram this
+ * reader can draw; the caller then shows the source as text.
+ */
+export function parseSequence(source: string): SequenceDiagram | null {
+  // A semicolon separates statements, like a line break, except in a `%%` comment line or ending an entity code
+  // such as `#59;`.
+  const lines = splitLines(source)
+    .filter((line) => !line.trimStart().startsWith("%%"))
+    .flatMap((line) => line.split(/(?<!#\w+);/))
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines[0]?.toLowerCase() !== "sequencediagram") return null;
+  const participants: SequenceParticipant[] = [];
+  const rows: SequenceRow[] = [];
+  const blocks: boolean[] = [];
+  let title: string | undefined;
+  let accessibleTitle: string | undefined;
+  let description: string | undefined;
+  const at = (id: string): number => {
+    const found = participants.findIndex((entry) => entry.id === id);
+    if (found >= 0) return found;
+    participants.push({ id, label: id });
+    return participants.length - 1;
+  };
+  for (const line of lines.slice(1)) {
+    const titled = /^title\s*:?\s+(.+)$/i.exec(line);
+    if (titled) {
+      title = titled[1];
+      continue;
+    }
+    const accessible = /^(accTitle|accDescr)\s*:\s*(.+)$/i.exec(line);
+    if (accessible) {
+      if (accessible[1]!.toLowerCase() === "acctitle") accessibleTitle = accessible[2];
+      else description = accessible[2];
+      continue;
+    }
+    const participant = PARTICIPANT.exec(line);
+    if (participant) {
+      if (!ID.test(participant[1]!)) return null;
+      const index = at(participant[1]!);
+      if (participant[2]) participants[index]!.label = participant[2];
+      continue;
+    }
+    const note = NOTE.exec(line);
+    if (note) {
+      const ids = note[2]!.split(",").map((id) => id.trim());
+      if (ids.length === 0 || !ids.every((id) => ID.test(id))) return null;
+      const indexes = ids.map(at);
+      rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]! });
+      continue;
+    }
+    const section = SECTION.exec(line);
+    if (section) {
+      const keyword = section[1]!.toLowerCase();
+      // `else`, `and` and `option` continue the open block; the others open one.
+      if (!["else", "and", "option"].includes(keyword)) blocks.push(true);
+      rows.push({ kind: "section", text: section[2] ? `${keyword}: ${section[2]}` : keyword, end: false });
+      continue;
+    }
+    const message = readMessage(line);
+    if (message) {
+      const head = headOf(message.arrow);
+      const dashed = message.arrow.includes("--");
+      rows.push({
+        kind: "message", from: at(message.from), to: at(message.to), text: message.text,
+        tone: head === "cross" ? "danger" : dashed ? "muted" : "neutral", dashed, head,
+      });
+      continue;
+    }
+    if (SILENT_BLOCK.test(line)) {
+      blocks.push(false);
+      continue;
+    }
+    if (/^end$/i.test(line)) {
+      if (blocks.pop()) rows.push({ kind: "section", text: "end", end: true });
+      continue;
+    }
+    if (IGNORED.test(line)) continue;
+    return null;
+  }
+  if (participants.length === 0 || participants.length > MAX_PARTICIPANTS || rows.length > MAX_ROWS) return null;
+  return { title, accessibleTitle, description, participants, rows };
+}
+
+/** One line per row, for readers who cannot see the drawing. */
+export function sequenceTranscript(diagram: SequenceDiagram): string[] {
+  const name = (index: number) => diagram.participants[index]!.label;
+  const rows = diagram.rows.map((row) => {
+    if (row.kind === "section") return row.end ? "End of block" : row.text;
+    if (row.kind === "note") return `Note over ${row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`}: ${row.text}`;
+    if (row.head === "both") return `${name(row.from)} and ${name(row.to)} exchange: ${row.text}`;
+    const to = row.from === row.to ? "itself" : name(row.to);
+    const kind = row.head === "cross" ? " (failed)" : row.dashed ? " (reply)" : row.head === "open" ? " (async)" : "";
+    return `${name(row.from)} to ${to}${kind}: ${row.text}`;
+  });
+  return diagram.description ? [diagram.description, ...rows] : rows;
+}
+
+/** A tone for an issue state chip, from the words Linear's workflow states use. */
+export function stateTone(state: string): "ok" | "info" | "warn" | "danger" | "" {
+  const value = state.toLowerCase();
+  if (/\bnot\b|\bincomplete\b/.test(value)) return "";
+  if (/\b(?:done|completed?|merged|shipped)\b/.test(value)) return "ok";
+  if (/\b(?:cancell?ed|duplicate|won'?t)\b/.test(value)) return "danger";
+  if (/\b(?:blocked|on hold|hold|stuck)\b/.test(value)) return "warn";
+  if (/\b(?:in progress|progress|in review|review|started)\b/.test(value)) return "info";
+  return "";
+}

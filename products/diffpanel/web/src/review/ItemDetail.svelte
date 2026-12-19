@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
+  import EvidenceList from "../evidence/EvidenceList.svelte";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
@@ -113,8 +114,8 @@
     </section>
   {/if}
 
-  <!-- Evidence blocks go here (ROLL-156); the decision bar below stays in view while they scroll. -->
-  <div class="evidence"></div>
+  <!-- The decision bar below stays in view while the evidence scrolls. -->
+  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} /></div>
 
   <footer>
     <DecisionBar {item} {decision} {locked} {busy} {error} {draft} {ondraft} {onchange} />
@@ -149,6 +150,6 @@
   .thread li.owner { background: var(--dp-accent-soft); border-color: transparent; }
   .thread p { white-space: pre-line; }
   .who { display: flex; align-items: center; gap: 4px; }
-  .evidence { flex: 1; }
+  .evidence { flex: 1; min-width: 0; }
   footer { position: sticky; bottom: 0; z-index: 2; display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: 0 -10px 16px -12px rgba(15, 20, 30, .12); }
 </style>
