@@ -120,7 +120,7 @@
   /* The review header's progress bar pins at the top of the page; the list pins under it. */
   /* The layout follows the width the shell leaves beside its sidebar, not the window's. */
   .frame { container-type: inline-size; }
-  .split { --pin-top: 56px; display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
+  .split { --pin-top: var(--dp-bar-height, 56px); display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
   .listpane { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); }
   .listpane > :global(*) { flex: 1; min-height: 0; }
   .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }
