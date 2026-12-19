@@ -77,12 +77,13 @@
             {#if items.length}
               <div class="items">
                 {#each items as item (item.id)}
+                  {@const decision = decided.get(item.id)}
                   <button
                     type="button"
-                    class="chip k-{decided.get(item.id)?.kind ?? 'open'}"
+                    class="chip k-{decision?.kind ?? 'open'}"
                     aria-current={selected === item.id ? "true" : undefined}
                     onclick={() => onpick(item.id)}
-                  >{item.title}</button>
+                  >{item.title}{#if decision} · {decision.label}{/if}</button>
                 {/each}
               </div>
             {/if}

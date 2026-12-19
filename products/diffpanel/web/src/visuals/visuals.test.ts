@@ -6,6 +6,7 @@ import ReviewScreen from "../review/ReviewScreen.svelte";
 import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
 import { layoutGraph } from "./graph";
 import ReleaseGraph from "./ReleaseGraph.svelte";
+import ReleaseTimeline from "./ReleaseTimeline.svelte";
 
 /** Synthetic roadmap. The legacy version uses a report item and omits both added fields. */
 function roadmap({ legacy = false, visuals = true }: { legacy?: boolean; visuals?: boolean } = {}): ReviewRequest {
@@ -161,7 +162,7 @@ it("honors the lane of an explicitly placed release node", () => {
   expect(edges.find(({ to }) => to === "winter")?.path.endsWith(`H${winter!.x + winter!.w / 2} V${winter!.y}`)).toBe(true);
 });
 
-it("includes the decision label in a graph item's accessible button name", () => {
+it("includes the decision label in graph and timeline item buttons", () => {
   const request = roadmap();
   const visual = request.visuals!.find((entry) => entry.type === "graph")!;
   const result = reduceReviewDecisions(request, createReviewDecisions(request, "0".repeat(64)), {
@@ -171,6 +172,9 @@ it("includes the decision label in a graph item's accessible button name", () =>
   const decided = new Map(result.decisions.decisions.map((decision) => [decision.itemId, decision]));
   render(ReleaseGraph, { request, visual, decided, selected: null, onpick: vi.fn() });
   expect(screen.getByRole("button", { name: "Ship the parser, Ship" })).toBeTruthy();
+  const timeline = request.visuals!.find((entry) => entry.type === "timeline")!;
+  render(ReleaseTimeline, { request, visual: timeline, decided, selected: null, onpick: vi.fn() });
+  expect(screen.getByRole("button", { name: "Ship the parser · Ship" }).textContent).toContain(" · Ship");
 });
 
 it("selects, focuses and reveals a node's item in the review screen", async () => {
