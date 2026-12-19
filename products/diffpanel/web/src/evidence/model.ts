@@ -113,50 +113,29 @@ function hasFileNames(lines: readonly string[], index: number, end: number): boo
   return index + 1 < end && !!lines[index]?.startsWith("--- ") && !!lines[index + 1]?.startsWith("+++ ");
 }
 
-/** A header-like pair can be edits only if the earlier hunk has room for both rows. */
-function hunkContainsFileNames(lines: readonly string[], hunk: number, fileNames: number): boolean {
-  const counts = HUNK.exec(lines[hunk]!);
-  if (!counts) return false;
-  let oldLeft = Number(counts[1] ?? 1);
-  let newLeft = Number(counts[2] ?? 1);
-  for (let index = hunk + 1; index < fileNames; index += 1) {
-    const line = lines[index]!;
-    if (line.startsWith("-")) oldLeft -= 1;
-    else if (line.startsWith("+")) newLeft -= 1;
-    else if (line.startsWith(" ")) {
-      oldLeft -= 1;
-      newLeft -= 1;
-    } else if (!line.startsWith("\\ ")) return false;
-  }
-  return oldLeft > 0 && newLeft > 0;
-}
-
 /** Finds the start of one mail message's patch, including mode changes with no hunk. */
-function mailBodyStart(lines: readonly string[], start: number, end: number): number {
-  const hasFrom = FORMAT_PATCH_FROM.test(lines[start] ?? "");
+function mailBodyStart(lines: readonly string[], start: number, end: number, hasMailEnvelope: boolean): number {
   let fileNames: number | undefined;
-  let hunk: number | undefined;
   for (let index = start + 1; index < end; index += 1) {
     const line = lines[index]!;
     if (line.startsWith("diff --git ")) return index;
-    if (fileNames === undefined && hasFileNames(lines, index, end)) fileNames = index;
-    if (!hasFrom && hunk === undefined && HUNK.test(line)) hunk = index;
+    if (hasMailEnvelope && fileNames === undefined && hasFileNames(lines, index, end)) fileNames = index;
   }
-  if (fileNames === undefined) return hunk ?? end;
-  // A Subject-only excerpt can quote a hunk header in its preamble.
-  return hunk !== undefined && hunk < fileNames && hunkContainsFileNames(lines, hunk, fileNames) ? hunk : fileNames;
+  // Without an envelope or an explicit diff boundary, render the whole Subject-prefixed excerpt.
+  return hasMailEnvelope ? fileNames ?? end : start;
 }
 
 function readDiffBody(
   all: readonly string[], start: number, end: number, hasMailEnvelope: boolean,
   emit: (kind: DiffLineKind, text: string) => void,
 ): void {
+  const subjectExcerpt = all[start]?.startsWith("Subject:");
   let firstHunk = start;
   while (firstHunk < end && !all[firstHunk]!.startsWith("@@")) firstHunk += 1;
   let last = end - 1;
   while (last >= start && all[last] === "") last -= 1;
   // Require a version footer for raw excerpts. A lone "--" can still be a deletion after a short hunk.
-  const signed = (hasMailEnvelope || firstHunk < end) && last > start
+  const signed = !subjectExcerpt && (hasMailEnvelope || firstHunk < end) && last > start
     && /^-- ?$/.test(all[last - 1]!) && GIT_VERSION.test(all[last]!);
   const bodyEnd = signed ? last - 1 : end;
 
@@ -181,6 +160,7 @@ function readDiffBody(
       }
       if (text.startsWith("+++ ") && afterOld) return "meta";
       if ((firstHunk < end && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
+      if (subjectExcerpt && firstHunk < end && /^-- ?$/.test(text)) return "meta";
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
       return "meta";
@@ -227,8 +207,9 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
   let start = 0;
   for (let end = 1; end <= all.length; end += 1) {
     if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!))) continue;
-    const body = mail ? mailBodyStart(all, start, end) : start;
-    readDiffBody(all, body, end, FORMAT_PATCH_FROM.test(all[start]!), emit);
+    const hasMailEnvelope = FORMAT_PATCH_FROM.test(all[start]!);
+    const body = mail ? mailBodyStart(all, start, end, hasMailEnvelope) : start;
+    readDiffBody(all, body, end, hasMailEnvelope, emit);
     start = end;
   }
   return { lines, additions, removals, hidden };

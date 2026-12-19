@@ -491,36 +491,25 @@ describe("evidence model edge cases", () => {
     ]);
   });
 
-  it("finds a hunk in a Subject-prefixed excerpt without file headers", () => {
-    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b");
-    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "remove", "add"]);
-    expect([view.additions, view.removals]).toEqual([1, 1]);
-  });
-
-  it("keeps edits that resemble file headers in a Subject-prefixed hunk", () => {
-    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n--- old\n+++ new");
-    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "remove", "add"]);
-    expect([view.additions, view.removals]).toEqual([1, 1]);
-  });
-
-  it.each([
-    ["a non-diff row", "@@ -12,3 +12,3 @@\nfrom the old change.\n"],
-    ["an exhausted old line count", "@@ -12 +12,2 @@\n-old\n+new"],
-  ])("starts at the file headers after a quoted hunk with %s", (_reason, quote) => {
-    const view = diffView(`Subject: sample\n\n${quote}\n--- a/sample.ts\n+++ b/sample.ts\n@@ -1 +1 @@\n-a\n+b`);
-    expect(view.lines.map(({ kind }) => kind)).toEqual(["meta", "meta", "hunk", "remove", "add"]);
-    expect([view.additions, view.removals]).toEqual([1, 1]);
-  });
-
-  it("counts header-like edits after context within a Subject-prefixed hunk", () => {
-    const view = diffView("Subject: sample\n\n@@ -1,2 +1,2 @@\n same\n--- old\n+++ new");
-    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "context", "remove", "add"]);
-    expect([view.additions, view.removals]).toEqual([1, 1]);
-  });
-
-  it("keeps edits that follow a dash-space deletion in a Subject-prefixed excerpt", () => {
-    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n-- \n+tail");
-    expect(view.lines.slice(-2)).toEqual([{ kind: "remove", text: "-- " }, { kind: "add", text: "+tail" }]);
+  it("renders every edit in a Subject-prefixed excerpt with header-like edits in a later hunk", () => {
+    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n@@ -10 +10 @@\n--- old\n+++ new");
+    expect(view.lines.map(({ kind }) => kind)).toEqual([
+      "meta", "meta", "hunk", "remove", "add", "hunk", "remove", "add",
+    ]);
+    expect(view.lines.slice(-2)).toEqual([{ kind: "remove", text: "--- old" }, { kind: "add", text: "+++ new" }]);
     expect([view.additions, view.removals]).toEqual([2, 2]);
+  });
+
+  it("renders header-like edits after unprefixed blank context in a Subject-prefixed excerpt", () => {
+    // Git's diff.suppressBlankEmpty option emits a blank context row without its space prefix.
+    const view = diffView("Subject: sample\n\n@@ -1,2 +1,2 @@\n\n--- old\n+++ new");
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["meta", "meta", "hunk", "context", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
+  it("keeps edits that follow a dash-space separator in a Subject-prefixed excerpt", () => {
+    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n-- \n+tail");
+    expect(view.lines.slice(-2)).toEqual([{ kind: "meta", text: "-- " }, { kind: "add", text: "+tail" }]);
+    expect([view.additions, view.removals]).toEqual([2, 1]);
   });
 });
