@@ -1,0 +1,46 @@
+<script lang="ts">
+  import Icon from "../shell/Icon.svelte";
+  import CodeBlock from "./CodeBlock.svelte";
+  import DiffBlock from "./DiffBlock.svelte";
+  import IssueList from "./IssueList.svelte";
+  import { safeHref, type Evidence } from "./model";
+  import SequenceDiagram from "./SequenceDiagram.svelte";
+
+  let { evidence }: { evidence: readonly Evidence[] } = $props();
+</script>
+
+{#if evidence.length}
+  <section class="evidence" aria-label="Evidence">
+    <div class="eyebrow">Evidence</div>
+    {#each evidence as entry, index (index)}
+      {#if entry.type === "code"}
+        <CodeBlock code={entry} />
+      {:else if entry.type === "diff"}
+        <DiffBlock diff={entry} />
+      {:else if entry.type === "diagram"}
+        <SequenceDiagram source={entry.source} />
+      {:else if entry.type === "issues"}
+        <IssueList issues={entry} />
+      {:else if entry.type === "link"}
+        {@const href = safeHref(entry.url)}
+        <div class="link sm" data-evidence="link">
+          <Icon name="link" size={14} />
+          {#if href}<a {href} target="_blank" rel="noopener noreferrer">{entry.label}</a>{:else}<span>{entry.label}</span>{/if}
+          {#if entry.note}<span class="muted xs">{entry.note}</span>{/if}
+        </div>
+      {/if}
+    {/each}
+  </section>
+{/if}
+
+<style>
+  .evidence { display: grid; gap: 10px; min-width: 0; }
+  .link { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; min-width: 0; overflow-wrap: anywhere; }
+  .link :global(.icon) { align-self: center; color: var(--dp-muted); }
+  /* Shared by every block: a bordered card whose long content scrolls inside it instead of widening the page. */
+  .evidence :global(.block) { min-width: 0; max-width: 100%; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
+  .evidence :global(.block > .head) { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); color: var(--dp-muted); }
+  .evidence :global(.block > .head a) { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+  .evidence :global(.block .path) { color: var(--dp-strong); }
+  .evidence :global(.block > pre.lines) { margin: 0; padding: 6px 0; max-height: 360px; overflow: auto; background: var(--dp-surface); line-height: 1.55; }
+</style>
