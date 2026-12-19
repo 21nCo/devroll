@@ -1,0 +1,84 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { StoredReview } from "../lib/api";
+  import Icon from "../shell/Icon.svelte";
+  import { openAndStale, plural } from "./model";
+
+  let { review, busy, error, onsubmit, oncancel }: {
+    review: StoredReview;
+    busy: boolean;
+    error: string | null;
+    onsubmit: () => void;
+    oncancel: () => void;
+  } = $props();
+
+  const decidedCount = $derived(review.decisions.decisions.length);
+  const listed = $derived(openAndStale(review));
+  const staleDecided = $derived(review.decisions.decisions.filter((decision) => decision.basis === "stale").length);
+
+  let sheet: HTMLElement | undefined = $state();
+  onMount(() => sheet?.querySelector<HTMLButtonElement>("button.primary")?.focus());
+
+  /** Escape closes the sheet; Tab stays inside it while it is open. */
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      oncancel();
+      return;
+    }
+    if (event.key !== "Tab" || !sheet) return;
+    const focusable = [...sheet.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+</script>
+
+<div class="scrim" role="presentation" onclick={oncancel}></div>
+<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="submit-title" tabindex="-1" bind:this={sheet} {onkeydown}>
+  <h2 id="submit-title">Submit {plural(decidedCount, "decision")}</h2>
+  <p class="sm muted">The agent has been getting each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
+  {#if listed.open.length}
+    <div class="note sm" data-testid="submit-open">
+      <p><Icon name="warning" size={14} /> {listed.open.length === 1 ? "1 item stays" : `${listed.open.length} items stay`} open. The agent brings {listed.open.length === 1 ? "it" : "them"} back in the next revision.</p>
+      <ul>{#each listed.open as item (item.id)}<li>{item.title}{#if listed.stale.includes(item)}<span class="muted">{" · stale"}</span>{/if}</li>{/each}</ul>
+    </div>
+  {/if}
+  {#if staleDecided}
+    <p class="note warn sm"><Icon name="warning" size={14} /> {staleDecided === 1 ? "1 decision was" : `${staleDecided} decisions were`} made on a stale item and {staleDecided === 1 ? "is" : "are"} marked stale.</p>
+  {/if}
+  <div class="summary">
+    <div class="eyebrow">Summary the agent gets</div>
+    <p class="sm" data-testid="summary">{review.decisions.summary}</p>
+  </div>
+  {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
+  <div class="row end">
+    <button type="button" class="btn ghost" onclick={oncancel}>Keep reviewing</button>
+    <button type="button" class="btn primary" aria-disabled={busy || undefined} onclick={onsubmit}><Icon name="send" size={15} /> Submit</button>
+  </div>
+</div>
+
+<style>
+  .scrim { position: fixed; inset: 0; z-index: 40; background: rgb(15 20 30 / .28); }
+  .sheet {
+    position: fixed; z-index: 41; top: 14vh; left: 50%; transform: translateX(-50%); width: min(520px, calc(100vw - 32px));
+    max-height: 76vh; overflow: auto; display: grid; gap: 12px; padding: 20px; border-radius: 12px; background: var(--dp-card); box-shadow: var(--dp-shadow);
+  }
+  .sheet:focus { outline: none; }
+  h2 { font-size: 17px; }
+  .note { display: grid; gap: 6px; padding: 8px 10px; border-radius: 7px; background: var(--dp-info-soft); color: var(--dp-info-text); }
+  .note p, p.note { display: flex; gap: 7px; align-items: flex-start; }
+  .note ul { margin: 0; padding-left: 21px; color: var(--dp-strong); }
+  .note.warn { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
+  .summary { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-surface); }
+  .warn { display: flex; gap: 5px; align-items: center; color: var(--dp-warn-text); }
+  .end { justify-content: flex-end; }
+  .btn[aria-disabled="true"] { cursor: progress; }
+</style>

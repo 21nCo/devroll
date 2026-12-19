@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import type { ReviewDecisions } from "diffpanel";
   import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, type Route } from "../lib/route";
   import ReviewScreen from "../review/ReviewScreen.svelte";
+  import JsonDrawer from "../submit/JsonDrawer.svelte";
+  import SubmitActions from "../submit/SubmitActions.svelte";
+  import SubmittedView from "../submit/SubmittedView.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
 
@@ -38,6 +42,7 @@
   let reviewState = $state<"idle" | "loading" | "ready" | "missing" | "error">("idle");
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
+  let json = $state(false);
 
   const activeId = $derived(route.kind === "review" ? route.reviewId : null);
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -163,6 +168,13 @@
     return listing;
   }
 
+  /** A decision's answer shows at once; the reload after it settles any change that raced with it. */
+  function applied(next: ReviewDecisions) {
+    if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision &&
+        answeredAt.get(next) === loadCount) review = { ...review, decisions: next };
+    reload();
+  }
+
   function navigate(reviewId: string | null) {
     const path = reviewId === null ? "/" : reviewPath(reviewId);
     if (location.pathname !== path) history.pushState(null, "", path);
@@ -214,6 +226,7 @@
       reviewState = "loading";
       reviewError = null;
       stream = "connecting";
+      json = false;
     });
     reload(target);
     return () => {
@@ -233,16 +246,20 @@
     {/if}
     {#if route.kind === "review"}
       {#if reviewState === "ready" && review}
-        <ReviewHeader {review} {stream} />
+        {@const shown = review}
+        <ReviewHeader review={shown} {stream}>
+          {#snippet actions()}
+            {#key shown.request.reviewId}
+              <SubmitActions review={shown} client={decisions} {json} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
+            {/key}
+          {/snippet}
+        </ReviewHeader>
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
-        {#key review.request.reviewId}
-          <!-- A decision's answer shows at once; the reload after it settles any change that raced with it. -->
-          <ReviewScreen {review} client={decisions} onreload={() => reload()} onupdate={(next) => {
-            if (review && next.reviewId === review.request.reviewId && next.revision === review.request.revision &&
-                answeredAt.get(next) === loadCount) review = { ...review, decisions: next };
-            reload();
-          }} />
+        {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
+        {#key shown.request.reviewId}
+          <ReviewScreen review={shown} client={decisions} onreload={() => reload()} onupdate={applied} />
         {/key}
+        {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
       {:else if reviewState === "error"}
