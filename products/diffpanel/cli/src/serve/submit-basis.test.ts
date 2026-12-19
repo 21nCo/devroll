@@ -64,3 +64,49 @@ it("keeps a guarded submit open for an unseen stale item and returns the Linear 
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("returns the unchanged event cursor for a guarded submit that saves only freshness", async () => {
+  const home = await mkdtemp(join(tmpdir(), "diffpanel-submit-cursor-"));
+  vi.stubEnv("DIFFPANEL_LINEAR_API_KEY", "test-linear-key");
+  const loopbackFetch = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (input !== "https://api.linear.app/graphql") throw new Error("Unexpected basis endpoint");
+    return Response.json({ data: { issues: { nodes: [{ identifier: "EXAMPLE-1", updatedAt: changedAt }] } } });
+  });
+  try {
+    const daemon = await startReviewDaemon({ home, port: 0 });
+    try {
+      const path = `/${request.reviewId}`;
+      const call = (route: string, body?: unknown) => loopbackFetch(`${daemon.url}/api/reviews${route}`, {
+        signal: AbortSignal.timeout(5_000),
+        headers: { "content-type": "application/json", authorization: `Bearer ${daemon.info.token}` },
+        ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
+      });
+      expect((await call("", request)).status).toBe(200);
+      const decided = await call(`${path}/decide`, { revision: 1, itemId: "sample", actionId: "now" });
+      expect(decided.status).toBe(200);
+      const { cursor } = await decided.json() as { cursor: number };
+      expect(cursor).toBeGreaterThan(0);
+
+      const guarded = await call(`${path}/submit`, { revision: 1, seenStale: [] });
+      expect(guarded.status).toBe(200);
+      const answer = await guarded.json();
+      expect(answer).toMatchObject({
+        cursor, state: "open", stale: ["sample"],
+        basisCheck: { newlyStale: ["sample"], items: [{ checks: [{ issue: "EXAMPLE-1", updatedAt: changedAt }] }] },
+      });
+      const snapshot = await (await call(path)).json();
+      expect(snapshot).toMatchObject({ cursor, decisions: { state: "open", stale: ["sample"] } });
+      const { basisCheck, ...decisions } = answer;
+      expect(decisions).toEqual({ ...snapshot.decisions, cursor });
+
+      const rechecked = await call(`${path}/recheck`, { revision: 1 });
+      expect(rechecked.status).toBe(200);
+      expect(await rechecked.json()).toEqual({ decisions: snapshot.decisions, basisCheck: { items: basisCheck.items } });
+    } finally {
+      await daemon.close();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

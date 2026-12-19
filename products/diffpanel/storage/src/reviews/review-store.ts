@@ -14,6 +14,12 @@ import { defaultDiffpanelHome } from "../paths.js";
 import { initializeReviewSchema, migrateReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
+export type StoredDecisionResult =
+  | (Extract<ReviewDecisionResult, { ok: true }> & {
+      /** The last event for this review in the transaction that saved the decisions. */
+      cursor: number;
+    })
+  | Extract<ReviewDecisionResult, { ok: false }>;
 export type ReviewProgressStatus = "working" | "applied";
 
 export interface ReviewProgress {
@@ -325,7 +331,7 @@ export class ReviewStore {
     });
   }
 
-  applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<ReviewDecisionResult> {
+  applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<StoredDecisionResult> {
     return this.db.transaction(async (tx) => {
       if (!decisionOperations.has(operation.type)) throw new ReviewStoreError("invalid-input", "Unknown decision operation");
       if ("itemId" in operation) requireWellFormedText(operation.itemId, "Item ID");
@@ -333,10 +339,11 @@ export class ReviewStore {
       const result = reduceReviewDecisions(current.request, current.decisions, operation);
       if (!result.ok) return result;
 
+      const reviewWhere = [eq("review_id", reviewId)];
       const where = revisionWhere(reviewId, revision);
       await tx.update({ model: "decisions", where, data: { decisions_json: result.decisions } });
       if (result.decisions.state !== current.decisions.state) {
-        await tx.update({ model: "reviews", where: [eq("review_id", reviewId)], data: {
+        await tx.update({ model: "reviews", where: reviewWhere, data: {
           state: result.decisions.state, submitted_at: result.decisions.submittedAt,
         } });
       }
@@ -347,7 +354,7 @@ export class ReviewStore {
         await appendEvent(tx, reviewId, revision, detail);
       }
       if (result.reportEvent) await appendEvent(tx, reviewId, revision, result.reportEvent);
-      return result;
+      return { ...result, cursor: await eventCursor(tx, reviewWhere) };
     });
   }
 
