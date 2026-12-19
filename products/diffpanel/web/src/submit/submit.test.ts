@@ -150,6 +150,27 @@ describe("accept the rest as recommended", () => {
     expect(planned).toEqual(["one", "three"]);
   });
 
+  it("leaves focus alone when its answer arrives after the owner dismissed it", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    let release!: () => void;
+    const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" });
+    await fireEvent.click(box);
+    box.focus();
+    expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull();
+    release();
+    await waitFor(() => expect(decided()).toBe("4 of 5 decided"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(box);
+  });
+
   it("closes on Escape and returns focus to its button", async () => {
     await open(fakeDaemon());
     await fireEvent.click(restButton());
@@ -279,6 +300,24 @@ describe("submit", () => {
     await waitFor(() => expect(within(sheet()).getByRole("alert").textContent).toContain("The review changed before this was saved"));
     await waitFor(() => expect(vi.mocked(daemon.client.getReview).mock.calls.length).toBeGreaterThan(loads));
   });
+
+  it("keeps the explanation when a new revision closes the sheet after a refused submit", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    // The agent published revision 3 before the submit arrived.
+    const next = { ...daemon.current, request: { ...daemon.current.request, revision: 3 } };
+    next.decisions = createReviewDecisions(next.request, SNAPSHOT);
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview).mockResolvedValue(next);
+      throw new ApiError(409, "Stale revision", "invalid_revision");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+    expect(screen.queryByTestId("submitted-view")).toBeNull();
+  });
 });
 
 describe("reopen", () => {
@@ -334,17 +373,21 @@ describe("JSON drawer", () => {
     expect(shown()).toEqual(daemon.current.decisions);
     expect(document.activeElement).toBe(within(drawer).getByRole("button", { name: "Close JSON" }));
 
-    // It follows the decisions as they change.
+    // It follows the decisions as they change (Accept the rest closes it, so it is opened again).
     await fireEvent.click(restButton());
     await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
-    await waitFor(() => expect(shown().decisions).toHaveLength(4));
-    expect(shown()).toEqual(daemon.current.decisions);
+    await waitFor(() => expect(decided()).toBe("4 of 5 decided"));
+    // A click focuses the button it lands on in a browser; jsdom needs it done by hand.
+    screen.getByRole("button", { name: "JSON" }).focus();
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const reopened = screen.getByRole("complementary", { name: "JSON" });
+    expect(JSON.parse(within(reopened).getByTestId("json").textContent!)).toEqual(daemon.current.decisions);
 
-    await fireEvent.click(within(drawer).getByRole("button", { name: "Request" }));
-    expect(within(drawer).getByRole("button", { name: "Request" }).getAttribute("aria-pressed")).toBe("true");
-    expect(shown()).toEqual(request());
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Request" }));
+    expect(within(reopened).getByRole("button", { name: "Request" }).getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(within(reopened).getByTestId("json").textContent!)).toEqual(request());
 
-    within(drawer).getByRole("button", { name: "Close JSON" }).focus();
+    within(reopened).getByRole("button", { name: "Close JSON" }).focus();
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
     // Focus returns to the JSON button, which opened the drawer.
@@ -362,16 +405,14 @@ describe("JSON drawer", () => {
     expect(document.activeElement).toBe(box);
   });
 
-  it("leaves Escape to an open Accept-the-rest confirmation first", async () => {
+  it("closes when the Accept-the-rest confirmation opens, so it cannot cover it", async () => {
     await open(fakeDaemon());
     await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
     await fireEvent.click(restButton());
-    // Focus is outside the confirmation, on the drawer's close button.
-    screen.getByRole("button", { name: "Close JSON" }).focus();
-    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
-    expect(screen.getByRole("complementary", { name: "JSON" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(within(popover()).getByRole("button", { name: /^Accept/ })));
   });
+
 });
 
 describe("review client", () => {
