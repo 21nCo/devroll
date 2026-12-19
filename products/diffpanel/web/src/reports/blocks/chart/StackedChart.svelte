@@ -11,7 +11,8 @@
   const col = (index: number) => (W / chart.categories.length) * (index + 0.5);
 </script>
 
-<svg viewBox="0 0 {W} {H}" class="svg" style:max-width="{W}px" aria-hidden="true">
+<!-- Drawn at its own size, so labels stay readable; the frame scrolls when it is wider. -->
+<svg viewBox="0 0 {W} {H}" width={W} height={H} class="svg" aria-hidden="true">
   <line x1="0" x2={W} y1={y(0)} y2={y(0)} class="base" />
   {#each stack.columns as column, index (index)}
     {#each column.parts as part (part.si)}
@@ -32,7 +33,7 @@
 </div>
 
 <style>
-  .svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .svg { display: block; overflow: visible; }
   .base { stroke: var(--dp-border); stroke-width: 1; }
   .total { font-size: 11px; fill: var(--dp-strong); font-variant-numeric: tabular-nums; }
   .axis { font-size: 10px; fill: var(--dp-muted); }

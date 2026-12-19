@@ -2,27 +2,31 @@
   import ReportLink from "../ReportLink.svelte";
   import { graphLayout, type ChartOf } from "./model";
 
-  // Nodes in columns by depth from the roots. Forward edges run between columns; edges that close a cycle loop back
-  // below the nodes, and a node's edge to itself loops on its right side. Arrowheads show each edge's direction.
+  // Nodes in columns by depth from the roots. Edges to the next column run between columns; edges that skip a column
+  // arc above the nodes, edges that close a cycle loop back below them, and a node's edge to itself loops on its right
+  // side. Arrowheads show each edge's direction.
   let { chart, from }: { chart: ChartOf<"graph">; from: string } = $props();
   const uid = $props.id();
-  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8, BACK = 28, LOOP = 24;
+  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8, BACK = 28, LOOP = 24, STEP = NODE_W + COL_GAP;
   type Point = { x: number; y: number };
   const layout = $derived.by(() => {
     const { layers, back } = graphLayout(chart);
     const tallest = layers.reduce((most, layer) => Math.max(most, layer.length), 1);
+    const depth = new Map(layers.flatMap((layer, li) => layer.map((id) => [id, li] as const)));
+    const skips = chart.edges.some((edge) => depth.get(edge.to)! - depth.get(edge.from)! > 1);
+    const top = skips ? BACK + 4 : 0;
     const pos = new Map<string, Point>();
     layers.forEach((layer, li) => {
       const offset = ((tallest - layer.length) * (NODE_H + ROW_GAP)) / 2;
-      layer.forEach((id, ri) => pos.set(id, { x: li * (NODE_W + COL_GAP), y: offset + ri * (NODE_H + ROW_GAP) }));
+      layer.forEach((id, ri) => pos.set(id, { x: li * STEP, y: top + offset + ri * (NODE_H + ROW_GAP) }));
     });
     const nodesH = tallest * (NODE_H + ROW_GAP) - ROW_GAP;
     const loops = chart.edges.some((edge) => edge.from === edge.to);
     const backs = chart.edges.some((edge, index) => back.has(index) && edge.from !== edge.to);
     return {
-      pos, nodesH,
+      pos, nodesH, top,
       w: Math.max(NODE_W, layers.length * (NODE_W + COL_GAP) - COL_GAP) + (loops ? LOOP + 4 : 0),
-      h: nodesH + (backs ? BACK + 4 : 0),
+      h: top + nodesH + (backs ? BACK + 4 : 0),
     };
   });
   function edgePath(a: Point, b: Point, self: boolean): string {
@@ -30,12 +34,17 @@
       const [x, top, bottom] = [a.x + NODE_W, a.y + NODE_H * 0.3, a.y + NODE_H * 0.7];
       return `M${x},${top} C${x + LOOP},${top - 10} ${x + LOOP},${bottom + 10} ${x},${bottom}`;
     }
+    if (b.x > a.x + STEP) {
+      // Past the next column: arc above every node, leaving from the top and coming in from above.
+      const [x1, y1, x2, y2, high] = [a.x + NODE_W / 2 + 12, a.y, b.x + NODE_W / 2 - 12, b.y, 4];
+      return `M${x1},${y1} C${x1},${high} ${x2},${high} ${x2},${y2}`;
+    }
     if (b.x > a.x) {
       const [x1, y1, x2, y2] = [a.x + NODE_W, a.y + NODE_H / 2, b.x, b.y + NODE_H / 2];
       return `M${x1},${y1} C${x1 + COL_GAP / 2},${y1} ${x2 - COL_GAP / 2},${y2} ${x2},${y2}`;
     }
     // Back to an earlier column (or the same one): leave from the bottom and come in from below.
-    const [x1, y1, x2, y2, low] = [a.x + NODE_W / 2, a.y + NODE_H, b.x + NODE_W / 2 + 12, b.y + NODE_H, layout.nodesH + BACK];
+    const [x1, y1, x2, y2, low] = [a.x + NODE_W / 2, a.y + NODE_H, b.x + NODE_W / 2 + 12, b.y + NODE_H, layout.top + layout.nodesH + BACK];
     return `M${x1},${y1} C${x1},${low} ${x2},${low} ${x2},${y2}`;
   }
 </script>

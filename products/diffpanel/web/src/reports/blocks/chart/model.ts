@@ -57,8 +57,11 @@ export function barScale(chart: ChartOf<"bar">): { zero: number; span: (value: n
     zero,
     span: (value) => {
       if (value === 0) return { x: zero, width: 0 };
+      // A tiny value keeps a visible sliver, but never past the track's ends.
       const width = Math.max(0.6, Math.abs(at(value) - zero));
-      return { x: value > 0 ? zero : zero - width, width };
+      if (value > 0) return { x: zero, width: Math.min(width, 100 - zero) };
+      const x = Math.max(0, zero - width);
+      return { x, width: zero - x };
     },
   };
 }
@@ -111,15 +114,18 @@ export const timelineAt = (chart: ChartOf<"timeline">, time: string): number => 
 };
 
 const TICK_STEPS = [1, 2, 3, 4, 6, 12];
-/** Whole hours along a timeline's axis, at most eight, each with its place in percent. */
+/**
+ * Whole hours along a timeline's axis, at most six, each with its place in percent. A span with no whole hour in it
+ * labels its two ends instead.
+ */
 export function timelineTicks(chart: ChartOf<"timeline">): { label: string; at: number }[] {
   const { start, end } = timelineSpan(chart);
-  const step = (TICK_STEPS.find((hours) => (end - start) / (hours * 60) < 8) ?? 24) * 60;
+  const step = (TICK_STEPS.find((hours) => (end - start) / (hours * 60) < 6) ?? 24) * 60;
   const ticks: { label: string; at: number }[] = [];
   for (let at = Math.ceil(start / step) * step; at <= end; at += step) {
     ticks.push({ label: `${String((at / 60) % 24).padStart(2, "0")}:00`, at: share(at - start, end - start) });
   }
-  return ticks;
+  return ticks.length > 0 ? ticks : [{ label: chart.from, at: 0 }, { label: chart.to, at: 100 }];
 }
 
 /**
@@ -129,7 +135,11 @@ export function timelineTicks(chart: ChartOf<"timeline">): { label: string; at: 
  */
 export function graphLayout(chart: ChartOf<"graph">): { layers: string[][]; back: Set<number> } {
   const out = new Map<string, number[]>();
-  chart.edges.forEach((edge, index) => out.set(edge.from, [...(out.get(edge.from) ?? []), index]));
+  chart.edges.forEach((edge, index) => {
+    const list = out.get(edge.from);
+    if (list) list.push(index);
+    else out.set(edge.from, [index]);
+  });
   const targets = new Set(chart.edges.filter((edge) => edge.from !== edge.to).map((edge) => edge.to));
   const back = new Set<number>();
   const state = new Map<string, "open" | "done">();
@@ -196,7 +206,11 @@ export function chartText(chart: ChartBlock): string[] {
       const labels = new Map(chart.nodes.map((node) => [node.id, node.label]));
       const nodes = new Map(chart.nodes.map((node) => [node.id, node]));
       const to = new Map<string, string[]>();
-      for (const edge of chart.edges) to.set(edge.from, [...(to.get(edge.from) ?? []), labels.get(edge.to)!]);
+      for (const edge of chart.edges) {
+        const list = to.get(edge.from);
+        if (list) list.push(labels.get(edge.to)!);
+        else to.set(edge.from, [labels.get(edge.to)!]);
+      }
       return graphLayout(chart).layers.flatMap((layer, index) => layer.map((id) => {
         const node = nodes.get(id)!;
         const next = to.get(id) ?? [];

@@ -30,7 +30,7 @@
 </div>
 
 <style>
-  .runs { display: grid; min-width: 420px; }
+  .runs { display: grid; min-width: 560px; }
   .runs > :global(.row) { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr); gap: 10px; align-items: center; height: 24px; color: inherit; text-decoration: none; border-radius: 5px; }
   .runs > :global(a.row:hover) { background: var(--dp-hover); }
   .runs > :global(a.row:hover .name) { text-decoration: underline; }

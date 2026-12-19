@@ -81,6 +81,9 @@ describe("each chart kind", () => {
     expect(scale.span(-4)).toEqual({ x: 0, width: 40 });
     expect(scale.span(-2)).toEqual({ x: 20, width: 20 });
     expect(scale.span(0)).toEqual({ x: 40, width: 0 });
+    // A tiny bar keeps a sliver but stays inside the track.
+    const tiny = barScale({ ...signed, series: [{ label: "a", value: -1 }, { label: "b", value: 999 }] });
+    expect(tiny.span(-1)).toEqual({ x: 0, width: 0.1 });
     const chart = show(signed);
     expect([...chart.querySelectorAll(".fill")].map((rect) => rect.getAttribute("x"))).toEqual(["40%", "0%"]);
     expect(chart.querySelector(".zero")!.getAttribute("x1")).toBe("40%");
@@ -153,6 +156,8 @@ describe("each chart kind", () => {
   it("keeps a long timeline's axis to a few labels", () => {
     const long: ChartOf<"timeline"> = { ...TIMELINE, from: "06:00", to: "22:00" };
     expect(timelineTicks(long).map((tick) => tick.label)).toEqual(["06:00", "09:00", "12:00", "15:00", "18:00", "21:00"]);
+    const short: ChartOf<"timeline"> = { ...TIMELINE, from: "09:10", to: "09:50", rows: [{ label: "run", time: "09:30", status: "success" }] };
+    expect(timelineTicks(short)).toEqual([{ label: "09:10", at: 0 }, { label: "09:50", at: 100 }]);
   });
 
   it("lays a graph out in layers by depth from its roots, with every edge drawn", () => {
@@ -167,6 +172,11 @@ describe("each chart kind", () => {
   it("places a node one layer past its deepest predecessor, so a skip edge still points forward", () => {
     const skip: ChartOf<"graph"> = { ...GRAPH, edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "a", to: "c" }, { from: "c", to: "d" }, { from: "a", to: "d" }] };
     expect(graphLayers(skip)).toEqual([["a"], ["b"], ["c"], ["d"]]);
+    // Edges past the next column arc above the nodes, which move down to make room.
+    const chart = show(skip);
+    expect(chart.querySelector('[data-node="a"]')!.getAttribute("style")).toContain("top: 32px");
+    expect(chart.querySelector('[data-edge="a>c"]')!.getAttribute("d")).toBe("M101,32 C101,4 525,4 525,32");
+    expect(chart.querySelector('[data-edge="a>b"]')!.getAttribute("d")).toBe("M178,53 C201,53 201,53 224,53");
   });
 
   it("draws a graph with a cycle without hanging, the back edge as-is", () => {

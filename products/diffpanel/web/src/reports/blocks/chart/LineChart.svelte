@@ -7,6 +7,8 @@
   const x = (index: number) => (chart.x.length < 2 ? (LEFT + W - RIGHT) / 2 : LEFT + (index * (W - LEFT - RIGHT)) / (chart.x.length - 1));
   const y = (value: number) => H - BOTTOM - ((value - range.min) / (range.max - range.min)) * (H - TOP - BOTTOM);
   const path = (values: readonly number[]) => values.map((value, index) => `${index ? "L" : "M"}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
+  // The end labels align inward, so a long one stays inside the drawing.
+  const anchor = (index: number) => (chart.x.length < 2 ? "middle" : index === 0 ? "start" : index === chart.x.length - 1 ? "end" : "middle");
   const grid = $derived([range.min, (range.min + range.max) / 2, range.max]);
 </script>
 
@@ -15,7 +17,7 @@
     <line x1={LEFT} x2={W - RIGHT} y1={y(value)} y2={y(value)} class="grid" />
     <text x={LEFT - 6} y={y(value) + 3} class="axis" text-anchor="end">{fmt(value)}</text>
   {/each}
-  {#each chart.x as label, index (index)}<text x={x(index)} y={H - 6} class="axis" text-anchor="middle">{label}</text>{/each}
+  {#each chart.x as label, index (index)}<text x={x(index)} y={H - 6} class="axis" text-anchor={anchor(index)}>{label}</text>{/each}
   {#each chart.series as series, si (si)}
     <path d={path(series.values)} fill="none" stroke={colour(series.tone, si)} stroke-width="2" stroke-linejoin="round" />
     {#each series.values as value, index (index)}
