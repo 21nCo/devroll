@@ -36,20 +36,39 @@
   let shownFor = $state<number | null>(null);
 
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
-  // submit, or a submit from elsewhere.
+  // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) confirmRest = false;
+    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss();
   });
   $effect(() => {
-    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) confirmSubmit = false;
+    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) dismiss();
   });
-  // An error from before a submit or a reopen no longer applies once the review's state has changed.
+  // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
+  // control that had focus may be gone.
   let lastState: string | null = null;
   $effect(() => {
     const state = review.decisions.state;
-    if (lastState !== null && state !== lastState) error = null;
+    if (lastState !== null && state !== lastState) {
+      error = null;
+      void refocus();
+    }
     lastState = state;
   });
+
+  function dismiss() {
+    confirmRest = false;
+    confirmSubmit = false;
+    error = null;
+    void refocus();
+  }
+
+  /** After a re-render, gives focus to the bar's main action when the focused control went away with it. */
+  async function refocus() {
+    await tick();
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = [reopenButton, submitButton, restButton].find((button) => button?.isConnected && !button.disabled);
+    target?.focus();
+  }
 
   async function send(change: ReviewChange): Promise<boolean> {
     if (!client || busy) return false;
@@ -108,19 +127,19 @@
   async function submit() {
     if (!decidedCount || !(await send({ type: "submit" }))) return;
     confirmSubmit = false;
-    // The sheet and the Submit button are gone: Reopen takes their place.
-    await tick();
-    reopenButton?.focus();
+    // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
+    await refocus();
   }
 
   async function reopen() {
-    if (!(await send({ type: "reopen" }))) return;
-    await tick();
-    submitButton?.focus();
+    if (await send({ type: "reopen" })) await refocus();
   }
 
   function onwindowclick(event: MouseEvent) {
-    if (confirmRest && event.target instanceof Node && !popover?.contains(event.target) && !restButton?.contains(event.target)) confirmRest = false;
+    if (confirmRest && event.target instanceof Node && !popover?.contains(event.target) && !restButton?.contains(event.target)) {
+      confirmRest = false;
+      error = null;
+    }
   }
 
   /** Escape closes the confirmation wherever focus is, before the JSON drawer would take it. */
@@ -166,7 +185,7 @@
           >
             <strong class="sm">Decide {plan.itemIds.length} open {plan.itemIds.length === 1 ? "item" : "items"} as recommended</strong>
             <ul class="plan">
-              {#each plan.groups as group (`${group.kind}:${group.label}`)}
+              {#each plan.groups as group (JSON.stringify([group.kind, group.label]))}
                 <li class="k-{group.kind}"><span class="sw"></span><b>{group.itemIds.length}</b> × {group.label}</li>
               {/each}
             </ul>
@@ -215,6 +234,7 @@
   .btn[aria-pressed="true"] { background: var(--dp-hover); color: var(--dp-strong); }
   .popover {
     position: absolute; z-index: 30; top: calc(100% + 4px); right: 12px; width: min(380px, calc(100% - 24px)); display: grid; gap: 10px;
+    max-height: calc(100vh - 80px); overflow: auto;
     padding: 14px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); box-shadow: var(--dp-shadow);
   }
   .popover:focus { outline: none; }
@@ -224,7 +244,7 @@
   b { font-weight: 500; }
   .skip { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   .skip p { display: flex; gap: 5px; align-items: center; }
-  .skip ul { padding-left: 17px; list-style: disc; color: var(--dp-strong); }
+  .skip ul { max-height: 30vh; overflow: auto; padding-left: 17px; list-style: disc; color: var(--dp-strong); }
   .end { justify-content: flex-end; }
   .warn { display: flex; gap: 5px; align-items: center; color: var(--dp-warn-text); }
   .failure { flex-basis: 100%; justify-content: flex-end; }

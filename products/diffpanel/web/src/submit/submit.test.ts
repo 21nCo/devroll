@@ -230,6 +230,15 @@ describe("submit", () => {
     await waitFor(() => expect(within(popover()).getByRole("alert").textContent).toContain("Could not save: network down"));
     await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alert")).toBeNull();
+
+    // The same holds when a click outside dismisses it.
+    await fireEvent.click(restButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new Error("network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(within(popover()).getByRole("alert")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("heading", { level: 1, name: "Sample review" }));
+    expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("cannot submit before anything is decided", async () => {
@@ -335,10 +344,22 @@ describe("JSON drawer", () => {
     expect(within(drawer).getByRole("button", { name: "Request" }).getAttribute("aria-pressed")).toBe("true");
     expect(shown()).toEqual(request());
 
-    await fireEvent.keyDown(window, { key: "Escape" });
+    within(drawer).getByRole("button", { name: "Close JSON" }).focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
     // Focus returns to the JSON button, which opened the drawer.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "JSON" })));
+  });
+
+  it("leaves focus where the owner moved it when the drawer closes", async () => {
+    await open(fakeDaemon());
+    screen.getByRole("button", { name: "JSON" }).focus();
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" });
+    box.focus();
+    await fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    expect(document.activeElement).toBe(box);
   });
 
   it("leaves Escape to an open Accept-the-rest confirmation first", async () => {
