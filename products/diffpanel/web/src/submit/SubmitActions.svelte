@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick } from "svelte";
-  import { ApiError, type DecisionClient, type ReviewChange, type StoredReview } from "../lib/api";
+  import type { DecisionClient, ReviewChange, StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
@@ -31,11 +31,11 @@
   /** The error is a refusal because the review changed. */
   let conflicted = false;
   /**
-   * The refusal outlasts the next change of the review's state: a submit or reopen from elsewhere refused it, and
-   * the reload it starts shows that change. Set only while that change has not shown yet.
+   * The refusal outlasts the next review snapshot if that snapshot changes the review's state: a submit or reopen
+   * from elsewhere is what refused it. The first snapshot that keeps the state spends it, so it never outlives the
+   * reload the refusal started.
    */
   let keepThroughState = false;
-  const STATE_CONFLICTS = new Set(["review_submitted", "review_open"]);
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
    * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
@@ -59,15 +59,21 @@
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
+  /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
+  let lastReview: StoredReview | null = null;
   $effect(() => {
-    const state = review.decisions.state;
-    if (lastState !== null && state !== lastState) {
-      if (keepThroughState) keepThroughState = false;
-      else error = null;
-      void refocus();
+    const current = review;
+    const state = current.decisions.state;
+    if (lastReview !== null && current !== lastReview) {
+      if (state !== lastState) {
+        if (!keepThroughState) error = null;
+        void refocus();
+      }
+      keepThroughState = false;
     }
     lastState = state;
+    lastReview = current;
   });
 
   /**
@@ -95,7 +101,7 @@
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
-    const stateAtSend = review.decisions.state;
+    const stateAtSend = lastState;
     busy = true;
     error = null;
     conflicted = false;
@@ -108,8 +114,8 @@
       if (stillShown()) {
         error = message;
         conflicted = conflict;
-        keepThroughState = failure instanceof ApiError && STATE_CONFLICTS.has(failure.code ?? "") &&
-          review.decisions.state === stateAtSend;
+        // Only while no state change has been handled since the send: one handled already left the message alone.
+        keepThroughState = conflict && lastState === stateAtSend;
       }
       if (conflict) onreload();
       return false;
