@@ -1,14 +1,14 @@
 <script lang="ts">
-  import type { ReviewDecision, ReviewRequestItem } from "diffpanel";
+  import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import DecisionBar from "./DecisionBar.svelte";
-  import { actionLabel, itemThread, nextOpen } from "./model";
+  import { actionLabel, decisionItems, itemThread, nextOpen } from "./model";
 
   let { review, item, decision, locked, busy, error, draft, ondraft, onchange, onpick }: {
     review: StoredReview;
-    item: ReviewRequestItem;
+    item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
     locked: boolean;
     busy: boolean;
@@ -20,7 +20,8 @@
   } = $props();
 
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
-  const index = $derived(review.request.items.findIndex((entry) => entry.id === item.id));
+  const items = $derived(decisionItems(review));
+  const index = $derived(items.findIndex((entry) => entry.id === item.id));
   const stale = $derived(review.decisions.stale.includes(item.id));
   const thread = $derived(itemThread(item.id, decision, review.replies));
   const nextId = $derived(nextOpen(review, item.id));
@@ -32,7 +33,7 @@
       ?? review.request.visuals?.flatMap((visual) => (visual.type === "graph" ? visual.externals : [])).find((entry) => entry.id === target);
     return found?.title ?? target;
   }
-  const isItem = (target: string) => review.request.items.some((entry) => entry.id === target);
+  const isItem = (target: string) => items.some((entry) => entry.id === target);
 </script>
 
 <article class="detail" aria-labelledby="item-title">
@@ -40,7 +41,7 @@
     <div class="row xs muted">
       <span class="eyebrow">{group?.title ?? ""}</span>
       <span class="faint">·</span>
-      <span>{index + 1} of {review.request.items.length}</span>
+      <span>{index + 1} of {items.length}</span>
       <span class="grow"></span>
       {#if progress}
         <span class="chip {progress.status === 'applied' ? 'ok' : 'info'}" title={progress.note ?? "Reported by the agent"}>

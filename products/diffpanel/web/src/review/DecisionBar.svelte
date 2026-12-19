@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { ReviewDecision, ReviewRequestItem } from "diffpanel";
+  import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
   import type { DecisionChange } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { actionLabel } from "./model";
 
   let { item, decision, locked, busy, error, draft, ondraft, onchange }: {
-    item: ReviewRequestItem;
+    item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
     /** The review is submitted, or decisions cannot be sent from this page. */
     locked: boolean;
@@ -79,7 +79,8 @@
   $effect(() => {
     if (decision || !refocus) return;
     refocus = false;
-    group?.querySelector<HTMLButtonElement>("button.act")?.focus();
+    // Only when focus was lost with the button: the owner may already be typing the next comment.
+    if (!document.activeElement || document.activeElement === document.body) group?.querySelector<HTMLButtonElement>("button.act")?.focus();
   });
 </script>
 

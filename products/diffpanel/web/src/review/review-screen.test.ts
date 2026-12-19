@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisions, type ReviewRequest } from "diffpanel";
+import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewClient, type ReviewReply, type StoredReview } from "../lib/api";
 import { reviewPath } from "../lib/route";
@@ -16,7 +16,7 @@ function request(): ReviewRequest {
     { id: "drop", kind: "reject" as const, label: "Drop it", outcome: "The sample change is dropped." },
     { id: "rework", kind: "custom" as const, label: "Rework", outcome: "The agent reworks the sample change." },
   ];
-  const item = (id: string, group: string, extra: Partial<ReviewRequest["items"][number]> = {}) => ({
+  const item = (id: string, group: string, extra: Partial<ReviewDecisionItem> = {}): ReviewDecisionItem => ({
     id, title: `Sample item ${id}`, group, summary: `What sample item ${id} is about.`, actions,
     recommended: "ship", recommendationReason: "The sample is small.", comment: { requiredFor: ["rework"] }, basis: [],
     ...extra,
@@ -92,6 +92,16 @@ describe("item list", () => {
     expect(within(groups[0]!).getAllByRole("button").map((button) => button.dataset.item)).toEqual(["one", "two"]);
     expect(within(groups[1]!).getAllByRole("button").map((button) => button.dataset.item)).toEqual(["three", "four"]);
     expect(within(groups[0]!).getByText("0/2")).toBeTruthy();
+  });
+
+  it("leaves read-only report items out of the decision list", () => {
+    const review = stored();
+    review.request.items.unshift({ id: "brief", type: "report", title: "Sample briefing", summary: "A synthetic report.", group: "first", report: { source: "sample-agent", blocks: [{ type: "text", text: "Nothing to decide." }] } });
+    renderScreen(review);
+    expect(list().querySelector('[data-item="brief"]')).toBeNull();
+    expect(count("all")).toBe("4");
+    expect(row("one").getAttribute("aria-current")).toBe("true");
+    expect(within(screen.getByRole("article")).getByText("1 of 4")).toBeTruthy();
   });
 
   it("shows the badges and the recommended action on each row", () => {
@@ -366,6 +376,28 @@ describe("decision bar", () => {
     await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
     await waitFor(() => expect(count("decided")).toBe("0"));
     expect(box().value).toBe("");
+  });
+
+  it("leaves focus in the comment box when the owner types while a clear is sent", async () => {
+    const review = stored();
+    const { client } = fakeDaemon(review);
+    renderScreen(review, client);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(action("Ship it").getAttribute("aria-pressed")).toBe("true"));
+    let release!: () => void;
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    within(bar()).getByRole("button", { name: "Clear decision" }).focus();
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" });
+    box.focus();
+    release();
+    await waitFor(() => expect(count("decided")).toBe("0"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(box);
   });
 
   it("returns focus to the comment box after saving a comment", async () => {

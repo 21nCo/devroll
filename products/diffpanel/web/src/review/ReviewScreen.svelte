@@ -4,7 +4,7 @@
   import { ApiError, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionsByItem } from "./model";
+  import { decisionItems, decisionsByItem } from "./model";
 
   let { review, client, onupdate, onreload }: {
     review: StoredReview;
@@ -16,7 +16,7 @@
     onreload: () => void;
   } = $props();
 
-  const items = $derived(review.request.items);
+  const items = $derived(decisionItems(review));
   const decided = $derived(decisionsByItem(review));
   const locked = $derived(!client || review.decisions.state === "submitted");
 

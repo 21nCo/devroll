@@ -1,4 +1,4 @@
-import type { ReviewDecision, ReviewRequestItem } from "diffpanel";
+import { isDecisionItem, type ReviewDecision, type ReviewDecisionItem } from "diffpanel";
 import type { ReviewReply, StoredReview } from "../lib/api";
 import type { DecisionKind } from "../lib/review";
 
@@ -16,7 +16,12 @@ export type ItemStatus = DecisionKind | "open" | "stale";
 export interface ItemGroup {
   id: string;
   title: string;
-  items: ReviewRequestItem[];
+  items: ReviewDecisionItem[];
+}
+
+/** The items that ask for a decision. Report items are read-only and not part of this screen. */
+export function decisionItems(review: StoredReview): ReviewDecisionItem[] {
+  return review.request.items.filter(isDecisionItem);
 }
 
 export function decisionsByItem(review: StoredReview): Map<string, ReviewDecision> {
@@ -40,7 +45,7 @@ export function filterCounts(review: StoredReview): Record<ItemFilter, number> {
   const decided = decisionsByItem(review);
   const stale = new Set(review.decisions.stale);
   const counts: Record<ItemFilter, number> = { all: 0, open: 0, decided: 0, stale: 0 };
-  for (const item of review.request.items) {
+  for (const item of decisionItems(review)) {
     for (const { id } of FILTERS) if (matchesFilter(id, item.id, decided, stale)) counts[id] += 1;
   }
   return counts;
@@ -48,12 +53,13 @@ export function filterCounts(review: StoredReview): Record<ItemFilter, number> {
 
 /** The request's groups in order, each with its items in request order. Empty groups are left out. */
 export function groupItems(review: StoredReview): ItemGroup[] {
+  const items = decisionItems(review);
   return review.request.groups
-    .map((group) => ({ ...group, items: review.request.items.filter((item) => item.group === group.id) }))
+    .map((group) => ({ ...group, items: items.filter((item) => item.group === group.id) }))
     .filter((group) => group.items.length > 0);
 }
 
-export function actionLabel(item: ReviewRequestItem, actionId: string): string {
+export function actionLabel(item: ReviewDecisionItem, actionId: string): string {
   return item.actions.find((action) => action.id === actionId)?.label ?? actionId;
 }
 
