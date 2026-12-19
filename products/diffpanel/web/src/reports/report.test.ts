@@ -200,16 +200,15 @@ describe("report blocks", () => {
 
   it("shows a placeholder naming each block whose piece has not landed", () => {
     const { container } = show(report([
-      { type: "chart", kind: "bar", id: "trend", title: "Sample chart", series: [{ label: "a", value: 1 }] },
       { type: "table", id: "merged", title: "Sample table", columns: [{ label: "A" }], rows: [{ cells: ["1"] }] },
       { type: "report", to: "other" },
       { type: "decision", item: "missing-decision" },
     ]));
     const placeholders = [...container.querySelectorAll<HTMLElement>("[data-placeholder]")];
     expect(placeholders.map((entry) => entry.dataset.placeholder)).toEqual([...PLACEHOLDER_BLOCKS]);
-    expect(placeholders.map((entry) => entry.id)).toEqual(["r-weekly--trend", "r-weekly--merged", "", ""]);
+    expect(placeholders.map((entry) => entry.id)).toEqual(["r-weekly--merged", "", ""]);
     expect(placeholders.map((entry) => entry.querySelector(".name")!.textContent)).toEqual([
-      "Chart: Sample chart", "Table: Sample table", "Report card: Sample report other", "Decision: missing-decision",
+      "Table: Sample table", "Report card: Sample report other", "Decision: missing-decision",
     ]);
   });
 });

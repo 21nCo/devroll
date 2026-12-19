@@ -2,7 +2,7 @@
   import { anchorId, getRenderContext, placeholderLabel, type PlaceholderBlock } from "../model";
 
   let { block, from }: { block: PlaceholderBlock; from: string } = $props();
-  // Charts and tables keep their anchor, so links to them still land here.
+  // Tables keep their anchor, so links to them still land here.
   const id = $derived("id" in block && block.id !== undefined ? anchorId(from, block.id) : undefined);
   const context = getRenderContext();
 </script>
