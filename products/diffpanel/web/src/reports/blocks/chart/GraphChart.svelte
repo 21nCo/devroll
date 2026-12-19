@@ -1,30 +1,59 @@
 <script lang="ts">
   import ReportLink from "../ReportLink.svelte";
-  import { graphLayers, type ChartOf } from "./model";
+  import { graphLayout, type ChartOf } from "./model";
 
-  // Nodes in columns by depth from the roots; edges drawn between them, back edges included as-is.
+  // Nodes in columns by depth from the roots. Forward edges run between columns; edges that close a cycle loop back
+  // below the nodes, and a node's edge to itself loops on its right side. Arrowheads show each edge's direction.
   let { chart, from }: { chart: ChartOf<"graph">; from: string } = $props();
-  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8;
+  const uid = $props.id();
+  const NODE_W = 178, NODE_H = 42, COL_GAP = 46, ROW_GAP = 8, BACK = 28, LOOP = 24;
+  type Point = { x: number; y: number };
   const layout = $derived.by(() => {
-    const layers = graphLayers(chart);
-    const tallest = Math.max(1, ...layers.map((layer) => layer.length));
-    const pos = new Map<string, { x: number; y: number }>();
+    const { layers, back } = graphLayout(chart);
+    const tallest = layers.reduce((most, layer) => Math.max(most, layer.length), 1);
+    const pos = new Map<string, Point>();
     layers.forEach((layer, li) => {
       const offset = ((tallest - layer.length) * (NODE_H + ROW_GAP)) / 2;
       layer.forEach((id, ri) => pos.set(id, { x: li * (NODE_W + COL_GAP), y: offset + ri * (NODE_H + ROW_GAP) }));
     });
-    return { pos, w: Math.max(NODE_W, layers.length * (NODE_W + COL_GAP) - COL_GAP), h: tallest * (NODE_H + ROW_GAP) - ROW_GAP };
+    const nodesH = tallest * (NODE_H + ROW_GAP) - ROW_GAP;
+    const loops = chart.edges.some((edge) => edge.from === edge.to);
+    const backs = chart.edges.some((edge, index) => back.has(index) && edge.from !== edge.to);
+    return {
+      pos, nodesH,
+      w: Math.max(NODE_W, layers.length * (NODE_W + COL_GAP) - COL_GAP) + (loops ? LOOP + 4 : 0),
+      h: nodesH + (backs ? BACK + 4 : 0),
+    };
   });
-  const edgePath = (from: { x: number; y: number }, to: { x: number; y: number }) => {
-    const [x1, y1, x2, y2] = [from.x + NODE_W, from.y + NODE_H / 2, to.x, to.y + NODE_H / 2];
-    return `M${x1},${y1} C${x1 + COL_GAP / 2},${y1} ${x2 - COL_GAP / 2},${y2} ${x2},${y2}`;
-  };
+  function edgePath(a: Point, b: Point, self: boolean): string {
+    if (self) {
+      const [x, top, bottom] = [a.x + NODE_W, a.y + NODE_H * 0.3, a.y + NODE_H * 0.7];
+      return `M${x},${top} C${x + LOOP},${top - 10} ${x + LOOP},${bottom + 10} ${x},${bottom}`;
+    }
+    if (b.x > a.x) {
+      const [x1, y1, x2, y2] = [a.x + NODE_W, a.y + NODE_H / 2, b.x, b.y + NODE_H / 2];
+      return `M${x1},${y1} C${x1 + COL_GAP / 2},${y1} ${x2 - COL_GAP / 2},${y2} ${x2},${y2}`;
+    }
+    // Back to an earlier column (or the same one): leave from the bottom and come in from below.
+    const [x1, y1, x2, y2, low] = [a.x + NODE_W / 2, a.y + NODE_H, b.x + NODE_W / 2 + 12, b.y + NODE_H, layout.nodesH + BACK];
+    return `M${x1},${y1} C${x1},${low} ${x2},${low} ${x2},${y2}`;
+  }
 </script>
 
 <div class="graph" style:width="{layout.w}px" style:height="{layout.h}px">
   <svg width={layout.w} height={layout.h} class="edges" aria-hidden="true">
+    <defs>
+      <marker id="{uid}-head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L8,4 L0,8 Z" class="head" />
+      </marker>
+    </defs>
     {#each chart.edges as edge, index (index)}
-      <path data-edge="{edge.from}>{edge.to}" d={edgePath(layout.pos.get(edge.from)!, layout.pos.get(edge.to)!)} />
+      <path
+        data-edge="{edge.from}>{edge.to}"
+        class="edge"
+        d={edgePath(layout.pos.get(edge.from)!, layout.pos.get(edge.to)!, edge.from === edge.to)}
+        marker-end="url(#{uid}-head)"
+      />
     {/each}
   </svg>
   {#each chart.nodes as node (node.id)}
@@ -40,7 +69,8 @@
 <style>
   .graph { position: relative; }
   .edges { position: absolute; inset: 0; overflow: visible; }
-  .edges path { fill: none; stroke: var(--dp-border-strong); stroke-width: 1.4; }
+  .edge { fill: none; stroke: var(--dp-border-strong); stroke-width: 1.4; }
+  .head { fill: var(--dp-border-strong); }
   .box { position: absolute; display: grid; align-content: center; gap: 1px; padding: 0 10px; border: 1px solid var(--dp-border-strong); border-radius: 8px; background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
   .box b { font-weight: 500; }
   .graph :global(a.node) { color: inherit; text-decoration: none; }

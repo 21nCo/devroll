@@ -2,7 +2,9 @@ import { cleanup, fireEvent, render, within } from "@testing-library/svelte";
 import { validateReviewRequest, type ReportBlock, type ReportLink, type ReviewReportItem } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReportDetail from "../../ReportDetail.svelte";
-import { chartText, graphLayers, lineRange, stackTotals, timelineAt, timelineTicks, type ChartBlock, type ChartOf } from "./model";
+import { barScale, chartText, extent, fmt, graphLayout, lineRange, stackColumns, timelineAt, timelineTicks, type ChartBlock, type ChartOf } from "./model";
+
+const graphLayers = (chart: ChartOf<"graph">) => graphLayout(chart).layers;
 
 // Synthetic charts only: the repository is public.
 
@@ -63,11 +65,34 @@ describe("each chart kind", () => {
     expect(chart.id).toBe("r-weekly--merged");
     const rows = [...chart.querySelectorAll<HTMLElement>(".bar")];
     expect(rows.map((row) => row.querySelector(".value")!.textContent)).toEqual(["12 PRs · was 8", "3 PRs", "0 PRs · was 5"]);
-    const fills = rows.map((row) => row.querySelector(".fill")!.getAttribute("width"));
-    expect(fills).toEqual(["100%", "25%", "0.6%"]);
+    const fills = rows.map((row) => row.querySelector(".fill")?.getAttribute("width"));
+    // A zero value draws no bar.
+    expect(fills).toEqual(["100%", "25%", undefined]);
     const prevs = [...chart.querySelectorAll(".prev")].map((rect) => rect.getAttribute("width"));
     expect(prevs).toEqual([`${(8 / 12) * 100}%`, `${(5 / 12) * 100}%`]);
     expect(rows[1]!.querySelector(".fill")!.getAttribute("fill")).toBe("var(--dp-warn)");
+  });
+
+  it("draws negative bars to the left of zero on the same scale", () => {
+    const signed: ChartOf<"bar"> = { type: "chart", kind: "bar", title: "Change", series: [{ label: "up", value: 6, prev: -2 }, { label: "down", value: -4 }] };
+    const scale = barScale(signed);
+    expect(scale.zero).toBe(40);
+    expect(scale.span(6)).toEqual({ x: 40, width: 60 });
+    expect(scale.span(-4)).toEqual({ x: 0, width: 40 });
+    expect(scale.span(-2)).toEqual({ x: 20, width: 20 });
+    expect(scale.span(0)).toEqual({ x: 40, width: 0 });
+    const chart = show(signed);
+    expect([...chart.querySelectorAll(".fill")].map((rect) => rect.getAttribute("x"))).toEqual(["40%", "0%"]);
+    expect(chart.querySelector(".zero")!.getAttribute("x1")).toBe("40%");
+  });
+
+  it("finds a long series' range without spreading it into a call", () => {
+    const values = Array.from({ length: 300_000 }, (_, index) => index - 1000);
+    expect(extent(values)).toEqual({ min: -1000, max: 298_999 });
+  });
+
+  it("keeps the significant digits of small values", () => {
+    expect([fmt(0.0004), fmt(0.125), fmt(1234.5), fmt(0)]).toEqual(["0.0004", "0.125", "1,234.5", "0"]);
   });
 
   it("draws one line per series through its points", () => {
@@ -84,11 +109,23 @@ describe("each chart kind", () => {
 
   it("stacks each category's series and shows its total", () => {
     const chart = show(STACKED);
-    expect(stackTotals(STACKED)).toEqual([7, 6]);
+    expect(stackColumns(STACKED).columns.map((column) => column.total)).toEqual([7, 6]);
     expect([...chart.querySelectorAll(".total")].map((text) => text.textContent)).toEqual(["7", "6"]);
     // A zero part draws nothing.
     expect(chart.querySelectorAll(".frame rect")).toHaveLength(3);
     expect(chart.querySelector(".legend")!.textContent).toContain("passed 11");
+  });
+
+  it("stacks negative parts below zero and shows the signed total", () => {
+    const signed: ChartOf<"stacked"> = {
+      type: "chart", kind: "stacked", title: "Net change", categories: ["W1"], series: [{ label: "added", values: [10] }, { label: "removed", values: [-8] }],
+    };
+    const stack = stackColumns(signed);
+    expect(stack.columns[0]!.parts.map((part) => [part.from, part.to])).toEqual([[0, 10], [0, -8]]);
+    expect([stack.min, stack.max]).toEqual([-8, 10]);
+    const chart = show(signed);
+    expect(chart.querySelector(".total")!.textContent).toBe("2");
+    expect(chartText(signed)).toEqual(["W1: 2 in all (added 10, removed -8)"]);
   });
 
   it("puts each run on the day's timeline by time and status", () => {
@@ -100,9 +137,22 @@ describe("each chart kind", () => {
       ["07:00", "08:15", "09:30", "09:45"].map((time) => `${timelineAt(TIMELINE, time)}%`),
     );
     expect(runs.map((run) => run.querySelector(".time")!.textContent)).toEqual(["07:00", "08:15 failed", "09:30 didn't run", "09:45 partial run"]);
-    expect(timelineTicks(TIMELINE)).toEqual(["07:00", "08:00", "09:00", "10:00"]);
+    expect(timelineTicks(TIMELINE).map((tick) => tick.label)).toEqual(["07:00", "08:00", "09:00", "10:00"]);
     expect(timelineAt(TIMELINE, "06:30")).toBe(0);
     expect(timelineAt(TIMELINE, "11:00")).toBe(100);
+  });
+
+  it("runs a timeline whose end is at or before its start past midnight", () => {
+    const night: ChartOf<"timeline"> = { ...TIMELINE, from: "22:00", to: "02:00", rows: [{ label: "late", time: "23:00", status: "success" }, { label: "early", time: "01:00", status: "failed" }] };
+    expect([timelineAt(night, "23:00"), timelineAt(night, "01:00")]).toEqual([25, 75]);
+    expect(timelineTicks(night).map((tick) => tick.label)).toEqual(["22:00", "23:00", "00:00", "01:00", "02:00"]);
+    const day: ChartOf<"timeline"> = { ...TIMELINE, from: "06:00", to: "06:00" };
+    expect(timelineAt(day, "18:00")).toBe(50);
+  });
+
+  it("keeps a long timeline's axis to a few labels", () => {
+    const long: ChartOf<"timeline"> = { ...TIMELINE, from: "06:00", to: "22:00" };
+    expect(timelineTicks(long).map((tick) => tick.label)).toEqual(["06:00", "09:00", "12:00", "15:00", "18:00", "21:00"]);
   });
 
   it("lays a graph out in layers by depth from its roots, with every edge drawn", () => {
@@ -114,23 +164,41 @@ describe("each chart kind", () => {
     expect(chart.querySelector('[data-node="b"]')!.textContent).toContain("step two");
   });
 
+  it("places a node one layer past its deepest predecessor, so a skip edge still points forward", () => {
+    const skip: ChartOf<"graph"> = { ...GRAPH, edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "a", to: "c" }, { from: "c", to: "d" }, { from: "a", to: "d" }] };
+    expect(graphLayers(skip)).toEqual([["a"], ["b"], ["c"], ["d"]]);
+  });
+
   it("draws a graph with a cycle without hanging, the back edge as-is", () => {
     const cyclic: ChartOf<"graph"> = {
       ...GRAPH, edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "c", to: "b" }, { from: "c", to: "a" }, { from: "d", to: "d" }],
     };
-    // Every node has an incoming edge, so none is a root: all sit in the first layer.
-    expect(graphLayers(cyclic)).toEqual([["a", "b", "c", "d"]]);
+    // No node but d (whose only incoming edge is its own) is a root; the walk still starts from a and lays the cycle out.
+    expect(graphLayers(cyclic)).toEqual([["a", "d"], ["b"], ["c"]]);
+    expect([...graphLayout(cyclic).back].sort()).toEqual([2, 3, 4]);
+    const loop = show(cyclic);
+    expect(loop.querySelector('[data-edge="d>d"]')!.getAttribute("marker-end")).toMatch(/^url\(#.+-head\)$/);
     const rooted: ChartOf<"graph"> = { ...GRAPH, edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "c", to: "b" }, { from: "c", to: "d" }] };
     expect(graphLayers(rooted)).toEqual([["a"], ["b"], ["c"], ["d"]]);
     const chart = show(rooted);
     expect(chart.querySelectorAll("[data-edge]")).toHaveLength(4);
-    expect(chart.querySelector('[data-edge="c>b"]')!.getAttribute("d")).toMatch(/^M/);
+    // The back edge leaves c from below and comes into b from below.
+    expect(chart.querySelector('[data-edge="c>b"]')!.getAttribute("d")).toBe("M537,42 C537,70 325,70 325,42");
   });
 
   it("says so when a chart has nothing to draw", () => {
     const chart = show({ type: "chart", kind: "bar", title: "Nothing yet", series: [] });
     expect(chart.textContent).toContain("No data.");
     expect(chart.querySelector("svg.track")).toBeNull();
+  });
+
+  it.each([
+    { type: "chart", kind: "line", title: "No points", x: [], series: [{ label: "open", values: [] }] },
+    { type: "chart", kind: "stacked", title: "No series", categories: ["W1"], series: [] },
+  ] as ChartBlock[])("shows no data for a $kind chart without values", (block) => {
+    const chart = show(block);
+    expect(chart.textContent).toContain("No data.");
+    expect(chartText(block)).toEqual([]);
   });
 });
 

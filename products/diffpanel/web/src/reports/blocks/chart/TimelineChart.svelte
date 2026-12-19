@@ -13,7 +13,7 @@
   <div class="row head" aria-hidden="true">
     <span></span>
     <svg class="axis">
-      {#each ticks as tick (tick)}<text x="{timelineAt(chart, tick)}%" y="12" text-anchor="middle">{tick}</text>{/each}
+      {#each ticks as tick (tick.at)}<text x="{tick.at}%" y="12" text-anchor="middle">{tick.label}</text>{/each}
     </svg>
   </div>
   {#each chart.rows as run, index (index)}

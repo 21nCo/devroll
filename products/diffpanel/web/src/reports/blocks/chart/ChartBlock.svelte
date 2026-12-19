@@ -5,7 +5,7 @@
   import BarChart from "./BarChart.svelte";
   import GraphChart from "./GraphChart.svelte";
   import LineChart from "./LineChart.svelte";
-  import { chartText, type ChartBlock } from "./model";
+  import { chartText, hasData, type ChartBlock } from "./model";
   import StackedChart from "./StackedChart.svelte";
   import TimelineChart from "./TimelineChart.svelte";
 
@@ -31,7 +31,7 @@
     {#if block.kind === "timeline" && block.day}<span class="muted">{block.day}</span>{/if}
   </figcaption>
   <div class="frame">
-    {#if lines.length === 0}
+    {#if !hasData(block)}
       <p class="xs muted">No data.</p>
     {:else if block.kind === "bar"}
       <BarChart chart={block} {from} />

@@ -13,25 +13,76 @@ const PALETTE = ["var(--dp-accent)", "var(--dp-ok)", "var(--dp-warn)", "var(--dp
 /** A series' colour: its tone when it has one, else the palette by position. */
 export const colour = (tone: Tone | undefined, index: number): string => (tone ? TONES[tone] : PALETTE[index % PALETTE.length]!);
 
-export const fmt = (value: number): string => value.toLocaleString("en-GB");
+const WHOLE = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 });
+const SMALL = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
+/** A value as text; a value under one keeps its significant digits rather than reading as 0. */
+export const fmt = (value: number): string => (value !== 0 && Math.abs(value) < 1 ? SMALL : WHOLE).format(value);
 const withUnit = (value: number, unit: string | undefined) => (unit ? `${fmt(value)} ${unit}` : fmt(value));
-const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+/** The lowest and highest of `values` and zero, without spreading (a long series would overflow the call stack). */
+export function extent(values: Iterable<number>): { min: number; max: number } {
+  let min = 0;
+  let max = 0;
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return { min, max };
+}
 
 /** A share of `max` as a percentage in 0..100; a zero or negative max gives 0. */
 export const share = (value: number, max: number): number => (max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0);
 
-/** The largest bar or previous value, so both read on one scale. */
-export const barMax = (chart: ChartOf<"bar">): number => Math.max(0, ...chart.series.map((s) => Math.max(s.value, s.prev ?? 0)));
+/** Whether the chart has any value to draw. */
+export function hasData(chart: ChartBlock): boolean {
+  switch (chart.kind) {
+    case "bar": return chart.series.length > 0;
+    case "line": return chart.x.length > 0 && chart.series.length > 0;
+    case "stacked": return chart.categories.length > 0 && chart.series.length > 0;
+    case "timeline": return chart.rows.length > 0;
+    case "graph": return chart.nodes.length > 0;
+  }
+}
 
-/** Category totals of a stacked chart. Negative parts count as zero, as they are not drawn. */
-export const stackTotals = (chart: ChartOf<"stacked">): number[] =>
-  chart.categories.map((_, index) => sum(chart.series.map((s) => Math.max(0, s.values[index] ?? 0))));
+/**
+ * A bar chart's scale: one signed axis for every value and previous value, with zero inside it. `span` gives a
+ * value's bar as a left edge and a width, in percent; a zero value has no width.
+ */
+export function barScale(chart: ChartOf<"bar">): { zero: number; span: (value: number) => { x: number; width: number } } {
+  const { min, max } = extent(chart.series.flatMap((s) => (s.prev === undefined ? [s.value] : [s.value, s.prev])));
+  const range = max - min || 1;
+  const at = (value: number) => ((value - min) / range) * 100;
+  const zero = at(0);
+  return {
+    zero,
+    span: (value) => {
+      if (value === 0) return { x: zero, width: 0 };
+      const width = Math.max(0.6, Math.abs(at(value) - zero));
+      return { x: value > 0 ? zero : zero - width, width };
+    },
+  };
+}
+
+/** A stacked chart's columns: positive parts stack up from zero, negative parts down, and the total is signed. */
+export function stackColumns(chart: ChartOf<"stacked">) {
+  const columns = chart.categories.map((category, index) => {
+    let up = 0;
+    let down = 0;
+    const parts = chart.series.map((series, si) => {
+      const value = series.values[index]!;
+      const start = value >= 0 ? up : down;
+      if (value >= 0) up += value;
+      else down += value;
+      return { si, label: series.label, value, from: start, to: start + value };
+    });
+    return { category, total: up + down, up, down, parts };
+  });
+  return { columns, ...extent(columns.flatMap((column) => [column.up, column.down])) };
+}
 
 /** The value range a line chart draws: from zero (or the lowest value) to a rounded-up top. */
 export function lineRange(chart: ChartOf<"line">): { min: number; max: number } {
-  const values = chart.series.flatMap((s) => s.values);
-  const min = Math.min(0, ...values);
-  const top = Math.max(0, ...values);
+  const { min, max: top } = extent(chart.series.flatMap((s) => s.values));
   const max = top === min ? min + 1 : top > 5 ? Math.ceil(top / 5) * 5 : top;
   return { min, max };
 }
@@ -42,68 +93,115 @@ export const minutes = (time: string): number => {
   return hours! * 60 + mins!;
 };
 
-/** Where a run sits along a timeline's day, as a percentage clamped to the drawn span. */
-export const timelineAt = (chart: ChartOf<"timeline">, time: string): number => {
+/**
+ * A timeline's span in minutes. A `to` at or before `from` runs past midnight into the next day, and run times before
+ * `from` then belong to that next day.
+ */
+export function timelineSpan(chart: ChartOf<"timeline">): { start: number; end: number; at: (time: string) => number } {
   const start = minutes(chart.from);
-  return share(minutes(time) - start, Math.max(1, minutes(chart.to) - start));
+  const overnight = minutes(chart.to) <= start;
+  const end = minutes(chart.to) + (overnight ? 1440 : 0);
+  return { start, end, at: (time) => minutes(time) + (overnight && minutes(time) < start ? 1440 : 0) };
+}
+
+/** Where a run sits along a timeline's span, as a percentage clamped to the drawn span. */
+export const timelineAt = (chart: ChartOf<"timeline">, time: string): number => {
+  const span = timelineSpan(chart);
+  return share(span.at(time) - span.start, span.end - span.start);
 };
 
-/** The whole hours inside a timeline's span, for its axis. */
-export function timelineTicks(chart: ChartOf<"timeline">): string[] {
-  const ticks: string[] = [];
-  for (let at = Math.ceil(minutes(chart.from) / 60) * 60; at <= minutes(chart.to); at += 60) {
-    ticks.push(`${String(at / 60).padStart(2, "0")}:00`);
+const TICK_STEPS = [1, 2, 3, 4, 6, 12];
+/** Whole hours along a timeline's axis, at most eight, each with its place in percent. */
+export function timelineTicks(chart: ChartOf<"timeline">): { label: string; at: number }[] {
+  const { start, end } = timelineSpan(chart);
+  const step = (TICK_STEPS.find((hours) => (end - start) / (hours * 60) < 8) ?? 24) * 60;
+  const ticks: { label: string; at: number }[] = [];
+  for (let at = Math.ceil(start / step) * step; at <= end; at += step) {
+    ticks.push({ label: `${String((at / 60) % 24).padStart(2, "0")}:00`, at: share(at - start, end - start) });
   }
   return ticks;
 }
 
 /**
- * Node layers by depth from the roots (nodes with no incoming edge), breadth first. A node is placed once, at its
- * first depth, so cycles end; nodes no root reaches go in the first layer. Edges back to an earlier layer stay as-is.
+ * Node layers for a graph. A depth-first walk from the roots (nodes with no incoming edge but their own), then from
+ * any node still unvisited, finds the back edges that close cycles; without them each node sits one layer past its
+ * deepest predecessor, so every other edge points forward. Back edges and self-loops are drawn as-is.
  */
-export function graphLayers(chart: ChartOf<"graph">): string[][] {
-  const next = new Map<string, string[]>();
-  for (const edge of chart.edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
-  const targets = new Set(chart.edges.map((edge) => edge.to));
-  const depth = new Map<string, number>();
-  const queue = chart.nodes.filter((node) => !targets.has(node.id)).map((node) => node.id);
-  for (const id of queue) depth.set(id, 0);
-  for (let head = 0; head < queue.length; head += 1) {
-    const id = queue[head]!;
-    for (const to of next.get(id) ?? []) {
-      if (depth.has(to)) continue;
-      depth.set(to, depth.get(id)! + 1);
-      queue.push(to);
+export function graphLayout(chart: ChartOf<"graph">): { layers: string[][]; back: Set<number> } {
+  const out = new Map<string, number[]>();
+  chart.edges.forEach((edge, index) => out.set(edge.from, [...(out.get(edge.from) ?? []), index]));
+  const targets = new Set(chart.edges.filter((edge) => edge.from !== edge.to).map((edge) => edge.to));
+  const back = new Set<number>();
+  const state = new Map<string, "open" | "done">();
+  const walk = (root: string) => {
+    if (state.has(root)) return;
+    state.set(root, "open");
+    const stack: { id: string; next: number }[] = [{ id: root, next: 0 }];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const index = out.get(top.id)?.[top.next];
+      if (index === undefined) {
+        state.set(top.id, "done");
+        stack.pop();
+        continue;
+      }
+      top.next += 1;
+      const to = chart.edges[index]!.to;
+      if (state.get(to) === "open") back.add(index);
+      else if (!state.has(to)) {
+        state.set(to, "open");
+        stack.push({ id: to, next: 0 });
+      }
+    }
+  };
+  for (const node of chart.nodes) if (!targets.has(node.id)) walk(node.id);
+  for (const node of chart.nodes) walk(node.id);
+
+  // Longest path over the forward edges, in topological order.
+  const depth = new Map(chart.nodes.map((node) => [node.id, 0]));
+  const waiting = new Map(chart.nodes.map((node) => [node.id, 0]));
+  chart.edges.forEach((edge, index) => { if (!back.has(index)) waiting.set(edge.to, waiting.get(edge.to)! + 1); });
+  const ready = chart.nodes.filter((node) => waiting.get(node.id) === 0).map((node) => node.id);
+  for (let head = 0; head < ready.length; head += 1) {
+    const id = ready[head]!;
+    for (const index of out.get(id) ?? []) {
+      if (back.has(index)) continue;
+      const to = chart.edges[index]!.to;
+      depth.set(to, Math.max(depth.get(to)!, depth.get(id)! + 1));
+      waiting.set(to, waiting.get(to)! - 1);
+      if (waiting.get(to) === 0) ready.push(to);
     }
   }
   const layers: string[][] = [];
-  for (const node of chart.nodes) (layers[depth.get(node.id) ?? 0] ??= []).push(node.id);
-  return layers.filter((layer) => layer !== undefined);
+  for (const node of chart.nodes) (layers[depth.get(node.id)!] ??= []).push(node.id);
+  return { layers: layers.filter((layer) => layer !== undefined), back };
 }
 
 const runWord = (status: ChartOf<"timeline">["rows"][number]["status"]) => runLabel(status).toLowerCase();
 
 /** The chart's values as plain lines, for screen readers and anyone the drawing does not serve. */
 export function chartText(chart: ChartBlock): string[] {
+  if (!hasData(chart)) return [];
   switch (chart.kind) {
     case "bar":
       return chart.series.map((s) => `${s.label}: ${withUnit(s.value, chart.unit)}${s.prev === undefined ? "" : `, previously ${withUnit(s.prev, chart.unit)}`}`);
     case "line":
       return chart.series.map((s) => `${s.label}: ${chart.x.map((x, index) => `${x} ${fmt(s.values[index]!)}`).join(", ")}`);
-    case "stacked": {
-      const totals = stackTotals(chart);
-      return chart.categories.map((category, index) =>
-        `${category}: ${fmt(totals[index]!)} in all (${chart.series.map((s) => `${s.label} ${fmt(s.values[index]!)}`).join(", ")})`);
-    }
+    case "stacked":
+      return stackColumns(chart).columns.map((column) =>
+        `${column.category}: ${fmt(column.total)} in all (${column.parts.map((part) => `${part.label} ${fmt(part.value)}`).join(", ")})`);
     case "timeline":
       return chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}`);
     case "graph": {
       const labels = new Map(chart.nodes.map((node) => [node.id, node.label]));
-      return graphLayers(chart).flatMap((layer, index) => layer.map((id) => {
-        const node = chart.nodes.find((entry) => entry.id === id)!;
-        const to = chart.edges.filter((edge) => edge.from === id).map((edge) => labels.get(edge.to)!);
+      const nodes = new Map(chart.nodes.map((node) => [node.id, node]));
+      const to = new Map<string, string[]>();
+      for (const edge of chart.edges) to.set(edge.from, [...(to.get(edge.from) ?? []), labels.get(edge.to)!]);
+      return graphLayout(chart).layers.flatMap((layer, index) => layer.map((id) => {
+        const node = nodes.get(id)!;
+        const next = to.get(id) ?? [];
         const name = node.sub ? `${node.label} (${node.sub})` : node.label;
-        return `${name}, layer ${index + 1}${to.length ? `, leads to ${to.join(", ")}` : ""}`;
+        return `${name}, layer ${index + 1}${next.length ? `, leads to ${next.join(", ")}` : ""}`;
       }));
     }
   }

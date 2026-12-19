@@ -1,33 +1,28 @@
 <script lang="ts">
-  import { colour, fmt, stackTotals, type ChartOf } from "./model";
+  import { colour, fmt, stackColumns, type ChartOf } from "./model";
 
-  // One column per category, its series stacked from the bottom, with the total above.
+  // One column per category: positive parts stacked up from zero, negative parts down, the signed total above.
   let { chart }: { chart: ChartOf<"stacked"> } = $props();
   const COL = 56, H = 150, TOP = 18, BOTTOM = 20, BAR = 28;
-  const totals = $derived(stackTotals(chart));
-  const max = $derived(Math.max(1, ...totals));
+  const stack = $derived(stackColumns(chart));
+  const range = $derived(stack.max - stack.min || 1);
+  const y = (value: number) => TOP + ((stack.max - value) / range) * (H - TOP - BOTTOM);
   const W = $derived(Math.max(320, chart.categories.length * COL));
   const col = (index: number) => (W / chart.categories.length) * (index + 0.5);
-  const scale = (value: number) => (Math.max(0, value) / max) * (H - TOP - BOTTOM);
-  /** Each series' segment in a category, bottom up. */
-  const segments = (index: number) => {
-    let base = H - BOTTOM;
-    return chart.series.map((series, si) => {
-      const height = scale(series.values[index]!);
-      base -= height;
-      return { y: base, height, fill: colour(series.tone, si), label: series.label, value: series.values[index]! };
-    });
-  };
 </script>
 
 <svg viewBox="0 0 {W} {H}" class="svg" style:max-width="{W}px" aria-hidden="true">
-  <line x1="0" x2={W} y1={H - BOTTOM} y2={H - BOTTOM} class="base" />
-  {#each chart.categories as category, index (index)}
-    {#each segments(index) as part, si (si)}
-      {#if part.height > 0}<rect x={col(index) - BAR / 2} y={part.y} width={BAR} height={part.height} fill={part.fill}><title>{category}, {part.label}: {fmt(part.value)}</title></rect>{/if}
+  <line x1="0" x2={W} y1={y(0)} y2={y(0)} class="base" />
+  {#each stack.columns as column, index (index)}
+    {#each column.parts as part (part.si)}
+      {#if part.value !== 0}
+        <rect x={col(index) - BAR / 2} y={y(Math.max(part.from, part.to))} width={BAR} height={Math.abs(y(part.from) - y(part.to))} fill={colour(chart.series[part.si]!.tone, part.si)}>
+          <title>{column.category}, {part.label}: {fmt(part.value)}</title>
+        </rect>
+      {/if}
     {/each}
-    <text x={col(index)} y={H - BOTTOM - scale(totals[index]!) - 5} class="total" text-anchor="middle">{fmt(totals[index]!)}</text>
-    <text x={col(index)} y={H - 5} class="axis" text-anchor="middle">{category}</text>
+    <text x={col(index)} y={y(column.up) - 5} class="total" text-anchor="middle">{fmt(column.total)}</text>
+    <text x={col(index)} y={H - 5} class="axis" text-anchor="middle">{column.category}</text>
   {/each}
 </svg>
 <div class="legend xs" aria-hidden="true">
@@ -37,7 +32,7 @@
 </div>
 
 <style>
-  .svg { width: 100%; height: auto; display: block; }
+  .svg { width: 100%; height: auto; display: block; overflow: visible; }
   .base { stroke: var(--dp-border); stroke-width: 1; }
   .total { font-size: 11px; fill: var(--dp-strong); font-variant-numeric: tabular-nums; }
   .axis { font-size: 10px; fill: var(--dp-muted); }

@@ -13,7 +13,7 @@
 <svg viewBox="0 0 {W} {H}" class="svg" aria-hidden="true">
   {#each grid as value, index (index)}
     <line x1={LEFT} x2={W - RIGHT} y1={y(value)} y2={y(value)} class="grid" />
-    <text x={LEFT - 6} y={y(value) + 3} class="axis" text-anchor="end">{fmt(Math.round(value * 10) / 10)}</text>
+    <text x={LEFT - 6} y={y(value) + 3} class="axis" text-anchor="end">{fmt(value)}</text>
   {/each}
   {#each chart.x as label, index (index)}<text x={x(index)} y={H - 6} class="axis" text-anchor="middle">{label}</text>{/each}
   {#each chart.series as series, si (si)}
