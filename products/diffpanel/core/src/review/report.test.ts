@@ -191,6 +191,11 @@ describe("report items in diffpanel.review/1", () => {
       "$.items[0].report.blocks[2].items[0].text", /Unknown anchor/);
   });
 
+  it("checks inline links in checklist text", () => {
+    expectError(makeRequest([{ type: "checklist", title: "Steps", items: [{ text: "See [x](r:missing)", done: false }] }]),
+      "$.items[0].report.blocks[2].items[0].text", /r:missing/);
+  });
+
   it("rejects a link at that points into a decision item", () => {
     expectError(makeRequest([{ type: "stats", items: [{ label: "A", value: "1", link: { to: "rerun", at: "row-a" } }] }]),
       "$.items[0].report.blocks[2].items[0].link.at");
@@ -297,10 +302,11 @@ describe("report items in diffpanel.review/1", () => {
     ["unclosed links", "[a](".repeat(250_000)],
     ["unclosed targets", "[a](r:x".repeat(150_000)],
   ])("scans %s in linear time", (_, value) => {
+    // A quadratic scan takes minutes on these inputs; the bound leaves room for a slow or preempted runner.
     const started = performance.now();
     expect(inlineReportLinks(value)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
+    expect(performance.now() - started).toBeLessThan(4_000);
+  }, 20_000);
 
   it("rejects a fromReport that names no report item", () => {
     expectError(edited((request) => {

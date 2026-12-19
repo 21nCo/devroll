@@ -435,7 +435,9 @@ export function checkReportReferences(
     walkBlocks(report.blocks, [...reportPath, "blocks"], (block, blockPath) => {
       for (const entry of blockLinks(block, blockPath)) checkLink(entry.link, entry.path, false);
       if (block.type === "text") checkText(block.text, [...blockPath, "text"]);
-      if (block.type === "list") block.items.forEach((line, lineIndex) => checkText(line.text, [...blockPath, "items", lineIndex, "text"]));
+      if (block.type === "list" || block.type === "checklist") {
+        block.items.forEach((line, lineIndex) => checkText(line.text, [...blockPath, "items", lineIndex, "text"]));
+      }
       if (block.type === "report" && !reportOf(block.to)) {
         issue([...blockPath, "to"], byId.has(block.to) ? "A report card must name a report item, not a decision item" : "Unknown report item");
       }
