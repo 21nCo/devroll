@@ -7,7 +7,7 @@
   import StaleBanner from "../stale/StaleBanner.svelte";
   import type { BasisCheck } from "../stale/model";
   import DecisionBar from "./DecisionBar.svelte";
-  import { actionLabel, decisionItems, itemThread, nextOpen } from "./model";
+  import { actionLabel, decisionsInListOrder, itemThread, nextOpen } from "./model";
 
   let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick }: {
     review: StoredReview;
@@ -27,7 +27,7 @@
   } = $props();
 
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
-  const items = $derived(decisionItems(review));
+  const items = $derived(decisionsInListOrder(review));
   const index = $derived(items.findIndex((entry) => entry.id === item.id));
   const stale = $derived(review.decisions.stale.includes(item.id));
   const thread = $derived(itemThread(item.id, decision, review.replies));

@@ -1,4 +1,4 @@
-import type { ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
+import type { ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
 import type { ReviewBasisCheck } from "../stale/model";
 
 /** One row of GET /api/reviews. */
@@ -49,6 +49,7 @@ export type ReviewEvent = {
   | { kind: "submitted" | "reopened"; itemId: null }
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply)
+  | ReportReceiptEvent
 );
 
 export type StreamStatus = "connecting" | "live" | "offline";
@@ -100,6 +101,15 @@ export interface StaleClient {
   requestRefresh(reviewId: string, revision: number, itemId: string): Promise<void>;
 }
 
+export type ReportChange = { itemId: string } & (
+  | { type: "read-report" | "acknowledge-report" | "unacknowledge-report" }
+  | { type: "ask-decision" | "withdraw-decision-ask"; line: string }
+);
+
+export interface ReportClient {
+  applyReportChange(reviewId: string, revision: number, change: ReportChange): Promise<ReviewDecisions>;
+}
+
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
 export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
@@ -110,7 +120,7 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & StaleClient {
+): ReviewClient & DecisionClient & ReportClient & StaleClient {
   async function failure(response: Response): Promise<ApiError> {
     let message = `Diffpanel answered ${response.status}`;
     let code: string | null = null;
@@ -171,6 +181,9 @@ export function createReviewClient(
       const answer = await (await postReview(reviewId, type, { revision, ...fields })).json() as DecisionAnswer;
       if (change.type !== "submit" || change.seenStale === undefined) delete answer.basisCheck;
       return answer;
+    },
+    async applyReportChange(reviewId, revision, { type, ...fields }) {
+      return await (await postReview(reviewId, type, { revision, ...fields })).json() as ReviewDecisions;
     },
     async recheck(reviewId, revision) {
       return await (await postReview(reviewId, "recheck", { revision })).json() as Awaited<ReturnType<StaleClient["recheck"]>>;

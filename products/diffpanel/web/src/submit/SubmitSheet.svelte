@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { StoredReview } from "../lib/api";
+  import { reportReadLabel } from "../reports/list/model";
   import Icon from "../shell/Icon.svelte";
   import { openAndStale, plural } from "./model";
   import { portal } from "./portal";
@@ -17,6 +18,7 @@
 
   const decidedCount = $derived(review.decisions.decisions.length);
   const listed = $derived(openAndStale(review));
+  const reportRead = $derived(reportReadLabel(review));
 
   let sheet: HTMLElement | undefined = $state();
   onMount(() => sheet?.querySelector<HTMLButtonElement>("button.primary")?.focus());
@@ -50,6 +52,7 @@
   <h2 id="submit-title">Submit {plural(decidedCount, "decision")}</h2>
   <p class="sm muted">The agent has been getting each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
   {#if checking}<p class="sm muted" role="status">Re-checking item bases…</p>{/if}
+  {#if reportRead}<p class="sm muted">{reportRead}. Report acknowledgements and asks will be locked after submitting.</p>{/if}
   {#if listed.open.length}
     <div class="note sm" data-testid="submit-open">
       <p><Icon name="warning" size={14} /> {listed.open.length === 1 ? "1 item stays" : `${listed.open.length} items stay`} open and undecided. Submitting does not send {listed.open.length === 1 ? "it" : "them"} back to you: reopen this review to decide {listed.open.length === 1 ? "it" : "them"}.</p>

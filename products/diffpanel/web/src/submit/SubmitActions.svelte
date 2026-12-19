@@ -6,7 +6,7 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, onrecheck, json, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
@@ -14,6 +14,8 @@
     onrecheck?: () => Promise<void> | undefined;
     /** The JSON drawer is open. */
     json: boolean;
+    submitting?: boolean;
+    reportWriting?: boolean;
     onjson: () => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
@@ -24,6 +26,7 @@
   const submitted = $derived(review.decisions.state === "submitted");
   const decidedCount = $derived(review.decisions.decisions.length);
   const plan = $derived(restPlan(review));
+  const hasReports = $derived(review.request.items.some((item) => item.type === "report"));
   const skipped = $derived([...plan.stale, ...plan.needComment]);
 
   let confirmRest = $state(false);
@@ -31,6 +34,7 @@
   let busy = $state(false);
   let checking = $state(false);
   let checkFailed = $state(false);
+  const submitBlocked = $derived(busy || submitting || reportWriting);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
@@ -91,7 +95,7 @@
 
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
   async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
-    if (!client || busy) return null;
+    if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return null;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
@@ -125,6 +129,7 @@
   }
 
   async function openRest() {
+    if (submitting) return;
     opening += 1;
     confirmSubmit = false;
     confirmRest = !confirmRest;
@@ -154,6 +159,7 @@
   }
 
   function openSubmit() {
+    if (submitBlocked) return;
     opening += 1;
     confirmRest = false;
     error = null;
@@ -192,7 +198,9 @@
 
   async function submit() {
     if (checking || busy || !decidedCount) return;
+    // Retry may fetch the snapshot that releases a Submit write lock after a failed load.
     if (checkFailed) return checkBeforeSubmit();
+    if (submitBlocked) return;
     const sentAt = opening;
     const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
     if (!answer || opening !== sentAt) return;
@@ -244,6 +252,7 @@
           class="btn"
           bind:this={restButton}
           disabled={checkingBasis || !plan.itemIds.length}
+          aria-disabled={submitting || undefined}
           aria-expanded={confirmRest}
           aria-controls="accept-rest"
           onclick={openRest}
@@ -275,6 +284,7 @@
               </div>
             {/if}
             <p class="xs muted">Items you already decided keep your decision. You can change any of these before you submit.</p>
+            {#if hasReports}<p class="xs muted">Accept the rest skips reports.</p>{/if}
             {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
             <div class="row end">
               <button type="button" class="btn sm ghost" onclick={closeRest}>Cancel</button>
@@ -288,6 +298,7 @@
         class="btn primary"
         bind:this={submitButton}
         disabled={!decidedCount}
+        aria-disabled={submitBlocked || undefined}
         aria-haspopup="dialog"
         onclick={openSubmit}
       >
@@ -298,7 +309,7 @@
 </div>
 {#if error && !confirmRest && !confirmSubmit}<p class="warn xs failure" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
 {#if confirmSubmit && !submitted}
-  <SubmitSheet {review} {busy} {checking} {checkFailed} {error} onsubmit={submit} oncancel={closeSubmit} />
+  <SubmitSheet {review} busy={checkFailed ? busy : submitBlocked} {checking} {checkFailed} {error} onsubmit={submit} oncancel={closeSubmit} />
 {/if}
 
 <style>
