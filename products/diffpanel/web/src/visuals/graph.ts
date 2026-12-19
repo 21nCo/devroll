@@ -12,14 +12,14 @@ const COLUMNS = 4;
 const PADDING = 12;
 const ROUTE_GAP = 6;
 
-type Node = { id: string; title: string; item: boolean; url?: string };
+type Node = { id: string; title: string; kind: "item" | "external" | "release"; url?: string };
 type Row = { above: number; below: number; y: number };
 type Slot = { x: number; width: number; row: Row; ports: number };
 type Lane = { id: string | null; title: string; rows: Row[]; nodes: { node: Node; slot: Slot }[] };
 
 function graphNodes(request: ReviewRequest, graph: GraphVisual): Map<string, Node> {
-  const nodes = new Map<string, Node>(request.items.map(({ id, title }) => [id, { id, title, item: true }]));
-  for (const issue of graph.externals) nodes.set(issue.id, { ...issue, item: false });
+  const nodes = new Map<string, Node>(request.items.map(({ id, title }) => [id, { id, title, kind: "item" }]));
+  for (const issue of graph.externals) nodes.set(issue.id, { ...issue, kind: "external" });
 
   // The request validator resolves external IDs across all graph blocks.
   const needed = new Set(graph.lanes.flatMap(({ nodes }) => nodes));
@@ -30,7 +30,7 @@ function graphNodes(request: ReviewRequest, graph: GraphVisual): Map<string, Nod
   for (const visual of request.visuals ?? []) {
     if (visual.type !== "graph") continue;
     for (const issue of visual.externals) {
-      if (needed.has(issue.id)) nodes.set(issue.id, { ...issue, item: false });
+      if (needed.has(issue.id)) nodes.set(issue.id, { ...issue, kind: "external" });
     }
   }
   return nodes;
@@ -40,6 +40,7 @@ function graphNodes(request: ReviewRequest, graph: GraphVisual): Map<string, Nod
 export function layoutGraph(request: ReviewRequest, graph: GraphVisual) {
   const releases = request.releases ?? [];
   const nodes = graphNodes(request, graph);
+  for (const { id, title } of releases) nodes.set(id, { id, title, kind: "release" });
   const laneNodes = new Map(releases.map(({ id }) => [id, [] as Node[]]));
   const placed = new Map<string, string>();
   for (const lane of graph.lanes) {
@@ -63,7 +64,7 @@ export function layoutGraph(request: ReviewRequest, graph: GraphVisual) {
   const outside: Node[] = [];
   const endpoints = new Set(graph.edges.flatMap(({ from, to }) => [from, to]));
   for (const node of nodes.values()) {
-    if (placed.has(node.id) || (node.item && !endpoints.has(node.id))) continue;
+    if (placed.has(node.id) || node.kind === "release" || (node.kind === "item" && !endpoints.has(node.id))) continue;
     const lane = relatedLane.get(node.id);
     (lane === undefined ? outside : laneNodes.get(lane) ?? outside).push(node);
   }
@@ -73,9 +74,8 @@ export function layoutGraph(request: ReviewRequest, graph: GraphVisual) {
   let right = LANE_LABEL;
   function makeLane(id: string | null, title: string, entries: Node[]): Lane {
     const rows = Array.from({ length: Math.max(1, Math.ceil(entries.length / COLUMNS)) }, () => ({ above: 0, below: 0, y: 0 }));
-    if (id !== null) {
-      // The lane label itself represents the release when an edge references it.
-      names.set(id, title);
+    if (id !== null && !placed.has(id)) {
+      // A release without an explicit node uses its lane label as the endpoint.
       slots.set(id, { x: PADDING, width: LANE_LABEL - PADDING - COLUMN_GAP, row: rows[0]!, ports: 0 });
     }
     const members = entries.map((node, index) => {

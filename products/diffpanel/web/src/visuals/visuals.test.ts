@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { createReviewDecisions, type ReviewDecisionItem, type ReviewRequest, validateReviewRequest } from "diffpanel";
+import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewRequest, validateReviewRequest } from "diffpanel";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StoredReview } from "../lib/api";
 import ReviewScreen from "../review/ReviewScreen.svelte";
 import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
 import { layoutGraph } from "./graph";
+import ReleaseGraph from "./ReleaseGraph.svelte";
 
 /** Synthetic roadmap. The legacy version uses a report item and omits both added fields. */
 function roadmap({ legacy = false, visuals = true }: { legacy?: boolean; visuals?: boolean } = {}): ReviewRequest {
@@ -147,6 +148,29 @@ it("keeps dependencies whose external endpoints were declared in another graph",
   expect(lanes.find(({ title }) => title === "Outside releases")?.nodes.map(({ id }) => id))
     .toEqual(["unplaced", "other-external"]);
   expect(edges.at(-1)?.relationship).toBe("Unplaced issue blocks Issue from another graph");
+});
+
+it("honors the lane of an explicitly placed release node", () => {
+  const request = roadmap();
+  const visual = request.visuals!.find((entry) => entry.type === "graph")!;
+  visual.lanes[0]!.nodes.push("winter");
+  expect(validateReviewRequest(request).valid).toBe(true);
+  const { lanes, edges } = layoutGraph(request, visual);
+  const winter = lanes.find(({ id }) => id === "summer")?.nodes.find(({ id }) => id === "winter");
+  expect(winter).toBeDefined();
+  expect(edges.find(({ to }) => to === "winter")?.path.endsWith(`H${winter!.x + winter!.w / 2} V${winter!.y}`)).toBe(true);
+});
+
+it("includes the decision label in a graph item's accessible button name", () => {
+  const request = roadmap();
+  const visual = request.visuals!.find((entry) => entry.type === "graph")!;
+  const result = reduceReviewDecisions(request, createReviewDecisions(request, "0".repeat(64)), {
+    type: "decide", itemId: "parser", actionId: "ship", decidedAt: request.createdAt,
+  });
+  if (!result.ok) throw new Error(result.reason);
+  const decided = new Map(result.decisions.decisions.map((decision) => [decision.itemId, decision]));
+  render(ReleaseGraph, { request, visual, decided, selected: null, onpick: vi.fn() });
+  expect(screen.getByRole("button", { name: "Ship the parser, Ship" })).toBeTruthy();
 });
 
 it("selects, focuses and reveals a node's item in the review screen", async () => {

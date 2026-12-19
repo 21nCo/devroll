@@ -41,12 +41,12 @@
             <h3 class="lane-title xs trunc" title={lane.title} style:top="{lane.labelTop}px">{lane.title}</h3>
             {#each lane.nodes as node (node.id)}
               {@const decision = decided.get(node.id)}
-              {#if node.item}
+              {#if node.kind === "item"}
                 <button
                   type="button"
                   class="node k-{decision?.kind ?? 'open'}"
                   aria-current={selected === node.id ? "true" : undefined}
-                  aria-label={node.title}
+                  aria-label={decision ? `${node.title}, ${decision.label}` : node.title}
                   title={node.title}
                   style:left="{node.x}px"
                   style:top="{node.y - lane.y}px"
@@ -57,7 +57,7 @@
                   {#if decision}<span class="status trunc">{decision.label}</span>{/if}
                 </button>
               {:else}
-                <span class="node external xs" title={node.title} style:left="{node.x}px" style:top="{node.y - lane.y}px" style:width="{node.w}px">
+                <span class="node reference xs" class:external={node.kind === "external"} title={node.title} style:left="{node.x}px" style:top="{node.y - lane.y}px" style:width="{node.w}px">
                   {#if node.url}
                     <a class="trunc" href={node.url} target="_blank" rel="noopener noreferrer">{node.title}</a>
                   {:else}
@@ -106,7 +106,8 @@
   button.node:hover, button.node[aria-current="true"] { border-color: var(--dp-accent); }
   .k-open { border-style: dashed; border-left-width: 1px; }
   .status { font-size: 10px; color: var(--k-text); }
-  .external { border: 1px dashed var(--dp-border-strong); background: var(--dp-sunken); color: var(--dp-muted); }
+  .reference { border: 1px solid var(--dp-border-strong); background: var(--dp-sunken); color: var(--dp-muted); }
+  .external { border-style: dashed; }
   .dependencies { padding: 8px 12px; border-top: 1px solid var(--dp-border); overflow-wrap: anywhere; }
   .dependencies summary { cursor: pointer; }
   .dependencies ul { margin: 6px 0 0; padding-inline-start: 20px; }
