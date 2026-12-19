@@ -9,12 +9,16 @@
     if (!parsed) return null;
     return {
       ...parsed,
-      rows: parsed.rows.map((row) => row.kind === "message" ? { ...row, text: decodeMessage(row.text) } : row),
+      title: parsed.title && decodeText(parsed.title),
+      accessibleTitle: parsed.accessibleTitle && decodeText(parsed.accessibleTitle),
+      description: parsed.description && decodeText(parsed.description),
+      participants: parsed.participants.map((participant) => ({ ...participant, label: decodeText(participant.label) })),
+      rows: parsed.rows.map((row) => ({ ...row, text: decodeText(row.text) })),
     };
   });
   const transcript = $derived(diagram ? sequenceTranscript(diagram) : []);
 
-  function decodeMessage(text: string): string {
+  function decodeText(text: string): string {
     return text.replace(/#([a-z][a-z0-9]*|[0-9]+);/gi, (_, code: string) => {
       entityParser ??= document.createElement("template");
       // Only a single alphanumeric reference reaches the inert parser. Attribute context requires the full name.

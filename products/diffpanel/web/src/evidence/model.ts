@@ -106,36 +106,50 @@ export interface DiffView {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
-const FORMAT_PATCH = /^(?:From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$|Subject:)/;
-const GIT_VERSION = /^\d+\.\d+\.\d+(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
+const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$/;
+const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
-/**
- * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
- * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
- * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. After
- * the first hunk, a `+` or `-` line outside a hunk still counts, so a hunk whose counts are too small loses nothing.
- * Outside a hunk, `---` is a header only when a `+++` line follows it.
- */
-export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
-  // Patches split on line feeds only: a carriage return inside a line is content.
-  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
-  const formatPatch = FORMAT_PATCH.test(all[0] ?? "");
-  const oldHeader = (index: number) => all[index]?.startsWith("--- ") && all[index + 1]?.startsWith("+++ ");
-  let start = 0;
-  if (formatPatch) {
-    const file = all.findIndex((text) => text.startsWith("diff --git "));
-    const header = all.findIndex((_, index) => oldHeader(index));
-    start = file >= 0 ? file : header >= 0 ? header : all.length;
+function hasFileNames(lines: readonly string[], index: number, end: number): boolean {
+  return index + 1 < end && !!lines[index]?.startsWith("--- ") && !!lines[index + 1]?.startsWith("+++ ");
+}
+
+/** Finds the start of one mail message's patch, including mode changes with no hunk. */
+function mailBodyStart(lines: readonly string[], start: number, end: number): number {
+  const hasFrom = FORMAT_PATCH_FROM.test(lines[start] ?? "");
+  let fileNames: number | undefined;
+  let hunk: number | undefined;
+  for (let index = start + 1; index < end; index += 1) {
+    const line = lines[index]!;
+    if (line.startsWith("diff --git ")) return index;
+    if (fileNames === undefined && hasFileNames(lines, index, end)) fileNames = index;
+    if (!hasFrom && hunk === undefined && HUNK.test(line)) hunk = index;
   }
-  const firstHunk = all.findIndex((text, index) => index >= start && text.startsWith("@@"));
-  let last = all.length - 1;
+  // An excerpt may retain its Subject line but omit the file headers.
+  return fileNames ?? hunk ?? end;
+}
+
+function readDiffBody(
+  all: readonly string[], start: number, end: number, mail: boolean,
+  emit: (kind: DiffLineKind, text: string) => void,
+): void {
+  let firstHunk = start;
+  while (firstHunk < end && !all[firstHunk]!.startsWith("@@")) firstHunk += 1;
+  let last = end - 1;
   while (last >= start && all[last] === "") last -= 1;
-  // A lone "--" can be a deletion even after a hunk's declared counts run out.
-  const hasSignature = (formatPatch || firstHunk >= 0)
-    && /^-- ?$/.test(all[last - 1] ?? "") && GIT_VERSION.test(all[last] ?? "");
-  const end = hasSignature ? last - 1 : all.length;
-  let additions = 0;
-  let removals = 0;
+  // Require a version footer for raw excerpts. A lone "--" can still be a deletion after a short hunk.
+  const signed = (mail || firstHunk < end) && last > start
+    && /^-- ?$/.test(all[last - 1]!) && GIT_VERSION.test(all[last]!);
+  const bodyEnd = signed ? last - 1 : end;
+  let lastHeader = start - 1;
+  if (mail && !signed) {
+    for (let index = last; index >= start; index -= 1) {
+      if (all[index]!.startsWith("@@") || FILE_HEADER.test(all[index]!) || hasFileNames(all, index, end)) {
+        lastHeader = index;
+        break;
+      }
+    }
+  }
+
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
   let oldLeft: number | null = null;
   let newLeft: number | null = null;
@@ -151,23 +165,21 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
       return "hunk";
     }
     if (!inHunk()) {
-      if (oldHeader(index)) {
+      if (hasFileNames(all, index, bodyEnd)) {
         afterOldHeader = true;
         return "meta";
       }
       if (text.startsWith("+++ ") && afterOld) return "meta";
-      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
+      if ((firstHunk < end && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
       return "meta";
     }
     if (text.startsWith("+")) {
-      additions += 1;
       if (newLeft !== null) newLeft -= 1;
       return "add";
     }
     if (text.startsWith("-")) {
-      removals += 1;
       if (oldLeft !== null) oldLeft -= 1;
       return "remove";
     }
@@ -176,13 +188,39 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
     if (newLeft !== null) newLeft -= 1;
     return "context";
   };
-  const lines: DiffLine[] = [];
-  for (let index = start; index < end; index += 1) {
+  for (let index = start; index < bodyEnd; index += 1) {
     const text = all[index]!;
-    const kind = classify(text, index);
-    if (lines.length < limit) lines.push({ kind, text });
+    // A custom mail footer has an exact separator after the patch and at least one signature line.
+    if (mail && !signed && index > lastHeader && index < last && text === "-- " && !inHunk()) break;
+    emit(classify(text, index), text);
   }
-  return { lines, additions, removals, hidden: Math.max(0, end - start - lines.length) };
+}
+
+/**
+ * Counts every added and removed line, storing only the rows drawn. Hunk sizes distinguish file headers from edits,
+ * and signed format-patch mail contributes only the patch itself, including when it contains no hunks.
+ */
+export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
+  // Patches split on line feeds only: a carriage return inside a line is content.
+  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
+  const mail = FORMAT_PATCH_FROM.test(all[0] ?? "") || !!all[0]?.startsWith("Subject:");
+  const lines: DiffLine[] = [];
+  let additions = 0;
+  let removals = 0;
+  let hidden = 0;
+  const emit = (kind: DiffLineKind, text: string) => {
+    if (kind === "add") additions += 1;
+    if (kind === "remove") removals += 1;
+    if (lines.length < limit) lines.push({ kind, text });
+    else hidden += 1;
+  };
+  let start = 0;
+  for (let end = 1; end <= all.length; end += 1) {
+    if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!))) continue;
+    readDiffBody(all, mail ? mailBodyStart(all, start, end) : start, end, mail, emit);
+    start = end;
+  }
+  return { lines, additions, removals, hidden };
 }
 
 export type Tone = "neutral" | "muted" | "danger";
@@ -257,6 +295,8 @@ function readMessage(line: string, participants: ReadonlyMap<string, number>): M
       best = { from, to, text, arrow };
       bestRank = rank;
     }
+    // A dashed cross is one operator, even when the sender with an extra hyphen is a known id.
+    if (arrow === "--x") at += 1;
   }
   return best;
 }

@@ -230,6 +230,20 @@ describe("evidence block edge cases", () => {
     expect(screen.getByText("Note right of A: after")).toBeTruthy();
   });
 
+  it("decodes entities in diagram titles, participant names, and transcript rows", () => {
+    const source = [
+      "sequenceDiagram", "title Save#59; retry", "accTitle: #quot;Sample#quot;", "accDescr: Check#59; retry",
+      "participant A as UI #amp; app", "Note over A: First#59; next", "loop Step #35;1", "A->>B: ok", "end",
+    ].join("\n");
+    const { container } = show([{ type: "diagram", kind: "sequence", source }]);
+    const svg = screen.getByRole("img", { name: 'Sequence diagram: "Sample", 2 participants, 1 messages' });
+    expect(within(svg).getByText("UI & app", { selector: "text" })).toBeTruthy();
+    expect(screen.getByText("Save; retry")).toBeTruthy();
+    expect(container.querySelector("details li")?.textContent).toBe("Check; retry");
+    expect(screen.getByText("Note over UI & app: First; next")).toBeTruthy();
+    expect(screen.getByText("loop: Step #1", { selector: "li" })).toBeTruthy();
+  });
+
   it("sizes the code and diff wrappers to their longest lines, including focused rows", () => {
     const long = "sample text ".repeat(100);
     const { container } = show([
@@ -383,6 +397,12 @@ describe("evidence model edge cases", () => {
     expect(sequenceTranscript(parsed!)).toEqual(["svc-xray to API (failed): failed"]);
   });
 
+  it("keeps a dashed cross arrow when the short reading also names declared participants", () => {
+    const parsed = parseSequence("sequenceDiagram\nparticipant A-\nparticipant B\nA--xB: lost");
+    expect(parsed?.rows[0]).toMatchObject({ head: "cross", dashed: true });
+    expect(sequenceTranscript(parsed!)).toEqual(["A to B (failed): lost"]);
+  });
+
   it("limits diagram source, statement, participant, and row sizes", () => {
     const source = (statements: string[]) => ["sequenceDiagram", ...statements].join("\n");
     expect(parseSequence(source([`%% ${"x".repeat(20_000)}`, "A->>B: hi"]))).toBeNull();
@@ -429,5 +449,28 @@ describe("evidence model edge cases", () => {
     const view = diffView("@@ -1 +1 @@\n-old\n+new\n--");
     expect(view.lines.at(-1)).toEqual({ kind: "remove", text: "--" });
     expect([view.additions, view.removals]).toEqual([1, 2]);
+  });
+
+  it("omits default and custom signatures and message preambles from concatenated format-patches", () => {
+    const first = [
+      `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH 1/2] First", "",
+      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-old", "+middle", "-- ", "Sample signature", "",
+    ];
+    const second = [
+      `From ${"0".repeat(40)} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH 2/2] Second", "", "- bullet",
+      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-middle", "+new", "-- ", "2.45.GIT", "", "",
+    ];
+    const view = diffView([...first, ...second].join("\n"));
+    expect([view.additions, view.removals, view.hidden]).toEqual([2, 2, 0]);
+    expect(view.lines.map(({ text }) => text)).toEqual([
+      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-old", "+middle",
+      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-middle", "+new",
+    ]);
+  });
+
+  it("finds a hunk in a Subject-prefixed excerpt without file headers", () => {
+    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b");
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "remove", "add"]);
+    expect([view.additions, view.removals]).toEqual([1, 1]);
   });
 });
