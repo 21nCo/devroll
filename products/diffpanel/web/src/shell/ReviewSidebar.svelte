@@ -22,11 +22,32 @@
   const breakpoint = typeof matchMedia === "function" ? matchMedia("(max-width: 640px)") : null;
   let narrow = $state(breakpoint?.matches ?? false);
   let collapsed = $state(breakpoint?.matches ?? false);
+  let sidebar: HTMLElement;
+
+  function closeOutside(target: EventTarget | null) {
+    if (narrow && !collapsed && target instanceof Node && !sidebar.contains(target)) collapsed = true;
+  }
+
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || !narrow || collapsed) return;
+    event.preventDefault();
+    collapsed = true;
+    sidebar.querySelector<HTMLButtonElement>(".iconbtn")?.focus();
+  }
+
   onMount(() => {
     if (!breakpoint) return;
-    const resize = (event: MediaQueryListEvent) => { narrow = event.matches; };
-    breakpoint.addEventListener?.("change", resize);
-    return () => breakpoint.removeEventListener?.("change", resize);
+    const resize = (event: MediaQueryListEvent) => {
+      narrow = event.matches;
+      // Resizing can put the list over a control that already has focus.
+      if (document.activeElement !== document.body) closeOutside(document.activeElement);
+    };
+    if (typeof breakpoint.addEventListener === "function") {
+      breakpoint.addEventListener("change", resize);
+      return () => breakpoint.removeEventListener("change", resize);
+    }
+    breakpoint.addListener?.(resize);
+    return () => breakpoint.removeListener?.(resize);
   });
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
@@ -57,7 +78,7 @@
       collapsed = true;
       // The picked row leaves the page with the list. Links that survive the collapse keep focus.
       if (focused && side && side.contains(focused)) void tick().then(() => {
-        if (focused.isConnected) return;
+        if (focused.isConnected || document.activeElement !== document.body) return;
         const rail = [...side.querySelectorAll<HTMLElement>(".railitem, .navitem")];
         const href = schema ? SCHEMA_PATH : reviewId === null ? null : reviewPath(reviewId);
         const target = href === null ? null : rail.find((item) => item.getAttribute("href") === href);
@@ -80,7 +101,9 @@
   </a>
 {/snippet}
 
-<aside class="side" class:collapsed class:narrow aria-label="Reviews">
+<svelte:window onkeydown={escape} onpointerdown={(event) => closeOutside(event.target)} />
+
+<aside bind:this={sidebar} class="side" class:collapsed class:narrow aria-label="Reviews" onfocusout={(event) => closeOutside(event.relatedTarget)}>
   <div class="brandrow">
     <a class="brand" href="/" aria-label="Diffpanel" onclick={(event) => open(event, null)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
