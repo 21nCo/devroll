@@ -34,8 +34,13 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 ## 2. Publish and post the link
 
-1. Call `publish_review` with the request. After the first publish only, and before you post the link, call `wait_for_decisions` once without a cursor, keep its `cursor` and handle the decisions it returns like any later return (step 3 below), so a refresh request or decision made right after the owner gets the link is not lost. After a later revision keep using the cursor you already have, and when you resume in a new session reuse the last cursor you processed. A request that fails validation returns `invalid_request` with an `issues` list of JSON paths and rules: fix each and publish again. Other errors need their own recovery: on `revision_not_newer`, read the stored revision with `get_decisions`, set a higher `revision` and publish again; on `review_submitted` (the owner already submitted), wait for the owner to reopen the review before you publish again; after `daemon_unavailable`, check with `get_decisions` whether the revision was stored before you retry. For any other error, follow its message.
-2. The result has `url`, the local review page. Post it where the ask lives as a link titled **Review in Diffpanel**, with one line on what the owner is deciding:
+1. Call `publish_review` with the request. After the first publish only, and before you post the link, call `wait_for_decisions` once without a cursor, keep its `cursor` and handle the decisions it returns like any later return (step 3 below), so a refresh request or decision made right after the owner gets the link is not lost. After a later revision keep using the cursor you already have, and when you resume in a new session reuse the last cursor you processed. If publishing fails:
+   - `invalid_request` returns an `issues` list of JSON paths and rules. Fix each and publish again.
+   - `revision_not_newer` means the review already has that revision or a newer one. Read the current revision with `get_decisions`, then get the matching request from a confirmed copy or ask the owner for it. `get_decisions` omits the request. Apply your intended changes to the current request, preserving newer content outside those changes, then publish with a higher `revision`. If you cannot verify the current request or resolve conflicting edits, pause and ask the owner.
+   - `review_submitted` means the owner already submitted. Wait for the owner to reopen the review before you publish again.
+   - After `daemon_unavailable`, check with `get_decisions` whether your request was stored before you retry. If it was stored, take the `url` for that `reviewId` from `list_reviews` and continue. If another request occupies that revision or a newer one, reconcile it as you would for `revision_not_newer`.
+   - For any other error, follow its message.
+2. Use the local review page `url` from the publish result or `list_reviews`. Post it where the ask lives as a link titled **Review in Diffpanel**, with one line on what the owner is deciding:
    - **Orca item**: put the link in the item update with the harness's own Orca tools.
    - **Linear issue or PR**: post it as a comment with the tool you have for that place. Follow any rule that says to ask the owner before posting to a workspace.
    - **Chat**: write it in your next message.
@@ -45,15 +50,17 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 Call `wait_for_decisions` with the `reviewId` and the cursor you kept in step 2. Without a cursor it returns at once with the current decisions and a `cursor`. Pass each returned `cursor` into the next call. A `timeout` outcome means nothing happened: call again with the same cursor.
 
-Every return carries all current decisions, not only new ones, and a `progress` list with each item's reported status. On an `events` outcome, act on the decisions you got, even if the review is not complete. Handle each decided item whose `progress` status is not `applied`:
+Every return carries all current decisions, not only new ones, and a `progress` list with each item's reported status. On an `events` outcome, act on the decisions you got, even if the review is not complete.
+
+First handle items with `changed` or `cleared` events, which can arrive after `mark_applied` succeeded. Use the same recovery if `mark_working` or `mark_applied` fails with `decision_changed`. Read the latest decision with `get_decisions` and check what work already happened. If there is a current decision, reconcile prior work with it only where you are authorized, and report any side effect you cannot reconcile. If the result already satisfies that decision or reconciliation completes it, call `mark_applied` without repeating the action. If the decision is now cleared, stop acting on it and report any side effect from work already done. Leave undecided items untouched.
+
+For each remaining decided item whose `progress` status is not `applied`:
 
 1. Call `get_decisions` and take the item's action, outcome and comment from that fresh read, not from the wait result. Skip the item if the fresh read shows no decision for it.
-2. Call `mark_working` with a short note, and do what that action's `outcome` says.
-3. Call `mark_applied` when it is done.
+2. If the fresh progress is `applied`, skip the item. If it is `working` from an earlier session, check what actually happened before retrying. If the current action already succeeded, call `mark_applied` without repeating it. If the work is incomplete, resume only what still needs doing. If you cannot verify the result, report the uncertainty and pause work on that item.
+3. Call `mark_working` with a short note before doing the work, then call `mark_applied` when it is done.
 
 Never redo an item whose progress is `applied`. A new revision starts with empty progress, so for a carried-over item you already applied, call `mark_applied` again without repeating the work.
-
-If `mark_working` or `mark_applied` fails with `decision_changed`, the owner changed the decision: read it again with `get_decisions` and act on the new one. Do not carry out a decision the owner has since changed or cleared. If the conflict comes after you already did the work, check what actually happened, bring the result in line with the latest decision where you are authorized to, and otherwise report the side effect. Items the owner has not decided stay untouched.
 
 A `refresh_requested` event means the owner wants an item (or, when its `itemId` is null, every item) checked again. Re-check its evidence and `basis`, then publish a higher `revision` with the updated content, or say that nothing changed: `reply` in the item's thread, or, for a review-wide refresh (no `itemId`, so no thread), post a short note where the ask lives. The returned cursor is already past the event, so it will not come back.
 
