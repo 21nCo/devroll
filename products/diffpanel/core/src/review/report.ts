@@ -271,6 +271,17 @@ function walkBlocks(blocks: ReportBlock[], path: Path, visit: (block: ReportBloc
   });
 }
 
+/** Resolve a decision ask to the text of a named attention line in this report. */
+export function reportAttentionText(report: Report, lineId: string): string | undefined {
+  let lineText: string | undefined;
+  walkBlocks(report.blocks, [], (block) => {
+    if (lineText === undefined && block.type === "list" && block.style === "attention") {
+      lineText = block.items.find(({ id }) => id !== undefined && id === lineId)?.text;
+    }
+  });
+  return lineText;
+}
+
 /** Anchor ids in a report: block, section, list line and table row ids. Reports duplicates. */
 function collectAnchors(report: Report, path: Path, issue: Issue): Set<string> {
   const anchors = new Set<string>();

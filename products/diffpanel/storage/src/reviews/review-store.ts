@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
 import Database from "better-sqlite3";
 import {
-  canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, validateReviewRequest,
+  canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, reportReceiptsForRequest,
+  validateReviewRequest, type ReportReceiptEvent,
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
@@ -33,6 +34,7 @@ type ReviewEventDetail =
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
+  | ReportReceiptEvent
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply);
 
@@ -112,7 +114,10 @@ interface EventRow {
   created_at: string;
 }
 
-const decisionOperations = new Set(["decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck"]);
+const decisionOperations = new Set<StoredDecisionOperation["type"]>([
+  "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck",
+  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask",
+]);
 const newestEvent = [{ field: "sequence", direction: "desc" }] as const;
 
 function eq(field: string, value: string | number): WhereClause {
@@ -153,10 +158,11 @@ async function readRevision(tx: TransactionAdapter, reviewId: string, revision: 
   if (!revisionRow) return null;
   const row = await tx.findOne<{ decisions_json: ReviewDecisions }>({ model: "decisions", where });
   if (!row) throw new Error(`Missing decisions for review ${reviewId} revision ${revision}`);
-  return {
-    request: JSON.parse(revisionRow.request_json) as ReviewRequest,
-    decisions: row.decisions_json,
-  };
+  const request = JSON.parse(revisionRow.request_json) as ReviewRequest;
+  const decisions = row.decisions_json;
+  // Revisions published before receipts were introduced can have reports and no receipt records.
+  const reports = decisions.reports ?? reportReceiptsForRequest(request);
+  return { request, decisions: reports.length ? { ...decisions, reports } : decisions };
 }
 
 async function currentRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
@@ -195,7 +201,7 @@ function decisionEvents(
     }
     case "submit": return [{ kind: "submitted", itemId: null }];
     case "reopen": return [{ kind: "reopened", itemId: null }];
-    case "recheck": return [];
+    default: return [];
   }
 }
 
@@ -333,6 +339,7 @@ export class ReviewStore {
         }
         await appendEvent(tx, reviewId, revision, detail);
       }
+      if (result.reportEvent) await appendEvent(tx, reviewId, revision, result.reportEvent);
       return result;
     });
   }

@@ -1,0 +1,78 @@
+{
+  "schema": "diffpanel.decisions/1",
+  "reviewId": "example-monday-2026-01-05",
+  "revision": 1,
+  "snapshot": "94fbd5b9905c45849be8f692d8696f3ffe06d7c214e02d7964660ecdf7d380e2",
+  "state": "submitted",
+  "submittedAt": "2026-01-05T09:30:00Z",
+  "decisions": [
+    {
+      "itemId": "retry-nightly",
+      "actionId": "retry",
+      "kind": "accept",
+      "label": "Retry once",
+      "outcome": "The nightly build retries once after an early stop.",
+      "comment": null,
+      "decidedAt": "2026-01-05T09:00:00Z",
+      "via": "item",
+      "basis": "current"
+    },
+    {
+      "itemId": "quarantine-test",
+      "actionId": "quarantine",
+      "kind": "accept",
+      "label": "Quarantine",
+      "outcome": "The test runs but no longer fails the build.",
+      "comment": null,
+      "decidedAt": "2026-01-05T09:30:00Z",
+      "via": "accept-rest",
+      "basis": "current"
+    },
+    {
+      "itemId": "trim-sitemap",
+      "actionId": "remove",
+      "kind": "accept",
+      "label": "Remove them",
+      "outcome": "The sitemap drops the 14 pages.",
+      "comment": null,
+      "decidedAt": "2026-01-05T09:30:00Z",
+      "via": "accept-rest",
+      "basis": "current"
+    }
+  ],
+  "open": [],
+  "stale": [],
+  "summary": "3 of 3 decided: 1 retry once, 1 quarantine, 1 remove them.",
+  "reports": [
+    {
+      "itemId": "weekly-pulse",
+      "decisionAsked": [
+        {
+          "line": "nightly-partial",
+          "text": "The nightly build stopped early on two nights",
+          "comment": "Compare retry and alert options.",
+          "at": "2026-01-05T09:00:00Z"
+        }
+      ],
+      "readAt": "2026-01-05T09:00:00Z",
+      "acknowledgedAt": "2026-01-05T09:00:00Z"
+    },
+    {
+      "itemId": "build-health",
+      "decisionAsked": []
+    },
+    {
+      "itemId": "flaky-tests",
+      "decisionAsked": [],
+      "readAt": "2026-01-05T09:30:00Z"
+    },
+    {
+      "itemId": "worker-review",
+      "decisionAsked": []
+    },
+    {
+      "itemId": "site-traffic",
+      "decisionAsked": []
+    }
+  ]
+}
