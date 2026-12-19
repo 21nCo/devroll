@@ -129,7 +129,7 @@ function mailBodyStart(lines: readonly string[], start: number, end: number): nu
 }
 
 function readDiffBody(
-  all: readonly string[], start: number, end: number, mail: boolean,
+  all: readonly string[], start: number, end: number, hasMailEnvelope: boolean,
   emit: (kind: DiffLineKind, text: string) => void,
 ): void {
   let firstHunk = start;
@@ -137,18 +137,9 @@ function readDiffBody(
   let last = end - 1;
   while (last >= start && all[last] === "") last -= 1;
   // Require a version footer for raw excerpts. A lone "--" can still be a deletion after a short hunk.
-  const signed = (mail || firstHunk < end) && last > start
+  const signed = (hasMailEnvelope || firstHunk < end) && last > start
     && /^-- ?$/.test(all[last - 1]!) && GIT_VERSION.test(all[last]!);
   const bodyEnd = signed ? last - 1 : end;
-  let lastHeader = start - 1;
-  if (mail && !signed) {
-    for (let index = last; index >= start; index -= 1) {
-      if (all[index]!.startsWith("@@") || FILE_HEADER.test(all[index]!) || hasFileNames(all, index, end)) {
-        lastHeader = index;
-        break;
-      }
-    }
-  }
 
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
   let oldLeft: number | null = null;
@@ -191,7 +182,7 @@ function readDiffBody(
   for (let index = start; index < bodyEnd; index += 1) {
     const text = all[index]!;
     // A custom mail footer has an exact separator after the patch and at least one signature line.
-    if (mail && !signed && index > lastHeader && index < last && text === "-- " && !inHunk()) break;
+    if (hasMailEnvelope && index < last && text === "-- " && !inHunk()) break;
     emit(classify(text, index), text);
   }
 }
@@ -217,7 +208,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
   let start = 0;
   for (let end = 1; end <= all.length; end += 1) {
     if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!))) continue;
-    readDiffBody(all, mail ? mailBodyStart(all, start, end) : start, end, mail, emit);
+    const body = mail ? mailBodyStart(all, start, end) : start;
+    readDiffBody(all, body, end, FORMAT_PATCH_FROM.test(all[start]!), emit);
     start = end;
   }
   return { lines, additions, removals, hidden };

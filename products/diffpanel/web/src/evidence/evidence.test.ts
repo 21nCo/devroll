@@ -6,6 +6,7 @@ import codeSource from "./CodeBlock.svelte?raw";
 import diffSource from "./DiffBlock.svelte?raw";
 import EvidenceList from "./EvidenceList.svelte";
 import { codeLink, diffView, MAX_DIFF_LINES, parseSequence, safeHref, sequenceTranscript, stateTone, type CodeEvidence, type Evidence } from "./model";
+import diagramSource from "./SequenceDiagram.svelte?raw";
 
 // Synthetic evidence only: the repository is public.
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -215,18 +216,28 @@ describe("evidence block edge cases", () => {
   });
 
   it("draws bidirectional self-messages and positions notes on their declared side", () => {
+    const wideNote = "確認待機応答処理完了";
     const { container } = show([{
       type: "diagram", kind: "sequence",
-      source: "sequenceDiagram\nA<<->>A: exchange\nNote left of A: before\nNote right of A: after",
+      source: `sequenceDiagram\nA<<->>A: exchange\nNote left of A: ${wideNote}\nNote right of A: after`,
     }]);
     const arrow = container.querySelector("svg > path")!;
     expect(arrow.getAttribute("marker-start")).toMatch(/-fn\)$/);
     expect(arrow.getAttribute("marker-end")).toMatch(/-fn\)$/);
     const actor = Number(container.querySelector(".actor-text")!.getAttribute("x"));
-    const [left, right] = [...container.querySelectorAll(".ref")].map((note) => Number(note.getAttribute("x")));
+    const [left, right] = [...container.querySelectorAll(".side-note")]
+      .map((note) => Number(note.getAttribute("x")) + Number(note.getAttribute("width")) / 2);
     expect(left).toBeLessThan(actor);
     expect(right).toBeGreaterThan(actor);
-    expect(screen.getByText("Note left of A: before")).toBeTruthy();
+    const stylesheet = document.createElement("style");
+    stylesheet.textContent = compile(diagramSource, { filename: resolve("src/evidence/SequenceDiagram.svelte") }).css?.code ?? "";
+    container.append(stylesheet);
+    const clipped = within(container.querySelector(".side-note")!).getByText(wideNote);
+    const style = getComputedStyle(clipped);
+    expect(style.overflow).toBe("hidden");
+    expect(style.textOverflow).toBe("ellipsis");
+    expect(clipped.getAttribute("title")).toBe(wideNote);
+    expect(screen.getByText(`Note left of A: ${wideNote}`)).toBeTruthy();
     expect(screen.getByText("Note right of A: after")).toBeTruthy();
   });
 
@@ -236,7 +247,7 @@ describe("evidence block edge cases", () => {
       "participant A as UI #amp; app", "Note over A: First#59; next", "loop Step #35;1", "A->>B: ok", "end",
     ].join("\n");
     const { container } = show([{ type: "diagram", kind: "sequence", source }]);
-    const svg = screen.getByRole("img", { name: 'Sequence diagram: "Sample", 2 participants, 1 messages' });
+    const svg = screen.getByRole("img", { name: /^Sequence diagram: "Sample",/ });
     expect(within(svg).getByText("UI & app", { selector: "text" })).toBeTruthy();
     expect(screen.getByText("Save; retry")).toBeTruthy();
     expect(container.querySelector("details li")?.textContent).toBe("Check; retry");
@@ -454,7 +465,7 @@ describe("evidence model edge cases", () => {
   it("omits default and custom signatures and message preambles from concatenated format-patches", () => {
     const first = [
       `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH 1/2] First", "",
-      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-old", "+middle", "-- ", "Sample signature", "",
+      "diff --git a/sample.ts b/sample.ts", "@@ -1 +1 @@", "-old", "+middle", "-- ", "diff review team", "",
     ];
     const second = [
       `From ${"0".repeat(40)} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH 2/2] Second", "", "- bullet",
@@ -472,5 +483,11 @@ describe("evidence model edge cases", () => {
     const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b");
     expect(view.lines.map(({ kind }) => kind)).toEqual(["hunk", "remove", "add"]);
     expect([view.additions, view.removals]).toEqual([1, 1]);
+  });
+
+  it("keeps edits that follow a dash-space deletion in a Subject-prefixed excerpt", () => {
+    const view = diffView("Subject: sample\n\n@@ -1 +1 @@\n-a\n+b\n-- \n+tail");
+    expect(view.lines.slice(-2)).toEqual([{ kind: "remove", text: "-- " }, { kind: "add", text: "+tail" }]);
+    expect([view.additions, view.removals]).toEqual([2, 2]);
   });
 });

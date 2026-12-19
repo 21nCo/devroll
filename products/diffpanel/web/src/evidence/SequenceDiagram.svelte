@@ -91,7 +91,13 @@
             {@const center = row.placement === "left of" ? x(row.from) - COL / 4
               : row.placement === "right of" ? x(row.to) + COL / 4 : (x(row.from) + x(row.to)) / 2}
             <rect class="note" x={center - span / 2} y={y - 13} width={span} height="20" rx="4" />
-            <text class="ref" x={center} y={y + 1} text-anchor="middle"><title>{row.text}</title>{fit(row.text, span - 12)}</text>
+            {#if row.placement === "over"}
+              <text class="ref" x={center} y={y + 1} text-anchor="middle"><title>{row.text}</title>{fit(row.text, span - 12)}</text>
+            {:else}
+              <foreignObject class="side-note" x={center - span / 2 + 6} y={y - 13} width={span - 12} height="20">
+                <div><span title={row.text}>{row.text}</span></div>
+              </foreignObject>
+            {/if}
           {:else}
             {@const color = stroke(row.tone)}
             {#if row.from === row.to}
@@ -138,6 +144,8 @@
   .msg { font-size: 12px; }
   .note { fill: var(--dp-warn-soft); stroke: var(--dp-border-strong); }
   .ref { font-size: 11px; font-family: var(--dp-mono); fill: var(--dp-warn-text); }
+  .side-note div { display: flex; justify-content: center; font: 11px/20px var(--dp-mono); color: var(--dp-warn-text); }
+  .side-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .section { stroke: var(--dp-border-strong); stroke-dasharray: 6 4; }
   .section-text { font-size: 11px; font-weight: 500; fill: var(--dp-muted); }
   pre code { white-space: pre; }
