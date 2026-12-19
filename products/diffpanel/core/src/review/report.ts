@@ -328,12 +328,35 @@ function inlineTarget(value: string, open: number): { target: string; end: numbe
   return { end: value.length };
 }
 
+/** A run of report text: plain, or the label of an inline link. */
+export interface ReportTextSegment {
+  text: string;
+  link?: ReportLink;
+}
+
+function inlineLink(target: string): ReportLink | undefined {
+  if (target.startsWith("r:")) {
+    const hash = target.indexOf("#");
+    const to = target.slice(2, hash === -1 ? undefined : hash);
+    return hash === -1 ? { to } : { to, at: target.slice(hash + 1) };
+  }
+  return /^https?:\/\//i.test(target) ? { url: target } : undefined;
+}
+
 /**
- * Inline links in report text: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or `[label](https://…)`. A label
- * holds no square brackets. One pass: a failed link resumes where its scan stopped, so text is read once.
+ * Report text split into plain runs and inline links: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or
+ * `[label](https://…)`. A label holds no square brackets; anything that is not a link stays as written. One pass:
+ * a failed link resumes where its scan stopped, so text is read once.
  */
-export function inlineReportLinks(value: string): ReportLink[] {
-  const links: ReportLink[] = [];
+export function inlineReportSegments(value: string): ReportTextSegment[] {
+  const segments: ReportTextSegment[] = [];
+  let plain = 0;
+  const push = (text: string, link?: ReportLink): void => {
+    if (!text) return;
+    const last = segments.at(-1);
+    if (!link && last && !last.link) last.text += text;
+    else segments.push(link ? { text, link } : { text });
+  };
   let index = value.indexOf("[");
   while (index !== -1) {
     let close = index + 1;
@@ -343,20 +366,21 @@ export function inlineReportLinks(value: string): ReportLink[] {
       continue;
     }
     const found = inlineTarget(value, close + 1);
-    if ("target" in found) {
-      const target = found.target;
-      if (target.startsWith("r:")) {
-        const hash = target.indexOf("#");
-        const to = target.slice(2, hash === -1 ? undefined : hash);
-        const at = hash === -1 ? undefined : target.slice(hash + 1);
-        links.push({ to, ...(at === undefined ? {} : { at }) });
-      } else if (/^https?:\/\//i.test(target)) {
-        links.push({ url: target });
-      }
+    const link = "target" in found ? inlineLink(found.target) : undefined;
+    if (link) {
+      push(value.slice(plain, index));
+      push(value.slice(index + 1, close), link);
+      plain = found.end;
     }
     index = value.indexOf("[", found.end);
   }
-  return links;
+  push(value.slice(plain));
+  return segments;
+}
+
+/** The inline links in report text, as inlineReportSegments reads them. */
+export function inlineReportLinks(value: string): ReportLink[] {
+  return inlineReportSegments(value).flatMap((segment) => (segment.link ? [segment.link] : []));
 }
 
 /** Cross-references of report items: parents, bundle, report and decision blocks, links and anchors. */

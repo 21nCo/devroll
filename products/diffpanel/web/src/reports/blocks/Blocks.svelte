@@ -34,7 +34,7 @@
     {:else if block.type === "columns"}
       <div class="columns" id={id(block.id)} data-block="columns"><Self blocks={block.blocks} {from} nested /></div>
     {:else if isPlaceholder(block)}
-      <Placeholder {block} />
+      <Placeholder {block} {from} />
     {:else}
       <div data-block={block.type}><EvidenceList evidence={[block]} label={null} /></div>
     {/if}
@@ -44,7 +44,7 @@
 <style>
   .blocks { display: grid; gap: 16px; min-width: 0; }
   .blocks.nested { gap: 12px; }
-  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; min-width: 0; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; min-width: 0; }
   .columns > :global(.blocks) { display: contents; }
   .text { color: var(--dp-fg); max-width: 880px; white-space: pre-line; overflow-wrap: anywhere; }
   .section { border-top: 1px solid var(--dp-border); padding-top: 10px; scroll-margin-top: 80px; min-width: 0; }

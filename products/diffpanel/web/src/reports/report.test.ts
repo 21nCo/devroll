@@ -63,6 +63,11 @@ describe("report header", () => {
     expect(container.querySelector("[data-run]")).toBeNull();
     expect(container.querySelector("article")!.id).toBe("r-weekly");
   });
+
+  it("names the report by its title even when its id holds a space", () => {
+    show({ ...report([]), id: "Weekly summary" });
+    expect(screen.getByRole("article", { name: "Sample report weekly" })).toBeTruthy();
+  });
 });
 
 describe("report blocks", () => {
@@ -195,13 +200,14 @@ describe("report blocks", () => {
 
   it("shows a placeholder naming each block whose piece has not landed", () => {
     const { container } = show(report([
-      { type: "chart", kind: "bar", title: "Sample chart", series: [{ label: "a", value: 1 }] },
-      { type: "table", title: "Sample table", columns: [{ label: "A" }], rows: [{ cells: ["1"] }] },
+      { type: "chart", kind: "bar", id: "trend", title: "Sample chart", series: [{ label: "a", value: 1 }] },
+      { type: "table", id: "merged", title: "Sample table", columns: [{ label: "A" }], rows: [{ cells: ["1"] }] },
       { type: "report", to: "other" },
       { type: "decision", item: "missing-decision" },
     ]));
     const placeholders = [...container.querySelectorAll<HTMLElement>("[data-placeholder]")];
     expect(placeholders.map((entry) => entry.dataset.placeholder)).toEqual([...PLACEHOLDER_BLOCKS]);
+    expect(placeholders.map((entry) => entry.id)).toEqual(["r-weekly--trend", "r-weekly--merged", "", ""]);
     expect(placeholders.map((entry) => entry.querySelector(".name")!.textContent)).toEqual([
       "Chart: Sample chart", "Table: Sample table", "Report card: Sample report other", "Decision: missing-decision",
     ]);
@@ -252,6 +258,22 @@ describe("the review screen", () => {
     };
     return { request: req, decisions: createReviewDecisions(req, "0".repeat(64), []), progress: [], replies: [], cursor: 1 };
   }
+
+  it("follows a link to an anchor in the same report, opening the folded section that holds it", async () => {
+    const review = storedReports();
+    review.request.items[0] = report([
+      { type: "text", text: "Read [the detail](r:weekly#detail)." },
+      { type: "section", id: "folded", title: "Folded", collapsed: true, blocks: [{ type: "text", id: "detail", text: "The detail." }] },
+    ]);
+    expect(validateReviewRequest(review.request).valid).toBe(true);
+    render(ReviewScreen, { review, onupdate: vi.fn(), onreload: vi.fn() });
+    const section = document.querySelector<HTMLDetailsElement>("#r-weekly--folded")!;
+    expect(section.open).toBe(false);
+    await fireEvent.click(screen.getByRole("link", { name: "the detail" }));
+    expect(section.open).toBe(true);
+    expect(document.activeElement).toBe(document.getElementById("r-weekly--detail"));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Sample report weekly");
+  });
 
   it("opens a review without decisions on its first report, and a link opens its target report", async () => {
     const review = storedReports();

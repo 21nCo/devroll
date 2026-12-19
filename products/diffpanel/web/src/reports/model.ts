@@ -1,4 +1,4 @@
-import type { Report, ReportBlock, ReportLink, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
 import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { IconName } from "../shell/icons";
@@ -48,71 +48,8 @@ export const goodness = (good: boolean | undefined): "good" | "bad" | "neutral" 
 /** DOM id of a report, or of an anchor inside it; the same in the app and in an HTML export. */
 export const anchorId = (report: string, at?: string): string => (at === undefined ? `r-${report}` : `r-${report}--${at}`);
 
-export interface Segment {
-  text: string;
-  link?: ReportLink;
-}
-
-/**
- * The target of an inline link whose `(` is at `open`, read as the core schema reads it: it runs to the balancing
- * `)`, stops at whitespace and may hold nested parentheses.
- */
-function inlineTarget(value: string, open: number): { target?: string; end: number } {
-  let depth = 0;
-  for (let index = open + 1; index < value.length; index += 1) {
-    const char = value[index]!;
-    if (/\s/.test(char)) return { end: index };
-    if (char === "(") depth += 1;
-    else if (char === ")") {
-      if (depth === 0) return index > open + 1 ? { target: value.slice(open + 1, index), end: index + 1 } : { end: index + 1 };
-      depth -= 1;
-    }
-  }
-  return { end: value.length };
-}
-
-function targetLink(target: string): ReportLink | undefined {
-  if (target.startsWith("r:")) {
-    const hash = target.indexOf("#");
-    const to = target.slice(2, hash === -1 ? undefined : hash);
-    return hash === -1 ? { to } : { to, at: target.slice(hash + 1) };
-  }
-  return /^https?:\/\//i.test(target) ? { url: target } : undefined;
-}
-
-/**
- * Report text split into plain runs and inline links: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or
- * `[label](https://…)`. A label holds no square brackets. Anything that is not a link stays as written.
- */
-export function segments(value: string): Segment[] {
-  const out: Segment[] = [];
-  let plain = 0;
-  const push = (text: string, link?: ReportLink) => {
-    if (!text) return;
-    const last = out.at(-1);
-    if (!link && last && !last.link) last.text += text;
-    else out.push(link ? { text, link } : { text });
-  };
-  let index = value.indexOf("[");
-  while (index !== -1) {
-    let close = index + 1;
-    while (close < value.length && value[close] !== "]" && value[close] !== "[") close += 1;
-    if (value[close] !== "]" || close === index + 1 || value[close + 1] !== "(") {
-      index = value.indexOf("[", value[close] === "[" ? close : close + 1);
-      continue;
-    }
-    const found = inlineTarget(value, close + 1);
-    const link = found.target === undefined ? undefined : targetLink(found.target);
-    if (link) {
-      push(value.slice(plain, index));
-      push(value.slice(index + 1, close), link);
-      plain = found.end;
-    }
-    index = value.indexOf("[", found.end);
-  }
-  push(value.slice(plain));
-  return out;
-}
+/** Report text split into plain runs and inline links, read exactly as the schema validates it. */
+export const segments = inlineReportSegments;
 
 /** How the shared renderer behaves: live in the app, or static in an HTML export. */
 export interface RenderContext {
@@ -132,6 +69,22 @@ export function linkHref(link: ReportLink): string | undefined {
   if (link.url !== undefined) return safeHref(link.url);
   if (link.to === undefined) return undefined;
   return `#${anchorId(link.to, link.at)}`;
+}
+
+/**
+ * Brings an anchor inside `root` into view: opens every folded section that holds it, scrolls to it and moves focus
+ * there. Returns false when `root` has no such anchor.
+ */
+export function revealAnchor(root: ParentNode, report: string, at: string): boolean {
+  const target = [...root.querySelectorAll<HTMLElement>("[id]")].find((element) => element.id === anchorId(report, at));
+  if (!target) return false;
+  for (let parent: HTMLElement | null = target; parent; parent = parent.parentElement) {
+    if (parent instanceof HTMLDetailsElement) parent.open = true;
+  }
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.scrollIntoView?.({ block: "start" });
+  target.focus({ preventScroll: true });
+  return true;
 }
 
 /** The title of an item in the request, or its id when the request has no such item. */

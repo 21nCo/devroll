@@ -3,7 +3,8 @@
   import { tick, untrack } from "svelte";
   import { ApiError, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
   import ReportDetail from "../reports/ReportDetail.svelte";
-  import { isReportItem } from "../reports/model";
+  import type { ReportLink } from "diffpanel";
+  import { isReportItem, revealAnchor } from "../reports/model";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
@@ -66,6 +67,13 @@
     if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
   }
 
+  /** Until linked-report navigation lands, a link opens its target item and then shows the anchor it names. */
+  async function follow(link: ReportLink, from: string) {
+    if (link.to === undefined) return;
+    if (link.to !== from) await pick(link.to, true);
+    if (link.at !== undefined && pane) revealAnchor(pane, link.to, link.at);
+  }
+
   const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "already_decided", "not_decided"]);
 
   async function change(next: DecisionChange) {
@@ -118,8 +126,7 @@
       {/key}
     {:else if report}
       {#key report.id}
-        <!-- Until linked-report navigation lands, a link opens its target item. -->
-        <ReportDetail item={report} items={review.request.items} navigate={(link) => { if (link.to !== undefined) void pick(link.to, true); }} />
+        <ReportDetail item={report} items={review.request.items} navigate={(link, from) => void follow(link, from)} />
       {/key}
     {:else}
       <p class="muted sm">This review has no items.</p>

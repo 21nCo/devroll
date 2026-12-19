@@ -24,6 +24,8 @@
   .tiles > :global(.tile) { display: grid; gap: 3px; align-content: start; padding: 11px 14px; border-left: 1px solid var(--dp-border); color: inherit; text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
   .tiles > :global(.tile:first-child) { border-left: 0; }
   .tiles > :global(a.tile:hover) { background: var(--dp-hover); }
+  /* The grid clips overflow, so the focus ring sits inside the tile. */
+  .tiles > :global(a.tile:focus-visible) { outline: 2px solid var(--dp-accent); outline-offset: -2px; }
   .tiles > :global(.tone-warn) { box-shadow: inset 0 3px 0 var(--dp-warn); }
   .tiles > :global(.tone-danger) { box-shadow: inset 0 3px 0 var(--dp-danger); }
   .tiles > :global(.tone-ok) { box-shadow: inset 0 3px 0 var(--dp-ok); }
