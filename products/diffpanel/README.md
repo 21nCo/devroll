@@ -6,6 +6,7 @@ Diffpanel turns repository changes and snapshots into persistent, agent-generate
 
 - `cli` publishes `@diffpanel/cli`, which prepares immutable review runs and publishes validated agent output. `npx diffpanel` runs it.
 - `vscode` lists generated reviews and opens their items in native diff editors.
+- `web` is the private `@diffpanel/web` review app (Svelte 5 and Vite) that `diffpanel serve` serves. The CLI build copies its `dist/` into the CLI package as `dist/web`.
 - `core` publishes `diffpanel`, the front door: its `diffpanel` command runs `@diffpanel/cli` at the same version, and its root export is the browser-safe schemas and coverage rules, plus Node-only helpers under `diffpanel/node`.
 - `generation` publishes provider-neutral generation instructions and immutable-input formatting.
 - `git` captures worktree, staged, ref-range, and repository snapshots.

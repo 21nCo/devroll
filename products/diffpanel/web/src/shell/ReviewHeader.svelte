@@ -1,0 +1,85 @@
+<script lang="ts">
+  import type { StoredReview, StreamStatus } from "../lib/api";
+  import { DECISION_KINDS, formatDateTime, originSource, reviewProgress } from "../lib/review";
+  import Icon from "./Icon.svelte";
+
+  let { review, stream = "connecting" }: { review: StoredReview; stream?: StreamStatus } = $props();
+
+  const request = $derived(review.request);
+  const progress = $derived(reviewProgress(review));
+  const submitted = $derived(review.decisions.state === "submitted");
+  let scopeOpen = $state(false);
+</script>
+
+<header class="rh">
+  <div class="row xs muted meta">
+    {#if request.origin}
+      <a class="origin" href={request.origin.url} target="_blank" rel="noopener noreferrer" title={request.origin.title}>
+        <Icon name="link" size={11} /> From {originSource(request.origin)} · {request.origin.label}
+      </a>
+      <span class="faint">·</span>
+    {/if}
+    <span class="chip" title="The agent that asked"><Icon name="robot" size={12} /> Requested by {request.requestedBy.agent}</span>
+    <span class="faint">·</span>
+    <span>revision {request.revision}</span>
+    <span class="faint">·</span>
+    <time datetime={request.createdAt}>{formatDateTime(request.createdAt)}</time>
+  </div>
+  <h1>{request.title}</h1>
+  <!-- The ask shows in full once its sources are open; with no sources it is never clamped. -->
+  <p class="ask sm" class:clamp={!scopeOpen && !!request.context?.length}>{request.ask}</p>
+  {#if request.context?.length}
+    <details class="ctx xs" bind:open={scopeOpen}>
+      <summary class="muted">Scope and sources</summary>
+      <dl>
+        {#each request.context as source, index (index)}
+          <dt><a href={source.url} target="_blank" rel="noopener noreferrer">{source.label}</a></dt>
+          <dd>{source.note ?? ""}</dd>
+        {/each}
+      </dl>
+    </details>
+  {/if}
+</header>
+
+<div class="bar">
+  <div class="progress">
+    <div class="meter" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.decided} aria-label="Items decided">
+      {#each DECISION_KINDS as kind (kind)}
+        {#if progress.byKind[kind] && progress.total}<span class="seg k-{kind}" style:width="{(progress.byKind[kind] / progress.total) * 100}%"></span>{/if}
+      {/each}
+    </div>
+    <div class="row xs">
+      <strong data-testid="progress">{progress.decided} of {progress.total} decided</strong>
+      <span class="grow"></span>
+      {#if submitted}
+        <span class="chip ok"><Icon name="check" size={11} /> Submitted{#if review.decisions.submittedAt} {formatDateTime(review.decisions.submittedAt)}{/if}</span>
+      {/if}
+      {#if stream === "live"}
+        <span class="live" title="Decisions and progress update as they happen"><span class="dot"></span>Live</span>
+      {:else if stream === "connecting"}
+        <span class="faint">Connecting…</span>
+      {:else}
+        <span class="chip warn" title="Reload the page to reconnect"><Icon name="warning" size={11} /> Offline</span>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .rh { display: grid; gap: 8px; padding: 16px 20px 10px; background: var(--dp-bg); }
+  .meta { flex-wrap: wrap; }
+  h1 { font-size: 21px; line-height: 1.25; }
+  .origin { display: inline-flex; align-items: center; gap: 3px; }
+  .ask { max-width: 980px; color: var(--dp-fg); white-space: pre-line; }
+  .ask.clamp { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ctx summary { cursor: pointer; }
+  dl { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 12px; margin: 6px 0 0; max-width: 980px; }
+  dd { margin: 0; }
+  .bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 8px 20px; border-bottom: 1px solid var(--dp-border); background: color-mix(in srgb, var(--dp-bg) 92%, transparent); backdrop-filter: blur(8px); }
+  .progress { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  .progress .row { flex-wrap: wrap; }
+  .meter { display: flex; height: 6px; border-radius: 3px; background: var(--dp-sunken); overflow: hidden; }
+  .seg { background: var(--k); transition: width .35s; }
+  .live { display: inline-flex; align-items: center; gap: 6px; color: var(--dp-ok-text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dp-ok); box-shadow: 0 0 0 3px var(--dp-ok-soft); }
+</style>

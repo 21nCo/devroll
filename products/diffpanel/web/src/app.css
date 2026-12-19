@@ -1,0 +1,100 @@
+/* Devroll look: Iterbar's tokens (products/iterbar/bar) and the 21n typeface, Twenty One Native. Ported from the approved mockup. */
+:root {
+  color-scheme: light;
+  --dp-bg: hsl(0 0% 99%);
+  --dp-surface: hsl(0 0% 97%);
+  --dp-sunken: hsl(40 14% 95%);
+  --dp-card: #fff;
+  --dp-fg: hsl(0 0% 20%);
+  --dp-strong: hsl(0 0% 9%);
+  --dp-muted: hsl(0 0% 42%);
+  --dp-faint: hsl(0 0% 44%); /* 4.5:1 or better on every surface; the mockup used 60%. */
+  --dp-border: hsl(45 17% 91%);
+  --dp-border-strong: hsl(45 8% 82%);
+  --dp-hover: hsl(0 0% 94%);
+  --dp-accent: hsl(239 55% 58%);
+  --dp-accent-soft: hsl(245 59% 94%);
+  --dp-accent-fg: hsl(0 0% 99%);
+  --dp-ok: hsl(151 66% 36%);
+  --dp-ok-text: hsl(151 66% 26%);
+  --dp-ok-soft: hsl(151 50% 93%);
+  --dp-danger: hsl(0 72% 56%);
+  --dp-danger-text: hsl(0 60% 44%);
+  --dp-danger-soft: hsl(0 80% 96%);
+  --dp-warn: rgb(196 128 30);
+  --dp-warn-text: rgb(150 92 20);
+  --dp-warn-soft: hsl(38 90% 94%);
+  --dp-info-soft: hsl(215 80% 95%);
+  --dp-info-text: hsl(215 60% 40%);
+  --dp-later: hsl(270 40% 52%);
+  --dp-later-soft: hsl(270 60% 96%);
+  --dp-shadow: 0 10px 32px rgba(15, 20, 30, 0.12), 0 1px 3px rgba(15, 20, 30, 0.08);
+  --dp-shadow-sm: 0 1px 2px rgba(15, 20, 30, 0.06);
+  --dp-radius: 8px;
+  --dp-font: "Twenty One Native", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --dp-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --dp-text-xs: 12px;
+  --dp-text-sm: 13px;
+  --dp-text: 14px;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: var(--dp-text)/1.45 var(--dp-font);
+  color: var(--dp-fg);
+  background: var(--dp-bg);
+  -webkit-font-smoothing: antialiased;
+}
+#app { min-height: 100%; }
+button, input, textarea, select { font: inherit; color: inherit; }
+a { color: var(--dp-accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1, h2, h3, h4 { font-weight: 500; color: var(--dp-strong); margin: 0; letter-spacing: -0.005em; }
+p { margin: 0; }
+code, pre { font-family: var(--dp-mono); font-size: 12px; }
+:focus-visible { outline: 2px solid var(--dp-accent); outline-offset: 2px; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+  border: 1px solid var(--dp-border-strong); border-radius: 7px; background: var(--dp-card);
+  color: var(--dp-strong); font-size: var(--dp-text-sm); font-weight: 500; cursor: pointer; white-space: nowrap;
+  box-shadow: var(--dp-shadow-sm);
+}
+.btn:hover { background: var(--dp-hover); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: var(--dp-accent); color: var(--dp-accent-fg); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.ghost { border-color: transparent; box-shadow: none; background: transparent; color: var(--dp-muted); }
+.btn.ghost:hover { background: var(--dp-hover); color: var(--dp-strong); }
+.btn.sm { height: 26px; padding: 0 9px; font-size: var(--dp-text-xs); }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; background: var(--dp-sunken); color: var(--dp-muted); white-space: nowrap;
+}
+.chip.danger { background: var(--dp-danger-soft); color: var(--dp-danger-text); }
+.chip.warn { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
+.chip.ok { background: var(--dp-ok-soft); color: var(--dp-ok-text); }
+.chip.info { background: var(--dp-info-soft); color: var(--dp-info-text); }
+.chip.later { background: var(--dp-later-soft); color: var(--dp-later); }
+.chip.accent { background: var(--dp-accent-soft); color: var(--dp-accent); }
+
+.muted { color: var(--dp-muted); }
+.faint { color: var(--dp-faint); }
+.mono { font-family: var(--dp-mono); }
+.xs { font-size: var(--dp-text-xs); }
+.sm { font-size: var(--dp-text-sm); }
+.eyebrow { font-size: 11px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--dp-muted); }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.grow { flex: 1; min-width: 0; }
+
+/* Decision colours, shared by the list, the graph and the timeline. */
+.k-accept { --k: var(--dp-ok); --k-soft: var(--dp-ok-soft); --k-text: var(--dp-ok-text); }
+.k-reject { --k: var(--dp-danger); --k-soft: var(--dp-danger-soft); --k-text: var(--dp-danger-text); }
+.k-later { --k: var(--dp-later); --k-soft: var(--dp-later-soft); --k-text: var(--dp-later); }
+.k-custom { --k: var(--dp-warn); --k-soft: var(--dp-warn-soft); --k-text: var(--dp-warn-text); }
+.k-open { --k: var(--dp-border-strong); --k-soft: var(--dp-card); --k-text: var(--dp-muted); }
+.k-stale { --k: var(--dp-warn); --k-soft: var(--dp-warn-soft); --k-text: var(--dp-warn-text); }
+.icon { flex: none; }
