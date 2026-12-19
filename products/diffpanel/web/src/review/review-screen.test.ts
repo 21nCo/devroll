@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewClient, type ReviewReply, type StoredReview } from "../lib/api";
+import { reviewProgress } from "../lib/review";
 import { reviewPath } from "../lib/route";
 import Shell from "../shell/Shell.svelte";
 import ReviewScreen from "./ReviewScreen.svelte";
@@ -102,6 +103,14 @@ describe("item list", () => {
     expect(count("all")).toBe("4");
     expect(row("one").getAttribute("aria-current")).toBe("true");
     expect(within(screen.getByRole("article")).getByText("1 of 4")).toBeTruthy();
+  });
+
+  it("counts only decision items in the review's progress", () => {
+    const review = stored();
+    review.request.items.unshift({ id: "brief", type: "report", title: "Sample briefing", summary: "A synthetic report.", group: "first", report: { source: "sample-agent", blocks: [{ type: "text", text: "Nothing to decide." }] } });
+    const decided = reduceReviewDecisions(review.request, review.decisions, { type: "decide", itemId: "one", actionId: "ship", decidedAt: CREATED });
+    if (!decided.ok) throw new Error(decided.reason);
+    expect(reviewProgress({ ...review, decisions: decided.decisions })).toMatchObject({ decided: 1, total: 4 });
   });
 
   it("shows the badges and the recommended action on each row", () => {
