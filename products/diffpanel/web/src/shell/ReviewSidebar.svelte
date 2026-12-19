@@ -15,7 +15,8 @@
   } = $props();
 
   // Narrow windows start with the rail, so the review keeps the width.
-  let collapsed = $state(typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches);
+  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
+  let collapsed = $state(narrow());
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
@@ -38,6 +39,8 @@
   function open(event: MouseEvent, reviewId: string | null) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    // In a narrow window the expanded list leaves the review too little width, so picking one hands the width back.
+    if (narrow()) collapsed = true;
     onopen(reviewId);
   }
 </script>

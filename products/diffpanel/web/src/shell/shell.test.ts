@@ -176,6 +176,33 @@ describe("sidebar", () => {
   });
 });
 
+describe("sidebar in a narrow window", () => {
+  function stubWidth(narrow: boolean) {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: narrow && query === "(max-width: 640px)", media: query }));
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hands the width back to the review picked from the expanded list", async () => {
+    stubWidth(true);
+    const onopen = vi.fn();
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen });
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    await fireEvent.click(screen.getByText("Pick the storage engine").closest("a")!);
+    expect(onopen).toHaveBeenCalledWith("open-older");
+    expect(screen.getByRole("button", { name: "Show the review list" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Filter reviews" })).toBeNull();
+  });
+
+  it("keeps the list open after a pick in a wide window", async () => {
+    stubWidth(false);
+    const onopen = vi.fn();
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen });
+    await fireEvent.click(screen.getByText("Pick the storage engine").closest("a")!);
+    expect(onopen).toHaveBeenCalledWith("open-older");
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+  });
+});
+
 describe("header", () => {
   it("shows the origin as a link, the sender, the revision, the ask, the sources and the progress", async () => {
     render(ReviewHeader, { review: stored(["one"]), stream: "live" });
