@@ -16,12 +16,12 @@ const mondayReview = fixture.request;
 
 type Post = { action: string; body: Record<string, unknown> };
 type Delays = {
-  beforePost?: (post: Post) => Promise<void> | undefined;
+  beforePost?: (post: Post) => Promise<void> | void;
   beforeGet?: (review: StoredReview) => Promise<void> | undefined;
 };
 
 function fixtureApi(request = mondayReview, delays?: Delays) {
-  const { reviewId, revision } = request;
+  const { reviewId } = request;
   let review: StoredReview = {
     request, decisions: createReviewDecisions(request, "0".repeat(64)), progress: [], replies: [], cursor: 0,
   };
@@ -41,7 +41,7 @@ function fixtureApi(request = mondayReview, delays?: Delays) {
     const post = { action, body };
     posts.push(post);
     await delays?.beforePost?.(post);
-    if (body.revision !== revision) return Response.json({ error: { code: "invalid_revision" } }, { status: 409 });
+    if (body.revision !== review.request.revision) return Response.json({ error: { code: "invalid_revision" } }, { status: 409 });
 
     let operation: ReviewDecisionOperation;
     const itemId = String(body.itemId);
@@ -55,13 +55,21 @@ function fixtureApi(request = mondayReview, delays?: Delays) {
       case "submit": operation = { type: action, submittedAt: AT }; break;
       default: return new Response(null, { status: 404 });
     }
-    const result = reduceReviewDecisions(request, review.decisions, operation);
+    const result = reduceReviewDecisions(review.request, review.decisions, operation);
     if (!result.ok) return Response.json({ error: { message: result.reason } }, { status: 409 });
     review = { ...review, decisions: result.decisions, cursor: review.cursor + 1 };
     return Response.json(review.decisions);
   };
-  const client = createReviewClient(fetcher, () => ({ close: vi.fn() }) as unknown as EventSource);
-  return { client, posts, decisions: () => review.decisions };
+  const stream = { close: vi.fn(), onmessage: undefined as ((event: MessageEvent<string>) => void) | undefined };
+  const client = createReviewClient(fetcher, () => stream as unknown as EventSource);
+  function publishRevision() {
+    const next = { ...review.request, revision: review.request.revision + 1 };
+    review = { ...review, request: next, decisions: createReviewDecisions(next, "0".repeat(64)), cursor: review.cursor + 1 };
+    stream.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ reviewId, revision: next.revision, kind: "refresh_requested", itemId: null, sequence: review.cursor, createdAt: AT }),
+    }));
+  }
+  return { client, posts, decisions: () => review.decisions, publishRevision };
 }
 
 async function open(request?: ReviewRequest, delays?: Delays) {
@@ -194,6 +202,23 @@ it("keeps the read retry available after reselection and acknowledgement", async
   expect(screen.queryByRole("button", { name: "Retry marking read" })).toBeNull();
 });
 
+it("allows report actions on a new revision while the old revision's write is pending", async () => {
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const api = await open(mondayReview, { beforePost: ({ action }) => action === "acknowledge-report" ? delayed : undefined });
+  await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
+  await screen.findByText("1 of 5 reports read");
+  try {
+    await fireEvent.click(button("Acknowledge"));
+    api.publishRevision();
+    await screen.findByText(`revision ${mondayReview.revision + 1}`);
+    await fireEvent.click(screen.getByRole("button", { name: "Ask for a decision", description: /upload retries/ }));
+    await waitFor(() => expect(within(reports()).getByText("1 asked")).toBeTruthy());
+  } finally {
+    release();
+  }
+});
+
 it("keeps Submit unavailable until a report action has saved", async () => {
   let release!: () => void;
   const delayed = new Promise<void>((resolve) => { release = resolve; });
@@ -262,4 +287,22 @@ it("shows no report strip, group or read count for a decision-only review", asyn
   expect(screen.queryByRole("region", { name: "This week's reports" })).toBeNull();
   expect(screen.queryByText(/reports read/)).toBeNull();
   expect(screen.getByText("0 of 3 decided")).toBeTruthy();
+});
+
+it("keeps a manually scrolled decision list in place across a snapshot refresh", async () => {
+  const api = await open();
+  const nav = screen.getByRole("navigation", { name: "Items" });
+  const scroller = nav.querySelector<HTMLElement>(".scroll")!;
+  const selected = within(nav).getByRole("button", { current: true });
+  const listRect = vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 100));
+  const rowRect = vi.spyOn(selected, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 200, 40));
+  try {
+    scroller.scrollTop = 25;
+    api.publishRevision();
+    await screen.findByText(`revision ${mondayReview.revision + 1}`);
+    expect(scroller.scrollTop).toBe(25);
+  } finally {
+    rowRect.mockRestore();
+    listRect.mockRestore();
+  }
 });

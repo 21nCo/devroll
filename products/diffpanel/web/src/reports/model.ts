@@ -1,8 +1,8 @@
-import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
+import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReportReceipt, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
 import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
+import type { ReportChange } from "../lib/api";
 import type { IconName } from "../shell/icons";
-import type { ReceiptControls } from "./list/model";
 
 // The shared report renderer's model. Everything here returns plain strings; the components render them as text, so
 // nothing from a request is ever interpreted as HTML.
@@ -51,6 +51,13 @@ export const anchorId = (report: string, at?: string): string => (at === undefin
 
 /** Report text split into plain runs and inline links, read exactly as the schema validates it. */
 export const segments = inlineReportSegments;
+
+export interface ReceiptControls {
+  receipt: ReportReceipt | undefined;
+  locked: boolean;
+  busy: boolean;
+  onchange: (change: ReportChange) => void;
+}
 
 /** How the shared renderer behaves: live in the app, or static in an HTML export. */
 export interface RenderContext {

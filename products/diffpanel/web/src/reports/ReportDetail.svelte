@@ -4,8 +4,7 @@
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
-  import type { ReceiptControls } from "./list/model";
-  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type RunStatus } from "./model";
+  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RunStatus } from "./model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
   let { item, items, mode = "app", navigate, receiptControls }: {

@@ -1,5 +1,5 @@
-import type { Report, ReportBlock, ReportReceipt } from "diffpanel";
-import type { ReportChange, StoredReview } from "../../lib/api";
+import type { Report, ReportBlock } from "diffpanel";
+import type { StoredReview } from "../../lib/api";
 
 export const REPORTS_TITLE = "This week's reports";
 
@@ -29,11 +29,4 @@ export function attentionCount(report: Report): number {
     if (block.type === "list" && block.style === "attention") count += block.items.length;
   }
   return count;
-}
-
-export interface ReceiptControls {
-  receipt: ReportReceipt | undefined;
-  locked: boolean;
-  busy: boolean;
-  onchange: (change: ReportChange) => void;
 }

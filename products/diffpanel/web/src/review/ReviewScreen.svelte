@@ -45,6 +45,8 @@
   });
 
   let busy = $state(false);
+  let reportWriteRevision = $state<number | null>(null);
+  const reportBusy = $derived(reportWriting || reportWriteRevision === review.request.revision);
   let error = $state<{ itemId: string; message: string } | null>(null);
   type ReportFailure = { itemId: string; revision: number; message: string };
   let readFailure = $state<ReportFailure | null>(null);
@@ -132,7 +134,7 @@
   async function changeReport(next: ReportChange) {
     const read = next.type === "read-report";
     if (!reportClient || report?.id !== next.itemId) return;
-    if (!read && (busy || reportWriting || reportLocked)) return;
+    if (!read && (reportBusy || reportLocked)) return;
     const { reviewId, revision } = review.request;
     // Opening another report can record its own receipt while the previous write is still in flight.
     const readKey = read ? JSON.stringify([revision, next.itemId]) : null;
@@ -141,7 +143,7 @@
       pendingReads.add(readKey);
       readFailure = null;
     } else {
-      busy = true;
+      reportWriteRevision = revision;
       actionFailure = null;
     }
     try {
@@ -161,7 +163,7 @@
       if (conflict) onreload();
     } finally {
       if (readKey) pendingReads.delete(readKey);
-      else busy = false;
+      else if (reportWriteRevision === revision) reportWriteRevision = null;
     }
   }
 </script>
@@ -194,7 +196,7 @@
           item={report}
           items={review.request.items}
           navigate={(link, from) => void follow(link, from)}
-          receiptControls={reportClient && { receipt: receipts.get(report.id), busy: busy || reportWriting, locked: reportLocked, onchange: changeReport }}
+          receiptControls={reportClient && { receipt: receipts.get(report.id), busy: reportBusy, locked: reportLocked, onchange: changeReport }}
         />
         {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}
           <div class="report-error sm" role="alert">

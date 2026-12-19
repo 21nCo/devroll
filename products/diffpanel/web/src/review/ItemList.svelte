@@ -21,6 +21,7 @@
   const stale = $derived(new Set(review.decisions.stale));
   const counts = $derived(filterCounts(review));
   const groups = $derived(groupItems(review));
+  const selectedIsReport = $derived(reports.some((report) => report.id === selected));
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
 
   let decisionScroller: HTMLElement | undefined = $state();
@@ -31,7 +32,7 @@
   $effect(() => {
     const id = selected;
     void filter;
-    const scroller = reports.some((report) => report.id === id) ? reportScroller : decisionScroller;
+    const scroller = selectedIsReport ? reportScroller : decisionScroller;
     if (!scroller || id === null) return;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
     if (!row) return;
