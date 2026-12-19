@@ -83,7 +83,7 @@
                     class="chip k-{decision?.kind ?? 'open'}"
                     aria-current={selected === item.id ? "true" : undefined}
                     onclick={() => onpick(item.id)}
-                  >{item.title}{#if decision} · {decision.label}{/if}</button>
+                  >{decision ? `${item.title} · ${decision.label}` : item.title}</button>
                 {/each}
               </div>
             {/if}
