@@ -261,6 +261,8 @@ describe("evidence model", () => {
     const view = diffView("@@ -1,2 +1,2 @@\n-a\n+b\n c\n-d\n+e");
     expect(view.lines.map((line) => line.kind)).toEqual(["hunk", "remove", "add", "context", "remove", "add"]);
     expect([view.additions, view.removals]).toEqual([2, 2]);
+    const signed = diffView("@@ -1 +1 @@\n-a\n+b\n-- \n2.43.0");
+    expect([signed.additions, signed.removals]).toEqual([1, 1]);
   });
 
   it("does not split comments or entity codes on semicolons", () => {

@@ -131,6 +131,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
       if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
       // Before the first hunk of a patch that has one, everything is preamble (a commit message, a `---` separator).
       if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
+      // The `-- ` line that opens a format-patch signature, after the last hunk.
+      if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
       return { kind: "meta", text };
