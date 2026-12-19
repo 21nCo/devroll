@@ -10,6 +10,7 @@
   import Placeholder from "./Placeholder.svelte";
   import RichText from "./RichText.svelte";
   import StatsBlock from "./StatsBlock.svelte";
+  import TableBlock from "./table/TableBlock.svelte";
 
   // The block dispatcher: one closed set of block types, each rendered as text and never as HTML.
   let { blocks, from, nested = false }: { blocks: readonly ReportBlock[]; from: string; nested?: boolean } = $props();
@@ -26,6 +27,8 @@
       <ListBlock {block} {from} />
     {:else if block.type === "chart"}
       <ChartBlock {block} {from} />
+    {:else if block.type === "table"}
+      <TableBlock {block} {from} />
     {:else if block.type === "checklist"}
       <ChecklistBlock {block} {from} />
     {:else if block.type === "section"}

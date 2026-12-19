@@ -15,7 +15,7 @@ export type Tone = NonNullable<StatsBlock["items"][number]["tone"]>;
 export type Direction = "up" | "down" | "flat" | "new";
 
 /** Blocks that render once their own pieces land: until then the renderer shows a placeholder naming them. */
-export const PLACEHOLDER_BLOCKS = ["table", "report", "decision"] as const;
+export const PLACEHOLDER_BLOCKS = ["report", "decision"] as const;
 export type PlaceholderBlock = Extract<ReportBlock, { type: (typeof PLACEHOLDER_BLOCKS)[number] }>;
 export const isPlaceholder = (block: ReportBlock): block is PlaceholderBlock =>
   (PLACEHOLDER_BLOCKS as readonly string[]).includes(block.type);
@@ -71,13 +71,17 @@ export function linkHref(link: ReportLink): string | undefined {
   return `#${anchorId(link.to, link.at)}`;
 }
 
+/** Sent (bubbling) to an anchor just before it is revealed, so a block can first show what it hides, such as a filtered row. */
+export const REVEAL_EVENT = "diffpanel:reveal";
+
 /**
- * Brings an anchor inside `root` into view: opens every folded section that holds it, scrolls to it and moves focus
- * there. Returns false when `root` has no such anchor.
+ * Brings an anchor inside `root` into view: lets its block show it, opens every folded section that holds it, scrolls
+ * to it and moves focus there. Returns false when `root` has no such anchor.
  */
 export function revealAnchor(root: ParentNode, report: string, at: string): boolean {
   const target = [...root.querySelectorAll<HTMLElement>("[id]")].find((element) => element.id === anchorId(report, at));
   if (!target) return false;
+  target.dispatchEvent(new Event(REVEAL_EVENT, { bubbles: true }));
   for (let parent: HTMLElement | null = target; parent; parent = parent.parentElement) {
     if (parent instanceof HTMLDetailsElement) parent.open = true;
   }
@@ -95,7 +99,6 @@ export function itemTitle(items: readonly ReviewRequestItem[], id: string): stri
 /** What a placeholder says about a block that does not render yet. */
 export function placeholderLabel(block: PlaceholderBlock, items: readonly ReviewRequestItem[]): string {
   switch (block.type) {
-    case "table": return `Table: ${block.title}`;
     case "report": return `Report card: ${itemTitle(items, block.to)}`;
     case "decision": return `Decision: ${itemTitle(items, block.item)}`;
   }

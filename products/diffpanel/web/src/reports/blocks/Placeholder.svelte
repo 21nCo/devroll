@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { anchorId, getRenderContext, placeholderLabel, type PlaceholderBlock } from "../model";
+  import { getRenderContext, placeholderLabel, type PlaceholderBlock } from "../model";
 
   let { block, from }: { block: PlaceholderBlock; from: string } = $props();
-  // Tables keep their anchor, so links to them still land here.
-  const id = $derived("id" in block && block.id !== undefined ? anchorId(from, block.id) : undefined);
   const context = getRenderContext();
 </script>
 
-<div class="placeholder xs muted" {id} data-placeholder={block.type}>
+<div class="placeholder xs muted" data-placeholder={block.type}>
   <span class="name">{placeholderLabel(block, context.items)}</span>
   <span class="faint">Not shown in this version yet.</span>
 </div>
