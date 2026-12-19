@@ -10,10 +10,11 @@
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
 
-  let { review, client, basisCheck, basisError, onrefresh, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
+    checkingBasis?: boolean;
     basisCheck?: ReviewBasisCheck;
     basisError?: string;
     onrefresh?: StaleClient["requestRefresh"];
@@ -43,7 +44,7 @@
   });
 
   let busy = $state(false);
-  let error = $state<{ itemId: string; message: string } | null>(null);
+  let error = $state<{ itemId: string; message: string; revision?: number } | null>(null);
   let refreshed = $state<{ revision: number; items: Set<string> }>();
   /** Unsaved comments by item, kept while the owner looks at other items. */
   let drafts = $state(new Map<string, string>());
@@ -81,7 +82,7 @@
   }
 
   async function change(next: DecisionChange) {
-    if (!client || busy) return;
+    if (!client || busy || checkingBasis) return;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
@@ -107,7 +108,7 @@
   }
 
   async function refresh(itemId: string) {
-    if (!onrefresh || busy || locked) return;
+    if (!onrefresh || busy || locked || checkingBasis) return;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
@@ -117,7 +118,7 @@
       refreshed = { revision, items: new Set([...sent, itemId]) };
     } catch (failure) {
       if (review.request.revision === revision) {
-        error = { itemId, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` };
+        error = { itemId, revision, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` };
         if (isConflict(failure)) onreload();
       }
     } finally {
@@ -143,8 +144,8 @@
           refreshRequested={refreshed?.revision === review.request.revision && refreshed.items.has(item.id)}
           onrefresh={onrefresh && !locked ? () => void refresh(item.id) : undefined}
           {locked}
-          {busy}
-          error={error?.itemId === item.id ? error.message : null}
+          busy={busy || checkingBasis}
+          error={error?.itemId === item.id && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null}
           draft={drafts.get(item.id) ?? null}
           ondraft={(text) => setDraft(item.id, text)}
           onchange={change}

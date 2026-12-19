@@ -6,11 +6,12 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, onrecheck, json, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, onrecheck, json, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
-    onrecheck?: () => Promise<DecisionAnswer> | undefined;
+    checkingBasis?: boolean;
+    onrecheck?: () => Promise<void> | undefined;
     /** The JSON drawer is open. */
     json: boolean;
     onjson: () => void;
@@ -139,6 +140,7 @@
   }
 
   async function acceptRest() {
+    if (checkingBasis) return;
     // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
     const sentAt = opening;
     if (await send({ type: "accept-rest" }) && confirmRest && opening === sentAt) await closeRest();
@@ -233,7 +235,7 @@
           type="button"
           class="btn"
           bind:this={restButton}
-          disabled={!plan.itemIds.length}
+          disabled={checkingBasis || !plan.itemIds.length}
           aria-expanded={confirmRest}
           aria-controls="accept-rest"
           onclick={openRest}

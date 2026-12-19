@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisionOperation, type ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createReviewClient } from "../lib/api";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createReviewClient, type ReviewReply } from "../lib/api";
 import { formatDateTime } from "../lib/review";
 import { reviewPath } from "../lib/route";
 import Shell from "../shell/Shell.svelte";
@@ -35,15 +35,29 @@ function item(id: string, title: string, basis: ReviewDecisionItem["basis"]): Re
   };
 }
 
-function setup(initial: string[] = []) {
+function pause() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  return { pending, release };
+}
+
+function setup(initial: string[] = [], openingCheck?: Promise<void>) {
   const request: ReviewRequest = {
     schema: "diffpanel.review/1", reviewId, revision: 2, title: "Basis samples", createdAt,
     ask: "Decide the samples.", requestedBy: { agent: "test-agent" },
     groups: [{ id: "samples", title: "Samples" }],
-    items: [item("code", "Code sample", [git]), item("issue", "Issue sample", [linear]), item("blocked", "Blocked checks", [git, linear])],
+    items: [
+      item("code", "Code sample", [git]),
+      item("issue", "Issue sample", [linear]),
+      item("blocked", "Blocked checks", [{ ...git, repo: "example/other" }, { ...linear, issue: "EXAMPLE-3" }]),
+    ],
   };
   let decisions = createReviewDecisions(request, "0".repeat(64));
   let stale = initial;
+  let checkWait = openingCheck;
+  let loadWait: Promise<void> | undefined;
+  const replies: ReviewReply[] = [];
+  let notify: (reply: ReviewReply) => void = () => undefined;
   const history: Array<{ action: string; body: unknown }> = [];
   const apply = (operation: ReviewDecisionOperation) => {
     const answer = reduceReviewDecisions(request, decisions, operation);
@@ -57,11 +71,16 @@ function setup(initial: string[] = []) {
   const base = `/api/reviews/${encodeURIComponent(reviewId)}`;
   const fetcher: typeof fetch = async (input, init) => {
     if (input === "/api/reviews") return Response.json([]);
-    if (input === base) return Response.json({ request, decisions, progress: [], replies: [], cursor: 0 });
+    if (input === base) {
+      const snapshot = Response.json({ request, decisions, progress: [], replies, cursor: replies.length });
+      await loadWait;
+      return snapshot;
+    }
     const action = String(input).slice(base.length + 1);
     const body = JSON.parse(String(init?.body));
     history.push({ action, body });
     if (action === "recheck") {
+      await checkWait;
       const basisCheck = recheck();
       return Response.json({ decisions, basisCheck });
     }
@@ -75,13 +94,28 @@ function setup(initial: string[] = []) {
     return Response.json(decisions);
   };
   const client = createReviewClient(fetcher);
-  client.watch = () => () => undefined;
+  client.watch = (_reviewId, _cursor, handlers) => {
+    notify = (reply) => handlers.onevent({ ...reply, kind: "reply", reviewId, revision: 2, sequence: reply.id });
+    return () => undefined;
+  };
   render(Shell, { client });
-  return { history, decisions: () => decisions, move: (...itemIds: string[]) => { stale = itemIds; } };
+  return {
+    history,
+    decisions: () => decisions,
+    move: (...itemIds: string[]) => { stale = itemIds; },
+    pauseCheck: (pending: Promise<void>) => { checkWait = pending; },
+    pauseLoads: (pending: Promise<void>) => { loadWait = pending; },
+    reply() {
+      const reply = { id: 1, itemId: "code", text: "Test reply arrived during the check.", createdAt: updatedAt };
+      replies.push(reply);
+      notify(reply);
+    },
+  };
 }
 
 const pick = (name: RegExp) => fireEvent.click(within(screen.getByRole("navigation", { name: "Items" })).getByRole("button", { name }));
-const decide = () => fireEvent.click(screen.getByRole("button", { name: /Keep it/ }));
+const decisionButton = () => within(screen.getByRole("group", { name: /^Decision for/ })).getByRole("button", { name: /^Keep it/ });
+const decide = () => fireEvent.click(decisionButton());
 const openSubmit = () => fireEvent.click(screen.getByRole("button", { name: /^Submit/ }));
 const sheet = () => within(screen.getByRole("dialog", { name: /^Submit/ }));
 
@@ -89,7 +123,6 @@ beforeEach(() => history.replaceState(null, "", reviewPath(reviewId)));
 afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");
-  vi.restoreAllMocks();
 });
 
 describe("stale review items", () => {
@@ -121,8 +154,14 @@ describe("stale review items", () => {
 
   it("sends the refresh request for the shown revision and records a decision made anyway as stale", async () => {
     const daemon = setup(["code"]);
-    await fireEvent.click(await screen.findByRole("button", { name: "Ask the agent to re-check" }));
-    expect((await screen.findByRole("button", { name: "Refresh requested" })).hasAttribute("disabled")).toBe(true);
+    const refresh = await screen.findByRole("button", { name: "Ask the agent to re-check" });
+    refresh.focus();
+    await fireEvent.click(refresh);
+    const requested = await screen.findByRole("button", { name: "Refresh requested" });
+    expect(requested.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(requested);
+    await fireEvent.click(requested);
+    expect(daemon.history.filter(({ action }) => action === "refresh")).toHaveLength(1);
     expect(daemon.history.at(-1)).toEqual({ action: "refresh", body: { revision: 2, itemId: "code" } });
 
     expect(screen.getByText(/Decide anyway below/)).toBeTruthy();
@@ -132,9 +171,24 @@ describe("stale review items", () => {
     expect(screen.getByTestId("count-stale").textContent).toBe("1");
   });
 
+  it("waits for the opening check before allowing item decisions or accepting the rest", async () => {
+    const check = pause();
+    const daemon = setup(["code"], check.pending);
+    await screen.findByText("Re-checking item bases…");
+    expect(decisionButton().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: /^Accept the rest/ }).hasAttribute("disabled")).toBe(true);
+    await decide();
+    expect(daemon.decisions().decisions).toEqual([]);
+
+    check.release();
+    await screen.findByText("src/sample.ts");
+    await decide();
+    expect(daemon.decisions().decisions).toMatchObject([{ itemId: "code", basis: "stale" }]);
+  });
+
   it("shows newly stale decisions at opening and keeps the sheet open when another item moves at confirmation", async () => {
     const daemon = setup();
-    await screen.findByRole("heading", { name: "Code sample" });
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
     await decide();
     await waitFor(() => expect(daemon.decisions().decisions).toHaveLength(1));
     daemon.move("code");
@@ -152,5 +206,25 @@ describe("stale review items", () => {
     await fireEvent.click(sheet().getByRole("button", { name: "Submit" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
     expect(daemon.decisions().state).toBe("submitted");
+  });
+
+  it("shows the completed check in the Submit sheet after an overlapping snapshot reload", async () => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    const check = pause();
+    daemon.pauseCheck(check.pending);
+    daemon.move("code");
+    await openSubmit();
+    expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBe("true");
+    daemon.reply();
+    await screen.findByText("Test reply arrived during the check.");
+
+    const get = pause();
+    daemon.pauseLoads(get.pending);
+    check.release();
+    expect((await sheet().findByTestId("submit-stale")).textContent).toContain("Code sample");
+    expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull();
+    get.release();
   });
 });

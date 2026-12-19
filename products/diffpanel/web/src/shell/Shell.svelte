@@ -45,6 +45,7 @@
   let review = $state<StoredReview | null>(null);
   let basisCheck = $state<ReviewBasisCheck>();
   let basisError = $state<string>();
+  let basisVersion = 0;
   let reviewState = $state<"idle" | "loading" | "ready" | "missing" | "error">("idle");
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
@@ -64,7 +65,7 @@
     stop: (() => void) | null;
     retry: ReturnType<typeof setTimeout> | null;
     delay: number;
-    checking?: { revision: number; promise: Promise<DecisionAnswer> };
+    checking?: { revision: number; promise: Promise<void> };
   }
   let active: Active | null = null;
 
@@ -86,10 +87,20 @@
       do {
         target.again = false;
         try {
+          const beforeCheck = basisVersion;
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return;
           failed = false;
-          review = latest;
+          const previous = review;
+          const sameRevision = latest?.request.revision === previous?.request.revision;
+          if (!sameRevision || (previous?.decisions.state === "submitted" && latest?.decisions.state === "open")) {
+            basisCheck = undefined;
+            basisError = undefined;
+          }
+          // A GET in flight when a basis check completed can still carry the stale list from before it.
+          review = latest && previous && sameRevision && latest.decisions.state === "open" && beforeCheck !== basisVersion
+            ? { ...latest, decisions: { ...latest.decisions, stale: previous.decisions.stale } }
+            : latest;
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
@@ -182,30 +193,41 @@
     if (started?.target !== active || !review || next.reviewId !== review.request.reviewId ||
         next.revision !== review.request.revision) return;
     const { basisCheck: checked, ...answer } = next;
-    if (checked) {
-      basisCheck = checked;
-      basisError = undefined;
-    }
     if (started.load === loadCount) {
+      if (review.decisions.state === "submitted" && answer.state === "open") {
+        basisCheck = undefined;
+        basisError = undefined;
+      }
       review = { ...review, decisions: answer };
       loadCount += 1;
     }
+    if (checked) appliedBasis(checked, answer.stale);
     reload();
   }
 
+  /** A basis answer can update freshness separately from decisions or replies loaded while it was pending. */
+  function appliedBasis(checked: ReviewBasisCheck, stale: string[]) {
+    basisCheck = checked;
+    basisError = undefined;
+    basisVersion += 1;
+    if (review?.decisions.state === "open") {
+      review = { ...review, decisions: { ...review.decisions, stale } };
+      loadCount += 1;
+    }
+  }
+
   /** Share the page-open and Submit checks when they overlap on the same revision. */
-  function recheck(): Promise<DecisionAnswer> | undefined {
+  function recheck(): Promise<void> | undefined {
     const target = active;
     if (!client.recheck || !target || !review || review.request.reviewId !== target.reviewId) return;
     const { reviewId, revision } = review.request;
     if (target.checking?.revision === revision) return target.checking.promise;
-    const before = { target, load: loadCount };
-    const stillShowing = () => active === target && review?.request.revision === revision;
+    const stillShowing = () => active === target && review?.request.revision === revision && review.decisions.state === "open";
     const promise = client.recheck(reviewId, revision).then(({ decisions, basisCheck }) => {
-      const answer = { ...decisions, basisCheck };
-      answeredAt.set(answer, before);
-      applied(answer);
-      return answer;
+      if (stillShowing()) {
+        appliedBasis(basisCheck, decisions.stale);
+        reload(target);
+      }
     }).catch((failure: unknown) => {
       if (stillShowing()) {
         if (isConflict(failure)) reload(target);
@@ -222,11 +244,7 @@
   const basisRevision = $derived(review && `${review.request.reviewId}/${review.request.revision}`);
   const openWithBases = $derived(review?.decisions.state === "open" && review.request.items.some((item) =>
     isDecisionItem(item) && item.basis.some(({ kind }) => kind === "git" || kind === "linear")));
-  $effect(() => {
-    if (!basisRevision) return;
-    basisCheck = undefined;
-    basisError = undefined;
-  });
+  const checkingBasis = $derived(Boolean(client.recheck && openWithBases && !basisCheck && !basisError));
   $effect(() => {
     if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
   });
@@ -287,6 +305,8 @@
       review = null;
       reviewState = "loading";
       reviewError = null;
+      basisCheck = undefined;
+      basisError = undefined;
       stream = "connecting";
       json = false;
     });
@@ -312,15 +332,16 @@
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+              <SubmitActions review={shown} client={decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
                 {json} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
             {/key}
           {/snippet}
         </ReviewHeader>
+        {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
         {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
         {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
         {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
+          <ReviewScreen review={shown} client={decisions} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
             onreload={() => reload()} onupdate={applied} />
         {/key}
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}

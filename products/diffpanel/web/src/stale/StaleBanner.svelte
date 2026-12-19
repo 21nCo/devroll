@@ -18,10 +18,10 @@
 
 {#if stale}
   <div class="notice warning">
-    <p class="row"><Icon name="warning" size={16} /> <strong>Stale: the basis changed after this item was written.</strong></p>
+    <p class="row"><Icon name="warning" size={16} /> <strong>This item’s basis has changed since it was written.</strong></p>
     {#each moved as check, index (index)}
       {#if check.issue}
-        <p class="sm"><b>{check.issue}</b> changed{#if check.updatedAt} on <time datetime={check.updatedAt}>{formatDateTime(check.updatedAt)}</time>{/if}.</p>
+        <p class="sm"><b>{check.issue}</b> changed{#if check.updatedAt}{" on "}<time datetime={check.updatedAt}>{formatDateTime(check.updatedAt)}</time>{/if}.</p>
       {:else}
         <div class="xs">
           <b class="mono">{check.repository}@{check.ref}</b>
@@ -44,7 +44,9 @@
     {/each}
     {#if onrefresh}
       <div class="row options">
-        <button type="button" class="btn sm" disabled={busy || requested} onclick={onrefresh}>
+        <button type="button" class="btn sm" aria-disabled={busy || requested || undefined} onclick={() => {
+          if (!busy && !requested) onrefresh?.();
+        }}>
           <Icon name="refresh" size={13} /> {requested ? "Refresh requested" : "Ask the agent to re-check"}
         </button>
         {#if requested}<span class="xs" role="status">You can keep reviewing other items.</span>{/if}
@@ -66,5 +68,6 @@
   .notice { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow-wrap: anywhere; }
   .warning { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   .options { flex-wrap: wrap; }
+  .options .btn[aria-disabled="true"] { opacity: .75; cursor: default; }
   ul { margin: 3px 0; padding-left: 18px; }
 </style>
