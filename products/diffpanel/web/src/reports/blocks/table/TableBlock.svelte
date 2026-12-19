@@ -3,7 +3,7 @@
   import Icon from "../../../shell/Icon.svelte";
   import { anchorId, getRenderContext, REVEAL_EVENT } from "../../model";
   import ReportLink from "../ReportLink.svelte";
-  import { exportValue, matchesFilter, nextSort, sortRows, type TableBlock, type TableSort } from "./model";
+  import { activeSort, exportValue, matchesFilter, nextSort, sortRows, type TableBlock, type TableSort } from "./model";
 
   // A table block: columns that sort, an optional filter, tones and links per row, and each row id as an anchor.
   // Rows the filter hides stay in the page (hidden), so a link to one still finds it and clears the filter.
@@ -16,12 +16,13 @@
   let section = $state<HTMLElement>();
   // A live revision may drop the table's filter; a query typed before then no longer applies.
   const active = $derived(block.filter ? query : "");
-  const rows = $derived(sortRows(block, sort));
+  const current = $derived(activeSort(block, sort));
+  const rows = $derived(sortRows(block, current));
   const shown = $derived(block.rows.filter((row) => matchesFilter(row, active)).length);
   const filtering = $derived(active.trim() !== "");
   const ariaSort = (column: number) =>
-    sort?.column === column ? (sort.dir === "asc" ? "ascending" : "descending") : undefined;
-  const arrow = (column: number) => (sort?.column === column ? (sort.dir === "asc" ? "↑" : "↓") : "↕");
+    current?.column === column ? (current.dir === "asc" ? "ascending" : "descending") : undefined;
+  const arrow = (column: number) => (current?.column === column ? (current.dir === "asc" ? "↑" : "↓") : "↕");
 
   // A link to a row the filter hides clears the filter first, so the row can scroll into view.
   $effect(() => {

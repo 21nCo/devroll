@@ -45,8 +45,8 @@ afterEach(cleanup);
 
 describe("table model", () => {
   it("reads the number in a cell, or none", () => {
-    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", ".5 s", "-.25", "12, 14", "", "—", "n/a"].map(parseNumber))
-      .toEqual([1204, -3.5, 12, -2, 1000, 0.5, -0.25, 12, undefined, undefined, undefined]);
+    expect(["1,204", "-3.5%", "12 ms", "−2", "1e3", ".5 s", "-.25", "12, 14", "1\u202f204", "1 204 500", "", "—", "n/a"].map(parseNumber))
+      .toEqual([1204, -3.5, 12, -2, 1000, 0.5, -0.25, 12, 1204, 1204500, undefined, undefined, undefined]);
   });
 
   it("uses a row's sort key for number columns, falling back to the cell", () => {
@@ -76,6 +76,7 @@ describe("table model", () => {
     expect(matchesFilter(TABLE.rows[2]!, "alpha")).toBe(false);
     expect(matchesFilter(TABLE.rows[2]!, "  ")).toBe(true);
     expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδος")).toBe(true);
+    expect(matchesFilter({ cells: ["Straße"] }, "STRASSE")).toBe(true);
     expect(matchesFilter({ cells: ["ΟΔΟΣ"] }, "οδoς")).toBe(false);
   });
 });
@@ -202,6 +203,18 @@ describe("the table block", () => {
     await view.rerender({ item: revised, items: [revised, OTHER] });
     expect(within(table()).queryByRole("searchbox")).toBeNull();
     expect(firstCells(table())).toHaveLength(5);
+  });
+
+  it("drops a sort whose column a revision makes unsortable", async () => {
+    const item = report([TABLE]);
+    const view = render(ReportDetail, { item, items: [item, OTHER] });
+    const table = () => view.container.querySelector<HTMLElement>('[data-block="table"]')!;
+    await fireEvent.click(sortButton(table(), "Repo"));
+    expect(firstCells(table())[0]).toBe("Alpha");
+    const revised = report([{ ...TABLE, columns: [{ label: "Repo" }, ...TABLE.columns.slice(1)] }]);
+    await view.rerender({ item: revised, items: [revised, OTHER] });
+    expect(firstCells(table())).toEqual(["beta", "Alpha", "gamma", "", "delta"]);
+    expect(table().querySelector("th[aria-sort]")).toBeNull();
   });
 
   it("names a linked row whose first cell is blank", () => {

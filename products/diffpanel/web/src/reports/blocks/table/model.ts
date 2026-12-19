@@ -12,10 +12,11 @@ const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
 
 /**
  * The first number in a cell such as "1,204", "-3.5%", ".5 s", "12 ms" or "−2" (a typographic minus); undefined when
- * the cell has none, so it sorts as empty. Separators count only between digits, so "12, 14" reads as 12.
+ * the cell has none, so it sorts as empty. A separator (comma, underscore or space) counts only before a group of
+ * three digits, so "1 204" reads as 1204 and "12, 14" as 12.
  */
 export function parseNumber(cell: string): number | undefined {
-  const digits = cell.replace(/(\d)[,_](?=\d)/g, "$1").replace(/−/g, "-");
+  const digits = cell.replace(/(\d)[,_ \u00a0\u2009\u202f](?=\d{3}(?!\d))/g, "$1").replace(/−/g, "-");
   const match = /[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/i.exec(digits);
   if (!match) return undefined;
   const value = Number(match[0]);
@@ -39,15 +40,16 @@ export function matchesFilter(row: TableRow, query: string): boolean {
   return needle === "" || row.cells.some((cell) => fold(cell).includes(needle));
 }
 
-/** Text without case for matching; final sigma counts as sigma, since "Σ" lowercases to "σ". */
-const fold = (text: string): string => text.toLowerCase().replace(/ς/g, "σ");
+/** Text without case for matching; upper-casing first folds "ß" to "ss" and "ς" to "σ". */
+const fold = (text: string): string => text.toUpperCase().toLowerCase();
 
 /**
  * The rows in display order: sorted by the column when there is one, ties kept in the agent's order, and empty values
  * last in both directions. The input is not changed.
  */
-export function sortRows(table: TableBlock, sort: TableSort | undefined): TableRow[] {
+export function sortRows(table: TableBlock, requested: TableSort | undefined): TableRow[] {
   const rows = [...table.rows];
+  const sort = activeSort(table, requested);
   const kind = sort === undefined ? undefined : table.columns[sort.column]?.sort;
   if (sort === undefined || kind === undefined) return rows;
   const sign = sort.dir === "asc" ? 1 : -1;
@@ -60,9 +62,15 @@ export function sortRows(table: TableBlock, sort: TableSort | undefined): TableR
   });
 }
 
+/** The sort still in force: none once a revision makes its column unsortable or removes it. */
+export function activeSort(table: TableBlock, sort: TableSort | undefined): TableSort | undefined {
+  return sort !== undefined && table.columns[sort.column]?.sort !== undefined ? sort : undefined;
+}
+
 /** The next sort after a click on a column: a new column starts high-first for numbers and A to Z for text. */
 export function nextSort(table: TableBlock, current: TableSort | undefined, column: number): TableSort {
-  if (current?.column === column) return { column, dir: current.dir === "asc" ? "desc" : "asc" };
+  const active = activeSort(table, current);
+  if (active?.column === column) return { column, dir: active.dir === "asc" ? "desc" : "asc" };
   return { column, dir: table.columns[column]?.sort === "number" ? "desc" : "asc" };
 }
 
