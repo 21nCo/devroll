@@ -8,12 +8,11 @@ export class HostSession {
   preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
   editorError = $state<string | null>(null);
-  folderError = $state<string | null>(null);
   editorBusy = $state(false);
-  folderBusy = $state(false);
 
   #refreshEditors = false;
   #refreshRepositories = false;
+  #loadingRepositories = false;
 
   constructor(private readonly client: HostClient) {}
 
@@ -69,31 +68,17 @@ export class HostSession {
   }
 
   async refreshFolders() {
-    if (this.folderBusy) {
+    if (this.#loadingRepositories) {
       this.#refreshRepositories = true;
       return;
     }
-    this.folderError = null;
+    this.#loadingRepositories = true;
     try {
-      await this.updateFolders(() => this.client.getRepositories());
-    } catch (error) {
-      this.folderError = message(error);
-    }
-  }
-
-  async setFolder(repository: string, folder: string) {
-    if (this.folderBusy) return false;
-    await this.updateFolders(() => this.client.setFolder(repository, folder));
-    return true;
-  }
-
-  private async updateFolders(load: () => Promise<{ repositories: RepositoryFolder[] }>) {
-    this.folderBusy = true;
-    try {
-      this.repositories = (await load()).repositories;
-      this.folderError = null;
+      this.repositories = (await this.client.getRepositories()).repositories;
+    } catch {
+      // Keep the last known checkouts. Without a mapping, Open in offers the copy action.
     } finally {
-      this.folderBusy = false;
+      this.#loadingRepositories = false;
       if (this.#refreshRepositories) {
         this.#refreshRepositories = false;
         void this.refreshFolders();

@@ -7,7 +7,6 @@
   import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
   import type { HostClient } from "../settings/api";
-  import { citedRepositories } from "../settings/repositories";
   import { HostSession } from "../settings/session.svelte";
   import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
@@ -34,7 +33,6 @@
   function openSettings() {
     settingsOpen = true;
     void hostSession?.refreshHost();
-    void hostSession?.refreshFolders();
   }
   setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
@@ -347,10 +345,8 @@
     const onpop = () => (route = parseRoute(location.pathname));
     const onfocus = () => {
       void loadList();
-      if (activeId || settingsOpen) {
-        void hostSession?.refreshHost();
-        void hostSession?.refreshFolders();
-      }
+      if (activeId || settingsOpen) void hostSession?.refreshHost();
+      if (activeId) void hostSession?.refreshFolders();
     };
     const onvisibility = () => {
       if (!active) return;
@@ -458,7 +454,7 @@
 </div>
 
 {#if settingsOpen && hostSession}
-  <Settings session={hostSession} repositoryNames={citedRepositories(review?.request)}
+  <Settings session={hostSession}
     hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
     onclose={() => (settingsOpen = false)} />
 {/if}

@@ -100,7 +100,7 @@ describe("Open in", () => {
 });
 
 describe("Settings from a review", () => {
-  it("opens diff evidence, updates the default, rescans and sets or changes a repository folder", async () => {
+  it("opens diff evidence and keeps editor preferences and host checkout links current", async () => {
     // jsdom provides the dialog element but does not implement the modal API.
     const prototype = HTMLDialogElement.prototype;
     const methods = {
@@ -142,7 +142,6 @@ describe("Settings from a review", () => {
       let earlierScan: HostInfo | undefined;
       const scanFixture: { result?: HostInfo } = {};
       let rejectSettingsRead = false;
-      let completeRejectedSave: (() => void) | undefined;
       let preferred: HostInfo["currentEditor"] = null;
       let folders: { repositories: { repository: string; folder: string | null; source: string | null }[] } = {
         repositories: [missing],
@@ -167,15 +166,6 @@ describe("Settings from a review", () => {
           return Response.json({ kind: "diffpanel.settings/1", editor: preferred, currentEditor: current.currentEditor });
         }
         if (url === "/api/repositories") return Response.json(folders);
-        if (url === "/api/repositories/folder") {
-          const { repository, folder } = JSON.parse(String(init?.body));
-          if (folder === "relative") {
-            await new Promise<void>((resolve) => (completeRejectedSave = resolve));
-            return Response.json({ error: { message: "Expected an absolute folder path" } }, { status: 400 });
-          }
-          folders = { repositories: folders.repositories.map((entry) => entry.repository === repository ? { ...entry, folder, source: "set" } : entry) };
-          return Response.json(folders);
-        }
         return new Response(null, { status: 404 });
       });
 
@@ -207,22 +197,10 @@ describe("Settings from a review", () => {
       expect(fetcher).toHaveBeenCalledWith("/api/host/rescan", expect.objectContaining({ method: "POST" }));
       expect(document.activeElement).toBe(rescan);
 
-      const row = within(settings.getByText(repository).closest("li")!);
-      expect(row.getByText("Not found")).toBeTruthy();
-      const changeFolder = async (action: string, destination: string) => {
-        const trigger = row.getByRole("button", { name: action });
-        trigger.focus();
-        await fireEvent.click(trigger);
-        const input = await row.findByRole("textbox", { name: `Folder for ${repository}` });
-        expect(document.activeElement).toBe(input);
-        await fireEvent.input(input, { target: { value: destination } });
-        await fireEvent.submit(row.getByRole("button", { name: "Save folder" }).closest("form")!);
-        expect(await row.findByText(destination)).toBeTruthy();
-        await waitFor(() => expect(document.activeElement).toBe(row.getByRole("button", { name: "Change" })));
-      };
-      await changeFolder("Set", "/work/initial");
-      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
-        .toBe("vscode://file/work/initial/src/main.ts:7");
+      folders = { repositories: [{ repository, folder: "/work/initial", source: "found" }] };
+      await fireEvent.focus(window);
+      await waitFor(() => expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/initial/src/main.ts:7"));
 
       scanFixture.result = {
         ...current,
@@ -240,40 +218,9 @@ describe("Settings from a review", () => {
       rejectSettingsRead = false;
       await fireEvent.focus(window);
       await waitFor(() => expect(settings.queryByRole("alert")).toBeNull());
-      await waitFor(() => expect(row.getByRole("button", { name: "Change" }).getAttribute("aria-disabled")).toBeNull());
-
-      const rejectFolder = async () => {
-        completeRejectedSave = undefined;
-        const input = row.getByRole<HTMLInputElement>("textbox", { name: `Folder for ${repository}` });
-        await fireEvent.input(input, { target: { value: "relative" } });
-        await fireEvent.submit(input.closest("form")!);
-        await waitFor(() => expect(completeRejectedSave).toBeTypeOf("function"));
-        return input;
-      };
-      await fireEvent.click(row.getByRole("button", { name: "Change" }));
-      await rejectFolder();
-      const loads = () => fetcher.mock.calls.filter(([url]) => url === "/api/repositories").length;
-      const initialLoads = loads();
-      await fireEvent.focus(window);
-      expect(loads()).toBe(initialLoads);
-      folders = { repositories: [{ repository, folder: "/work/refresh-result", source: "set" }] };
-      completeRejectedSave!();
-      await row.findByText("/work/refresh-result");
-      expect(settings.getByRole("alert").textContent).toContain("Expected an absolute folder path");
-      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
-        .toBe("vscode://file/work/refresh-result/src/main.ts:7");
-      await fireEvent.click(row.getByRole("button", { name: "Cancel" }));
-      expect(settings.queryByRole("alert")).toBeNull();
-
-      await changeFolder("Change", "/work/other");
-      expect(settings.queryByRole("alert")).toBeNull();
-      await fireEvent.click(row.getByRole("button", { name: "Change" }));
-      await rejectFolder();
       await fireEvent.click(settings.getByRole("button", { name: "Close Settings" }));
-      completeRejectedSave!();
       await fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Settings" }));
       const reopened = within(screen.getByRole("dialog", { name: "Settings" }));
-      await waitFor(() => expect(reopened.getByRole("button", { name: "Change" }).getAttribute("aria-disabled")).toBeNull());
       expect(reopened.queryByRole("alert")).toBeNull();
 
       earlierScan = current;
@@ -283,20 +230,20 @@ describe("Settings from a review", () => {
       await waitFor(() => expect(reopenedCode.getAttribute("aria-disabled")).toBeNull());
       expect(reopenedCode.checked).toBe(true);
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
-        .toBe("vscode://file/work/other/src/main.ts:7");
+        .toBe("vscode://file/work/initial/src/main.ts:7");
 
       await fireEvent.focus(window);
       await waitFor(() => expect(reopened.queryByRole("radio", { name: "VS Code" })).toBeNull());
       expect(reopened.getByText("Automatic default · Cursor")).toBeTruthy();
       expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
-        .toBe("cursor://file/work/other/src/main.ts:7");
+        .toBe("cursor://file/work/initial/src/main.ts:7");
 
       current = { ...current, editors: host.editors, currentEditor: "vscode" };
       await fireEvent.focus(window);
       await waitFor(() => expect(reopened.getByRole<HTMLInputElement>("radio", { name: "VS Code" }).checked).toBe(true));
       expect(reopened.getByRole("radio", { name: "Cursor" })).toBeTruthy();
       expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
-        .toBe("vscode://file/work/other/src/main.ts:7");
+        .toBe("vscode://file/work/initial/src/main.ts:7");
 
       await fireEvent.click(reopened.getByRole("button", { name: "Close Settings" }));
       earlierScan = current;

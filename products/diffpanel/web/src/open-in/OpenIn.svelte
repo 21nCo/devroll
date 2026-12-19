@@ -92,7 +92,7 @@
     {#if host && !editors.length && !bridge}
       <span class="hint muted">No editors found. <button type="button" class="link" onclick={onsettings}>Settings</button></span>
     {:else if repositories && !absolutePath && repository}
-      <span class="hint muted">Local path unavailable. <button type="button" class="link" onclick={onsettings}>Settings</button></span>
+      <span class="hint muted">Local path unavailable.</span>
     {/if}
   {/if}
   {#if feedback?.file === file}
