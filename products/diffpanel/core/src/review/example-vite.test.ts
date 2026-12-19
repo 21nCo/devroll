@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REPORT_BLOCK_TYPES, validateReviewRequest, type ReportBlock } from "../index.js";
 
-// The standalone example report the schema docs link to: one invented week of an open-source repository.
+// A standalone example report for the schema docs to link to: one invented week of an open-source repository.
 const examplePath = new URL("../../../examples/reports/vite-week.json", import.meta.url);
 const raw = readFileSync(examplePath, "utf8");
 const example: unknown = JSON.parse(raw);
@@ -12,11 +12,22 @@ const CHART_KINDS = ["bar", "line", "stacked", "timeline", "graph"] as const;
 /** Card and decision blocks point at other items, which a review with a single report item does not have. */
 const CROSS_ITEM_BLOCKS = ["report", "decision"] as const;
 
-/** Names of 21n products, routines and people that a public example must not carry. */
+/** Names of 21n products, routines and people that a public example must not carry, matched as whole words. */
 const PRIVATE_NAMES = [
-  "21n", "devroll", "diffpanel", "iterbar", "skillplane", "stateplane", "superfunctions", "nucleum", "memotron",
-  "pointron", "rhombus", "deargather", "orca", "hermes", "routine", "aravind", "sadhana", "thyaravind",
+  "21n", "devroll", "diffpanel", "iterbar", "omr", "outright", "skillplane", "stateplane", "designplane", "pager",
+  "superfunctions", "nucleum", "memotron", "pointron", "rhombus", "deargather", "orca", "hermes", "routine",
+  "aravind", "sadhana", "thyaravind",
 ];
+
+/** Every string in a decoded JSON value, keys included. */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(strings);
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).flatMap(([key, entry]) => [key, ...strings(entry)]);
+  }
+  return [];
+}
 
 function allBlocks(blocks: ReportBlock[]): ReportBlock[] {
   return blocks.flatMap((block) => block.type === "section" || block.type === "columns"
@@ -66,31 +77,32 @@ describe("vite-week example report", () => {
       (block.type === "table" && block.rows.some((row) => row.id !== undefined))));
     expect(anchored).toBe(true);
 
-    const table = blocks.find((block) => block.type === "table" && block.filter);
+    const table = blocks.find((block) => block.type === "table" && block.filter === true &&
+      block.columns.some((column) => column.sort !== undefined) &&
+      block.rows.length > 1 && block.rows.every((row) => row.id !== undefined));
     expect(table).toBeDefined();
-    if (table?.type !== "table") return;
-    expect(table.columns.some((column) => column.sort !== undefined)).toBe(true);
-    expect(table.rows.length).toBeGreaterThan(1);
-    expect(table.rows.every((row) => row.id !== undefined)).toBe(true);
   });
 
   it("names no 21n product, routine or person", () => {
     // The schema id is the one required mention of the format's name.
     const { schema, ...rest } = example as { schema: string };
     expect(schema).toBe("diffpanel.review/1");
-    const lower = JSON.stringify(rest).toLowerCase();
-    for (const name of PRIVATE_NAMES) expect(lower, name).not.toContain(name);
+    const all = strings(rest).join("\n");
+    for (const name of PRIVATE_NAMES) expect(all, name).not.toMatch(new RegExp(`\\b${name}\\b`, "i"));
   });
 
   it("links only to example.com or the public Vite repository root", () => {
-    const urls = raw.match(/https?:\/\/[^\s"()]+/g) ?? [];
+    // Read decoded strings, so escaped slashes cannot hide a URL; any scheme counts, in any case.
+    const urls = strings(example).flatMap((value) => value.match(/[a-z][a-z\d+.-]*:\/\/[^\s()[\]]+/gi) ?? []);
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) {
-      expect(url === "https://github.com/vitejs/vite" || new URL(url).hostname === "example.com", url).toBe(true);
+      const parsedUrl = new URL(url);
+      const exampleHost = parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com";
+      expect(url === "https://github.com/vitejs/vite" || exampleHost, url).toBe(true);
     }
   });
 
   it("stays under about 300 lines", () => {
-    expect(raw.split("\n").length).toBeLessThanOrEqual(300);
+    expect(raw.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(300);
   });
 });

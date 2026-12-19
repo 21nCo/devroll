@@ -212,7 +212,7 @@
           {
             "type": "diagram",
             "kind": "sequence",
-            "source": "participant Browser\nparticipant Server\nServer->>Browser: update batch\nBrowser->>Server: fetch changed modules\nServer-->>Browser: modules"
+            "source": "sequenceDiagram\nparticipant Browser\nparticipant Server\nServer->>Browser: update batch\nBrowser->>Server: fetch changed modules\nServer-->>Browser: modules"
           },
           {
             "type": "link",
