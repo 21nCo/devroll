@@ -181,6 +181,57 @@ describe("submit", () => {
     expect(document.activeElement).toBe(submitButton());
   });
 
+  it("lists decided items that have gone stale since", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    const rechecked = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "recheck", freshness: { stale: ["one"], current: [] } });
+    if (!rechecked.ok) throw new Error(rechecked.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: rechecked.decisions });
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const stale = screen.getByTestId("submit-stale");
+    expect(stale.textContent).toContain("1 decided item is stale");
+    expect(within(stale).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Sample item one"]);
+  });
+
+  it("makes the page behind the sheet inert while it is open", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const app = screen.getByRole("main").closest("body > *") as HTMLElement;
+    expect(app.inert).toBe(true);
+    expect(sheet().closest("body > *")).not.toBe(app);
+    await fireEvent.keyDown(sheet(), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+    expect(app.inert).toBe(false);
+    expect(document.activeElement).toBe(submitButton());
+  });
+
+  it("closes the sheet when the decisions under it are all cleared", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: cleared.decisions, cursor: 5 });
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    expect(daemon.changes).toEqual([]);
+  });
+
+  it("clears a failed save's message when the confirmation is dismissed", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    vi.mocked(daemon.client.applyDecision).mockRejectedValueOnce(new Error("network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(within(popover()).getByRole("alert").textContent).toContain("Could not save: network down"));
+    await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("cannot submit before anything is decided", async () => {
     await open(fakeDaemon());
     expect((submitButton() as HTMLButtonElement).disabled).toBe(true);
@@ -205,7 +256,7 @@ describe("submit", () => {
     }
     expect(screen.queryByRole("button", { name: /^Accept the rest/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Submit/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reopen" }));
   });
 
   it("reloads and explains when the review changed before the submit", async () => {
@@ -233,7 +284,7 @@ describe("reopen", () => {
     await waitFor(() => expect(screen.queryByTestId("submitted-view")).toBeNull());
     expect(daemon.changes).toEqual([{ type: "submit" }, { type: "reopen" }]);
     expect(daemon.current.decisions.state).toBe("open");
-    expect(submitButton()).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(submitButton()));
     expect(within(screen.getByRole("group", { name: /^Decision for/ })).getAllByRole("button")
       .every((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
   });
@@ -280,12 +331,25 @@ describe("JSON drawer", () => {
     await waitFor(() => expect(shown().decisions).toHaveLength(4));
     expect(shown()).toEqual(daemon.current.decisions);
 
-    await fireEvent.click(within(drawer).getByRole("tab", { name: "Request" }));
-    expect(within(drawer).getByRole("tab", { name: "Request" }).getAttribute("aria-selected")).toBe("true");
+    await fireEvent.click(within(drawer).getByRole("button", { name: "Request" }));
+    expect(within(drawer).getByRole("button", { name: "Request" }).getAttribute("aria-pressed")).toBe("true");
     expect(shown()).toEqual(request());
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "JSON" })).toBeNull();
+    // Focus returns to the JSON button, which opened the drawer.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "JSON" })));
+  });
+
+  it("leaves Escape to an open Accept-the-rest confirmation first", async () => {
+    await open(fakeDaemon());
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    await fireEvent.click(restButton());
+    // Focus is outside the confirmation, on the drawer's close button.
+    screen.getByRole("button", { name: "Close JSON" }).focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
+    expect(screen.getByRole("complementary", { name: "JSON" })).toBeTruthy();
   });
 });
 

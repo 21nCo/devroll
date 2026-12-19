@@ -3,6 +3,7 @@
   import type { StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { openAndStale, plural } from "./model";
+  import { portal } from "./portal";
 
   let { review, busy, error, onsubmit, oncancel }: {
     review: StoredReview;
@@ -14,7 +15,6 @@
 
   const decidedCount = $derived(review.decisions.decisions.length);
   const listed = $derived(openAndStale(review));
-  const staleDecided = $derived(review.decisions.decisions.filter((decision) => decision.basis === "stale").length);
 
   let sheet: HTMLElement | undefined = $state();
   onMount(() => sheet?.querySelector<HTMLButtonElement>("button.primary")?.focus());
@@ -41,6 +41,8 @@
   }
 </script>
 
+<!-- Moved to the end of the page: the pinned bar it is declared in would clip a fixed scrim to the bar. The page behind it is inert. -->
+<div class="layer" use:portal>
 <div class="scrim" role="presentation" onclick={oncancel}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="submit-title" tabindex="-1" bind:this={sheet} {onkeydown}>
   <h2 id="submit-title">Submit {plural(decidedCount, "decision")}</h2>
@@ -51,8 +53,11 @@
       <ul>{#each listed.open as item (item.id)}<li>{item.title}{#if listed.stale.includes(item)}<span class="muted">{" · stale"}</span>{/if}</li>{/each}</ul>
     </div>
   {/if}
-  {#if staleDecided}
-    <p class="note warn sm"><Icon name="warning" size={14} /> {staleDecided === 1 ? "1 decision was" : `${staleDecided} decisions were`} made on a stale item and {staleDecided === 1 ? "is" : "are"} marked stale.</p>
+  {#if listed.staleDecided.length}
+    <div class="note warn sm" data-testid="submit-stale">
+      <p><Icon name="warning" size={14} /> {listed.staleDecided.length === 1 ? "1 decided item is" : `${listed.staleDecided.length} decided items are`} stale: what {listed.staleDecided.length === 1 ? "it was" : "they were"} written against has changed.</p>
+      <ul>{#each listed.staleDecided as item (item.id)}<li>{item.title}</li>{/each}</ul>
+    </div>
   {/if}
   <div class="summary">
     <div class="eyebrow">Summary the agent gets</div>
@@ -61,8 +66,9 @@
   {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
   <div class="row end">
     <button type="button" class="btn ghost" onclick={oncancel}>Keep reviewing</button>
-    <button type="button" class="btn primary" aria-disabled={busy || undefined} onclick={onsubmit}><Icon name="send" size={15} /> Submit</button>
+    <button type="button" class="btn primary" disabled={!decidedCount} aria-disabled={busy || undefined} onclick={onsubmit}><Icon name="send" size={15} /> Submit</button>
   </div>
+</div>
 </div>
 
 <style>
@@ -74,11 +80,12 @@
   .sheet:focus { outline: none; }
   h2 { font-size: 17px; }
   .note { display: grid; gap: 6px; padding: 8px 10px; border-radius: 7px; background: var(--dp-info-soft); color: var(--dp-info-text); }
-  .note p, p.note { display: flex; gap: 7px; align-items: flex-start; }
+  .note p { display: flex; gap: 7px; align-items: flex-start; }
   .note ul { margin: 0; padding-left: 21px; color: var(--dp-strong); }
   .note.warn { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   .summary { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-surface); }
   .warn { display: flex; gap: 5px; align-items: center; color: var(--dp-warn-text); }
   .end { justify-content: flex-end; }
+  .btn:disabled { cursor: default; }
   .btn[aria-disabled="true"] { cursor: progress; }
 </style>

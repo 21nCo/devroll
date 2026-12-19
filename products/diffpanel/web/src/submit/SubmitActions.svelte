@@ -30,17 +30,25 @@
   let error = $state<string | null>(null);
   let restButton: HTMLButtonElement | undefined = $state();
   let submitButton: HTMLButtonElement | undefined = $state();
+  let reopenButton: HTMLButtonElement | undefined = $state();
   let popover: HTMLElement | undefined = $state();
+  /** The revision the open confirmation was shown for. */
+  let shownFor = $state<number | null>(null);
 
-  // A plan with nothing left to accept, for example after a new revision, closes the confirmation.
+  // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
+  // submit, or a submit from elsewhere.
   $effect(() => {
-    if (confirmRest && !plan.itemIds.length) confirmRest = false;
+    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) confirmRest = false;
   });
   $effect(() => {
-    if (submitted) {
-      confirmRest = false;
-      confirmSubmit = false;
-    }
+    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) confirmSubmit = false;
+  });
+  // An error from before a submit or a reopen no longer applies once the review's state has changed.
+  let lastState: string | null = null;
+  $effect(() => {
+    const state = review.decisions.state;
+    if (lastState !== null && state !== lastState) error = null;
+    lastState = state;
   });
 
   async function send(change: ReviewChange): Promise<boolean> {
@@ -66,6 +74,7 @@
     confirmRest = !confirmRest;
     error = null;
     if (!confirmRest) return;
+    shownFor = review.request.revision;
     await tick();
     popover?.querySelector<HTMLButtonElement>("button.primary")?.focus();
   }
@@ -73,6 +82,7 @@
   /** Closes the confirmation. Focus goes back to its button, or to Submit once nothing is left to accept. */
   async function closeRest() {
     confirmRest = false;
+    error = null;
     await tick();
     (restButton?.disabled ? submitButton : restButton)?.focus();
   }
@@ -81,30 +91,55 @@
     if (await send({ type: "accept-rest" })) await closeRest();
   }
 
+  function openSubmit() {
+    confirmRest = false;
+    error = null;
+    shownFor = review.request.revision;
+    confirmSubmit = true;
+  }
+
   async function closeSubmit() {
     confirmSubmit = false;
+    error = null;
     await tick();
     submitButton?.focus();
   }
 
   async function submit() {
-    if (await send({ type: "submit" })) confirmSubmit = false;
+    if (!decidedCount || !(await send({ type: "submit" }))) return;
+    confirmSubmit = false;
+    // The sheet and the Submit button are gone: Reopen takes their place.
+    await tick();
+    reopenButton?.focus();
+  }
+
+  async function reopen() {
+    if (!(await send({ type: "reopen" }))) return;
+    await tick();
+    submitButton?.focus();
   }
 
   function onwindowclick(event: MouseEvent) {
     if (confirmRest && event.target instanceof Node && !popover?.contains(event.target) && !restButton?.contains(event.target)) confirmRest = false;
   }
+
+  /** Escape closes the confirmation wherever focus is, before the JSON drawer would take it. */
+  function onwindowkeydown(event: KeyboardEvent) {
+    if (!confirmRest || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    void closeRest();
+  }
 </script>
 
-<svelte:window onclick={onwindowclick} />
+<svelte:window onclick={onwindowclick} onkeydowncapture={onwindowkeydown} />
 
 <div class="actions">
-  <button type="button" class="btn ghost sm" aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
+  <button type="button" class="btn ghost sm" data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>
   {#if client}
     {#if submitted}
-      <button type="button" class="btn sm" aria-disabled={busy || undefined} onclick={() => send({ type: "reopen" })}>
+      <button type="button" class="btn sm" bind:this={reopenButton} aria-disabled={busy || undefined} onclick={reopen}>
         <Icon name="refresh" size={13} /> Reopen
       </button>
     {:else}
@@ -128,7 +163,6 @@
             aria-label="Accept the rest as recommended"
             tabindex="-1"
             bind:this={popover}
-            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); void closeRest(); } }}
           >
             <strong class="sm">Decide {plan.itemIds.length} open {plan.itemIds.length === 1 ? "item" : "items"} as recommended</strong>
             <ul class="plan">
@@ -160,7 +194,7 @@
         bind:this={submitButton}
         disabled={!decidedCount}
         aria-haspopup="dialog"
-        onclick={() => { confirmRest = false; error = null; confirmSubmit = true; }}
+        onclick={openSubmit}
       >
         <Icon name="send" size={15} /> Submit{review.decisions.open.length && decidedCount ? ` ${decidedCount}` : ""}
       </button>
@@ -174,12 +208,13 @@
 
 <style>
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .pop { position: relative; }
+  /* The popover places itself against the pinned bar, so it stays inside the review pane at any width. */
+  .pop { position: static; }
   .n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--dp-accent-soft); color: var(--dp-accent); font-size: 11px; }
   .btn[aria-disabled="true"] { cursor: progress; }
   .btn[aria-pressed="true"] { background: var(--dp-hover); color: var(--dp-strong); }
   .popover {
-    position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(380px, 90vw); display: grid; gap: 10px;
+    position: absolute; z-index: 30; top: calc(100% + 4px); right: 12px; width: min(380px, calc(100% - 24px)); display: grid; gap: 10px;
     padding: 14px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); box-shadow: var(--dp-shadow);
   }
   .popover:focus { outline: none; }

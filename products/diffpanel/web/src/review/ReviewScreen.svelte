@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { ApiError, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type StoredReview } from "../lib/api";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
   import { decisionItems, decisionsByItem } from "./model";
@@ -61,8 +61,6 @@
     if (gap < 0 || below) scroller.scrollBy?.({ top: gap });
   }
 
-  const CONFLICTS = new Set(["invalid_revision", "revision_conflict", "review_submitted", "already_decided", "not_decided"]);
-
   async function change(next: DecisionChange) {
     if (!client || busy) return;
     const { reviewId, revision } = review.request;
@@ -76,7 +74,7 @@
       const draft = drafts.get(next.itemId);
       if (sent !== null && draft !== undefined && draft.trim() === sent.trim()) setDraft(next.itemId, null);
     } catch (failure) {
-      const conflict = failure instanceof ApiError && failure.code !== null && CONFLICTS.has(failure.code);
+      const conflict = isConflict(failure);
       error = {
         itemId: next.itemId,
         message: conflict
