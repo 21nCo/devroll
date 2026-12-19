@@ -284,7 +284,15 @@ describe("report items in diffpanel.review/1", () => {
     ]);
   });
 
+  it("keeps brackets inside a target and checks it", () => {
+    expect(inlineReportLinks("[r](http://[::1]:8080/report) [x](r:routes/[id]) [y](r:a(b)c#d)")).toEqual([
+      { url: "http://[::1]:8080/report" }, { to: "routes/[id]" }, { to: "a(b)c", at: "d" },
+    ]);
+    expectError(makeRequest([{ type: "text", text: "[x](r:routes/[id])" }]), "$.items[0].report.blocks[2].text", /routes\/\[id\]/);
+  });
+
   it.each([
+    ["nested unclosed targets", "[a](".repeat(100_000) + "(".repeat(500_000)],
     ["unmatched brackets", "[".repeat(1_000_000)],
     ["unclosed links", "[a](".repeat(250_000)],
     ["unclosed targets", "[a](r:x".repeat(150_000)],
@@ -383,6 +391,7 @@ describe("review request JSON Schema", () => {
     ["no target", {}],
     ["both to and url", { to: "child-report", url }],
     ["at without to", { at: "row-a" }],
+    ["a non-http url", { url: "ftp://example.test/a" }],
   ])("rejects a link with %s", (_, badLink) => {
     const request = makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: badLink }] }]);
     expect(validate(request)).toBe(false);

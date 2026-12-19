@@ -310,22 +310,51 @@ function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: P
   return links;
 }
 
-// Labels and targets hold no square brackets, and a target holds one level of balanced parentheses, so a failed
-// match never rescans text another attempt has read: the scan stays linear on long runs of brackets.
-const INLINE_LINK = /\[([^[\]]+)\]\(((?:[^()[\]\s]|\([^()[\]\s]*\))+)\)/g;
+/**
+ * The target of an inline link whose `(` is at `open`, and the index after its closing `)`. The target runs to the
+ * `)` that balances the opening one and stops at whitespace; it may hold brackets and nested parentheses.
+ */
+function inlineTarget(value: string, open: number): { target: string; end: number } | { end: number } {
+  let depth = 0;
+  for (let index = open + 1; index < value.length; index += 1) {
+    const char = value[index]!;
+    if (/\s/.test(char)) return { end: index };
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      if (depth === 0) return index > open + 1 ? { target: value.slice(open + 1, index), end: index + 1 } : { end: index + 1 };
+      depth -= 1;
+    }
+  }
+  return { end: value.length };
+}
 
-/** Inline links in report text: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or `[label](https://…)`. */
+/**
+ * Inline links in report text: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or `[label](https://…)`. A label
+ * holds no square brackets. One pass: a failed link resumes where its scan stopped, so text is read once.
+ */
 export function inlineReportLinks(value: string): ReportLink[] {
   const links: ReportLink[] = [];
-  for (const [, , target] of value.matchAll(INLINE_LINK)) {
-    if (target!.startsWith("r:")) {
-      const hash = target!.indexOf("#");
-      const to = target!.slice(2, hash === -1 ? undefined : hash);
-      const at = hash === -1 ? undefined : target!.slice(hash + 1);
-      links.push({ to, ...(at === undefined ? {} : { at }) });
-    } else if (/^https?:\/\//i.test(target!)) {
-      links.push({ url: target! });
+  let index = value.indexOf("[");
+  while (index !== -1) {
+    let close = index + 1;
+    while (close < value.length && value[close] !== "]" && value[close] !== "[") close += 1;
+    if (value[close] !== "]" || close === index + 1 || value[close + 1] !== "(") {
+      index = value.indexOf("[", value[close] === "[" ? close : close + 1);
+      continue;
     }
+    const found = inlineTarget(value, close + 1);
+    if ("target" in found) {
+      const target = found.target;
+      if (target.startsWith("r:")) {
+        const hash = target.indexOf("#");
+        const to = target.slice(2, hash === -1 ? undefined : hash);
+        const at = hash === -1 ? undefined : target.slice(hash + 1);
+        links.push({ to, ...(at === undefined ? {} : { at }) });
+      } else if (/^https?:\/\//i.test(target)) {
+        links.push({ url: target });
+      }
+    }
+    index = value.indexOf("[", found.end);
   }
   return links;
 }

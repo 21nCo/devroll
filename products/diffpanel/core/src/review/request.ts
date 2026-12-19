@@ -219,6 +219,21 @@ export const reviewRequestSchema = z.preprocess((input, ctx) => {
 
 let jsonSchema: Record<string, unknown> | undefined;
 
+/** Express what JSON Schema cannot read from the validator's refinements. */
+function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknown; jsonSchema: Record<string, unknown> }): void {
+  // URI format alone admits any scheme; the validator takes only http and https.
+  if (zodSchema === httpUrl) node.pattern = "^[Hh][Tt][Tt][Pp][Ss]?://";
+  // A link's refinement (to or url, at only with to) has no JSON Schema form of its own; state it as two shapes.
+  if (zodSchema === reportLinkSchema) {
+    const shapes: Record<string, unknown> = z.toJSONSchema(reportLinkShapes, {
+      io: "input", target: "draft-2020-12", override: jsonSchemaOverride,
+    });
+    delete shapes.$schema;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, shapes);
+  }
+}
+
 /**
  * JSON Schema (draft 2020-12) of a `diffpanel.review/1` request, generated from the validator. It covers the shape;
  * cross-references, size limits and nesting depth are checked only by validateReviewRequest.
@@ -227,14 +242,7 @@ export function reviewRequestJsonSchema(): Record<string, unknown> {
   jsonSchema ??= z.toJSONSchema(reviewRequestSchema, {
     io: "input",
     target: "draft-2020-12",
-    // A link's refinement (to or url, at only with to) has no JSON Schema form of its own; state it as two shapes.
-    override: ({ zodSchema, jsonSchema: node }) => {
-      if (zodSchema !== reportLinkSchema) return;
-      const shapes: Record<string, unknown> = z.toJSONSchema(reportLinkShapes, { io: "input", target: "draft-2020-12" });
-      delete shapes.$schema;
-      for (const key of Object.keys(node)) delete (node as Record<string, unknown>)[key];
-      Object.assign(node, shapes);
-    },
+    override: jsonSchemaOverride,
   }) as Record<string, unknown>;
   return structuredClone(jsonSchema);
 }
