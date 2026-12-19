@@ -30,6 +30,11 @@
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
+  /**
+   * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
+   * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
+   */
+  let opening = 0;
   let restButton: HTMLButtonElement | undefined = $state();
   let submitButton: HTMLButtonElement | undefined = $state();
   let reopenButton: HTMLButtonElement | undefined = $state();
@@ -77,9 +82,11 @@
     target?.focus();
   }
 
-  /** Sends a review change. A failure shows only while the confirmation that sent it is still open. */
-  async function send(change: ReviewChange, stillShown: () => boolean = () => true): Promise<boolean> {
+  /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
+  async function send(change: ReviewChange): Promise<boolean> {
     if (!client || busy) return false;
+    const sentAt = opening;
+    const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
     busy = true;
     error = null;
@@ -101,6 +108,7 @@
   }
 
   async function openRest() {
+    opening += 1;
     confirmSubmit = false;
     confirmRest = !confirmRest;
     error = null;
@@ -114,6 +122,7 @@
 
   /** Closes the confirmation. Focus goes back to its button, or to Submit once nothing is left to accept. */
   async function closeRest() {
+    opening += 1;
     confirmRest = false;
     error = null;
     await tick();
@@ -122,10 +131,12 @@
 
   async function acceptRest() {
     // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
-    if (await send({ type: "accept-rest" }, () => confirmRest) && confirmRest) await closeRest();
+    const sentAt = opening;
+    if (await send({ type: "accept-rest" }) && confirmRest && opening === sentAt) await closeRest();
   }
 
   function openSubmit() {
+    opening += 1;
     confirmRest = false;
     error = null;
     shownFor = review.request.revision;
@@ -133,6 +144,7 @@
   }
 
   async function closeSubmit() {
+    opening += 1;
     confirmSubmit = false;
     error = null;
     await tick();
@@ -140,7 +152,7 @@
   }
 
   async function submit() {
-    if (!decidedCount || !(await send({ type: "submit" }, () => confirmSubmit))) return;
+    if (!decidedCount || !(await send({ type: "submit" }))) return;
     confirmSubmit = false;
     // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
     await refocus();
@@ -152,6 +164,7 @@
 
   function onwindowclick(event: MouseEvent) {
     if (confirmRest && event.target instanceof Node && !popover?.contains(event.target) && !restButton?.contains(event.target)) {
+      opening += 1;
       confirmRest = false;
       error = null;
     }
