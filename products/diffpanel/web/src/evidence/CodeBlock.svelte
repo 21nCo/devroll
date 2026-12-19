@@ -1,8 +1,9 @@
 <script lang="ts">
+  import EvidenceOpenIn from "../open-in/EvidenceOpenIn.svelte";
   import Icon from "../shell/Icon.svelte";
   import { codeLines, codeLink, lineRange, shortCommit, type CodeEvidence } from "./model";
 
-  let { code }: { code: CodeEvidence } = $props();
+  let { code, repository }: { code: CodeEvidence; repository?: string } = $props();
   const lines = $derived(codeLines(code));
   const link = $derived(codeLink(code));
 </script>
@@ -15,6 +16,7 @@
     {#if code.repo}<span class="faint trunc repo" title={code.repo}>{code.repo}</span>{/if}
     <span class="grow"></span>
     {#if link}<a href={link.href} target="_blank" rel="noopener noreferrer">{link.label} <Icon name="link" size={12} /></a>{/if}
+    <EvidenceOpenIn path={code.path} line={code.focusLines?.[0] ?? code.startLine} repository={code.repo ?? repository} />
   </figcaption>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
   <pre class="lines" tabindex="0" role="region" aria-label="{code.path}, {lineRange(code)}"><code>{#each lines as line (line.number)}<span class="ln" class:focus={line.focus}><span class="num" aria-hidden="true">{line.number}</span>{line.text || " "}
