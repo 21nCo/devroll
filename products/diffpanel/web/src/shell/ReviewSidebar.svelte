@@ -102,8 +102,9 @@
 {/snippet}
 
 <svelte:window onkeydown={escape} onpointerdown={(event) => closeOutside(event.target)} />
+<svelte:document onfocusin={(event) => closeOutside(event.target)} />
 
-<aside bind:this={sidebar} class="side" class:collapsed class:narrow aria-label="Reviews" onfocusout={(event) => closeOutside(event.relatedTarget)}>
+<aside bind:this={sidebar} class="side" class:collapsed class:narrow aria-label="Reviews">
   <div class="brandrow">
     <a class="brand" href="/" aria-label="Diffpanel" onclick={(event) => open(event, null)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">

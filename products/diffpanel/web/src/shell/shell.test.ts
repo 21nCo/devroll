@@ -246,6 +246,13 @@ describe("sidebar in a narrow window", () => {
     expect(document.activeElement).toBe(origin);
 
     await fireEvent.click(toggle);
+    origin.blur();
+    expect(document.activeElement).toBe(document.body);
+    origin.focus();
+    await waitFor(expectClosed);
+    expect(document.activeElement).toBe(origin);
+
+    await fireEvent.click(toggle);
     await fireEvent.pointerDown(origin);
     expectClosed();
   });
