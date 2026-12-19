@@ -184,6 +184,12 @@ describe("report items in diffpanel.review/1", () => {
       "$.items[0].report.blocks[2].text", /r:missing/);
   });
 
+  it.each([" note", ""])("checks links inside an unclosed target before %j", (suffix) => {
+    const text = `[draft](r:old[go](r:missing)${suffix}`;
+    expect(inlineReportLinks(text)).toEqual([{ to: "missing" }]);
+    expectError(makeRequest([{ type: "text", text }]), "$.items[0].report.blocks[2].text", /r:missing/);
+  });
+
   it("rejects a link at that names no anchor in its target report", () => {
     expectError(makeRequest([{ type: "checklist", title: "Steps", items: [{ text: "A", done: false, link: { to: "child-report", at: "missing" } }] }]),
       "$.items[0].report.blocks[2].items[0].link.at", /Unknown anchor/);
@@ -296,6 +302,12 @@ describe("report items in diffpanel.review/1", () => {
     expectError(makeRequest([{ type: "text", text: "[x](r:routes/[id])" }]), "$.items[0].report.blocks[2].text", /routes\/\[id\]/);
   });
 
+  it("keeps a link-shaped substring inside a balanced target", () => {
+    expect(inlineReportLinks("[draft](r:old[go](r:missing)) [next](r:child-report)")).toEqual([
+      { to: "old[go](r:missing)" }, { to: "child-report" },
+    ]);
+  });
+
   it.each([
     ["nested unclosed targets", "[a](".repeat(100_000) + "(".repeat(500_000)],
     ["unmatched brackets", "[".repeat(1_000_000)],
@@ -305,6 +317,13 @@ describe("report items in diffpanel.review/1", () => {
     // A quadratic scan takes minutes on these inputs; the bound leaves room for a slow or preempted runner.
     const started = performance.now();
     expect(inlineReportLinks(value)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(4_000);
+  }, 20_000);
+
+  it("recovers a link from many nested unclosed targets in linear time", () => {
+    const value = "[draft](r:old".repeat(100_000) + "[go](r:child-report) note";
+    const started = performance.now();
+    expect(inlineReportLinks(value)).toEqual([{ to: "child-report" }]);
     expect(performance.now() - started).toBeLessThan(4_000);
   }, 20_000);
 
@@ -338,6 +357,14 @@ describe("report items in diffpanel.review/1", () => {
     for (let depth = 0; depth < 20_000; depth += 1) block = { type: "columns", blocks: [block] };
     const result = validateReviewRequest(makeRequest([block]));
     expect(result.errors).toEqual(["$.items[0].report.blocks[2].blocks[0].blocks[0].blocks[0].blocks[0]: Sections and columns nest at most 4 deep"]);
+  });
+
+  it("finds a too-deep block among wide sibling blocks", () => {
+    let deep: ReportBlock = { type: "text", text: "Leaf" };
+    for (let depth = 0; depth < 5; depth += 1) deep = { type: "columns", blocks: [deep] };
+    const sibling = { type: "columns", blocks: [] };
+    const request = makeRequest([sibling, deep, ...Array.from({ length: 10_000 }, () => sibling)]);
+    expectError(request, "$.items[0].report.blocks[3].blocks[0].blocks[0].blocks[0].blocks[0]", /at most 4 deep/);
   });
 
   it("counts report items toward the item cap", () => {
@@ -391,6 +418,19 @@ describe("review request JSON Schema", () => {
     expect(validate(edited((request) => {
       request.items[0]!.actions = [];
     }))).toBe(false);
+  });
+
+  it.each([
+    ["an ordinary URL", url, true],
+    ["an uppercase scheme", "HTTPS://example.test/report", true],
+    ["leading whitespace", ` ${url}`, false],
+    ["trailing whitespace", `${url}\n`, false],
+    ["surrounding whitespace", ` ${url} `, false],
+    ["a scheme without slashes", "https:example.test", false],
+  ])("agrees with the runtime validator on %s", (_, linkUrl, accepted) => {
+    const request = makeRequest([{ type: "stats", items: [{ label: "A", value: "1", link: { url: linkUrl } }] }]);
+    expect(validate(request), JSON.stringify(validate.errors)).toBe(accepted);
+    expect(validateReviewRequest(request).valid).toBe(accepted);
   });
 
   it.each([
