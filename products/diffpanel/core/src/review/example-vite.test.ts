@@ -22,14 +22,48 @@ const PRIVATE_NAMES = [
   "aravind", "sadhana", "thyaravind",
 ];
 
+type ReportString = { text: string; path: string; urlField?: boolean };
+
 /** Every string in a decoded JSON value, keys included. */
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap(strings);
+function reportStrings(value: unknown, path = "$", urlField = false): ReportString[] {
+  if (typeof value === "string") return [{ text: value, path, urlField }];
+  if (Array.isArray(value)) return value.flatMap((entry, index) => reportStrings(entry, `${path}[${index}]`));
   if (typeof value === "object" && value !== null) {
-    return Object.entries(value).flatMap(([key, entry]) => [key, ...strings(entry)]);
+    return Object.entries(value).flatMap(([key, entry]) => {
+      const entryPath = `${path}[${JSON.stringify(key)}]`;
+      return [{ text: key, path: `${entryPath} (key)` }, ...reportStrings(entry, entryPath, key === "url")];
+    });
   }
   return [];
+}
+
+function strings(value: unknown): string[] {
+  return reportStrings(value).map(({ text }) => text);
+}
+
+function reportUrls(value: unknown): { url: string; path: string }[] {
+  return reportStrings(value).flatMap(({ text, path, urlField }) => {
+    const urls = new Set<string>();
+    // Recognize standalone URLs using the same tab and newline handling as the URL parser.
+    const withoutControls = text.replace(/[\t\r\n]/g, "");
+    if (urlField || /^[a-z][a-z\d+.-]*:\/\/\S*$/i.test(withoutControls)) urls.add(text);
+    for (const link of inlineReportLinks(text)) {
+      if (link.url !== undefined) urls.add(link.url);
+    }
+    // Advance past the scheme only, so URLs inside another target are found too.
+    for (const { 0: scheme, index } of text.matchAll(/[a-z][a-z\d+.-]*:\/\/[\t\r\n]*/gi)) {
+      const target = text.slice(index + scheme.length).match(/^(?:\[[a-f\d:.]+\]|[^\s()[\]])+/i)?.[0];
+      if (target !== undefined) urls.add(scheme + target);
+    }
+    return [...urls].map((url) => ({ url, path }));
+  });
+}
+
+function isAllowedUrl(url: string): boolean {
+  const parsedUrl = URL.parse(url);
+  return url === "https://github.com/vitejs/vite" || (parsedUrl !== null &&
+    parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
+    parsedUrl.username === "" && parsedUrl.password === "");
 }
 
 function allBlocks(blocks: ReportBlock[]): ReportBlock[] {
@@ -95,22 +129,70 @@ describe("vite-week example report", () => {
   });
 
   it("links only to example.com or the public Vite repository root", () => {
-    // Read decoded strings, so escaped slashes cannot hide a URL. A string that is a URL is checked whole, inline
-    // links by their full target, and any other scheme://, in any case, as found in the text.
-    const urls = strings(example).flatMap((value) => /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? [value] : [
-      ...inlineReportLinks(value).flatMap((link) => link.url === undefined ? [] : [link.url]),
-      ...(value.match(/[a-z][a-z\d+.-]*:\/\/[^\s()[\]]+/gi) ?? []),
-    ]);
+    // Read decoded strings, so escaped slashes cannot hide a URL.
+    const urls = reportUrls(example);
     expect(urls.length).toBeGreaterThan(0);
-    for (const url of urls) {
-      const parsedUrl = new URL(url);
-      const exampleHost = parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
-        parsedUrl.username === "" && parsedUrl.password === "";
-      expect(url === "https://github.com/vitejs/vite" || exampleHost, url).toBe(true);
+    for (const { url, path } of urls) {
+      expect(isAllowedUrl(url), `${path}: ${url}`).toBe(true);
     }
+  });
+
+  it("orders the largest merged PRs by lines changed", () => {
+    const item = parsed().items[0]!;
+    if (item.type !== "report") throw new Error("Expected a report item");
+    const table = allBlocks(item.report.blocks).filter((block) => block.type === "table")
+      .find((block) => block.id === "merged");
+    expect(table?.rows.map((row) => row.sort?.[2])).toEqual([600, 425, 420, 48]);
   });
 
   it("stays under about 300 lines", () => {
     expect(raw.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe("vite-week URL check", () => {
+  it.each([
+    {
+      name: "a second bare URL after a leading URL",
+      value: { text: "https://example.com/x then HTTPS://outside.example.org/y" },
+      rejected: { url: "HTTPS://outside.example.org/y", path: '$["text"]' },
+    },
+    {
+      name: "a full inline target after a leading URL",
+      value: { text: "https://example.com/x then [label](https://github.com/vitejs/vite(extra))" },
+      rejected: { url: "https://github.com/vitejs/vite(extra)", path: '$["text"]' },
+    },
+    {
+      name: "a full structured URL with leading whitespace",
+      value: { rows: [{ link: { url: " https://github.com/vitejs/vite(extra)" } }] },
+      rejected: { url: " https://github.com/vitejs/vite(extra)", path: '$["rows"][0]["link"]["url"]' },
+    },
+    {
+      name: "a standalone URL containing a JSON-escaped newline",
+      value: JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown,
+      rejected: { url: "https://\noutside.example.org/y", path: '$["text"]' },
+    },
+    {
+      name: "a bare URL immediately after a numbered prefix",
+      value: { text: "1.https://outside.example.org/y" },
+      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
+    },
+    {
+      name: "a URL embedded in a query value",
+      value: { text: "See https://example.com/?source=https://outside.example.org/y" },
+      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
+    },
+    {
+      name: "a bare IPv6 URL inside prose",
+      value: { text: "See https://[2001:db8::1]/y for details" },
+      rejected: { url: "https://[2001:db8::1]/y", path: '$["text"]' },
+    },
+    {
+      name: "a URL in an object key",
+      value: { "https://outside.example.org/y": "example text" },
+      rejected: { url: "https://outside.example.org/y", path: '$["https://outside.example.org/y"] (key)' },
+    },
+  ])("rejects $name", ({ value, rejected }) => {
+    expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
   });
 });
