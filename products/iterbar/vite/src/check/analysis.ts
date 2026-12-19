@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginObj, PluginPass, types as BabelTypes } from "@babel/core";
@@ -122,10 +122,13 @@ function installed(name: string, directory: string): Installed | null | typeof U
   }
 }
 
+/** An installed package, including files it vendors without a manifest of their own. */
+type PackageTarget = { readonly kind: "package"; readonly name: string; readonly installed: Installed; readonly vendored?: true };
+
 /** A load target by its real path ({@link VariantsAnalysis.#classify}): code outside `node_modules`, a package in it, or unreadable. */
 type Target =
   | { readonly kind: "source"; readonly path: string; readonly name: string | null }
-  | { readonly kind: "package"; readonly name: string; readonly installed: Installed }
+  | PackageTarget
   | typeof UNREADABLE;
 
 /** The real path of `path` (links resolved); `path` itself when nothing is there (a virtual module), null on any other error. */
@@ -140,20 +143,38 @@ function realPath(path: string): string | null {
 /**
  * The package holding real path `segments` in the `node_modules` directory at segment `at`: the directory after it (`ds`,
  * `@scope/ds`), or in a generated dot-directory (`.prisma`) the nearest one below it whose `package.json` has a name.
+ * A vendored copy with no manifest belongs to the package enclosing its `node_modules` directory.
  */
-function packageIn(segments: readonly string[], at: number): Target {
+function packageIn(segments: readonly string[], at: number): PackageTarget | typeof UNREADABLE {
   const first = segments[at + 1] ?? "";
   const length = first.startsWith("@") ? 2 : 1;
   const parts = segments.slice(at + 1, at + 1 + length);
   if (parts.length < length || parts.includes("")) return UNREADABLE;
-  for (let below = segments.length; first.startsWith(".") && below > at + 1; below -= 1) {
-    const found = readManifest(segments.slice(0, below).join("/"));
-    if (found === UNREADABLE) return UNREADABLE;
-    if (found !== null && typeof found.manifest.name === "string") return { kind: "package", name: found.manifest.name, installed: found };
+  if (first.startsWith(".")) {
+    for (let below = segments.length; below > at + 1; below -= 1) {
+      const found = readManifest(segments.slice(0, below).join("/"));
+      if (found === UNREADABLE) return UNREADABLE;
+      if (found !== null && typeof found.manifest.name === "string") return { kind: "package", name: found.manifest.name, installed: found };
+    }
+    return UNREADABLE;
   }
-  const found = first.startsWith(".") ? null : readManifest(segments.slice(0, at + 1 + length).join("/"));
-  if (found === null || found === UNREADABLE) return UNREADABLE;
-  return { kind: "package", name: typeof found.manifest.name === "string" ? found.manifest.name : parts.join("/"), installed: found };
+  const name = parts.join("/");
+  const directory = segments.slice(0, at + 1 + length).join("/");
+  const found = readManifest(directory);
+  if (found === UNREADABLE) return UNREADABLE;
+  if (found !== null) return { kind: "package", name: typeof found.manifest.name === "string" ? found.manifest.name : name, installed: found };
+
+  const enclosing = segments.slice(0, at);
+  const parent = enclosing.lastIndexOf("node_modules");
+  if (parent === -1 || PACKAGES.includes(name)) return UNREADABLE;
+  try {
+    // A dangling manifest symlink also yields ENOENT when read.
+    if (lstatSync(join(directory, "package.json"), { throwIfNoEntry: false })) return UNREADABLE;
+  } catch {
+    return UNREADABLE;
+  }
+  const owner = packageIn(enclosing, parent);
+  return owner === UNREADABLE ? UNREADABLE : { ...owner, vendored: true };
 }
 
 /** The path of module `id` without its query and virtual-module prefix. */
@@ -340,7 +361,8 @@ export class VariantsAnalysis {
     const bare = PACKAGES.find((name) => id === name || id.startsWith(`${name}/`));
     if (bare !== undefined) return bare;
     const target = this.#classifyId(id);
-    return target !== null && target !== UNREADABLE && target.name !== null && PACKAGES.includes(target.name) ? target.name : null;
+    if (target === null || target === UNREADABLE || (target.kind === "package" && target.vendored)) return null;
+    return target.name !== null && PACKAGES.includes(target.name) ? target.name : null;
   }
 
   /** The {@link #classify} target of module `id`; null for a module that is not a file (a bare or virtual id). */
@@ -519,6 +541,8 @@ export class VariantsAnalysis {
         const target = this.#classify(path);
         if (target === UNREADABLE) return UNREADABLE;
         if (target.kind === "source") return current === start ? EXTERNAL_FILE : EXTERNAL_DEPENDENCY;
+        // Runtime entries are outside the build graph. The enclosing manifest cannot describe their imports.
+        if (target.vendored) return UNREADABLE;
         if (target.installed.directory !== directory) pending.push({ found: target.installed, subpath: null });
       }
       const required = new Set(dependencyNames(manifest.dependencies));
@@ -544,7 +568,9 @@ export class VariantsAnalysis {
     const path = imported.split("?")[0]!;
     if (isAbsolute(path)) {
       const target = this.#classify(path);
-      return target === UNREADABLE ? UNREADABLE : target.kind === "source" ? EXTERNAL_FILE : this.#packageLoad(target.installed, null);
+      if (target === UNREADABLE) return UNREADABLE;
+      if (target.kind === "source") return EXTERNAL_FILE;
+      return target.vendored ? UNREADABLE : this.#packageLoad(target.installed, null);
     }
     const name = specifierPackage(path);
     const from = modulePath(importer);

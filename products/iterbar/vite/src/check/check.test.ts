@@ -772,6 +772,34 @@ describe("iterbar check: React", () => {
     ]);
   });
 
+  it.each([
+    { scenario: "uses the enclosing package", owner: true, failure: null },
+    { scenario: "fails closed without an enclosing manifest", owner: false, failure: "whose package.json cannot be read" },
+    { scenario: "fails closed on an invalid nested manifest", owner: true, vendorManifest: "{", failure: "whose package.json cannot be read" },
+    { scenario: "still follows bundled imports", owner: true, vendorImport: 'import "@iterbar/react";\n', failure: "which loads @iterbar/react" },
+    { scenario: "fails closed on a runtime import", owner: true, external: true, failure: "whose package.json cannot be read" },
+  ])("$scenario for a nested node_modules file", async ({ owner, vendorManifest, vendorImport, external, failure }) => {
+    const directory = "src/node_modules/ds";
+    const vendor = `${directory}/lib/node_modules/@scope/theme`;
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      [`${directory}/lib/index.js`]: 'export { tone } from "./node_modules/@scope/theme/index.js";\n',
+      [`${vendor}/index.js`]: `${vendorImport ?? ""}export const tone = "warm";\n`,
+      ...(owner ? { [`${directory}/package.json`]: JSON.stringify({ name: "ds", type: "module" }) } : {}),
+      ...(vendorManifest === undefined ? {} : { [`${vendor}/package.json`]: vendorManifest }),
+    });
+    const config = {
+      resolve: { alias: { ds: join(root, directory, "lib/index.js") } },
+      build: external ? { ...BUILD, rollupOptions: { external: [...BUILD.rollupOptions.external, /[\\/]@scope[\\/]theme[\\/]/] } } : BUILD,
+    };
+    const result = await check("react", [iterbar()], config);
+    expect(result.passed).toBe(failure === null);
+    expect(found(result)).toEqual(failure === null ? [] : [{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: `the module imports ds, ${failure}, so its Variants cannot be checked`,
+    }]);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
