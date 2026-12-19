@@ -52,7 +52,7 @@ npx diffpanel doctor --verify
 | `archive <run-id>`, `unarchive <run-id>` | Hide a review from default listings, or restore it |
 | `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `prune` | Delete expired runs and collect unreferenced blobs |
-| `serve` | Run the local review API daemon; the page it serves is a placeholder until web assets ship (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `serve` | Run the local review daemon and the review web app (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
 | `doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.

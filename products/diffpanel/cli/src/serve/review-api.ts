@@ -53,7 +53,7 @@ const router = createRouter({
     }),
   ],
 });
-const routeMethods = [...new Set(router.getRoutes().map((route) => route.method))].sort((a, b) => a.localeCompare(b));
+const routeMethods = [...new Set(router.getRoutes().map((route) => route.method))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 export function matchRoute(method: string, path: string): RouteMatch<ReviewRoute> {
   // The router has single-segment parameters. The asset handler validates the full subtree path.
