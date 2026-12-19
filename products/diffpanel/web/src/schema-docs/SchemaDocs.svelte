@@ -14,24 +14,25 @@
   const used = $derived(blocksUsed(example.request, docs.blocks.map((block) => block.title)));
   const exampleJson = $derived(JSON.stringify(example.request, null, 2));
 
-  // What each block is for. Fields, types and whether they are required come from the schema; a block without a
-  // line here is still listed in full.
+  // What each block holds, beside its fields. Fields, types and whether they are required come from the schema; a
+  // block without a line here is still listed in full.
   const PURPOSE: Record<string, string> = {
     text: "A paragraph. Inline links: [label](r:<item>), [label](r:<item>#<anchor>) or [label](https://…).",
-    stats: "Headline tiles. The first stat is the report's glance on cards and list rows unless the report sets glance.",
-    list: "Bullets, changes with trend marks, or attention lines that count on the report's card.",
-    "chart · bar": "Horizontal bars; prev draws last period's bar behind.",
+    stats: "Headline figures, each with an optional change since the last period.",
+    list: "Lines of text as bullets, changes with a direction, or points that need attention.",
+    "chart · bar": "One bar per series entry; prev holds last period's value.",
     "chart · line": "One line per series over the x labels.",
-    "chart · stacked": "Stacked columns, one per category, with totals.",
-    "chart · timeline": "When things ran in a day; rows open what they link to.",
-    "chart · graph": "Left-to-right graph laid out by depth from its roots.",
-    table: "Sortable columns; filter adds a filter box. A row with a link opens it; a row id is a deep-link anchor.",
-    checklist: "Done count in the title.",
-    section: "Collapsible group of blocks. Its id is an anchor.",
-    columns: "Lays its blocks side by side, wrapping on narrow screens.",
-    report: "A card for another report in the same review; opens it in place.",
-    decision: "A decision item of the same review, decided right here.",
+    "chart · stacked": "Stacked values, one column per category.",
+    "chart · timeline": "When things ran in a day, one row per run.",
+    "chart · graph": "Nodes and the edges between them.",
+    table: "Rows of cells under labelled columns; sort keys, a filter flag and row IDs as anchors.",
+    checklist: "Items that are done or not.",
+    section: "A titled group of blocks. Its id is an anchor.",
+    columns: "Blocks meant to sit side by side.",
+    report: "A reference to another report item in the same review.",
+    decision: "A reference to a decision item in the same review.",
   };
+  const SHORT_PATTERN = 48;
 </script>
 
 {#snippet typeOf(parts: TypePart[])}
@@ -39,15 +40,21 @@
 {/snippet}
 
 {#snippet fields(shape: ShapeDoc)}
-  <table class="fields sm">
-    <thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Notes</th></tr></thead>
-    <tbody>
+  <!-- Explicit roles keep the table's semantics when narrow cards stack its cells. -->
+  <!-- svelte-ignore a11y_no_redundant_roles -->
+  <table class="fields sm" role="table">
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    <thead role="rowgroup"><!-- svelte-ignore a11y_no_redundant_roles --><tr role="row"><th role="columnheader" scope="col">Field</th><th role="columnheader" scope="col">Type</th><th role="columnheader" scope="col">Required</th><th role="columnheader" scope="col">Notes</th></tr></thead>
+    <!-- svelte-ignore a11y_no_redundant_roles -->
+    <tbody role="rowgroup">
       {#each shape.fields as field, index (index)}
-        <tr>
-          <td><code class="path">{field.path}</code></td>
-          <td class="mono xs">{@render typeOf(field.type)}</td>
-          <td class="xs">{#if field.required}<span class="req">required</span>{:else}<span class="faint">optional</span>{/if}</td>
-          <td class="xs muted">{[field.when ? `when ${field.when}` : "", ...field.notes].filter(Boolean).join("; ")}</td>
+        {@const notes = [field.when ? `when ${field.when}` : "", ...field.notes].filter(Boolean)}
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <tr role="row">
+          <td role="cell"><code class="path">{field.path}</code></td>
+          <td role="cell" class="mono xs">{@render typeOf(field.type)}</td>
+          <td role="cell" class="xs">{#if field.required}<span class="req">required</span>{:else}<span class="faint">optional</span>{/if}</td>
+          <td role="cell" class="xs muted">{notes.join("; ")}{#if field.pattern !== undefined}{#if notes.length}; {/if}{#if field.pattern.length <= SHORT_PATTERN}matches <code>{field.pattern}</code>{:else}<details class="pattern"><summary>matches a pattern</summary><code>{field.pattern}</code></details>{/if}{/if}</td>
         </tr>
       {/each}
     </tbody>
@@ -145,7 +152,8 @@
   p { margin: 0 0 8px; }
   .intro { display: grid; gap: 8px; max-width: 860px; }
   .toc { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 4px; }
-  .card { padding: 14px 16px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); min-width: 0; scroll-margin-top: 12px; }
+  .doc a { text-decoration: underline; text-underline-offset: 2px; }
+  .card { container-type: inline-size; padding: 14px 16px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); min-width: 0; scroll-margin-top: 12px; }
   .block { scroll-margin-top: 12px; }
   /* Fixed columns line every shape's table up with the next. */
   .fields { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -160,12 +168,17 @@
   .path { color: var(--dp-strong); }
   .uses { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
   summary { cursor: pointer; color: var(--dp-muted); }
+  .pattern summary { cursor: pointer; }
+  .pattern code { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 11px; }
   pre { margin: 8px 0 0; padding: 12px; border-radius: 8px; background: var(--dp-surface); font-size: 11.5px; line-height: 1.5; overflow: auto; max-height: 520px; }
-  /* Narrow windows stack each field: its path on one line, then its type, whether it is required and its notes. */
   @media (max-width: 640px) {
     .doc { padding: 16px 12px 32px; }
     .card { padding: 12px; }
-    .fields thead { display: none; }
+  }
+  /* Narrow cards stack each field: its path on one line, then its type, whether it is required and its notes. The
+     header stays for screen readers. */
+  @container (max-width: 560px) {
+    .fields thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .fields, .fields tbody, .fields tr { display: block; }
     .fields tr { padding: 6px 0; border-bottom: 1px solid var(--dp-border); }
     .fields td { display: inline; padding: 0 8px 0 0; border: 0; }

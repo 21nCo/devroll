@@ -165,6 +165,32 @@ describe("schema docs page", () => {
     expect(fieldRow(request, "reviewer.name").cells[2]!.textContent).toBe("required");
   });
 
+  it("shows the pattern a string must match", () => {
+    const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema() });
+    const createdAt = fieldRow(container.querySelector<HTMLElement>("#request")!, "createdAt");
+    expect(createdAt.cells[1]!.textContent).toBe("date-time string");
+    expect(createdAt.cells[3]!.querySelector("details code")!.textContent).toBe(
+      ((reviewRequestJsonSchema().properties as Node).createdAt as Node).pattern,
+    );
+    const timeline = container.querySelector<HTMLElement>("#block-chart-timeline")!;
+    expect(fieldRow(timeline, "from").cells[3]!.textContent).toBe("matches ^(?:[01]\\d|2[0-3]):[0-5]\\d$");
+    // The http-only pattern of URLs reads as a note, not a regular expression.
+    expect(fieldRow(container.querySelector<HTMLElement>("#link-2")!.closest("section")!, "url").cells[3]!.textContent).toBe("http or https only");
+  });
+
+  it("gives blocks with the same type their own sections", () => {
+    const schema = reviewRequestJsonSchema();
+    const blocks = Object.values(schema.$defs as Node).find((def) => isNode(def) && Array.isArray(def.oneOf)) as Node;
+    const twin = (extra: string) => ({
+      type: "object", properties: { type: { type: "string", const: "meter" }, [extra]: { type: "number" } }, required: ["type", extra], additionalProperties: false,
+    });
+    (blocks.oneOf as Node[]).push(twin("level"), twin("ratio"));
+    const { container } = render(SchemaDocs, { schema });
+    expect(fieldRow(container.querySelector<HTMLElement>("#block-meter")!, "level")).toBeTruthy();
+    expect(fieldRow(container.querySelector<HTMLElement>("#block-meter-2")!, "ratio")).toBeTruthy();
+    expect(within(container.querySelector<HTMLElement>("#blocks")!).getByRole("heading", { level: 3, name: "meter (2)" })).toBeTruthy();
+  });
+
   it("links to the worked example's JSON and shows the blocks it uses", () => {
     const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema(), example: { request: exampleJson, url: "/assets/vite-week-test.json", name: "vite-week.json" } });
     const example = within(container.querySelector<HTMLElement>("#example")!);

@@ -14,8 +14,10 @@ export interface FieldDoc {
   path: string;
   type: TypePart[];
   required: boolean;
-  /** Constraints JSON Schema states beside the type, such as array lengths or patterns. */
+  /** Constraints JSON Schema states beside the type, such as array lengths. */
   notes: string[];
+  /** The regular expression a string must match, when the schema sets one. */
+  pattern?: string;
   /** The variant a field belongs to when its parent is one of several shapes, for example `type: "code"`. */
   when?: string;
 }
@@ -45,6 +47,7 @@ const alternatives = (node: Node): Node[] | null => (Array.isArray(node.oneOf) ?
 const forbidden = (node: Node) => isNode(node.not) && Object.keys(node.not).length === 0 && Object.keys(node).length === 1;
 const constOf = (node: Node | undefined): string | undefined => (node && typeof node.const === "string" ? node.const : undefined);
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const HTTP_ONLY = /\[Hh\]\[Tt\]\[Tt\]\[Pp\]\[Ss\]\?/;
 // Integers carry the safe-integer bound; it says nothing to a reader.
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 
@@ -96,6 +99,8 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
 
   // Shapes with a section of their own. Fields of these types link to the section instead of repeating it.
   const named = new Map<string, TypePart>();
+  // The pattern a field's string must match, keyed by the field's notes while its type is read.
+  const patterns = new WeakMap<string[], string>();
   const key = (node: Node) => JSON.stringify(node);
 
   const rootItems = isNode(root.properties) && isNode((root.properties as Node).items) ? (root.properties as Node).items as Node : {};
@@ -105,6 +110,7 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
     const type = constOf(props(variant).find(([name]) => name === "type")?.[1]);
     return type ? `${type[0]!.toUpperCase()}${type.slice(1)} item` : `Item shape ${index + 1}`;
   });
+  unique(itemTitles);
   itemVariants.forEach((variant, index) => named.set(key(variant), { text: itemTitles[index]!, href: `#${slug(`item-${itemTitles[index]}`)}` }));
 
   // The block set is what a report's blocks hold. Look it up through the report item, so it does not rest on a
@@ -122,6 +128,7 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
     const kind = constOf(fields.find(([name]) => name === "kind")?.[1]);
     return kind ? `${type} · ${kind}` : type;
   });
+  unique(blockTitles);
   blockVariants.forEach((variant, index) => named.set(key(variant), { text: blockTitles[index]!, href: `#${slug(`block-${blockTitles[index]}`)}` }));
 
   const bundleNode = isNode(root.properties) && isNode((root.properties as Node).bundle) ? (root.properties as Node).bundle as Node : null;
@@ -170,12 +177,12 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
       return [{ text: "object" }];
     }
     if (type === "string") {
+      if (typeof node.pattern === "string" && !(node.format === "uri" && HTTP_ONLY.test(node.pattern))) patterns.set(notes, node.pattern);
       if (node.format === "date-time") return [{ text: "date-time string" }];
       if (node.format === "uri") {
-        if (typeof node.pattern === "string" && /\[Hh\]\[Tt\]\[Tt\]\[Pp\]\[Ss\]\?/.test(node.pattern)) notes.push("http or https only");
+        if (typeof node.pattern === "string" && HTTP_ONLY.test(node.pattern)) notes.push("http or https only");
         return [{ text: "URL" }];
       }
-      if (typeof node.pattern === "string") notes.push(`matches ${node.pattern}`);
       if (typeof node.minLength === "number") notes.push(`at least ${node.minLength} characters`);
       if (typeof node.maxLength === "number") notes.push(`at most ${node.maxLength} characters`);
       return [{ text: "string" }];
@@ -200,6 +207,8 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
       const field: FieldDoc = { path: `${prefix}${name}`, type: [], required: required.includes(name), notes: [], ...(when ? { when } : {}) };
       out.push(field);
       field.type = typeParts(sub, field.path, out, field.notes, when);
+      const pattern = patterns.get(field.notes);
+      if (pattern !== undefined) field.pattern = pattern;
     }
   }
 
@@ -216,14 +225,24 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
   // The request's own fields stay short: items and bundle link to their sections below.
   const requestFields: FieldDoc[] = [];
   fields(root, "", requestFields);
-  const anchor = (node: Node) => named.get(key(node))!.href!.slice(1);
-  const items = itemVariants.map((variant, index) => shape(anchor(variant), itemTitles[index]!, variant));
-  const blocks = blockVariants.map((variant, index) => shape(anchor(variant), blockTitles[index]!, variant));
+  const items = itemVariants.map((variant, index) => shape(slug(`item-${itemTitles[index]}`), itemTitles[index]!, variant));
+  const blocks = blockVariants.map((variant, index) => shape(slug(`block-${blockTitles[index]}`), blockTitles[index]!, variant));
   const bundle = bundleNode ? shape("bundle", "Bundle", bundleNode) : null;
   const link = linkNode
     ? (alternatives(linkNode) ?? []).map((variant, index) => shape(`link-${index + 1}`, braces(variant), variant))
     : [];
   return { request: { id: "request", title: "Request", fields: requestFields }, items, bundle, link, blocks };
+}
+
+/** Numbers repeated titles (and titles whose anchors collide), so every shape keeps its own section and anchor. */
+function unique(titles: string[]): void {
+  const taken = new Set<string>();
+  titles.forEach((title, index) => {
+    let next = title;
+    for (let n = 2; taken.has(slug(next)); n += 1) next = `${title} (${n})`;
+    taken.add(slug(next));
+    titles[index] = next;
+  });
 }
 
 function join(groups: TypePart[][], separator: string): TypePart[] {
