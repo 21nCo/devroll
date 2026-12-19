@@ -6,7 +6,8 @@ covers them all.
 
 ## 0.6.0
 
-The bar's toolbar, its sheets and the Dev sheet have a new layout. Only `@iterbar/bar` changes; the other packages move
+The bar's toolbar, its sheets and the Dev sheet have a new layout. The code changes are all in `@iterbar/bar`, and
+`@iterbar/vite` loads that bar, so updating the Vite plugin to 0.6.0 brings the new layout too. The other packages move
 to 0.6.0 with it and are otherwise the same as 0.5.0. The controls API is unchanged.
 
 - **Toolbar.** The icon-only tools (Comment, Settings and Help) sit together next to the logo, then a divider, then
@@ -16,9 +17,10 @@ to 0.6.0 with it and are otherwise the same as 0.5.0. The controls API is unchan
   the bar is dragged past the middle. They still stop above the toolbar when it is under them.
 - **Dev sheet.**
   - Sections are split by a hairline, and each group's heading shows how many controls it has.
-  - Actions sit two to a row as full-width buttons, and long labels wrap.
-  - Each control's result and who ran it share one line, such as "Done · Run by you" or the agent's name. Steps a
-    preset runs also say "Run by you".
+  - Actions sit in two columns as full-width buttons, and long labels wrap. An action whose last run failed takes the
+    whole row while its error shows.
+  - Each control's result sits next to who ran it, such as "Done · Run by you" or the agent's name, on one line when
+    there's room. Steps of a preset started from the Dev sheet also say "Run by you".
   - The control that ran most recently is marked "Last run". An input the control refused doesn't move the mark.
   - The clock's Freeze or Run on and Reset buttons sit beside its label, with a dot that shows whether the clock is at
     real time, moved or frozen.
