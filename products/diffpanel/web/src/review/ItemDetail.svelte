@@ -20,6 +20,10 @@
     onpick: (itemId: string) => void;
   } = $props();
 
+  const repository = $derived.by(() => {
+    const repositories = new Map(item.basis.flatMap((basis) => basis.kind === "git" ? [[basis.repo.toLowerCase(), basis.repo] as const] : []));
+    return repositories.size === 1 ? repositories.values().next().value : undefined;
+  });
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
   const items = $derived(decisionItems(review));
   const index = $derived(items.findIndex((entry) => entry.id === item.id));
@@ -115,7 +119,7 @@
   {/if}
 
   <!-- The decision bar below stays in view while the evidence scrolls. -->
-  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} /></div>
+  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} /></div>
 
   <footer>
     <DecisionBar {item} {decision} {locked} {busy} {error} {draft} {ondraft} {onchange} />

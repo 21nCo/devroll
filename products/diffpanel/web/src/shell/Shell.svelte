@@ -3,6 +3,11 @@
   import type { ReviewDecisions } from "diffpanel";
   import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
+  import { setHostTools, type EditorBridge } from "../open-in/model";
+  import type { HostClient } from "../settings/api";
+  import { citedRepositories } from "../settings/repositories";
+  import { HostSession } from "../settings/session.svelte";
+  import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
@@ -15,7 +20,19 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient & Partial<DecisionClient>; now?: Date } = $props();
+  let { client, now, hostClient, editorBridge }: {
+    client: ReviewClient & Partial<DecisionClient>;
+    now?: Date;
+    hostClient?: HostClient;
+    editorBridge?: EditorBridge;
+  } = $props();
+  const hostSession = $derived(hostClient && new HostSession(hostClient));
+  let settingsOpen = $state(false);
+  function openSettings() {
+    settingsOpen = true;
+    if (hostSession?.repositories) void hostSession.refreshFolders();
+  }
+  setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
@@ -219,6 +236,11 @@
   });
 
   $effect(() => {
+    const session = hostSession;
+    if (session && (activeId || settingsOpen)) untrack(() => session.load());
+  });
+
+  $effect(() => {
     const reviewId = activeId;
     if (reviewId === null) {
       untrack(() => {
@@ -248,7 +270,7 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
@@ -288,6 +310,12 @@
     {/if}
   </main>
 </div>
+
+{#if settingsOpen && hostSession}
+  <Settings session={hostSession} repositoryNames={citedRepositories(review?.request)}
+    hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
+    onclose={() => (settingsOpen = false)} />
+{/if}
 
 <style>
   .app { display: flex; height: 100vh; }
