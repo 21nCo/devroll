@@ -61,9 +61,9 @@
   </table>
 {/snippet}
 
-<article class="doc" aria-labelledby="schema-title">
+<article class="doc" aria-labelledby="heading-schema">
   <header class="intro">
-    <h1 id="schema-title">Report schema</h1>
+    <h1 id="heading-schema">Report schema</h1>
     <p class="sm muted">
       How any agent or tool sends Diffpanel a review with reports. A request (<code>diffpanel.review/1</code>) holds
       decision items and report items; a report is a list of blocks, a set of reports is a bundle, and links tie them
@@ -81,8 +81,8 @@
     </nav>
   </header>
 
-  <section class="card" id="request" aria-labelledby="request-title">
-    <h2 id="request-title">Request</h2>
+  <section class="card" id="request" aria-labelledby="heading-request">
+    <h2 id="heading-request">Request</h2>
     <p class="sm muted">
       In a roadmap review, a release's optional <code>doneLine</code> describes what completion looks like.
       The <code>done</code> boolean records whether it is complete. An optional graph edge <code>via</code> labels
@@ -92,48 +92,50 @@
   </section>
 
   {#each docs.items as item (item.id)}
-    <section class="card" id={item.id} aria-labelledby="{item.id}-title">
-      <h2 id="{item.id}-title">{item.title}</h2>
+    <section class="card" id={item.id} aria-labelledby="heading-{item.id}">
+      <h2 id="heading-{item.id}">{item.title}</h2>
       {@render fields(item)}
     </section>
   {/each}
 
   {#if docs.bundle}
-    <section class="card" id="bundle" aria-labelledby="bundle-title">
-      <h2 id="bundle-title">Bundle</h2>
+    <section class="card" id="bundle" aria-labelledby="heading-bundle">
+      <h2 id="heading-bundle">Bundle</h2>
       <p class="sm muted">Set on the request to make its reports one set: <code>main</code> is the entry report, and every other report reaches it through its <code>parent</code> chain.</p>
       {@render fields(docs.bundle)}
     </section>
   {/if}
 
   {#if docs.link.length}
-    <section class="card" id="link" aria-labelledby="link-title">
-      <h2 id="link-title">Link</h2>
+    <section class="card" id="link" aria-labelledby="heading-link">
+      <h2 id="heading-link">Link</h2>
       <p class="sm muted">A link takes one of these shapes: <code>to</code> is an item ID in the same review and <code>at</code> an anchor inside it; <code>url</code> leaves Diffpanel.</p>
       {#each docs.link as shape (shape.id)}
-        <h3 id={shape.id} class="sm"><code>{shape.title}</code></h3>
-        {@render fields(shape)}
+        <section id={shape.id} aria-labelledby="heading-{shape.id}">
+          <h3 id="heading-{shape.id}" class="sm"><code>{shape.title}</code></h3>
+          {@render fields(shape)}
+        </section>
       {/each}
     </section>
   {/if}
 
-  <section class="card" id="blocks" aria-labelledby="blocks-title">
-    <h2 id="blocks-title">Blocks</h2>
+  <section class="card" id="blocks" aria-labelledby="heading-blocks">
+    <h2 id="heading-blocks">Blocks</h2>
     <p class="sm muted">A report's <code>blocks</code> hold any of these, chosen by <code>type</code> (and <code>kind</code> for charts and diagrams).</p>
     <nav aria-label="Block types" class="toc xs">
       {#each docs.blocks as block (block.id)}<a href="#{block.id}"><code>{block.title}</code></a>{/each}
     </nav>
     {#each docs.blocks as block (block.id)}
-      <section class="block" id={block.id} aria-labelledby="{block.id}-title">
-        <h3 id="{block.id}-title" class="sm"><code>{block.title}</code></h3>
+      <section class="block" id={block.id} aria-labelledby="heading-{block.id}">
+        <h3 id="heading-{block.id}" class="sm"><code>{block.title}</code></h3>
         {#if PURPOSE[block.title]}<p class="xs muted">{PURPOSE[block.title]}</p>{/if}
         {@render fields(block)}
       </section>
     {/each}
   </section>
 
-  <section class="card" id="example" aria-labelledby="example-title">
-    <h2 id="example-title">Worked example</h2>
+  <section class="card" id="example" aria-labelledby="heading-example">
+    <h2 id="heading-example">Worked example</h2>
     <p class="sm muted">
       A standalone report: one invented week in an open-source build tool's repository, as one request with a single
       report item. <a class="json" href={example.url}>Open the example JSON ({example.name})</a>

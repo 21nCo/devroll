@@ -351,6 +351,48 @@ describe("shell", () => {
     expect(fake.streams[0]!.closed).toBe(true);
   });
 
+  it("reloads the same review from a non-canonical URL without resetting its scroll", async () => {
+    history.replaceState(null, "", "/r/%6Fpen-newer");
+    const fake = fakeClient(stored());
+    render(Shell, { client: fake.client, now: NOW });
+    const link = await screen.findByRole("link", { name: /^Approve the sample rollout plan/ });
+    await screen.findByRole("heading", { level: 1, name: "Approve the sample rollout plan" });
+    const pane = screen.getByRole("main");
+    pane.scrollTo = vi.fn();
+    pane.scrollTop = 250;
+
+    await fireEvent.click(link);
+
+    expect(location.pathname).toBe(reviewPath("open-newer"));
+    await waitFor(() => expect(fake.client.getReview).toHaveBeenCalledTimes(2));
+    expect(fake.client.watch).toHaveBeenCalledTimes(1);
+    expect(pane.scrollTo).not.toHaveBeenCalled();
+    expect(pane.scrollTop).toBe(250);
+  });
+
+  it("resets the pane when Back and Forward cross between a review and the schema page", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    render(Shell, { client: fakeClient(stored()).client, now: NOW });
+    const pane = screen.getByRole("main");
+    pane.scrollTo = (options?: number | ScrollToOptions) => {
+      if (typeof options === "object") pane.scrollTop = options.top ?? 0;
+    };
+    await screen.findByRole("heading", { level: 1, name: "Approve the sample rollout plan" });
+    await fireEvent.click(screen.getByRole("link", { name: "Report schema" }));
+    pane.scrollTop = 410;
+
+    history.back();
+
+    await screen.findByRole("heading", { level: 1, name: "Approve the sample rollout plan" });
+    expect(pane.scrollTop).toBe(0);
+    pane.scrollTop = 120;
+
+    history.forward();
+
+    await screen.findByRole("heading", { level: 1, name: "Report schema" });
+    expect(pane.scrollTop).toBe(0);
+  });
+
   it("reloads the open review when the list shows a new revision", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const fake = fakeClient(stored());
