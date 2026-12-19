@@ -243,8 +243,15 @@ describe("schema route", () => {
     expect(screen.getByRole("link", { name: "Report schema" }).getAttribute("aria-current")).toBe("page");
     cleanup();
 
-    history.replaceState(null, "", SCHEMA_PATH);
+    history.replaceState(null, "", `${SCHEMA_PATH}#example`);
     render(Shell, { client });
     expect(screen.getByRole("heading", { level: 1, name: "Report schema" })).toBeTruthy();
+    // Opening the page again from a section goes back to its top.
+    const main = document.querySelector("main")!;
+    let scrolled: unknown = null;
+    main.scrollTo = ((options: unknown) => { scrolled = options; }) as typeof main.scrollTo;
+    await fireEvent.click(screen.getByRole("link", { name: "Report schema" }));
+    expect(location.pathname + location.hash).toBe(SCHEMA_PATH);
+    expect(scrolled).toEqual({ top: 0 });
   });
 });

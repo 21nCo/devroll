@@ -29,6 +29,7 @@
     };
   });
 
+  let mainPane = $state<HTMLElement | null>(null);
   let route = $state<Route>(parseRoute(location.pathname));
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
@@ -167,7 +168,10 @@
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
     const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
-    if (location.pathname !== path) history.pushState(null, "", path);
+    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at its top.
+    const again = schema && location.pathname === path;
+    if (location.pathname + location.hash !== path) history.pushState(null, "", path);
+    if (again) mainPane?.scrollTo?.({ top: 0 });
     // Opening the review already shown loads it again, for example after a failed load.
     if (reviewId !== null && reviewId === activeId) reload();
     route = parseRoute(path);
@@ -229,7 +233,7 @@
 
 <div class="app">
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
-  <main>
+  <main bind:this={mainPane}>
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}

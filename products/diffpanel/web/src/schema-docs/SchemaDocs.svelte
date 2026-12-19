@@ -67,8 +67,9 @@
     <p class="sm muted">
       How any agent or tool sends Diffpanel a review with reports. A request (<code>diffpanel.review/1</code>) holds
       decision items and report items; a report is a list of blocks, a set of reports is a bundle, and links tie them
-      together. Every field below is read from the JSON Schema the validator exports, so this page always matches what
-      Diffpanel accepts. Cross-references, size limits and nesting depth are checked only by the validator.
+      together. Every field below is read from the JSON Schema the validator exports. The validator also applies rules
+      that schema cannot state, such as non-blank text, matching array lengths, cross-references between items, size
+      limits and nesting depth.
     </p>
     <nav aria-label="On this page" class="toc xs">
       <a href="#request">Request</a>
@@ -150,7 +151,9 @@
   h2 { font-size: 15px; margin: 0 0 8px; }
   h3 { margin: 14px 0 4px; font-weight: 500; }
   p { margin: 0 0 8px; }
+  .doc > * { min-width: 0; }
   .intro { display: grid; gap: 8px; max-width: 860px; }
+  .intro code { overflow-wrap: anywhere; }
   .toc { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 4px; }
   .doc a { text-decoration: underline; text-underline-offset: 2px; }
   .card { container-type: inline-size; padding: 14px 16px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); min-width: 0; scroll-margin-top: 12px; }
