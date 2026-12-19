@@ -68,8 +68,8 @@ describe("the Monday bundle example", () => {
     const children = new Set(reports.filter((item) => item.report.parent === main.id).map((item) => item.id));
     const blocks = blocksOf(main.report.blocks).map(({ block }) => block);
     const carded = new Set(blocks.flatMap((block) => block.type === "report" ? [block.to] : []));
-    const summary = blocks.find((block) => block.type === "text");
-    expect(summary?.type).toBe("text");
+    const summary = blocks.find((block) => block.type === "text" && block.id === "summary");
+    expect(summary).toBeDefined();
     const summaryTargets = new Set(linksOf(summary!).flatMap((link) => link.to === undefined ? [] : [link.to]));
 
     const both = [...children].filter((id) => carded.has(id) && summaryTargets.has(id));
@@ -79,17 +79,18 @@ describe("the Monday bundle example", () => {
   it("nests a sub-report two parent levels under the main report", () => {
     const depth = (item: ReviewReportItem): number =>
       item.report.parent === undefined ? 0 : 1 + depth(reportById.get(item.report.parent)!);
-    const deep = reports.filter((item) => depth(item) === 2);
-    expect(deep.length).toBeGreaterThanOrEqual(1);
-    const child = reportById.get(deep[0]!.report.parent!)!;
-    expect(child.report.parent).toBe(request.bundle!.main);
-    expect(blocksOf(child.report.blocks).some(({ block }) => block.type === "report" && block.to === deep[0]!.id)).toBe(true);
+    const carded = reports.filter((item) => depth(item) === 2).filter((item) => {
+      const child = reportById.get(item.report.parent!)!;
+      return child.report.parent === request.bundle!.main &&
+        blocksOf(child.report.blocks).some(({ block }) => block.type === "report" && block.to === item.id);
+    });
+    expect(carded.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("raises at least two decision items from reports, with a decision block in the report that raised each", () => {
-    const raised = decisions.filter((item) => item.fromReport !== undefined);
-    expect(raised.length).toBeGreaterThanOrEqual(2);
-    for (const item of raised) {
+  it("raises every decision item (at least two) from a report, with a decision block in the report that raised it", () => {
+    expect(decisions.length).toBeGreaterThanOrEqual(2);
+    for (const item of decisions) {
+      expect(item.fromReport, item.id).toBeTypeOf("string");
       const source = reportById.get(item.fromReport!);
       expect(source, item.id).toBeDefined();
       const placed = blocksOf(source!.report.blocks).some(({ block }) => block.type === "decision" && block.item === item.id);
@@ -100,17 +101,17 @@ describe("the Monday bundle example", () => {
   it("gives every attention line an id", () => {
     const attention = reports.flatMap((item) => blocksOf(item.report.blocks))
       .flatMap(({ block }) => block.type === "list" && block.style === "attention" ? [block] : []);
-    expect(attention.length).toBeGreaterThanOrEqual(1);
-    for (const list of attention) {
-      for (const line of list.items) expect(line.id, line.text).toBeTypeOf("string");
-    }
+    const lines = attention.flatMap((list) => list.items);
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    for (const line of lines) expect(line.id, line.text).toBeTypeOf("string");
   });
 
   it("has a table whose rows link to other reports", () => {
-    const tables = reports.flatMap((item) => blocksOf(item.report.blocks))
-      .flatMap(({ block }) => block.type === "table" ? [block] : []);
-    const linked = tables.find((table) => table.rows.length > 0 && table.rows.every((row) => row.link?.to !== undefined));
-    expect(linked).toBeDefined();
+    const linked = reports.flatMap((owner) => blocksOf(owner.report.blocks)
+      .flatMap(({ block }) => block.type === "table" ? [block] : [])
+      .filter((table) => table.rows.length > 0 && table.rows.every((row) =>
+        row.link?.to !== undefined && row.link.to !== owner.id && reportById.has(row.link.to))));
+    expect(linked.length).toBeGreaterThanOrEqual(1);
   });
 
   it("deep links into a folded section of another report", () => {
@@ -134,7 +135,7 @@ describe("the Monday bundle example", () => {
   });
 
   it("holds only synthetic data", () => {
-    const urls = raw.match(/https?:\/\/[^\s"()]+/g) ?? [];
+    const urls = raw.match(/https?:\/\/[^\s"()]+/gi) ?? [];
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) expect(new URL(url).hostname, url).toBe("example.test");
     expect(raw).not.toMatch(/\b[A-Z][A-Z0-9]+-\d+\b/);

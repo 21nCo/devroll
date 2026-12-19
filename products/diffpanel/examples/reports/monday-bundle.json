@@ -146,9 +146,12 @@
             "unit": "builds",
             "series": [
               { "label": "Mon", "value": 6, "prev": 5 },
-              { "label": "Tue", "value": 5, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-tue" } },
+              { "label": "Tue", "value": 6, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-tue" } },
               { "label": "Wed", "value": 7, "prev": 6 },
-              { "label": "Thu", "value": 6, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-thu" } }
+              { "label": "Thu", "value": 6, "prev": 6, "tone": "warn", "link": { "to": "build-health", "at": "run-thu" } },
+              { "label": "Fri", "value": 6, "prev": 7 },
+              { "label": "Sat", "value": 5, "prev": 4 },
+              { "label": "Sun", "value": 4, "prev": 4 }
             ]
           },
           {
