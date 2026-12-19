@@ -9,11 +9,14 @@
   const text = $derived(JSON.stringify(tab === "decisions" ? review.decisions : review.request, null, 2));
 
   let close: HTMLButtonElement | undefined = $state();
+  let drawer: HTMLElement | undefined = $state();
   onMount(() => {
     const opener = document.activeElement;
     close?.focus();
-    // Focus returns to what opened the drawer, or to the JSON button when that is gone.
+    // Focus returns to what opened the drawer, or to the JSON button when that is gone, but only when focus went
+    // away with the drawer: the owner may have moved on, for example into a comment box.
     return () => {
+      if (document.activeElement && document.activeElement !== document.body && !drawer?.contains(document.activeElement)) return;
       const target = opener instanceof HTMLElement && opener !== document.body && opener.isConnected ? opener : document.querySelector<HTMLElement>("[data-json-toggle]");
       target?.focus();
     };
@@ -23,7 +26,7 @@
 <!-- Escape closes the drawer unless an open dialog took the key first. -->
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) onclose(); }} />
 
-<aside class="drawer" aria-label="JSON">
+<aside class="drawer" aria-label="JSON" bind:this={drawer}>
   <div class="head">
     <div class="tabs" role="group" aria-label="JSON views">
       <button type="button" aria-pressed={tab === "decisions"} onclick={() => (tab = "decisions")}>Decisions</button>

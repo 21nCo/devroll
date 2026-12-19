@@ -38,7 +38,7 @@ export function restPlan(review: StoredReview): RestPlan {
     }
     const action = item.actions.find((entry) => entry.id === item.recommended);
     if (!action) continue;
-    const key = `${action.kind}\u0000${action.label}`;
+    const key = JSON.stringify([action.kind, action.label]);
     let group = byAction.get(key);
     if (!group) {
       group = { label: action.label, kind: action.kind, itemIds: [] };
@@ -79,7 +79,7 @@ export function submittedGroups(review: StoredReview): SubmittedGroup[] {
   for (const decision of review.decisions.decisions) {
     const item = items.get(decision.itemId);
     if (!item) continue;
-    const key = `${decision.kind}\u0000${decision.label}\u0000${decision.outcome}`;
+    const key = JSON.stringify([decision.kind, decision.label, decision.outcome]);
     let group = groups.get(key);
     if (!group) {
       group = { label: decision.label, kind: decision.kind, outcome: decision.outcome, items: [] };
