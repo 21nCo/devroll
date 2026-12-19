@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
-  import { parseRoute, reviewPath, type Route } from "../lib/route";
+  import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
   import ReviewScreen from "../review/ReviewScreen.svelte";
+  import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
 
@@ -28,6 +29,7 @@
     };
   });
 
+  let mainPane = $state<HTMLElement | null>(null);
   let route = $state<Route>(parseRoute(location.pathname));
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
@@ -163,9 +165,15 @@
     return listing;
   }
 
-  function navigate(reviewId: string | null) {
-    const path = reviewId === null ? "/" : reviewPath(reviewId);
-    if (location.pathname !== path) history.pushState(null, "", path);
+  /** Opens a review, the list (null) or the schema page. */
+  function navigate(reviewId: string | null, schema = false) {
+    const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
+    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at
+    // its top. The main pane scrolls for every page, so a new page starts at its top too.
+    const moved = location.pathname !== path;
+    const again = schema && !moved;
+    if (location.pathname + location.hash !== path) history.pushState(null, "", path);
+    if (moved || again) mainPane?.scrollTo?.({ top: 0 });
     // Opening the review already shown loads it again, for example after a failed load.
     if (reviewId !== null && reviewId === activeId) reload();
     route = parseRoute(path);
@@ -226,8 +234,8 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} onopen={navigate} />
-  <main>
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+  <main bind:this={mainPane}>
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
@@ -250,6 +258,8 @@
       {:else}
         <div class="empty"><p class="muted sm">Loading…</p></div>
       {/if}
+    {:else if route.kind === "schema"}
+      <SchemaDocs />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>

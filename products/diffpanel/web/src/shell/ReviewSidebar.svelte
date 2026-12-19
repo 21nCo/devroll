@@ -1,18 +1,21 @@
 <script lang="ts">
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
-  import { reviewPath } from "../lib/route";
+  import { reviewPath, SCHEMA_PATH } from "../lib/route";
   import { groupReviews } from "../lib/sidebar";
   import { tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, onopen }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
+    /** The report schema page is showing. */
+    schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
+    onschema?: () => void;
   } = $props();
 
   // Narrow windows start with the rail, so the review keeps the width.
@@ -37,7 +40,8 @@
     if (open !== foldOpen(key, members)) foldChoice[choiceKey(key)] = open;
   }
 
-  function open(event: MouseEvent, reviewId: string | null) {
+  /** Opens a review, the list (null) or the schema page. */
+  function open(event: MouseEvent, reviewId: string | null, schema = false) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     // In a narrow window the expanded list leaves the review too little width, so picking one hands the width back.
@@ -47,12 +51,14 @@
       collapsed = true;
       // The picked row leaves the page with the list; keep a keyboard reader's place on the rail.
       if (focused) void tick().then(() => {
-        const rail = [...(side?.querySelectorAll<HTMLElement>(".railitem") ?? [])];
-        const target = reviewId === null ? null : rail.find((item) => item.getAttribute("href") === reviewPath(reviewId));
+        const rail = [...(side?.querySelectorAll<HTMLElement>(".railitem, .navitem") ?? [])];
+        const href = schema ? SCHEMA_PATH : reviewId === null ? null : reviewPath(reviewId);
+        const target = href === null ? null : rail.find((item) => item.getAttribute("href") === href);
         (target ?? side?.querySelector<HTMLElement>(".iconbtn"))?.focus();
       });
     }
-    onopen(reviewId);
+    if (schema) onschema?.();
+    else onopen(reviewId);
   }
 </script>
 
@@ -125,6 +131,11 @@
   {/if}
 
   <div class="foot">
+    {#if onschema}
+      <a class="navitem" class:on={schemaOpen} href={SCHEMA_PATH} title="Report schema" aria-label={collapsed ? "Report schema" : undefined} aria-current={schemaOpen ? "page" : undefined} onclick={(event) => open(event, null, true)}>
+        <Icon name="report" size={15} />{#if !collapsed}<span>Report schema</span>{/if}
+      </a>
+    {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
@@ -160,5 +171,9 @@
   .railitem:hover { background: var(--dp-hover); }
   .railitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .foot { display: grid; gap: 2px; padding: 8px 6px 10px; border-top: 1px solid var(--dp-border); }
+  .navitem { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--dp-muted); font-size: var(--dp-text-sm); }
+  .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
+  .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
+  .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }
   .hint { padding: 4px 8px 0; margin: 0; }
 </style>
