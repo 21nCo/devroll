@@ -3,6 +3,7 @@
   import { formatDay } from "../lib/review";
   import { reviewPath } from "../lib/route";
   import { groupReviews } from "../lib/sidebar";
+  import { tick } from "svelte";
   import Icon from "./Icon.svelte";
 
   let { reviews, activeId = null, now = new Date(), loading = false, onopen }: {
@@ -40,7 +41,17 @@
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     // In a narrow window the expanded list leaves the review too little width, so picking one hands the width back.
-    if (narrow()) collapsed = true;
+    if (!collapsed && narrow()) {
+      const side = (event.currentTarget as HTMLElement).closest("aside");
+      const focused = !!side?.contains(document.activeElement);
+      collapsed = true;
+      // The picked row leaves the page with the list; keep a keyboard reader's place on the rail.
+      if (focused) void tick().then(() => {
+        const rail = [...(side?.querySelectorAll<HTMLElement>(".railitem") ?? [])];
+        const target = reviewId === null ? null : rail.find((item) => item.getAttribute("href") === reviewPath(reviewId));
+        (target ?? side?.querySelector<HTMLElement>(".iconbtn"))?.focus();
+      });
+    }
     onopen(reviewId);
   }
 </script>

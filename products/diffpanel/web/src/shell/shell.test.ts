@@ -193,6 +193,17 @@ describe("sidebar in a narrow window", () => {
     expect(screen.queryByRole("textbox", { name: "Filter reviews" })).toBeNull();
   });
 
+  it("keeps a keyboard reader's place on the rail after a pick", async () => {
+    stubWidth(true);
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen: vi.fn() });
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    const row = screen.getByText("Pick the storage engine").closest("a")!;
+    row.focus();
+    await fireEvent.click(row);
+    await waitFor(() => expect(document.activeElement?.getAttribute("href")).toBe("/r/open-older"));
+    expect(document.activeElement?.classList.contains("railitem")).toBe(true);
+  });
+
   it("keeps the list open after a pick in a wide window", async () => {
     stubWidth(false);
     const onopen = vi.fn();
