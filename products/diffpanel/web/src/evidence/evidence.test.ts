@@ -1,5 +1,9 @@
+import { resolve } from "node:path";
 import { cleanup, render, screen, within } from "@testing-library/svelte";
+import { compile } from "svelte/compiler";
 import { afterEach, describe, expect, it } from "vitest";
+import codeSource from "./CodeBlock.svelte?raw";
+import diffSource from "./DiffBlock.svelte?raw";
 import EvidenceList from "./EvidenceList.svelte";
 import { codeLink, diffView, MAX_DIFF_LINES, parseSequence, safeHref, sequenceTranscript, stateTone, type CodeEvidence, type Evidence } from "./model";
 
@@ -187,6 +191,90 @@ describe("evidence blocks", () => {
   });
 });
 
+describe("evidence block edge cases", () => {
+  it("decodes Mermaid message entities and exposes full labels in a native disclosure", () => {
+    const tail = " with a label too long to fit between adjacent lifelines";
+    const message = `Save#59; #quot;retry#quot; #infin; #lt;b#gt; #notreal;${tail}`;
+    const decoded = `Save; "retry" ∞ <b> #notreal;${tail}`;
+    const { container } = show([{ type: "diagram", kind: "sequence", source: `sequenceDiagram\nA->>B: ${message}` }]);
+    const label = container.querySelector("svg .msg")!;
+    expect(label.querySelector("title")?.textContent).toBe(decoded);
+    expect(label.lastChild?.textContent).toMatch(/^Save; "retry" ∞ .*…$/);
+    expect(container.querySelector("b")).toBeNull();
+    const details = container.querySelector("details")!;
+    const summary = within(details).getByText("Show as text");
+    expect(summary.tagName).toBe("SUMMARY");
+    summary.focus();
+    expect(document.activeElement).toBe(summary);
+    expect(details.open).toBe(false);
+    summary.click();
+    expect(details.open).toBe(true);
+    expect(within(details).getByRole("listitem").textContent).toBe(`A to B: ${decoded}`);
+    summary.click();
+    expect(details.open).toBe(false);
+  });
+
+  it("draws bidirectional self-messages and positions notes on their declared side", () => {
+    const { container } = show([{
+      type: "diagram", kind: "sequence",
+      source: "sequenceDiagram\nA<<->>A: exchange\nNote left of A: before\nNote right of A: after",
+    }]);
+    const arrow = container.querySelector("svg > path")!;
+    expect(arrow.getAttribute("marker-start")).toMatch(/-fn\)$/);
+    expect(arrow.getAttribute("marker-end")).toMatch(/-fn\)$/);
+    const actor = Number(container.querySelector(".actor-text")!.getAttribute("x"));
+    const [left, right] = [...container.querySelectorAll(".ref")].map((note) => Number(note.getAttribute("x")));
+    expect(left).toBeLessThan(actor);
+    expect(right).toBeGreaterThan(actor);
+    expect(screen.getByText("Note left of A: before")).toBeTruthy();
+    expect(screen.getByText("Note right of A: after")).toBeTruthy();
+  });
+
+  it("sizes the code and diff wrappers to their longest lines, including focused rows", () => {
+    const long = "sample text ".repeat(100);
+    const { container } = show([
+      code({ excerpt: long, startLine: 11, endLine: 11, focusLines: [11] }),
+      { type: "diff", path: "src/sample.ts", patch: `@@ -1 +1 @@\n-${long}\n+${long}!` },
+    ]);
+    // Vitest's jsdom runner doesn't load the components' CSS imports by default.
+    const stylesheet = document.createElement("style");
+    stylesheet.textContent = [
+      compile(codeSource, { filename: resolve("src/evidence/CodeBlock.svelte") }).css?.code,
+      compile(diffSource, { filename: resolve("src/evidence/DiffBlock.svelte") }).css?.code,
+    ].join("\n");
+    container.append(stylesheet);
+    const wrappers = [...container.querySelectorAll("pre code")];
+    expect(wrappers).toHaveLength(2);
+    for (const wrapper of wrappers) {
+      const style = getComputedStyle(wrapper);
+      expect(style.display).toBe("block");
+      expect(style.width).toBe("max-content");
+      expect(style.minWidth).toBe("100%");
+    }
+    expect(wrappers[0]!.querySelector(".ln.focus")).toBeTruthy();
+    const diff = container.querySelector('[data-evidence="diff"]')!;
+    expect(getComputedStyle(diff.querySelector(".head .add")!).fontWeight).toBe("600");
+    expect(getComputedStyle(diff.querySelector(".ln.add")!).fontWeight).not.toBe("600");
+  });
+
+  it("renders code rows whose line numbers are outside the safe integer range", () => {
+    const { container } = show([code({
+      excerpt: "first\nsecond\nthird", startLine: Number.MAX_SAFE_INTEGER, endLine: Number.MAX_SAFE_INTEGER + 1,
+    })]);
+    expect([...container.querySelectorAll(".ln")].map((line) => line.lastChild?.textContent?.trim()))
+      .toEqual(["first", "second", "third"]);
+  });
+
+  it("gives the issue list a named keyboard scroll region", () => {
+    show([{ type: "issues", issues: [{
+      identifier: "SAMPLE-1", title: "Sample issue", url: "https://example.test/i", state: "Done", team: "Sample team",
+    }] }]);
+    const region = screen.getByRole("region", { name: "Linear issues" });
+    expect(region.tabIndex).toBe(0);
+    expect(within(region).getByRole("list")).toBeTruthy();
+  });
+});
+
 describe("evidence model", () => {
   it("reads Mermaid sequence messages, implicit participants and blocks", () => {
     const parsed = parseSequence("sequenceDiagram\n  autonumber\n  a-b->>c: one: two\n  alt ok\n  c-)a-b: three\n  else no\n  c--xa-b: four\n  end\n");
@@ -273,5 +361,73 @@ describe("evidence model", () => {
   it("tones issue states by whole words, leaving negated states plain", () => {
     expect(["Done", "In Progress", "Canceled", "Blocked", "Backlog", "Incomplete", "Not done", "Not started"].map(stateTone))
       .toEqual(["ok", "info", "danger", "warn", "", "", "", ""]);
+  });
+});
+
+describe("evidence model edge cases", () => {
+  it("keeps arrow-like labels within silent blocks and accepts keyword-prefixed ids", () => {
+    const parsed = parseSequence([
+      "sequenceDiagram", "opt fallback", "box Web->>API: owners", "participant opt-in", "end",
+      "rect Web->>API: scope", "opt-in->>alt-service: retry", "end",
+      "alt-service->>break-glass: forward", "box-ops->>rect-svc: log", "end",
+    ].join("\n"));
+    expect(parsed?.participants.map(({ id }) => id)).toEqual(["opt-in", "alt-service", "break-glass", "box-ops", "rect-svc"]);
+    expect(sequenceTranscript(parsed!)).toEqual([
+      "opt: fallback", "opt-in to alt-service: retry", "alt-service to break-glass: forward",
+      "box-ops to rect-svc: log", "End of block",
+    ]);
+  });
+
+  it("prefers known participants when an id includes part of a failure arrow", () => {
+    const parsed = parseSequence("sequenceDiagram\nparticipant svc-xray\nparticipant API\nsvc-xray-xAPI: failed");
+    expect(sequenceTranscript(parsed!)).toEqual(["svc-xray to API (failed): failed"]);
+  });
+
+  it("limits diagram source, statement, participant, and row sizes", () => {
+    const source = (statements: string[]) => ["sequenceDiagram", ...statements].join("\n");
+    expect(parseSequence(source([`%% ${"x".repeat(20_000)}`, "A->>B: hi"]))).toBeNull();
+    expect(parseSequence(source([`A${"-x".repeat(501)}B: hi`]))).toBeNull();
+    expect(parseSequence(source(Array.from({ length: 12 }, (_, i) => `A->>B${i}: hi`)))).toBeNull();
+    expect(parseSequence(source(Array(201).fill("A->>B: hi")))).toBeNull();
+    expect(parseSequence(source(Array(200).fill("A->>B: hi")))?.rows).toHaveLength(200);
+  });
+
+  it("normalizes GitHub link paths and omits links for paths that escape the repo", () => {
+    expect(codeLink(code({ path: "src/./sample/../sample file.ts" }))?.href)
+      .toBe(`https://github.com/sample-org/sample-repo/blob/${COMMIT}/src/sample%20file.ts#L10-L13`);
+    expect(codeLink(code({ path: "src/../../outside.ts" }))).toBeUndefined();
+  });
+
+  it("draws a hunkless format-patch without commit-message bullets, separator, or signature", () => {
+    const patch = [
+      `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH] Make sample executable", "",
+      "- first bullet", "- second bullet", "---", " mode change 100644 => 100755 sample.ts", "",
+      "diff --git a/sample.ts b/sample.ts", "old mode 100644", "new mode 100755",
+      "-- ", "2.54.0 (Apple Git-157)", "", "",
+    ].join("\n");
+    const view = diffView(patch);
+    expect([view.additions, view.removals, view.hidden]).toEqual([0, 0, 0]);
+    expect(view.lines.map(({ text }) => text)).toEqual([
+      "diff --git a/sample.ts b/sample.ts", "old mode 100644", "new mode 100755",
+    ]);
+  });
+
+  it("skips the preamble before applying the display limit and excludes fake hunk headers", () => {
+    const patch = [
+      `From ${COMMIT} Mon Sep 17 00:00:00 2001`, "Subject: [PATCH] Update sample", "",
+      ...Array(MAX_DIFF_LINES).fill("preamble"), "@@ -1 +1 @@", "- bullet", "",
+      "diff --git a/sample.ts b/sample.ts", "--- a/sample.ts", "+++ b/sample.ts", "@@ -1 +1 @@", "-old", "+new",
+      "-- ", "2.43.0",
+    ].join("\n");
+    const view = diffView(patch, 4);
+    expect([view.additions, view.removals, view.hidden]).toEqual([1, 1, 2]);
+    expect(view.lines.map(({ kind }) => kind)).toEqual(["meta", "meta", "meta", "hunk"]);
+    expect(view.lines[0]?.text).toBe("diff --git a/sample.ts b/sample.ts");
+  });
+
+  it("counts a dash-only deletion beyond a short hunk header", () => {
+    const view = diffView("@@ -1 +1 @@\n-old\n+new\n--");
+    expect(view.lines.at(-1)).toEqual({ kind: "remove", text: "--" });
+    expect([view.additions, view.removals]).toEqual([1, 2]);
   });
 });

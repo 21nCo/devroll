@@ -24,8 +24,9 @@
 <style>
   .diff { margin: 0; }
   .repo { max-width: 30%; }
-  .add { color: var(--dp-ok-text); font-weight: 600; }
-  .remove { color: var(--dp-danger-text); font-weight: 600; }
+  .head .add { color: var(--dp-ok-text); font-weight: 600; }
+  .head .remove { color: var(--dp-danger-text); font-weight: 600; }
+  pre code { display: block; width: max-content; min-width: 100%; }
   .ln { display: block; padding: 0 12px; white-space: pre; }
   .ln.add { background: var(--dp-ok-soft); color: var(--dp-ok-text); }
   .ln.remove { background: var(--dp-danger-soft); color: var(--dp-danger-text); }

@@ -3,8 +3,27 @@
 
   let { source }: { source: string } = $props();
   const uid = $props.id();
-  const diagram = $derived(parseSequence(source));
+  let entityParser: HTMLTemplateElement | undefined;
+  const diagram = $derived.by(() => {
+    const parsed = parseSequence(source);
+    if (!parsed) return null;
+    return {
+      ...parsed,
+      rows: parsed.rows.map((row) => row.kind === "message" ? { ...row, text: decodeMessage(row.text) } : row),
+    };
+  });
   const transcript = $derived(diagram ? sequenceTranscript(diagram) : []);
+
+  function decodeMessage(text: string): string {
+    return text.replace(/#([a-z][a-z0-9]*|[0-9]+);/gi, (_, code: string) => {
+      entityParser ??= document.createElement("template");
+      // Only a single alphanumeric reference reaches the inert parser. Attribute context requires the full name.
+      const reference = /^[0-9]/.test(code) ? `&#${code};` : `&${code};`;
+      entityParser.innerHTML = `<span title="${reference}"></span>`;
+      const decoded = entityParser.content.firstElementChild?.getAttribute("title");
+      return decoded && decoded !== reference ? decoded : `#${code};`;
+    });
+  }
 
   const COL = 180;
   const PAD = 16;
@@ -64,14 +83,15 @@
             <line class="section" x1={PAD} x2={width - PAD} y1={y - 12} y2={y - 12} />
             {#if !row.end}<text class="section-text" x={PAD + 4} y={y + 2}><title>{row.text}</title>{fit(row.text, width - PAD * 2 - 8)}</text>{/if}
           {:else if row.kind === "note"}
-            {@const left = x(row.from) - COL / 2 + 14}
-            {@const span = x(row.to) - x(row.from) + COL - 28}
-            <rect class="note" x={left} y={y - 13} width={span} height="20" rx="4" />
-            <text class="ref" x={left + span / 2} y={y + 1} text-anchor="middle"><title>{row.text}</title>{fit(row.text, span - 12)}</text>
+            {@const span = row.placement === "over" ? x(row.to) - x(row.from) + COL - 28 : COL / 2 - 12}
+            {@const center = row.placement === "left of" ? x(row.from) - COL / 4
+              : row.placement === "right of" ? x(row.to) + COL / 4 : (x(row.from) + x(row.to)) / 2}
+            <rect class="note" x={center - span / 2} y={y - 13} width={span} height="20" rx="4" />
+            <text class="ref" x={center} y={y + 1} text-anchor="middle"><title>{row.text}</title>{fit(row.text, span - 12)}</text>
           {:else}
             {@const color = stroke(row.tone)}
             {#if row.from === row.to}
-              <path d="M{x(row.from)} {y - 8} h 30 v 14 h -27" fill="none" stroke={color} stroke-width="1.4" stroke-dasharray={row.dashed ? "4 3" : undefined} marker-end={endMarker(row)} />
+              <path d="M{x(row.from)} {y - 8} h 30 v 14 h -27" fill="none" stroke={color} stroke-width="1.4" stroke-dasharray={row.dashed ? "4 3" : undefined} marker-start={startMarker(row)} marker-end={endMarker(row)} />
               <text class="msg" x={x(row.from) + 38} y={y + 2} fill={color}><title>{row.text}</title>{fit(row.text, SELF)}</text>
             {:else}
               {@const x1 = x(row.from)}
@@ -84,9 +104,12 @@
         {/each}
       </svg>
     </div>
-    <ol hidden id="{uid}-transcript">
-      {#each transcript as line, index (index)}<li>{line}</li>{/each}
-    </ol>
+    <details class="transcript sm">
+      <summary>Show as text</summary>
+      <ol id="{uid}-transcript">
+        {#each transcript as line, index (index)}<li>{line}</li>{/each}
+      </ol>
+    </details>
   </figure>
 {:else}
   <figure class="block seq" data-evidence="diagram">
@@ -99,7 +122,11 @@
 <style>
   .seq { margin: 0; }
   .strong { color: var(--dp-strong); }
-  .scroll { overflow: auto; max-height: 480px; padding: 8px; background: var(--dp-card); border-radius: 0 0 var(--dp-radius) var(--dp-radius); }
+  .scroll { overflow: auto; max-height: 480px; padding: 8px; background: var(--dp-card); }
+  .transcript { border-top: 1px solid var(--dp-border); }
+  summary { padding: 7px 10px; color: var(--dp-fg); cursor: pointer; }
+  summary:focus-visible { outline-offset: -2px; }
+  ol { margin: 0 10px 10px; padding-inline-start: 24px; overflow-wrap: anywhere; white-space: pre-wrap; }
   svg { display: block; margin: 0 auto; font-family: var(--dp-font); }
   .life { stroke: var(--dp-border-strong); stroke-dasharray: 3 4; }
   .actor { fill: var(--dp-surface); stroke: var(--dp-border-strong); }

@@ -17,7 +17,7 @@
     {#if link}<a href={link.href} target="_blank" rel="noopener noreferrer">{link.label} <Icon name="link" size={12} /></a>{/if}
   </figcaption>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
-  <pre class="lines" tabindex="0" role="region" aria-label="{code.path}, {lineRange(code)}"><code>{#each lines as line (line.number)}<span class="ln" class:focus={line.focus}><span class="num" aria-hidden="true">{line.number}</span>{line.text || " "}
+  <pre class="lines" tabindex="0" role="region" aria-label="{code.path}, {lineRange(code)}"><code>{#each lines as line, index (index)}<span class="ln" class:focus={line.focus}><span class="num" aria-hidden="true">{line.number}</span>{line.text || " "}
 </span>{/each}</code></pre>
 </figure>
 
@@ -25,6 +25,7 @@
   .code { margin: 0; }
   .repo { max-width: 30%; }
   .commit { flex: 0 1 auto; max-width: 25%; }
+  pre code { display: block; width: max-content; min-width: 100%; }
   .ln { display: block; padding-right: 12px; white-space: pre; }
   .num { display: inline-block; width: 52px; padding-right: 12px; text-align: right; color: var(--dp-faint); user-select: none; }
   .focus { background: var(--dp-warn-soft); box-shadow: inset 3px 0 0 var(--dp-warn); }

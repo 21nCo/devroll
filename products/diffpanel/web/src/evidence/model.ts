@@ -68,8 +68,19 @@ export function codeLink(code: CodeEvidence): CodeLink | undefined {
   if (own) return { href: own, label: new URL(own).hostname === "github.com" ? "GitHub" : "Source" };
   const match = code.repo ? GITHUB_REPO.exec(code.repo.trim()) : null;
   if (!match) return undefined;
+  const segments: string[] = [];
+  for (const segment of code.path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (!segments.length) return undefined;
+      segments.pop();
+    } else {
+      segments.push(segment);
+    }
+  }
+  if (!segments.length) return undefined;
   try {
-    const path = code.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    const path = segments.map(encodeURIComponent).join("/");
     const lines = code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}-L${code.endLine}`;
     return { href: `https://github.com/${match[1]}/${match[2]}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
   } catch {
@@ -95,18 +106,34 @@ export interface DiffView {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+const FORMAT_PATCH = /^(?:From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$|Subject:)/;
+const GIT_VERSION = /^\d+\.\d+\.\d+(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /**
  * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
  * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
- * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. Lines
- * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
- * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
+ * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. After
+ * the first hunk, a `+` or `-` line outside a hunk still counts, so a hunk whose counts are too small loses nothing.
+ * Outside a hunk, `---` is a header only when a `+++` line follows it.
  */
 export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
   // Patches split on line feeds only: a carriage return inside a line is content.
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
-  const firstHunk = all.findIndex((text) => text.startsWith("@@"));
+  const formatPatch = FORMAT_PATCH.test(all[0] ?? "");
+  const oldHeader = (index: number) => all[index]?.startsWith("--- ") && all[index + 1]?.startsWith("+++ ");
+  let start = 0;
+  if (formatPatch) {
+    const file = all.findIndex((text) => text.startsWith("diff --git "));
+    const header = all.findIndex((_, index) => oldHeader(index));
+    start = file >= 0 ? file : header >= 0 ? header : all.length;
+  }
+  const firstHunk = all.findIndex((text, index) => index >= start && text.startsWith("@@"));
+  let last = all.length - 1;
+  while (last >= start && all[last] === "") last -= 1;
+  // A lone "--" can be a deletion even after a hunk's declared counts run out.
+  const hasSignature = (formatPatch || firstHunk >= 0)
+    && /^-- ?$/.test(all[last - 1] ?? "") && GIT_VERSION.test(all[last] ?? "");
+  const end = hasSignature ? last - 1 : all.length;
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
@@ -114,45 +141,48 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
   let newLeft: number | null = null;
   let afterOldHeader = false;
   const inHunk = () => oldLeft !== null && newLeft !== null && (oldLeft > 0 || newLeft > 0);
-  const lines = all.map((text, index): DiffLine => {
+  const classify = (text: string, index: number): DiffLineKind => {
     const afterOld = afterOldHeader;
     afterOldHeader = false;
     if (text.startsWith("@@")) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
       newLeft = counts ? Number(counts[2] ?? 1) : Infinity;
-      return { kind: "hunk", text };
+      return "hunk";
     }
     if (!inHunk()) {
-      if (text.startsWith("--- ") && all[index + 1]?.startsWith("+++ ")) {
+      if (oldHeader(index)) {
         afterOldHeader = true;
-        return { kind: "meta", text };
+        return "meta";
       }
-      if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
-      // Before the first hunk of a patch that has one, everything is preamble (a commit message, a `---` separator).
-      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
-      // The `-- ` line that opens a format-patch signature, after the last hunk.
-      if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
+      if (text.startsWith("+++ ") && afterOld) return "meta";
+      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
     } else if (text.startsWith("diff ")) {
       oldLeft = newLeft = null;
-      return { kind: "meta", text };
+      return "meta";
     }
     if (text.startsWith("+")) {
       additions += 1;
       if (newLeft !== null) newLeft -= 1;
-      return { kind: "add", text };
+      return "add";
     }
     if (text.startsWith("-")) {
       removals += 1;
       if (oldLeft !== null) oldLeft -= 1;
-      return { kind: "remove", text };
+      return "remove";
     }
-    if (text.startsWith("\\")) return { kind: "meta", text };
+    if (text.startsWith("\\")) return "meta";
     if (oldLeft !== null) oldLeft -= 1;
     if (newLeft !== null) newLeft -= 1;
-    return { kind: "context", text };
-  });
-  return { lines: lines.slice(0, limit), additions, removals, hidden: Math.max(0, lines.length - limit) };
+    return "context";
+  };
+  const lines: DiffLine[] = [];
+  for (let index = start; index < end; index += 1) {
+    const text = all[index]!;
+    const kind = classify(text, index);
+    if (lines.length < limit) lines.push({ kind, text });
+  }
+  return { lines, additions, removals, hidden: Math.max(0, end - start - lines.length) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";
@@ -167,7 +197,7 @@ export interface SequenceParticipant {
 
 export type SequenceRow =
   | { kind: "message"; from: number; to: number; text: string; tone: Tone; dashed: boolean; head: ArrowHead }
-  | { kind: "note"; from: number; to: number; text: string }
+  | { kind: "note"; from: number; to: number; text: string; placement: "over" | "left of" | "right of" }
   /** The start of a block (`alt`, `else`, `loop`, …) with its label, or its `end`. */
   | { kind: "section"; text: string; end: boolean };
 
@@ -180,6 +210,8 @@ export interface SequenceDiagram {
   rows: SequenceRow[];
 }
 
+const MAX_DIAGRAM_LENGTH = 20_000;
+const MAX_STATEMENT_LENGTH = 1_000;
 const MAX_PARTICIPANTS = 12;
 const MAX_ROWS = 200;
 // Longest operators first, so `-->>` is not read as `-->` followed by `>`.
@@ -187,9 +219,9 @@ const ARROWS = ["<<-->>", "<<->>", "-->>", "->>", "--x", "-x", "--)", "-)", "-->
 const PARTICIPANT = /^(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/i;
 const NOTE = /^note\s+(left of|right of|over)\s+([^:]+?)\s*:\s*(.*)$/i;
 /** Blocks drawn as a labelled divider; `rect` and `box` only colour or group, so they draw nothing. */
-const SECTION = /^(loop|alt|else|opt|par|par_over|and|critical|option|break)\b\s*(.*)$/i;
-const SILENT_BLOCK = /^(?:rect|box)\b/i;
-const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)\b/i;
+const SECTION = /^(loop|alt|else|opt|par_over|par|and|critical|option|break)(?=\s|$)\s*(.*)$/i;
+const SILENT_BLOCK = /^(?:rect|box)(?=\s|$)/i;
+const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)(?=\s|$)/i;
 /** An id may hold hyphens but no arrow characters, colons, commas, central-connection parentheses or configuration. */
 const ID = /^[^<>:,;{}@()\s](?:[^<>:,;{}@()]*[^<>:,;{}@()\s])?$/;
 
@@ -205,22 +237,28 @@ interface Message {
  * whose sender and receiver are both valid ids wins. A non-cross operator is preferred over a `-x` that may be part
  * of an id such as `svc-xray`.
  */
-function readMessage(line: string): Message | null {
+function readMessage(line: string, participants: ReadonlyMap<string, number>): Message | null {
   const colon = line.indexOf(":");
   if (colon < 0) return null;
   const head = line.slice(0, colon);
   const text = line.slice(colon + 1).trim();
-  const readings: Message[] = [];
+  let best: Message | null = null;
+  let bestRank = -1;
   for (let at = 1; at < head.length; at += 1) {
     const arrow = ARROWS.find((candidate) => head.startsWith(candidate, at));
     if (!arrow) continue;
     const from = head.slice(0, at).trim();
     const to = head.slice(at + arrow.length).trim().replace(/^[+-]\s*/, "");
-    if (ID.test(from) && ID.test(to)) readings.push({ from, to, text, arrow });
+    if (!ID.test(from) || !ID.test(to)) continue;
+    // Prefer non-cross arrows, then known participants for a cross, then the longest and earliest operator.
+    const priority = !arrow.endsWith("x") ? 20 : participants.has(from) && participants.has(to) ? 10 : 0;
+    const rank = priority + arrow.length;
+    if (rank > bestRank) {
+      best = { from, to, text, arrow };
+      bestRank = rank;
+    }
   }
-  // A non-cross operator first, then the longest operator, then the earliest: `A-->>B` is never `A-` `->>` `B`.
-  const rank = (reading: Message) => (reading.arrow.endsWith("x") ? 0 : 10) + reading.arrow.length;
-  return readings.reduce<Message | null>((best, reading) => (best && rank(best) >= rank(reading) ? best : reading), null);
+  return best;
 }
 
 function headOf(arrow: Message["arrow"]): ArrowHead {
@@ -239,6 +277,7 @@ function headOf(arrow: Message["arrow"]): ArrowHead {
  * reader can draw; the caller then shows the source as text.
  */
 export function parseSequence(source: string): SequenceDiagram | null {
+  if (source.length > MAX_DIAGRAM_LENGTH) return null;
   // A semicolon separates statements, like a line break, except in a `%%` comment line or ending an entity code
   // such as `#59;`.
   const lines = splitLines(source)
@@ -248,18 +287,23 @@ export function parseSequence(source: string): SequenceDiagram | null {
     .filter(Boolean);
   if (lines[0]?.toLowerCase() !== "sequencediagram") return null;
   const participants: SequenceParticipant[] = [];
+  const indexesById = new Map<string, number>();
   const rows: SequenceRow[] = [];
   const blocks: boolean[] = [];
   let title: string | undefined;
   let accessibleTitle: string | undefined;
   let description: string | undefined;
   const at = (id: string): number => {
-    const found = participants.findIndex((entry) => entry.id === id);
-    if (found >= 0) return found;
+    const found = indexesById.get(id);
+    if (found !== undefined) return found;
+    if (participants.length >= MAX_PARTICIPANTS) return -1;
+    const index = participants.length;
+    indexesById.set(id, index);
     participants.push({ id, label: id });
-    return participants.length - 1;
+    return index;
   };
   for (const line of lines.slice(1)) {
+    if (line.length > MAX_STATEMENT_LENGTH || rows.length > MAX_ROWS) return null;
     const titled = /^title\s*:?\s+(.+)$/i.exec(line);
     if (titled) {
       title = titled[1];
@@ -275,6 +319,7 @@ export function parseSequence(source: string): SequenceDiagram | null {
     if (participant) {
       if (!ID.test(participant[1]!)) return null;
       const index = at(participant[1]!);
+      if (index < 0) return null;
       if (participant[2]) participants[index]!.label = participant[2];
       continue;
     }
@@ -283,7 +328,10 @@ export function parseSequence(source: string): SequenceDiagram | null {
       const ids = note[2]!.split(",").map((id) => id.trim());
       if (ids.length === 0 || !ids.every((id) => ID.test(id))) return null;
       const indexes = ids.map(at);
-      rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]! });
+      if (indexes.includes(-1)) return null;
+      const side = note[1]!.toLowerCase();
+      const placement = side === "left of" || side === "right of" ? side : "over";
+      rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]!, placement });
       continue;
     }
     const section = SECTION.exec(line);
@@ -294,18 +342,21 @@ export function parseSequence(source: string): SequenceDiagram | null {
       rows.push({ kind: "section", text: section[2] ? `${keyword}: ${section[2]}` : keyword, end: false });
       continue;
     }
-    const message = readMessage(line);
+    if (SILENT_BLOCK.test(line)) {
+      blocks.push(false);
+      continue;
+    }
+    const message = readMessage(line, indexesById);
     if (message) {
       const head = headOf(message.arrow);
       const dashed = message.arrow.includes("--");
+      const from = at(message.from);
+      const to = at(message.to);
+      if (from < 0 || to < 0) return null;
       rows.push({
-        kind: "message", from: at(message.from), to: at(message.to), text: message.text,
+        kind: "message", from, to, text: message.text,
         tone: head === "cross" ? "danger" : dashed ? "muted" : "neutral", dashed, head,
       });
-      continue;
-    }
-    if (SILENT_BLOCK.test(line)) {
-      blocks.push(false);
       continue;
     }
     if (/^end$/i.test(line)) {
@@ -315,7 +366,7 @@ export function parseSequence(source: string): SequenceDiagram | null {
     if (IGNORED.test(line)) continue;
     return null;
   }
-  if (participants.length === 0 || participants.length > MAX_PARTICIPANTS || rows.length > MAX_ROWS) return null;
+  if (participants.length === 0 || rows.length > MAX_ROWS) return null;
   return { title, accessibleTitle, description, participants, rows };
 }
 
@@ -324,7 +375,10 @@ export function sequenceTranscript(diagram: SequenceDiagram): string[] {
   const name = (index: number) => diagram.participants[index]!.label;
   const rows = diagram.rows.map((row) => {
     if (row.kind === "section") return row.end ? "End of block" : row.text;
-    if (row.kind === "note") return `Note over ${row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`}: ${row.text}`;
+    if (row.kind === "note") {
+      const target = row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`;
+      return `Note ${row.placement} ${target}: ${row.text}`;
+    }
     if (row.head === "both") return `${name(row.from)} and ${name(row.to)} exchange: ${row.text}`;
     const to = row.from === row.to ? "itself" : name(row.to);
     const kind = row.head === "cross" ? " (failed)" : row.dashed ? " (reply)" : row.head === "open" ? " (async)" : "";
