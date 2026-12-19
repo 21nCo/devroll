@@ -233,12 +233,18 @@ describe("schema route", () => {
   });
 
   it("opens the schema page at /schema and from the sidebar", async () => {
+    history.replaceState(null, "", "/r/sample-review");
     render(Shell, { client });
+    // A reader scrolled down a review opens the schema page at its top.
+    const pane = document.querySelector("main")!;
+    let reset: unknown = null;
+    pane.scrollTo = ((options: unknown) => { reset = options; }) as typeof pane.scrollTo;
     const link = screen.getByRole("link", { name: "Report schema" });
     expect(link.getAttribute("href")).toBe(SCHEMA_PATH);
     expect(link.getAttribute("aria-current")).toBeNull();
     await fireEvent.click(link);
     expect(location.pathname).toBe(SCHEMA_PATH);
+    expect(reset).toEqual({ top: 0 });
     expect(await screen.findByRole("heading", { level: 1, name: "Report schema" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Report schema" }).getAttribute("aria-current")).toBe("page");
     cleanup();

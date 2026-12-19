@@ -168,10 +168,12 @@
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
     const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
-    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at its top.
-    const again = schema && location.pathname === path;
+    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at
+    // its top. The main pane scrolls for every page, so a new page starts at its top too.
+    const moved = location.pathname !== path;
+    const again = schema && !moved;
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
-    if (again) mainPane?.scrollTo?.({ top: 0 });
+    if (moved || again) mainPane?.scrollTo?.({ top: 0 });
     // Opening the review already shown loads it again, for example after a failed load.
     if (reviewId !== null && reviewId === activeId) reload();
     route = parseRoute(path);
