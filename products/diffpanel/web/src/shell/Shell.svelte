@@ -325,24 +325,27 @@
     if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
   });
 
+  function showRoute(next: Route, restartSchema = false) {
+    const changed = route.kind !== next.kind ||
+      (route.kind === "review" && next.kind === "review" && route.reviewId !== next.reviewId);
+    if (changed || restartSchema) mainPane?.scrollTo?.({ top: 0 });
+    route = next;
+  }
+
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
     const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
-    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at
-    // its top. The main pane scrolls for every page, so a new page starts at its top too.
-    const moved = location.pathname !== path;
-    const again = schema && !moved;
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
-    if (moved || again) mainPane?.scrollTo?.({ top: 0 });
     // Opening the review already shown loads it again, for example after a failed load.
     if (reviewId !== null && reviewId === activeId) reload();
-    route = parseRoute(path);
+    // The sidebar schema link opens the top, including when a reader is at a schema section.
+    showRoute(parseRoute(path), schema);
   }
 
   onMount(() => {
     void loadList();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
-    const onpop = () => (route = parseRoute(location.pathname));
+    const onpop = () => showRoute(parseRoute(location.pathname));
     const onfocus = () => {
       void loadList();
       if (activeId || settingsOpen) void hostSession?.refreshHost();
