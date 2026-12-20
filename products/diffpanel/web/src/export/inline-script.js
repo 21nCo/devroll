@@ -107,6 +107,8 @@
   addEventListener("hashchange", () => reveal(idOf(location.hash)));
   // A click on the link to the current anchor fires no hashchange.
   document.addEventListener("click", (event) => {
+    // A new tab or window handles its own fragment when it loads.
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null;
     if (link) reveal(idOf(link.getAttribute("href")));
   });

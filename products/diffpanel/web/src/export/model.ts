@@ -90,31 +90,37 @@ export function exportFiles({ request, reportId }: Pick<ExportInput, "request" |
   return { html: `${stem}.html`, json: `${stem}.json` };
 }
 
+function* shownDecisions(blocks: readonly ReportBlock[]): Generator<string> {
+  for (const block of blocks) {
+    if (block.type === "decision") yield block.item;
+    else if (block.type === "section" || block.type === "columns") yield* shownDecisions(block.blocks);
+  }
+}
+
 /**
- * The source file: the request, the decisions and the report receipts (`decisions.reports`) at export time. One report's
- * file holds only that report, the records of the decisions its blocks show and its own receipt, so sharing it shares
- * nothing else of the review; the items it links to are named under `scope.linked`.
+ * The source file. A whole review's holds the request, the decisions and the report receipts (`decisions.reports`) at
+ * export time. One report's holds only that report (`item`), its receipt, the records of the decisions its blocks show
+ * and the review's header, so sharing it shares nothing else; the items it links to are named under `scope.linked`.
+ * It is not a review request, which could not stand without the items its links name.
  */
 export function exportJson({ request, decisions, exportedAt, reportId }: ExportInput): string {
-  if (reportId === undefined) {
-    return `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, scope: { kind: "review" }, request, decisions }, null, 2)}\n`;
-  }
+  const write = (body: object) => `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, ...body }, null, 2)}\n`;
+  if (reportId === undefined) return write({ scope: { kind: "review" }, request, decisions });
   const item = request.items.find((entry) => entry.id === reportId) as ReviewReportItem;
   const linked = linkedElsewhere(item, exportScope({ request, reportId })).map((id) => ({ id, title: request.items.find((entry) => entry.id === id)?.title ?? id }));
-  const shown = new Set(linked.map(({ id }) => id));
-  const receipts = (decisions.reports ?? []).filter((receipt) => receipt.itemId === reportId);
-  const own: ReviewDecisions = {
-    schema: decisions.schema, reviewId: decisions.reviewId, revision: decisions.revision, snapshot: decisions.snapshot,
-    state: decisions.state, submittedAt: decisions.submittedAt,
-    decisions: decisions.decisions.filter((entry) => shown.has(entry.itemId)), open: [], stale: [], summary: "",
-    ...(receipts.length ? { reports: receipts } : {}),
-  };
-  const narrowed: ReviewRequest = {
-    schema: request.schema, reviewId: request.reviewId, revision: request.revision, title: request.title, ask: request.ask,
-    requestedBy: request.requestedBy, createdAt: request.createdAt, ...(request.origin ? { origin: request.origin } : {}),
-    groups: request.groups.filter((group) => group.id === item.group), items: [item],
-  };
-  return `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, scope: { kind: "report", itemId: reportId, linked }, request: narrowed, decisions: own }, null, 2)}\n`;
+  const shown = new Set(shownDecisions(item.report.blocks));
+  const { reviewId, revision, title, ask, requestedBy, createdAt } = request;
+  return write({
+    scope: { kind: "report", itemId: reportId, linked },
+    review: { reviewId, revision, title, ask, requestedBy, createdAt },
+    item,
+    receipt: (decisions.reports ?? []).find((receipt) => receipt.itemId === reportId) ?? null,
+    decisions: {
+      decided: decisions.decisions.filter((entry) => shown.has(entry.itemId)),
+      open: decisions.open.filter((id) => shown.has(id)),
+      stale: decisions.stale.filter((id) => shown.has(id)),
+    },
+  });
 }
 
 /** "20 Dec 2026, 09:21 UTC": the same wording wherever the file is made or opened. */

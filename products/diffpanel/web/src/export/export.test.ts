@@ -324,14 +324,18 @@ describe("one report's files", () => {
   const { document } = open(result.html).window;
 
   it("holds nothing of the rest of the review in the source file", () => {
-    const source = JSON.parse(result.json) as { request: ReviewRequest; decisions: ReviewDecisions; scope: { linked: { id: string; title: string }[] } };
-    expect(source.request.items.map((item) => item.id)).toEqual(["weekly-pulse"]);
-    expect(source.request.bundle).toBeUndefined();
+    const source = JSON.parse(result.json) as {
+      item: { id: string }; review: Record<string, unknown>; receipt: { itemId: string } | null; request?: unknown;
+      scope: { linked: { id: string; title: string }[] }; decisions: { decided: { itemId: string }[]; open: string[]; stale: string[] };
+    };
+    expect(source.request).toBeUndefined();
+    expect(source.item.id).toBe("weekly-pulse");
+    expect(Object.keys(source.review)).toEqual(["reviewId", "revision", "title", "ask", "requestedBy", "createdAt"]);
     expect(source.scope.linked.map((entry) => entry.id)).toEqual(expect.arrayContaining(["build-health", "retry-nightly"]));
-    const shown = new Set(source.scope.linked.map((entry) => entry.id));
-    expect(source.decisions.decisions.every((decision) => shown.has(decision.itemId))).toBe(true);
-    expect((source.decisions.reports ?? []).every((receipt) => receipt.itemId === "weekly-pulse")).toBe(true);
-    expect(source.decisions.open).toEqual([]);
+    expect(source.receipt === null || source.receipt.itemId === "weekly-pulse").toBe(true);
+    const shown = ["retry-nightly", "quarantine-test", "trim-sitemap"];
+    expect(source.decisions.decided.every((decision) => shown.includes(decision.itemId))).toBe(true);
+    expect([...source.decisions.decided.map((d) => d.itemId), ...source.decisions.open].sort()).toEqual([...shown].sort());
     expect(result.json).not.toContain("Run details");
   });
 
@@ -360,6 +364,30 @@ describe("what the file says about links and decisions", () => {
     recommended: "yes", recommendationReason: "Cheaper.", comment: { requiredFor: [] }, basis: [],
   };
   const noDecisions = (id: string): ReviewDecisions => ({ ...VITE_DECISIONS, reviewId: id });
+
+  it("keeps the open and stale state of the decisions it shows, and the records of no others", () => {
+    const request = requestOf({
+      ...base,
+      items: [
+        { id: "main", type: "report", title: "Main", summary: "s", report: { source: "r", blocks: [{ type: "decision", item: "shown" }, { type: "text", text: "See [it](r:other)." }] } },
+        { ...decision, id: "shown" }, { ...decision, id: "other" },
+      ],
+    });
+    const source = JSON.parse(renderExport({ request, decisions: { ...noDecisions("sample-links"), open: ["shown", "other"], stale: ["shown", "other"] }, reportId: "main", exportedAt: EXPORTED_AT }).json);
+    expect(source.decisions).toEqual({ decided: [], open: ["shown"], stale: ["shown"] });
+    expect(source.scope.linked.map((entry: { id: string }) => entry.id)).toEqual(["shown", "other"]);
+  });
+
+  it("leaves a click that opens a new tab to that tab, and writes an ID with a lone surrogate", () => {
+    const request = requestOf({
+      ...base,
+      items: [{ id: "main\ud800", type: "report", title: "Main", summary: "s", report: { source: "r", blocks: [{ type: "text", id: "a", text: "Go to [a](r:main\ud800#a)." }] } }],
+    });
+    const window = open(renderExport({ request, decisions: noDecisions("sample-links"), exportedAt: EXPORTED_AT }).html);
+    const link = window.document.querySelector<HTMLAnchorElement>('[data-block="text"] a')!;
+    link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    expect(window.document.activeElement).toBe(window.document.body);
+  });
 
   it("encodes an ID in a fragment so the script reads it back as itself", async () => {
     const request = requestOf({

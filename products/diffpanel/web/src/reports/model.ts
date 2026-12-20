@@ -93,7 +93,7 @@ export function linkHref(link: ReportLink, reviewId?: string, includes?: (itemId
 }
 
 /** An in-page link to a DOM id. The id is URL-encoded, so an ID with a space, a "#" or a "%" still reads back as itself. */
-export const fragment = (domId: string): string => `#${encodeURIComponent(domId)}`;
+export const fragment = (domId: string): string => `#${encodeURIComponent(domId.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd"))}`;
 
 /** Whether a link has an address in this context: not a link into an item an export leaves out, or to an unsafe URL. */
 export const opens = (context: RenderContext, link: ReportLink | undefined): boolean =>
