@@ -53,21 +53,27 @@ function trimUrlWhitespace(text: string): string {
 function reportUrls(value: unknown): { url: string; path: string }[] {
   return reportStrings(value).flatMap(({ text, path, urlField }) => {
     const urls = new Set<string>();
-    const trimmed = trimUrlWhitespace(text);
-    const normalized = trimmed.replace(/[\t\r\n]/g, "");
-    const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
-    // A scheme after a line break or tab can start a separate prose URL.
-    const separateUrls = /[\t\r\n][a-z][a-z\d+.-]*:\/\//i.test(trimmed);
-    const checkWhole = urlField || (startsWithUrl && !/\s/.test(normalized) && !separateUrls);
-    if (checkWhole) urls.add(text);
     for (const link of inlineReportLinks(text)) {
       if (link.url !== undefined) urls.add(link.url);
     }
-    // The full target covers the opening scheme. Keep scanning for any nested schemes.
-    const bareText = checkWhole && startsWithUrl ? text.slice(text.indexOf(":") + 1) : text;
-    for (const { 0: scheme, index } of bareText.matchAll(/[a-z][a-z\d+.-]*:\/\/[\t\r\n]*/gi)) {
-      const target = bareText.slice(index + scheme.length).match(/^(?:\[[a-f\d:.]+\]|[^\s()[\]])+/i)?.[0];
-      if (target !== undefined) urls.add(scheme + target);
+    // A scheme after a line break or tab can start a separate prose URL.
+    const segments = urlField ? [text] : text.split(/[\t\r\n]\s*(?=[a-z][a-z\d+.-]*:\/\/)/i);
+    for (const segment of segments) {
+      const trimmed = trimUrlWhitespace(segment);
+      const target = segments.length === 1 ? segment : trimmed;
+      const normalized = trimmed.replace(/[\t\r\n]/g, "");
+      const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
+      const endTrimmed = normalized.trimEnd();
+      // Unicode whitespace can belong to a valid URL path.
+      const checkWhole = urlField ||
+        (startsWithUrl && !/\s/.test(endTrimmed) && (endTrimmed === normalized || URL.canParse(target)));
+      if (checkWhole) urls.add(target);
+      // The full target covers the opening scheme. Keep scanning for any nested schemes.
+      const bareText = checkWhole && startsWithUrl ? target.slice(target.indexOf(":") + 1) : target;
+      for (const { 0: scheme, index } of bareText.matchAll(/[a-z][a-z\d+.-]*:\/\/[\t\r\n]*/gi)) {
+        const bareTarget = bareText.slice(index + scheme.length).match(/^(?:\[[a-f\d:.]+\]|[^\s()[\]])+/i)?.[0];
+        if (bareTarget !== undefined) urls.add(scheme + bareTarget);
+      }
     }
     return [...urls].map((url) => ({ url, path }));
   });
@@ -187,6 +193,21 @@ describe("vite-week URL check", () => {
       rejected: { url: "https://github.com/vitejs/vite(extra) ", path: '$["text"]' },
     },
     {
+      name: "a complete target before a line-separated URL",
+      value: { text: "https://github.com/vitejs/vite(extra)\n  https://example.com/help" },
+      rejected: { url: "https://github.com/vitejs/vite(extra)", path: '$["text"]' },
+    },
+    {
+      name: "a nonbreaking space in the path of a standalone URL",
+      value: { text: "https://github.com/vitejs/vite\u00a0" },
+      rejected: { url: "https://github.com/vitejs/vite\u00a0", path: '$["text"]' },
+    },
+    {
+      name: "line separators inside a structured URL",
+      value: { url: "https://example.com\nhttps://example.com" },
+      rejected: { url: "https://example.com\nhttps://example.com", path: '$["url"]' },
+    },
+    {
       name: "a standalone URL containing a JSON-escaped newline",
       value: JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown,
       rejected: { url: "https://\noutside.example.org/y", path: '$["text"]' },
@@ -230,6 +251,16 @@ describe("vite-week URL check", () => {
       name: "an allowed URL after a nonbreaking space",
       text: "\u00a0https://example.com",
       allowed: ["https://example.com"],
+    },
+    {
+      name: "a nonbreaking space after a URL without a path",
+      text: "https://example.com\u00a0",
+      allowed: ["https://example.com"],
+    },
+    {
+      name: "two unstructured URLs whose concatenation changes the host",
+      text: "https://example.com\nhttps://example.com/help",
+      allowed: ["https://example.com", "https://example.com/help"],
     },
     {
       name: "a standalone URL padded by URL-parser controls",
