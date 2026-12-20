@@ -332,8 +332,9 @@ describe("vite-week URL check", () => {
       '$["https://outside.example.org/y"] (key)'],
   ];
 
-  it.each(rejectedUrls.map(([name, value, url, path = TEXT]) => ({ name, value, rejected: { url, path } })))
-  ("rejects $name", ({ value, rejected }) => {
+  const rejectedCases = rejectedUrls.map(([name, value, url, path = TEXT]) => ({ name, value, rejected: { url, path } }));
+
+  it.each(rejectedCases)("rejects $name", ({ value, rejected }) => {
     expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
   });
 
