@@ -634,19 +634,54 @@ describe("review loading", () => {
     }
   });
 
+  it("waits for a pending snapshot retry when a stream reconnect is due first", async () => {
+    vi.useFakeTimers();
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+    const { unmount } = render(Shell, { client: fake.client, now: NOW });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      fake.streams[0]!.onstatus("offline");
+      await vi.advanceTimersByTimeAsync(1_900);
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+      expect(fake.streams).toHaveLength(1);
+
+      const newer = stored([], { cursor: 9 });
+      newer.request.revision = 4;
+      newer.decisions.revision = 4;
+      fake.set(newer);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(4);
+      expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a list 404 as an error and treats an individual review 404 as missing", async () => {
-    const client = createReviewClient(async () => Response.json({ error: { message: "Not found" } }, { status: 404 }));
+    let available = false;
+    const client = createReviewClient(async (path) => available && path === "/api/reviews"
+      ? Response.json([])
+      : Response.json({ error: { message: "Not found" } }, { status: 404 }));
     render(Shell, { client, now: NOW });
 
     expect((await screen.findByRole("alert")).textContent).toContain("Could not load the review list: Not found");
+    const sidebar = within(screen.getByRole("complementary", { name: "Reviews" }));
+    expect(sidebar.getByText("Review list unavailable.")).toBeTruthy();
+    expect(sidebar.queryByText("Loading…")).toBeNull();
     expect(screen.queryByText(/Nothing is waiting for you/)).toBeNull();
     expect(await client.getReview("gone")).toBeNull();
-  });
 
-  it("shows an empty library for a successful empty list response", async () => {
-    const client = createReviewClient(async () => Response.json([]));
-    render(Shell, { client, now: NOW });
-
+    available = true;
+    window.dispatchEvent(new Event("focus"));
     await screen.findByText(/Nothing is waiting for you/);
     expect(screen.queryByRole("alert")).toBeNull();
   });

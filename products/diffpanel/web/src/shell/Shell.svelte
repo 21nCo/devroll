@@ -183,6 +183,8 @@
     if (target.closed || retry.timer !== null) return;
     retry.timer = setTimeout(() => {
       retry.timer = null;
+      // A load already in flight or waiting on snapshot backoff can supply the reconnect cursor.
+      if (target.loading || target.snapshotRetry.timer !== null) return;
       reload(target);
     }, retry.delay);
     retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
@@ -416,7 +418,8 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
+    schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>

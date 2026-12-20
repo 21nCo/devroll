@@ -6,12 +6,14 @@
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
+    /** The initial list request failed. */
+    unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
@@ -138,7 +140,7 @@
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{unavailable ? "Review list unavailable." : loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
         {/each}
       </section>
       <section aria-label="Submitted">
