@@ -57,8 +57,8 @@ First handle items with `changed` or `cleared` events, which can arrive after `m
 For each remaining decided item whose `progress` status is not `applied`:
 
 1. Call `get_decisions` and take the item's action, outcome and comment from that fresh read, not from the wait result. Skip the item if the fresh read shows no decision for it.
-2. If the fresh progress is `applied`, skip the item. If it is `working` from an earlier session, check what actually happened before retrying. If the current action already succeeded, call `mark_applied` without repeating it. If the work is incomplete, resume only what still needs doing. If you cannot verify the result, report the uncertainty and pause work on that item.
-3. Call `mark_working` with a short note before doing the work, then call `mark_applied` when it is done.
+2. Call `mark_working` with a short note, and do what that action's `outcome` says.
+3. Call `mark_applied` when it is done.
 
 Never redo an item whose progress is `applied`. A new revision starts with empty progress, so for a carried-over item you already applied, call `mark_applied` again without repeating the work.
 
