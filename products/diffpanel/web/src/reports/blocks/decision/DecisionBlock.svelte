@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isDecisionItem, type ReportBlock } from "diffpanel";
+  import StaticDecision from "../../../export/StaticDecision.svelte";
   import DecisionBar from "../../../review/DecisionBar.svelte";
   import { actionLabel } from "../../../review/model";
   import Icon from "../../../shell/Icon.svelte";
@@ -33,6 +34,8 @@
       <DecisionBar {item} {...controls} />
     {/key}
   </section>
+{:else if item && isDecisionItem(item) && context.mode === "export"}
+  <StaticDecision {item} decision={context.decisions?.get(item.id)} items={context.items} {from} stale={context.stale?.has(item.id)} />
 {:else}
   <Placeholder {block} {from} />
 {/if}

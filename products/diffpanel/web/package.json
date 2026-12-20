@@ -2,16 +2,16 @@
   "name": "@diffpanel/web",
   "version": "0.0.0",
   "private": true,
-  "description": "Diffpanel's local review app, served by `diffpanel serve`. The CLI build copies dist/ into the CLI package.",
+  "description": "Diffpanel's local review app, served by `diffpanel serve`, and the HTML export renderer in dist/export. The CLI build copies dist/ into the CLI package.",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.export.config.ts",
     "clean": "rm -rf dist coverage",
-    "lint": "eslint src vite.config.ts",
+    "lint": "eslint src vite.config.ts vite.export.config.ts",
     "test": "vitest run",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
   },
