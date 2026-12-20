@@ -153,6 +153,12 @@ describe("earlier instances of a series", () => {
     expect(screen.queryByRole("list", { name: "Earlier reports" })).toBeNull();
   });
 
+  it("keeps the earlier list a list for assistive technology, whatever the styling does to its markers", async () => {
+    open(requests, requests[0]!);
+    const list = await screen.findByRole("list", { name: "Earlier reports" });
+    expect(list.getAttribute("role")).toBe("list");
+  });
+
   it("leaves a modified click to the browser, and names each link with its date", async () => {
     open(requests, requests[0]!);
     await screen.findByRole("list", { name: "Earlier reports" });

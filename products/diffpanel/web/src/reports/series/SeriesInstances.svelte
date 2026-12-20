@@ -70,7 +70,7 @@
   {:else if earlier.length === 0}
     <p class="xs muted" data-testid="series-empty">No earlier reports in this series yet.</p>
   {:else}
-    <ul aria-label="Earlier reports">
+    <ul role="list" aria-label="Earlier reports">
       {#each shown as instance (instance.date)}
         <li>
           <time class="xs muted" datetime={instance.date}>{formatInstanceDate(instance.date)}</time>
