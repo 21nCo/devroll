@@ -22,6 +22,11 @@ export interface DecisionControls {
   error: string | null;
   /** The owner's unsaved comment for this item; null while the box shows the stored comment. */
   draft: string | null;
+  /**
+   * The action the draft started under: the decision's action when the owner began typing, null when the item
+   * was undecided. Undefined while there is no draft.
+   */
+  draftAction?: string | null;
   ondraft: (text: string | null) => void;
   onchange: (change: DecisionChange) => void;
 }
@@ -74,11 +79,14 @@ export function groupItems(review: StoredReview): ItemGroup[] {
     .filter((group) => group.items.length > 0);
 }
 
-/** Mixed reviews use the same report-relative order for the list, initial selection and decision positions. */
+/** The list, the initial selection, Next undecided and the "N of M" position all follow the grouped order. */
 export function decisionsInListOrder(review: StoredReview): ReviewDecisionItem[] {
-  return review.request.items.some((item) => item.type === "report")
-    ? groupItems(review).flatMap((group) => group.items)
-    : decisionItems(review);
+  return groupItems(review).flatMap((group) => group.items);
+}
+
+/** Whether two comment texts say the same thing to the daemon: blank comments are all alike, others compare verbatim. */
+export function sameComment(left: string, right: string): boolean {
+  return !left.trim() && !right.trim() ? true : left === right;
 }
 
 export function actionLabel(item: ReviewDecisionItem, actionId: string): string {

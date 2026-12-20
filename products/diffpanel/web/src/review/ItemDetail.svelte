@@ -11,7 +11,7 @@
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, decisionsInListOrder, itemThread, nextOpen } from "./model";
 
-  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick, back }: {
+  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, draftAction, ondraft, onchange, onpick, back }: {
     review: StoredReview;
     item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
@@ -23,6 +23,7 @@
     busy: boolean;
     error: string | null;
     draft: string | null;
+    draftAction?: string | null;
     ondraft: (text: string | null) => void;
     onchange: (change: DecisionChange) => void;
     onpick: (itemId: string) => void;
@@ -146,7 +147,7 @@
     {#if stale && !locked}
       <p class="xs muted">Decide anyway below. The decision is marked as made on stale evidence.</p>
     {/if}
-    <DecisionBar {item} {decision} {stale} {locked} {busy} {error} {draft} {ondraft} {onchange} />
+    <DecisionBar {item} {decision} {stale} {locked} {busy} {error} {draft} {draftAction} {ondraft} {onchange} />
     {#if !locked && nextId}
       <div class="row xs">
         <span class="grow"></span>
@@ -160,7 +161,9 @@
   .detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 100%; }
   header { display: grid; gap: 7px; }
   h2 { font-size: 19px; line-height: 1.3; }
+  /* The title takes focus when an item opens. Keyboard users keep a visible ring; a mouse click shows none. */
   h2:focus { outline: none; }
+  h2:focus-visible { outline: 2px solid var(--dp-accent); outline-offset: 3px; border-radius: 4px; }
   .wrap { flex-wrap: wrap; }
   .body { display: grid; gap: 10px; }
   .summary { color: var(--dp-fg); white-space: pre-line; }

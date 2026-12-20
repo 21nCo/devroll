@@ -384,7 +384,7 @@ describe("decision bar", () => {
     expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
     await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
     await waitFor(() => expect(count("decided")).toBe("0"));
-    expect(box().value).toBe("");
+    expect(box().value).toBe("Saved while away.");
   });
 
   it("leaves focus in the comment box when the owner types while a clear is sent", async () => {
@@ -492,5 +492,510 @@ describe("decision client", () => {
     const client = createReviewClient(fetcher as unknown as typeof fetch, () => { throw new Error("No streams in this test"); });
     await expect(client.applyDecision("sample-review", 2, { type: "clear", itemId: "one" }))
       .rejects.toMatchObject({ status: 400, code: "comment_required" });
+  });
+});
+
+/** The review with one more decision (or the same decision changed), as the daemon would store it after its event `cursor`. */
+function decide(review: StoredReview, itemId: string, actionId: string, cursor: number, comment?: string): StoredReview {
+  const result = reduceReviewDecisions(review.request, review.decisions, {
+    type: review.decisions.decisions.some((entry) => entry.itemId === itemId) ? "change" : "decide",
+    itemId, actionId, decidedAt: `2026-12-17T10:00:${String(cursor).padStart(2, "0")}.000Z`, ...(comment === undefined ? {} : { comment }),
+  });
+  if (!result.ok) throw new Error(result.reason);
+  return { ...review, decisions: result.decisions, cursor };
+}
+
+function without(review: StoredReview, itemId: string, cursor: number): StoredReview {
+  const result = reduceReviewDecisions(review.request, review.decisions, { type: "clear", itemId });
+  if (!result.ok) throw new Error(result.reason);
+  return { ...review, decisions: result.decisions, cursor };
+}
+
+function submitted(review: StoredReview, cursor: number): StoredReview {
+  const result = reduceReviewDecisions(review.request, review.decisions, { type: "submit", submittedAt: "2026-12-17T11:00:00.000Z" });
+  if (!result.ok) throw new Error(result.reason);
+  return { ...review, decisions: result.decisions, cursor };
+}
+
+/** A Shell over a daemon whose reads and answers the test releases by hand. */
+function heldShell(first: StoredReview) {
+  const reads: ((review: StoredReview) => void)[] = [];
+  const writes: ((answer: ReviewDecisions & { cursor?: number }) => void)[] = [];
+  let holding = false;
+  let current = first;
+  let wake!: () => void;
+  const client: ReviewClient & DecisionClient = {
+    listReviews: vi.fn(async () => []),
+    getReview: vi.fn(() => (holding ? new Promise<StoredReview | null>((resolve) => reads.push(resolve)) : Promise.resolve(current))),
+    watch: vi.fn((_reviewId, _cursor, handlers) => {
+      wake = () => handlers.onevent({ kind: "reopened", itemId: null, sequence: 9, reviewId: first.request.reviewId, revision: 2, createdAt: CREATED });
+      return () => undefined;
+    }),
+    applyDecision: vi.fn(() => new Promise<ReviewDecisions & { cursor?: number }>((resolve) => writes.push(resolve))),
+  };
+  return {
+    client, reads, writes,
+    /** From here every read waits for the test. */
+    hold: () => { holding = true; },
+    /** Reads answer at once with this snapshot. */
+    serve: (review: StoredReview) => { holding = false; current = review; },
+    /** The daemon's stream announces a change: the page reads again. */
+    wake: () => wake(),
+    reads_: () => vi.mocked(client.getReview).mock.calls.length,
+  };
+}
+
+async function openShell(shell: ReturnType<typeof heldShell>, review: StoredReview) {
+  history.replaceState(null, "", reviewPath(review.request.reviewId));
+  render(Shell, { client: shell.client });
+  await waitFor(() => expect(screen.getByRole("group", { name: /^Decision for/ })).toBeTruthy());
+}
+
+const answerFor = (review: StoredReview) => ({ ...review.decisions, cursor: review.cursor });
+
+/** A decided item is cleared (and the clear answered) while a read that began before the clear is still waiting. */
+async function clearWhileReading() {
+  const decided = decide(stored(), "one", "ship", 3);
+  const cleared = without(decided, "one", 4);
+  const shell = heldShell(decided);
+  await openShell(shell, decided);
+  await fireEvent.click(row("one"));
+  shell.hold();
+  shell.wake();
+  await waitFor(() => expect(shell.reads).toHaveLength(1));
+  await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+  await waitFor(() => expect(shell.writes).toHaveLength(1));
+  shell.writes[0]!(answerFor(cleared));
+  await waitFor(() => expect(count("decided")).toBe("0"));
+  return { decided, cleared, shell };
+}
+
+describe("snapshot and answer ordering", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("does not bring a cleared decision back from a read that started before the clear", async () => {
+    const { decided: before, cleared, shell } = await clearWhileReading();
+    // The read that began before the clear finishes after it, still showing the decision.
+    shell.reads[0]!(before);
+    await waitFor(() => expect(shell.reads).toHaveLength(2));
+    expect(count("decided")).toBe("0");
+    shell.reads[1]!(cleared);
+    await waitFor(() => expect(shell.reads_()).toBeGreaterThanOrEqual(3));
+    expect(count("decided")).toBe("0");
+  });
+
+  it("shows an answer that is newer than a snapshot loaded while it was in flight", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // A read that began before the write lands first, with the older state.
+    shell.serve({ ...base, cursor: 3 });
+    shell.wake();
+    await waitFor(() => expect(shell.reads_()).toBe(2));
+    shell.hold();
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 4)));
+    await waitFor(() => expect(within(row("one")).getByText("Ship it")).toBeTruthy());
+  });
+
+  it("ignores an answer older than a newer snapshot, whichever arrived first", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // Another tab changed the same item afterwards; this tab reads that state first.
+    shell.serve(decide(decide(base, "one", "ship", 4), "one", "drop", 5));
+    shell.wake();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    shell.hold();
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 4)));
+    await waitFor(() => expect(vi.mocked(shell.client.applyDecision).mock.results).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(within(row("one")).getByText("Drop it")).toBeTruthy();
+    expect(within(row("one")).queryByText("Ship it")).toBeNull();
+  });
+
+  it("does not let a late item answer undo a newer submitted state", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    const locked = submitted(decide(base, "one", "ship", 4), 5);
+    shell.serve(locked);
+    shell.wake();
+    await waitFor(() => expect((action("Ship it") as HTMLButtonElement).disabled).toBe(true));
+    shell.hold();
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 4)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((action("Ship it") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("settles a comment draft only once the shown snapshot carries the saved comment", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(row("one"));
+    const box = () => screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(box(), { target: { value: "Keep me." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // A snapshot loads while the save is in flight, so the shell drops the save's answer (it carries no cursor).
+    shell.serve({ ...base, cursor: 4 });
+    shell.wake();
+    await waitFor(() => expect(shell.reads_()).toBe(2));
+    shell.hold();
+    shell.writes[0]!({ ...decide(base, "one", "ship", 5, "Keep me.").decisions });
+    await waitFor(() => expect(shell.reads).toHaveLength(1));
+    // The comment is not on screen yet: the draft stays, so the text is not lost.
+    expect(box().value).toBe("Keep me.");
+    expect(screen.getByRole("button", { name: "Save comment" })).toBeTruthy();
+    shell.reads[0]!(decide(base, "one", "ship", 5, "Keep me."));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull());
+    expect(box().value).toBe("Keep me.");
+  });
+
+  it.each([
+    ["a changed decision", /Drop it/, (review: StoredReview) => decide(review, "one", "drop", 5)],
+    ["a cleared decision", /Clear decision/, (review: StoredReview) => without(review, "one", 5)],
+  ])("drops the agent's progress badge for %s", async (_name, button, next) => {
+    const base = { ...decide(stored(), "one", "ship", 3), progress: [{ itemId: "one", status: "applied" as const, note: null }] };
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(row("one"));
+    expect(screen.getByText("Agent applied this")).toBeTruthy();
+    shell.hold();
+    await fireEvent.click(within(bar()).getByRole("button", { name: button }));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    shell.writes[0]!(answerFor(next(base)));
+    // The reload is still pending, so only the applied answer can have removed the badge.
+    await waitFor(() => expect(screen.queryByText("Agent applied this")).toBeNull());
+  });
+});
+
+describe("decision bar and list edge cases", () => {
+  const box = () => screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+
+  it("asks before saving a draft against a decision another tab changed", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "Fine as it is." } });
+    // Another tab changes the action while the draft is open.
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toContain("started while the decision was Ship it. It is now Drop it");
+    await fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(box().value).toBe("Fine as it is.");
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save with Drop it" }));
+    expect(calls).toEqual([{ type: "change", itemId: "one", actionId: "drop", comment: "Fine as it is." }]);
+  });
+
+  it("asks the same when the chosen action is pressed again with the draft", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "Written for ship." } });
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.click(action("Drop it"));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("button", { name: "Save with Drop it" })).toBeTruthy();
+  });
+
+  it("saves a draft at once when the decision did not move", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "Same action." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls).toEqual([{ type: "change", itemId: "one", actionId: "ship", comment: "Same action." }]));
+  });
+
+  it("scrolls a selected row into view when clearing makes it re-enter the Open filter", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const review = fakeDaemon(base);
+    renderScreen(base, review.client);
+    await fireEvent.click(row("one"));
+    await fireEvent.click(screen.getByRole("button", { name: /^Open \d/ }));
+    expect(list().querySelector('[data-item="one"]')).toBeNull();
+    const scroller = list().querySelector<HTMLElement>(".scroll")!;
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const rect = this === scroller ? { top: 0, bottom: 100 } : (this as HTMLElement).dataset?.item === "one" ? { top: 300, bottom: 340 } : { top: 0, bottom: 0 };
+      return { ...rect, left: 0, right: 0, width: 0, height: rect.bottom - rect.top, x: 0, y: rect.top, toJSON: () => rect } as DOMRect;
+    };
+    try {
+      await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+      await waitFor(() => expect(row("one")).toBeTruthy());
+      await waitFor(() => expect(scroller.scrollTop).toBe(240));
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
+  });
+
+  it("keeps the stored comment in the box after clearing the decision", async () => {
+    const base = decide(stored(), "one", "rework", 3, "Needs the second case.");
+    renderScreen(base, fakeDaemon(base).client);
+    await fireEvent.click(row("one"));
+    expect(box().value).toBe("Needs the second case.");
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(count("decided")).toBe("0"));
+    expect(box().value).toBe("Needs the second case.");
+    // The action that needs a comment can be chosen again without retyping it.
+    await fireEvent.click(action("Rework"));
+    await waitFor(() => expect(count("decided")).toBe("1"));
+  });
+
+  it("does not keep a seeded comment when the clear is refused", async () => {
+    const base = decide(stored(), "one", "ship", 3, "Stored words.");
+    const { client } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    vi.mocked(client.applyDecision).mockRejectedValueOnce(new ApiError(500, "Disk full"));
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not save: Disk full"));
+    expect(box().value).toBe("Stored words.");
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
+  });
+
+  it("numbers an item by its place in the list, which follows the groups", async () => {
+    const review = stored();
+    // The request lists the second group's item between the first group's.
+    const [one, two, three, four] = review.request.items;
+    review.request.items = [one!, three!, two!, four!];
+    renderScreen(review);
+    await fireEvent.click(row("two"));
+    expect(within(screen.getByRole("article")).getByText("2 of 4")).toBeTruthy();
+    await fireEvent.click(row("three"));
+    expect(within(screen.getByRole("article")).getByText("3 of 4")).toBeTruthy();
+  });
+
+  it("keeps a failed save with its item while the owner looks at another one", async () => {
+    const review = stored();
+    let fail!: (failure: Error) => void;
+    const client: DecisionClient = { applyDecision: vi.fn(() => new Promise<ReviewDecisions>((_resolve, reject) => (fail = reject))) };
+    renderScreen(review, client);
+    await fireEvent.click(action("Ship it"));
+    await fireEvent.click(row("two"));
+    fail(new ApiError(500, "Disk full"));
+    await waitFor(() => expect(vi.mocked(client.applyDecision)).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.click(row("one"));
+    expect(screen.getByRole("alert").textContent).toContain("Could not save: Disk full");
+    // The error stays with its item through another round trip, until that item is tried again.
+    await fireEvent.click(row("two"));
+    await fireEvent.click(row("one"));
+    expect(screen.getByRole("alert").textContent).toContain("Could not save: Disk full");
+    vi.mocked(client.applyDecision).mockImplementation(() => new Promise<ReviewDecisions>(() => undefined));
+    await fireEvent.click(action("Ship it"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("saves a comment edit that only changes its leading or trailing whitespace", async () => {
+    const base = decide(stored(), "one", "ship", 3, "Note");
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
+    await fireEvent.input(box(), { target: { value: "  Note" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls).toEqual([{ type: "change", itemId: "one", actionId: "ship", comment: "  Note" }]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull());
+    expect(box().value).toBe("  Note");
+  });
+
+  it("does not offer a save for a blank edit of a blank comment", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    renderScreen(base, fakeDaemon(base).client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "   " } });
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
+  });
+});
+
+describe("review round fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+  const box = () => screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+
+  it("shows a read taken after a saved change even when its cursor is lower (a restored store)", async () => {
+    const before = decide(stored(), "one", "ship", 5);
+    const shell = heldShell(before);
+    await openShell(shell, before);
+    shell.hold();
+    shell.wake();
+    await waitFor(() => expect(shell.reads).toHaveLength(1));
+    // The first read comes from a store that counts from a lower cursor; the page reads once more and then shows it.
+    shell.reads[0]!({ ...stored(), cursor: 2 });
+    await waitFor(() => expect(shell.reads).toHaveLength(2));
+    expect(count("decided")).toBe("1");
+    shell.reads[1]!({ ...stored(), cursor: 2 });
+    await waitFor(() => expect(count("decided")).toBe("0"));
+  });
+
+  it("does not let a late item answer undo an answer without a cursor that was shown after it was sent", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    await fireEvent.click(screen.getByRole("button", { name: /^Accept the rest as recommended/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Accept \d/ }));
+    await waitFor(() => expect(shell.writes).toHaveLength(2));
+    const rest = reduceReviewDecisions(base.request, base.decisions, { type: "accept-rest", decidedAt: CREATED });
+    if (!rest.ok) throw new Error(rest.reason);
+    shell.hold();
+    shell.writes[1]!(rest.decisions);
+    await waitFor(() => expect(count("decided")).toBe("4"));
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 4)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(count("decided")).toBe("4");
+  });
+
+  it("keeps a draft begun on an undecided item marked as such through later keystrokes", async () => {
+    const base = stored();
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.input(box(), { target: { value: "Written before any decision." } });
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.input(box(), { target: { value: "Written before any decision.!" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toContain("started while the decision was not made");
+  });
+
+  it("does not ask about a change this tab made itself while the owner kept typing", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "X" } });
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(action("Drop it"));
+    await fireEvent.input(box(), { target: { value: "Xy" } });
+    release();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls.at(-1)).toEqual({ type: "change", itemId: "one", actionId: "drop", comment: "Xy" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks again when the action changes once more while the confirmation is open, and keeps focus in the box", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "Words." } });
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(screen.getByRole("button", { name: "Save with Drop it" })).toBeTruthy();
+    await rerender({ review: decide(decide(base, "one", "drop", 4), "one", "rework", 5, "Stored.") });
+    await fireEvent.input(box(), { target: { value: "Words, again." } });
+    // The prompt was for Drop it: it does not authorise Rework.
+    expect(screen.queryByRole("button", { name: "Save with Rework" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("button", { name: "Save with Rework" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(document.activeElement).toBe(box());
+  });
+});
+
+describe("review round 2 fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("does not roll back a change accepted while the second read was in flight", async () => {
+    const { decided, cleared, shell } = await clearWhileReading();
+    // The first read is older than the clear, so the page reads again; the owner decides again before that read ends.
+    shell.reads[0]!(decided);
+    await waitFor(() => expect(shell.reads).toHaveLength(2));
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(2));
+    shell.writes[1]!(answerFor(decide(cleared, "one", "ship", 5)));
+    await waitFor(() => expect(count("decided")).toBe("1"));
+    shell.reads[1]!(cleared);
+    await waitFor(() => expect(shell.reads).toHaveLength(3));
+    expect(count("decided")).toBe("1");
+  });
+
+  it("keeps a draft begun under a newer decision when an older save settles", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // Another tab changes the action to Drop; this tab shows it before its own save answers.
+    shell.serve(decide(decide(base, "one", "ship", 3), "one", "drop", 4));
+    shell.wake();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(box, { target: { value: "Under drop." } });
+    shell.hold();
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 3)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    // The draft began under Drop it, the decision still is Drop it: no confirmation.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(vi.mocked(shell.client.applyDecision).mock.calls.at(-1)![2]).toMatchObject({ type: "change", actionId: "drop", comment: "Under drop." });
+  });
+});
+
+describe("review round 3 fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("keeps a draft begun after a save was sent under the decision shown then, when that save settles", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(row("one"));
+    await fireEvent.click(action("Drop it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // Another tab sets Rework (with a comment, which the page shows) before this tab's Drop save answers.
+    shell.serve(decide(base, "one", "rework", 4, "Rework words."));
+    shell.wake();
+    await waitFor(() => expect(within(row("one")).getByText("Rework")).toBeTruthy());
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(box, { target: { value: "Written under rework." } });
+    // The Drop save wins on the daemon; the page then shows Drop with the blank comment the save sent.
+    shell.serve(decide(base, "one", "drop", 5));
+    shell.wake();
+    shell.writes[0]!(answerFor(decide(base, "one", "drop", 5)));
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    // The words were written for Rework: saving them under Drop asks first.
+    expect(screen.getByRole("alert").textContent).toContain("started while the decision was Rework");
+  });
+
+  it("does not ask about a change this tab made when the draft was begun while that save was in flight", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(action("Drop it"));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Comment for the agent" }), { target: { value: "Typed during the save." } });
+    release();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls.at(-1)).toEqual({ type: "change", itemId: "one", actionId: "drop", comment: "Typed during the save." }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

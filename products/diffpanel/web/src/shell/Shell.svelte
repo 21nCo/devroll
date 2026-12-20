@@ -157,6 +157,13 @@
     retryingOlderSnapshot?: boolean;
     checking?: { revision: number; folderGeneration: number; promise: Promise<void>; token: object };
     pendingBasis?: CheckedBasis;
+    /**
+     * The newest store event cursor of any state this page accepted for the review, from a snapshot or a decision
+     * answer. Anything carrying an older cursor is older than what the page shows, whatever order it arrived in.
+     */
+    cursor?: number;
+    /** The load count after the last answer without a cursor was shown; an older request cannot be ordered against it. */
+    unorderedLoad?: number;
   }
   let active: Active | null = null;
   // A check whose evidence a matching guarded Submit has replaced still reloads the snapshot, but shows no details.
@@ -200,6 +207,7 @@
     target.retryingOlderSnapshot = false;
     let failed = false;
     let triedCatchUp = false;
+    let triedNewer = false;
     try {
       if (target.closed) return false;
       do {
@@ -207,6 +215,7 @@
         try {
           const write = untrack(() => writes.get(target.reviewId));
           const pendingBasis = target.pendingBasis;
+          const floor = target.cursor;
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return false;
           if (latest && behindList(latest)) {
@@ -220,9 +229,19 @@
             target.retryingOlderSnapshot = true;
             throw new Error("The review list shows a newer revision. Retrying…");
           }
+          // The second read is shown even with a lower cursor, unless a change was accepted while it was in flight.
+          if (latest && target.cursor !== undefined && latest.cursor < target.cursor && (!triedNewer || target.cursor !== floor)) {
+            // This read started before a change the page already accepted (a Clear, a Submit) and finished after it.
+            // Showing it would bring the older state back, so read again. The second read starts after the accepted
+            // change, so it is shown even with a lower cursor (a store restored from a backup counts from a lower one).
+            triedNewer = true;
+            target.again = true;
+            continue;
+          }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
           target.snapshotRetry.delay = RETRY_MIN_MS;
+          if (latest && typeof latest.cursor === "number") target.cursor = latest.cursor;
           showSnapshot(latest);
           if (pendingBasis && target.pendingBasis === pendingBasis) {
             target.pendingBasis = undefined;
@@ -328,6 +347,13 @@
     return listing;
   }
 
+  /** Changing or clearing a decision deletes the item's agent progress in storage: the shown copy drops it with the decision. */
+  function progressAfter(current: StoredReview, answer: ReviewDecisions): StoredReview["progress"] {
+    const after = new Map(answer.decisions.map((decision) => [decision.itemId, JSON.stringify(decision)]));
+    const dropped = new Set(current.decisions.decisions.filter((decision) => after.get(decision.itemId) !== JSON.stringify(decision)).map(({ itemId }) => itemId));
+    return dropped.size ? current.progress.filter(({ itemId }) => !dropped.has(itemId)) : current.progress;
+  }
+
   /** A decision's answer shows at once; the reload after it settles any change that raced with it. */
   function applied(next: DecisionAnswer) {
     const started = answeredAt.get(next);
@@ -338,10 +364,20 @@
     }
     const target = started.target;
     // The cursor and the basis check describe the response, not the decisions document, which stays strict.
-    const { basisCheck: checked, cursor: _cursor, ...answer } = next;
-    if (started.load === loadCount) {
-      showSnapshot({ ...review, decisions: answer });
+    const { basisCheck: checked, cursor, ...answer } = next;
+    // With a cursor, the answer shows when it is newer than every state accepted so far, even if a snapshot loaded
+    // while it was in flight; an older answer (a late item answer after a newer Submit) is ignored. An answer with no
+    // cursor, or the same cursor as the shown state, shows only when no snapshot loaded meanwhile.
+    const quiet = started.load === loadCount;
+    // An answer with no cursor (a report receipt) that was applied after this one was requested may be newer than it,
+    // and its place in the order is unknown, so the answer then falls back to the no-snapshot-meanwhile rule.
+    const ordered = typeof cursor === "number" && target.cursor !== undefined && started.load >= (target.unorderedLoad ?? 0);
+    const newest = !ordered ? quiet : cursor > target.cursor! || (cursor === target.cursor && quiet);
+    if (newest) {
+      showSnapshot({ ...review, decisions: answer, progress: progressAfter(review, answer) });
       loadCount += 1;
+      if (typeof cursor === "number") target.cursor = Math.max(target.cursor ?? cursor, cursor);
+      else target.unorderedLoad = loadCount;
     }
     // The checked details describe the checkout that was current when the answer was requested.
     const pendingBasis = checked && (answer.state !== "open" || started.folderGeneration === folderGeneration)
