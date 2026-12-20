@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ReportLink, ReviewBundle, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+  import type { ReportLink, ReviewBundle, ReviewDecision, ReviewReportItem, ReviewRequestItem } from "diffpanel";
   import { tick, type Snippet } from "svelte";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
@@ -8,7 +8,7 @@
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls }: {
+  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, includes, decisions }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -20,6 +20,10 @@
     navigate?: (link: ReportLink, from: string) => void;
     receiptControls?: ReceiptControls;
     decisionControls?: RenderContext["decisionControls"];
+    /** Export mode: whether the file holds an item; links to other items stay text. */
+    includes?: RenderContext["includes"];
+    /** Export mode: the decisions at export time. */
+    decisions?: RenderContext["decisions"];
   } = $props();
 
   setRenderContext({
@@ -29,6 +33,8 @@
     get navigate() { return navigate; },
     get receiptControls() { return mode === "app" ? receiptControls : undefined; },
     get decisionControls() { return mode === "app" ? decisionControls : undefined; },
+    get includes() { return mode === "export" ? includes : undefined; },
+    get decisions() { return mode === "export" ? decisions : undefined; },
   });
 
   const titleId = $props.id();
@@ -54,7 +60,7 @@
 <article class="report" id={anchorId(item.id)} aria-labelledby={titleId} data-report={item.id} bind:this={article}>
   <header>
     <div class="row xs muted meta">
-      {#if bundle && mode === "app"}
+      {#if bundle}
         <Breadcrumbs {bundle} {item} {items} />
       {:else}
         <span class="eyebrow">Report</span>

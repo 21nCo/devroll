@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 
 // `diffpanel serve` serves index.html for the review, item and schema routes, and files under /assets only.
 export default defineConfig({
-  plugins: [svelte(), svelteTesting()],
+  plugins: [svelte()],
   base: "/",
   build: {
     assetsDir: "assets",
@@ -12,5 +12,19 @@ export default defineConfig({
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
   },
-  test: { environment: "jsdom", include: ["src/**/*.test.ts"] },
+  test: {
+    projects: [
+      {
+        extends: true,
+        // Svelte's browser build and client-compiled components, as in the page.
+        plugins: [svelteTesting()],
+        test: { name: "client", environment: "jsdom", include: ["src/**/*.test.ts"], exclude: ["src/export/**"] },
+      },
+      {
+        extends: true,
+        // Server-compiled components in Node.js, as the HTML export renders them.
+        test: { name: "server", environment: "node", include: ["src/export/**/*.test.ts"] },
+      },
+    ],
+  },
 });

@@ -1,4 +1,4 @@
-import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReportReceipt, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
+import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, type ReportReceipt, type ReviewDecision, type ReviewReportItem, type ReviewRequestItem } from "diffpanel";
 import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { ReportChange } from "../lib/api";
@@ -72,6 +72,10 @@ export interface RenderContext {
   readonly receiptControls?: ReceiptControls;
   /** App mode: reads and updates the same item decision shown in the list. */
   readonly decisionControls?: (itemId: string) => DecisionControls;
+  /** Export mode: whether the file holds an item. A link to any other item stays plain text, as there is nothing to open. */
+  readonly includes?: (itemId: string) => boolean;
+  /** Export mode: the decisions at export time, shown by the decision blocks. */
+  readonly decisions?: ReadonlyMap<string, ReviewDecision>;
 }
 
 const KEY = Symbol("diffpanel-report-render");
@@ -79,9 +83,9 @@ export const setRenderContext = (context: RenderContext): RenderContext => setCo
 export const getRenderContext = (): RenderContext => getContext<RenderContext>(KEY);
 
 /** The link's address in a live review or a static report document. */
-export function linkHref(link: ReportLink, reviewId?: string): string | undefined {
+export function linkHref(link: ReportLink, reviewId?: string, includes?: (itemId: string) => boolean): string | undefined {
   if (link.url !== undefined) return safeHref(link.url);
-  if (link.to === undefined) return undefined;
+  if (link.to === undefined || includes?.(link.to) === false) return undefined;
   if (reviewId !== undefined) return reviewPath(reviewId, { itemId: link.to, anchor: link.at });
   return `#${anchorId(link.to, link.at)}`;
 }

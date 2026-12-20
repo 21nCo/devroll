@@ -11,7 +11,7 @@
     children: Snippet;
   } = $props();
   const context = getRenderContext();
-  const href = $derived(link ? linkHref(link, context.reviewId) : undefined);
+  const href = $derived(link ? linkHref(link, context.reviewId, context.includes) : undefined);
   const external = $derived(link?.url !== undefined);
 
   function follow(event: MouseEvent) {
