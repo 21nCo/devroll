@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { evidenceSchema, httpUrl, sourceSchema, text, timestamp } from "./fields.js";
+import { checkScreenshotRefLimit, httpUrl, itemEvidenceSchema, sourceSchema, text, timestamp } from "./fields.js";
 import {
   bundleSchema,
   checkReportReferences,
@@ -46,7 +46,7 @@ const decisionItemSchema = z.strictObject({
   proposal: text.optional(),
   badges: z.array(text).optional(),
   meta: z.array(z.strictObject({ label: text, value: text })).optional(),
-  evidence: z.array(evidenceSchema).optional(),
+  evidence: z.array(itemEvidenceSchema).optional(),
   related: z.array(sourceSchema).optional(),
   links: z.array(z.strictObject({ target: text, kind: text })).optional(),
   actions: z.array(actionSchema).min(2).max(5),
@@ -159,6 +159,10 @@ function checkReferences(request: ReviewRequest, report: ReportIssue): void {
   });
 
   checkReportReferences(request.items, request.bundle, report);
+
+  checkScreenshotRefLimit(request.items.flatMap((item, itemIndex) => !isDecisionItem(item) ? [] :
+    (item.evidence ?? []).flatMap((entry, entryIndex) => entry.type !== "screenshots" ? [] :
+      [{ block: entry, path: ["items", itemIndex, "evidence", entryIndex] }])), report);
 
   request.visuals?.forEach((visual, index) => {
     const path = ["visuals", index];

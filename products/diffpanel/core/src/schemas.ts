@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { screenshotsSchema } from "./review/fields.js";
 
 export const reviewScopeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("worktree"), baseRef: z.string(), baseSha: z.string() }),
@@ -104,6 +105,10 @@ export const chapterSchema = z.object({
   diagramItemRefs: z.array(z.string().min(1)).optional(),
   itemRefs: z.array(z.string().min(1)).default([]),
   keyChanges: z.array(keyChangeSchema).default([]),
+  /** Before/after screenshots of the hunks this chapter explains. */
+  visuals: z.array(screenshotsSchema).optional(),
+  /** Why a chapter that changes the interface has no screenshots. Excludes `visuals`. */
+  visualsOmissionReason: z.string().trim().min(1).optional(),
 });
 
 export const focusAreaSchema = z.object({
