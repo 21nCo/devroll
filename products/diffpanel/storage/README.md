@@ -24,6 +24,9 @@ or newer.
 `AssetStore` keeps PNG, JPEG and WebP images (at most 10 MB and 8000 px per side;
 no SVG or animated images) at `<home>/assets/sha256/<2 hex>/<64 hex>.<ext>`, with a
 row for each in `<home>/assets.sqlite`. The ref is `sha256:` and the hash of the
-bytes, so adding the same bytes again returns the same ref and writes nothing.
-`getDiff(beforeRef, afterRef)` computes a PNG mask of the changed pixels and a
-change score once, and reads the stored result on later calls.
+bytes, so adding the same bytes again returns the same ref and keeps one file (a
+missing file is written again). `getDiff(beforeRef, afterRef)` computes a PNG mask
+of the changed pixels and a change score once, and reads the stored result on later
+calls; requests for one pair in the same process share one computation. A pair that
+covers more than 25 million pixels is kept but not diffed (`diff-too-large`), and
+pixel data is checked when a diff is computed.
