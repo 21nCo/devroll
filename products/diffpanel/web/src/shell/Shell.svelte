@@ -1,11 +1,19 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
-  import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
-  import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
+  import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
+  import { setHostTools, type EditorBridge } from "../open-in/model";
+  import type { HostClient } from "../settings/api";
+  import { citedRepositories } from "../settings/repositories";
+  import { HostSession } from "../settings/session.svelte";
+  import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
+  import { standaloneReport } from "../reports/standalone/model";
+  import ExportSheet from "../export/sheet/ExportSheet.svelte";
+  import type { ExportChoice } from "../export/sheet/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
@@ -18,11 +26,31 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>; now?: Date } = $props();
+  let { client, now, hostClient, editorBridge }: {
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient>;
+    now?: Date;
+    hostClient?: HostClient;
+    editorBridge?: EditorBridge;
+  } = $props();
+  const hostSession = $derived(hostClient && new HostSession(hostClient, folderChanged));
+  let settingsOpen = $state(false);
+  function openSettings() {
+    settingsOpen = true;
+    void hostSession?.refreshHost();
+    // Settings lists the host's checkouts even from the review list, where no review has loaded them yet.
+    void hostSession?.refreshFolders();
+  }
+  setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
-  const answeredAt = new WeakMap<object, { target: Active | null; load: number }>();
+  // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
+  let folderGeneration = $state(0);
+  const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
+  // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
+  // check at the new generation before a decision can be written. This outlives navigation and covers a save whose
+  // reply arrives after the review is no longer shown.
+  const checkedGeneration = new SvelteMap<string, number>();
   type WritePhase = "report" | "submit" | "refresh-after-submit";
   const writes = new SvelteMap<string, { revision: number; phase: WritePhase }>();
 
@@ -31,7 +59,7 @@
     phaseFor: (change: Change) => WritePhase | undefined,
   ) {
     return async (id: string, revision: number, change: Change) => {
-      const before = { target: active, load: loadCount };
+      const before = { target: active, load: loadCount, folderGeneration };
       const phase = phaseFor(change);
       const pending = phase && { revision, phase };
       if (pending) writes.set(id, pending);
@@ -55,7 +83,13 @@
   });
 
   let mainPane = $state<HTMLElement | null>(null);
-  let route = $state<Route>(parseRoute(location.pathname));
+  const currentRoute = () => parseRoute(location.pathname, location.hash);
+  let route = $state<Route>(currentRoute());
+  // An item entry remembers the report it came from and how many history entries ago it was.
+  // Same-report anchor hops retain that origin without collapsing the browser's Back/Forward history.
+  // Opening a series instance goes to another review: `fromReview` and `title` then name the report left behind.
+  type ItemReturn = { itemId: string; steps: number; fromReview?: string; title?: string };
+  let itemReturn = $state<ItemReturn | null>(history.state?.diffpanelItemReturn ?? null);
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
   let listError = $state<string | null>(null);
@@ -68,7 +102,23 @@
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
   let json = $state(false);
+  /** The report on screen, as the review screen reports it. */
+  let shownReport = $state<string>();
+  /** The open export sheet: the review and report it was opened on stay what it exports while the review refreshes behind it. */
+  let exporting = $state<{ initial: ExportChoice; opener: HTMLElement; review: StoredReview; reportId?: string } | null>(null);
   let barHeight = $state(56);
+
+  /** Opens the export sheet, and brings focus back to what opened it when it closes. */
+  function openExport(initial: ExportChoice, opener: HTMLElement) {
+    if (review) exporting = { initial, opener, review: $state.snapshot(review) as StoredReview, reportId: shownReport };
+  }
+  function closeExport() {
+    const opener = exporting?.opener;
+    exporting = null;
+    void tick().then(() => {
+      if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+    });
+  }
 
   const activeId = $derived(route.kind === "review" ? route.reviewId : null);
   const writePhase = $derived.by(() => {
@@ -80,6 +130,20 @@
   const reportWriting = $derived(writePhase === "report");
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const hidden = () => document.visibilityState === "hidden";
+  /** Basis details checked for one snapshot of a review, at one checkout generation. */
+  type CheckedBasis = { snapshot: ReviewDecisions; checked: ReviewBasisCheck; folderGeneration: number };
+
+  function behindList({ request }: StoredReview): boolean {
+    const listed = reviews.find((entry) => entry.reviewId === request.reviewId);
+    return listed !== undefined && listed.revision > request.revision;
+  }
+  const reviewBehindList = $derived(review !== null && behindList(review));
+
+  interface Retry {
+    timer: ReturnType<typeof setTimeout> | null;
+    delay: number;
+  }
+  const newRetry = (): Retry => ({ timer: null, delay: RETRY_MIN_MS });
 
   /** The routed review: one load at a time, retried with backoff after a failure, and its event stream. */
   interface Active {
@@ -88,12 +152,38 @@
     loading: Promise<boolean> | null;
     again: boolean;
     stop: (() => void) | null;
-    retry: ReturnType<typeof setTimeout> | null;
-    delay: number;
-    checking?: { revision: number; promise: Promise<void> };
-    pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
+    snapshotRetry: Retry;
+    streamRetry: Retry;
+    retryingOlderSnapshot?: boolean;
+    checking?: { revision: number; folderGeneration: number; promise: Promise<void>; token: object };
+    pendingBasis?: CheckedBasis;
   }
   let active: Active | null = null;
+  // A check whose evidence a matching guarded Submit has replaced still reloads the snapshot, but shows no details.
+  const supersededChecks = new WeakSet<object>();
+
+  /** Details describe one snapshot: its revision, state, submission time and ordered stale items. */
+  function matchesBasisSnapshot(shown: ReviewDecisions, checked: ReviewDecisions) {
+    return shown.revision === checked.revision && shown.state === checked.state &&
+      shown.submittedAt === checked.submittedAt && matchesStale(shown.stale, checked.stale);
+  }
+
+  /** Shows a snapshot, dropping details and unchecked reasons that belong to a different one. */
+  function showSnapshot(latest: StoredReview | null) {
+    if (!review || !latest || !matchesBasisSnapshot(latest.decisions, review.decisions)) {
+      basisCheck = undefined;
+      basisError = undefined;
+    }
+    review = latest;
+  }
+
+  /** Gives a guarded Submit's check precedence over an in-flight re-check of the same snapshot. */
+  function showSubmitBasis(target: Active, { checked, folderGeneration: generation }: CheckedBasis) {
+    if (target.checking) supersededChecks.add(target.checking.token);
+    basisCheck = checked;
+    basisError = undefined;
+    if (review) checkedGeneration.set(review.request.reviewId, Math.max(checkedGeneration.get(review.request.reviewId) ?? 0, generation));
+  }
 
   function reload(target: Active | null = active) {
     if (!target || target.closed) return;
@@ -106,40 +196,45 @@
   }
 
   async function load(target: Active) {
-    if (target.retry) clearTimeout(target.retry);
-    target.retry = null;
+    cancelRetry(target.snapshotRetry);
+    target.retryingOlderSnapshot = false;
     let failed = false;
+    let triedCatchUp = false;
     try {
       if (target.closed) return false;
       do {
         target.again = false;
         try {
           const write = untrack(() => writes.get(target.reviewId));
+          const pendingBasis = target.pendingBasis;
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return false;
+          if (latest && behindList(latest)) {
+            // The list can see a publish while a review request is in flight. If the store stays behind, yield.
+            if (!triedCatchUp) {
+              triedCatchUp = true;
+              target.again = true;
+              continue;
+            }
+            target.again = false;
+            target.retryingOlderSnapshot = true;
+            throw new Error("The review list shows a newer revision. Retrying…");
+          }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
-          const previous = review;
-          const sameRevision = latest?.request.revision === previous?.request.revision;
-          if (!sameRevision || (previous?.decisions.state === "submitted" && latest?.decisions.state === "open")) {
-            basisCheck = undefined;
-            basisError = undefined;
-          }
-          review = latest;
-          const pendingBasis = target.pendingSubmittedBasis;
-          target.pendingSubmittedBasis = undefined;
-          if (pendingBasis && latest?.request.revision === pendingBasis.revision && latest.decisions.state === "submitted" &&
-            latest.decisions.submittedAt === pendingBasis.submittedAt && matchesStale(latest.decisions.stale, pendingBasis.stale)) {
-            basisCheck = pendingBasis.checked;
-            basisError = undefined;
+          target.snapshotRetry.delay = RETRY_MIN_MS;
+          showSnapshot(latest);
+          if (pendingBasis && target.pendingBasis === pendingBasis) {
+            target.pendingBasis = undefined;
+            if (latest && (pendingBasis.snapshot.state !== "open" || pendingBasis.folderGeneration === folderGeneration) &&
+              matchesBasisSnapshot(latest.decisions, pendingBasis.snapshot)) {
+              showSubmitBasis(target, pendingBasis);
+            }
           }
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
-          if (latest) {
-            target.delay = RETRY_MIN_MS;
-            openStream(target, latest.cursor);
-          }
+          if (latest) openStream(target, latest.cursor);
         } catch (error) {
           if (target.closed) return false;
           failed = true;
@@ -150,33 +245,45 @@
     } finally {
       target.loading = null;
     }
-    if (failed) scheduleRetry(target);
+    if (failed) scheduleRetry(target, target.snapshotRetry);
     return !failed;
   }
 
-  function scheduleRetry(target: Active) {
-    if (target.closed || target.retry) return;
-    target.retry = setTimeout(() => reload(target), target.delay);
-    target.delay = Math.min(target.delay * 2, RETRY_MAX_MS);
+  function cancelRetry(retry: Retry) {
+    if (retry.timer !== null) clearTimeout(retry.timer);
+    retry.timer = null;
+  }
+
+  function scheduleRetry(target: Active, retry: Retry) {
+    if (target.closed || retry.timer !== null) return;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      // A load already in flight or waiting on snapshot backoff can supply the reconnect cursor.
+      if (target.loading || target.snapshotRetry.timer !== null) return;
+      reload(target);
+    }, retry.delay);
+    retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
   }
 
   // Each event reloads the review. A hidden tab holds no stream, so open tabs never use up the browser's
   // connections to the daemon; the tab reloads and resumes from the new cursor when it is shown again.
   function openStream(target: Active, cursor: number) {
-    if (target.stop || target.closed || hidden()) return;
+    // A list refresh can load a newer snapshot while the stream is still waiting to reconnect.
+    if (target.stop || target.closed || target.streamRetry.timer !== null || hidden()) return;
     target.stop = client.watch(target.reviewId, cursor, {
       onevent(event) {
-        reload(target);
+        if (!target.retryingOlderSnapshot) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
       },
       onstatus(status) {
         if (target.closed) return;
         stream = status;
+        if (status === "live") target.streamRetry.delay = RETRY_MIN_MS;
         // The browser gave up on the stream (for example a 503 while the daemon restarts): drop it and load
         // a fresh snapshot after a backoff, which opens a new stream from its cursor.
         if (status === "offline") {
           closeStream(target);
-          scheduleRetry(target);
+          scheduleRetry(target, target.streamRetry);
         }
       },
     });
@@ -190,8 +297,9 @@
   /** Reloads the routed review when the list shows a revision it has not loaded, or its last load did not succeed. */
   function syncActive() {
     // While a load is in flight, reload() queues one more after it, so a newer revision is never dropped.
-    if (!active) return;
-    const listed = reviews.find((entry) => entry.reviewId === active!.reviewId);
+    const target = active;
+    if (!target || target.snapshotRetry.timer !== null) return;
+    const listed = reviews.find((entry) => entry.reviewId === target.reviewId);
     const behind = !!listed && !!review && review.request.reviewId === listed.reviewId && listed.revision !== review.request.revision;
     if (behind || reviewState === "missing" || reviewState === "error" || reviewError) reload();
   }
@@ -229,28 +337,34 @@
       return active?.reviewId === next.reviewId ? reload(active) : undefined;
     }
     const target = started.target;
-    const { basisCheck: checked, ...answer } = next;
+    // The cursor and the basis check describe the response, not the decisions document, which stays strict.
+    const { basisCheck: checked, cursor: _cursor, ...answer } = next;
     if (started.load === loadCount) {
-      if (review.decisions.state === "submitted" && answer.state === "open") {
-        basisCheck = undefined;
-        basisError = undefined;
-      }
-      review = { ...review, decisions: answer };
+      showSnapshot({ ...review, decisions: answer });
       loadCount += 1;
     }
+    // The checked details describe the checkout that was current when the answer was requested.
+    const pendingBasis = checked && (answer.state !== "open" || started.folderGeneration === folderGeneration)
+      ? { snapshot: answer, checked, folderGeneration: started.folderGeneration }
+      : undefined;
+    // The post-Submit GET can install matching details as it unlocks the sheet.
+    if (pendingBasis) target.pendingBasis = pendingBasis;
     const refreshed = reload(target);
-    if (!checked || !refreshed) return refreshed;
+    if (!pendingBasis || !refreshed) return refreshed;
     return refreshed.then(async (loaded) => {
       if (active !== target || review?.request.revision !== next.revision) return loaded;
+      if (answer.state === "open" && started.folderGeneration !== folderGeneration) return loaded;
       if (!loaded) {
-        if (answer.state === "submitted") {
-          target.pendingSubmittedBasis = { revision: next.revision, submittedAt: answer.submittedAt, stale: answer.stale, checked };
-        }
+        // A failed guarded Submit reload needs an explicit re-check. A submitted review can recover its details on retry.
+        if (answer.state === "open" && target.pendingBasis === pendingBasis) target.pendingBasis = undefined;
         return false;
       }
-      if (matchesStale(review.decisions.stale, answer.stale)) {
-        basisCheck = checked;
-        basisError = undefined;
+      if (matchesBasisSnapshot(review.decisions, answer)) {
+        // A snapshot read that already consumed the evidence installed it or discarded it. A newer check supplies the details.
+        if (target.pendingBasis === pendingBasis) {
+          target.pendingBasis = undefined;
+          showSubmitBasis(target, pendingBasis);
+        }
       } else if (answer.state === "open" && review.decisions.state === "open") {
         // An open guarded Submit is waiting for an updated sheet, so reconcile any newer basis results.
         try {
@@ -263,30 +377,55 @@
     });
   }
 
-  /** Share the page-open and Submit checks when they overlap on the same revision. */
+  /** A saved folder replaces the checkout every shown basis result was computed from. */
+  function folderChanged() {
+    folderGeneration += 1;
+    const target = active;
+    if (!client.recheck || !target || !review || !openWithBases) return;
+    basisCheck = undefined;
+    retryBasis();
+  }
+
+  function retryBasis() {
+    basisError = undefined;
+    void recheck()?.catch(() => {});
+  }
+
+  /** Share the page-open and Submit checks when they overlap on the same revision and checkout. */
   function recheck(): Promise<void> | undefined {
     const target = active;
     const check = client.recheck?.bind(client);
     if (!check || !target || !review || review.request.reviewId !== target.reviewId) return;
     const { reviewId, revision } = review.request;
-    if (target.checking?.revision === revision) return target.checking.promise;
-    const stillShowing = () => active === target && review?.request.revision === revision && review.decisions.state === "open";
+    const generation = folderGeneration;
+    const prior = target.checking;
+    // A check that a guarded Submit superseded shows nothing, so a new one queues behind it.
+    if (prior?.revision === revision && prior.folderGeneration === generation && !supersededChecks.has(prior.token)) return prior.promise;
+    const stillShowing = () => active === target && folderGeneration === generation &&
+      review?.request.revision === revision && review.decisions.state === "open";
+    const token = {};
+    const isCurrentCheck = () => !supersededChecks.has(token);
     const promise = (async () => {
+      // An older check can still persist its stale list. Let it settle before checking the new checkout.
+      await prior?.promise.catch(() => {});
+      if (!stillShowing()) return;
       // Another tab can persist a different stale list between the check and our snapshot GET.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const { decisions, basisCheck: checked } = await check(reviewId, revision);
         if (!stillShowing()) return;
         const loaded = await reload(target);
-        if (!stillShowing()) return;
+        if (!stillShowing() || !isCurrentCheck()) return;
         if (!loaded || !review) throw new Error("Could not load the review after checking its basis.");
-        if (matchesStale(review.decisions.stale, decisions.stale)) {
+        if (matchesBasisSnapshot(review.decisions, decisions)) {
           basisCheck = checked;
           basisError = undefined;
+          checkedGeneration.set(reviewId, generation);
           return;
         }
       }
       throw new Error("The stale items changed while checking their basis.");
     })().catch((failure: unknown) => {
+      if (!isCurrentCheck()) return;
       if (stillShowing()) {
         const conflict = isConflict(failure);
         basisCheck = undefined;
@@ -297,7 +436,7 @@
     }).finally(() => {
       if (target.checking?.promise === promise) target.checking = undefined;
     });
-    target.checking = { revision, promise };
+    target.checking = { revision, folderGeneration: generation, promise, token };
     return promise;
   }
 
@@ -305,29 +444,85 @@
   const openWithBases = $derived(review?.decisions.state === "open" && review.request.items.some((item) =>
     isDecisionItem(item) && item.basis.some(({ kind }) => kind === "git" || kind === "linear")));
   const checkingBasis = $derived(Boolean(client.recheck && openWithBases && !basisCheck && !basisError));
+  const folderCheckPending = $derived(Boolean(client.recheck && openWithBases && review && (checkedGeneration.get(review.request.reviewId) ?? 0) < folderGeneration));
+  // Decisions wait for the result for the saved checkout, including while a save or a failed check is unresolved.
+  const decisionsWaitForBasis = $derived(checkingBasis || folderCheckPending || Boolean(client.recheck && openWithBases && hostSession?.folderSaving));
   $effect(() => {
-    if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
+    if (basisRevision && checkingBasis && !submitting) void untrack(recheck)?.catch(() => {});
   });
+
+  function showRoute(next: Route, restartSchema = false) {
+    const changed = route.kind !== next.kind ||
+      (route.kind === "review" && next.kind === "review" && route.reviewId !== next.reviewId);
+    if (changed || restartSchema) mainPane?.scrollTo?.({ top: 0 });
+    route = next;
+  }
 
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
+    // Refresh the current review in place, keeping the selected item and its history.
+    if (route.kind === "review" && route.reviewId === reviewId) {
+      const path = reviewPath(route.reviewId, route.item);
+      if (location.pathname + location.hash !== path) history.replaceState(history.state, "", path);
+      // Opening the review already shown is an explicit retry for both the snapshot and the stream.
+      if (active) cancelRetry(active.streamRetry);
+      reload();
+      return;
+    }
     const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
-    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at
-    // its top. The main pane scrolls for every page, so a new page starts at its top too.
-    const moved = location.pathname !== path;
-    const again = schema && !moved;
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
-    if (moved || again) mainPane?.scrollTo?.({ top: 0 });
-    // Opening the review already shown loads it again, for example after a failed load.
-    if (reviewId !== null && reviewId === activeId) reload();
-    route = parseRoute(path);
+    itemReturn = null;
+    // The sidebar schema link opens the top, including when a reader is at a schema section.
+    showRoute(parseRoute(path), schema);
+  }
+
+  function openItem(destination: ItemDestination, from: string | null, linked: boolean) {
+    if (route.kind !== "review") return;
+    const { reviewId, item } = route;
+    const path = reviewPath(reviewId, destination);
+    // A bare review URL chooses its default item on load. Preserve the item the owner actually saw.
+    if (!item && from !== null) history.replaceState(null, "", reviewPath(reviewId, { itemId: from }));
+    if (path !== location.pathname + location.search + location.hash) {
+      if (linked && from !== null && from !== destination.itemId) {
+        itemReturn = { itemId: from, steps: 1 };
+      } else if (item?.itemId === destination.itemId && itemReturn) {
+        itemReturn = { ...itemReturn, steps: itemReturn.steps + 1 };
+      } else {
+        itemReturn = null;
+      }
+      // History state is structured-cloned, which rejects a reactive proxy: store a plain copy.
+      history.pushState({ diffpanelItemReturn: itemReturn && { ...itemReturn } }, "", path);
+    }
+    showRoute({ kind: "review", reviewId, item: destination });
+  }
+
+  /** Opens a report of another review, an earlier instance of a series, with Back returning to the report it left. */
+  function openInstance(instance: SeriesInstance, from: { itemId: string; title: string }) {
+    if (route.kind !== "review") return;
+    const destination = { itemId: instance.itemId };
+    itemReturn = { itemId: from.itemId, steps: 1, fromReview: route.reviewId, title: from.title };
+    // A bare review URL chooses its default item on load. Preserve the report the owner was reading.
+    if (!route.item) history.replaceState(null, "", reviewPath(route.reviewId, { itemId: from.itemId }));
+    history.pushState({ diffpanelItemReturn: { ...itemReturn } }, "", reviewPath(instance.reviewId, destination));
+    showRoute({ kind: "review", reviewId: instance.reviewId, item: destination });
+  }
+
+  function backToReport() {
+    if (itemReturn) history.go(-itemReturn.steps);
   }
 
   onMount(() => {
     void loadList();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
-    const onpop = () => (route = parseRoute(location.pathname));
-    const onfocus = () => void loadList();
+    const onpop = (event: PopStateEvent) => {
+      itemReturn = event.state?.diffpanelItemReturn ?? null;
+      showRoute(currentRoute());
+    };
+    const onfocus = () => {
+      void loadList();
+      if (activeId || settingsOpen) void hostSession?.refreshHost();
+      if (activeId) void hostSession?.refreshFolders();
+    };
     const onvisibility = () => {
       if (!active) return;
       if (hidden()) {
@@ -350,6 +545,14 @@
   });
 
   $effect(() => {
+    const session = hostSession;
+    if (session && activeId !== null) untrack(() => {
+      void session.refreshHost();
+      void session.refreshFolders();
+    });
+  });
+
+  $effect(() => {
     const reviewId = activeId;
     if (reviewId === null) {
       untrack(() => {
@@ -359,7 +562,7 @@
       });
       return;
     }
-    const target: Active = { reviewId, closed: false, loading: null, again: false, stop: null, retry: null, delay: RETRY_MIN_MS };
+    const target: Active = { reviewId, closed: false, loading: null, again: false, stop: null, snapshotRetry: newRetry(), streamRetry: newRetry() };
     active = target;
     untrack(() => {
       review = null;
@@ -369,42 +572,72 @@
       basisError = undefined;
       stream = "connecting";
       json = false;
+      exporting = null;
     });
     reload(target);
     return () => {
       target.closed = true;
       closeStream(target);
-      if (target.retry) clearTimeout(target.retry);
+      cancelRetry(target.snapshotRetry);
+      cancelRetry(target.streamRetry);
       if (active === target) active = null;
     };
   });
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
+    schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
-      {#if reviewState === "ready" && review}
+      {#if reviewState === "ready" && review?.request.reviewId === route.reviewId}
         {@const shown = review}
-        <ReviewHeader review={shown} {stream} bind:barHeight>
-          {#snippet actions()}
-            {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
-                {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
-            {/key}
-          {/snippet}
-        </ReviewHeader>
-        {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
-        {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
-        {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
-        {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
-            onreload={() => reload()} onupdate={applied} />
-        {/key}
-        {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
+        {#if reviewBehindList}
+          <div class="catch-up">
+            {#if reviewError}
+              <p class="notice xs" role="alert">Could not load the newer revision: {reviewError}</p>
+            {:else}
+              <p class="notice xs" role="status">Loading the newer review revision…</p>
+            {/if}
+          </div>
+        {/if}
+        <!-- Keep the editor and its draft comments mounted until the newer snapshot arrives. -->
+        <div class:behind={reviewBehindList} inert={reviewBehindList}>
+          <ReviewHeader review={shown} {stream} bind:barHeight>
+            {#snippet actions()}
+              {#key shown.request.reviewId}
+                <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()} />
+              {/key}
+            {/snippet}
+          </ReviewHeader>
+          {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
+          {#if folderCheckPending && basisError}
+            <div class="notice xs" role="alert">
+              Could not re-check item bases for the saved folder: {basisError}
+              <button type="button" class="btn sm" onclick={retryBasis}>Retry basis check</button>
+            </div>
+          {/if}
+          {#if reviewError && !reviewBehindList}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
+          {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
+          {#key shown.request.reviewId}
+            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)} loadSeries={client.getSeries?.bind(client)}
+              navigation={{
+                destination: route.item, open: openItem, back: backToReport, openInstance,
+                // A return to another review has no item here to go back to; its title stands in.
+                ...(itemReturn?.fromReview === undefined ? { backTo: itemReturn?.itemId } : { backTitle: itemReturn.title }),
+              }}
+              onreload={() => reload()} onupdate={applied} bind:shownReport
+              onexport={client.writeExport && ((opener) => openExport("report", opener))} />
+          {/key}
+          {#if exporting && client.writeExport}
+            <ExportSheet review={exporting.review} client={{ writeExport: client.writeExport.bind(client) }} reportId={exporting.reportId} initial={exporting.initial} onclose={closeExport} />
+          {/if}
+          {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
+        </div>
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
       {:else if reviewState === "error"}
@@ -417,7 +650,7 @@
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
-        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open") ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
+        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
       </div>
     {:else}
       <div class="empty"><h1>Page not found</h1><p class="muted sm"><a href="/" onclick={(event) => { event.preventDefault(); navigate(null); }}>Open the review list</a></p></div>
@@ -425,9 +658,17 @@
   </main>
 </div>
 
+{#if settingsOpen && hostSession}
+  <Settings session={hostSession} repositoryNames={citedRepositories(review?.request)}
+    hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
+    onclose={() => (settingsOpen = false)} />
+{/if}
+
 <style>
   .app { display: flex; height: 100vh; }
   main { flex: 1; min-width: 0; overflow: auto; position: relative; }
   .empty { display: grid; gap: 6px; padding: 48px 20px; max-width: 560px; }
   .notice { margin: 8px 20px 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
+  .catch-up { position: sticky; top: 0; height: 0; display: flow-root; }
+  .behind { visibility: hidden; }
 </style>

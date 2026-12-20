@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
@@ -14,11 +13,13 @@ import { defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
+import { rendererFrom, type ExportRenderer, type ExportServices } from "../export/export.js";
 import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
 import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment } from "../basis/linear-basis.js";
 import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
+import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
 
 const DEFAULT_PORT = 7377;
@@ -27,7 +28,6 @@ const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
 // The ownerless recovery threshold used by @devfn/ports withFileLock.
 const OWNERLESS_LOCK_STALE_MS = 300_000;
-const webDirectory = join(dirname(createRequire(import.meta.url).resolve("@diffpanel/cli/package.json")), "dist", "web");
 
 interface ReviewDaemonInfo extends LocalDaemonInfo {
   readonly lockOwnerToken: string;
@@ -83,7 +83,13 @@ function takeLinearKey(): string | undefined {
 }
 
 export async function startReviewDaemon({
-  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory,
+  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory, renderer = rendererFrom(assets), now = () => new Date(),
+}: {
+  home?: string; port?: number; assets?: string;
+  /** Loads the export renderer; the one in the review app folder (`assets`) when left out. */
+  renderer?: () => Promise<ExportRenderer>;
+  /** The clock an export is stamped with. */
+  now?: () => Date;
 } = {}) {
   assertUsablePort(port);
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -102,6 +108,7 @@ export async function startReviewDaemon({
       }
     },
   };
+  const exportServices: ExportServices = { renderer, now, directory: join(home, "exports") };
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;
@@ -145,7 +152,7 @@ export async function startReviewDaemon({
         if (route === "page" || route === "asset") return servePage(route, context, assets);
         // Attach body listeners immediately for accepted writes.
         if (!store) throw starting();
-        const operation = handleReviewRoute(route, context, store, streams.signal, host);
+        const operation = handleReviewRoute(route, context, store, streams.signal, host, exportServices);
         pending.add(operation);
         try {
           await operation;

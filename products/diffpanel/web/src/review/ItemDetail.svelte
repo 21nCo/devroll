@@ -1,15 +1,17 @@
 <script lang="ts">
   import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
+  import type { Snippet } from "svelte";
   import EvidenceList from "../evidence/EvidenceList.svelte";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
+  import { repositoryName } from "../open-in/model";
   import Icon from "../shell/Icon.svelte";
   import StaleBanner from "../stale/StaleBanner.svelte";
   import type { BasisCheck } from "../stale/model";
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, decisionsInListOrder, itemThread, nextOpen } from "./model";
 
-  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick }: {
+  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick, back }: {
     review: StoredReview;
     item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
@@ -24,8 +26,19 @@
     ondraft: (text: string | null) => void;
     onchange: (change: DecisionChange) => void;
     onpick: (itemId: string) => void;
+    back?: Snippet;
   } = $props();
 
+  const repository = $derived.by(() => {
+    const repositories = new Map<string, string>();
+    for (const basis of item.basis) {
+      if (basis.kind === "git") {
+        const name = repositoryName(basis.repo) ?? basis.repo;
+        repositories.set(name.toLowerCase(), name);
+      }
+    }
+    return repositories.size === 1 ? repositories.values().next().value : undefined;
+  });
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
   const items = $derived(decisionsInListOrder(review));
   const index = $derived(items.findIndex((entry) => entry.id === item.id));
@@ -45,10 +58,11 @@
 
 <article class="detail" aria-labelledby="item-title">
   <header>
-    <div class="row xs muted">
+    <div class="row xs muted wrap">
       <span class="eyebrow">{group?.title ?? ""}</span>
       <span class="faint">·</span>
       <span>{index + 1} of {items.length}</span>
+      {@render back?.()}
       <span class="grow"></span>
       {#if progress}
         <span class="chip {progress.status === 'applied' ? 'ok' : 'info'}" title={progress.note ?? "Reported by the agent"}>
@@ -123,7 +137,7 @@
   {/if}
 
   <!-- The decision bar below stays in view while the evidence scrolls. -->
-  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} /></div>
+  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} /></div>
 
   <footer>
     {#if decision?.basis === "stale"}

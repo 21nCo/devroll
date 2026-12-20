@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runProcess } from "./process.js";
 import { runTaskkill } from "./windows-process.js";
 
@@ -34,6 +34,21 @@ async function waitForProcessExit(pid: number, timeoutMs: number): Promise<void>
 }
 
 describe("runProcess", () => {
+  it.each(["DIFFPANEL_LINEAR_API_KEY", "diffpanel_linear_api_key"])(
+    "does not pass %s to a child process",
+    async (name) => {
+      vi.stubEnv(name, "test-linear-key");
+      try {
+        const result = await runProcess(process.execPath, [
+          "--eval", "process.stdout.write(String(Object.keys(process.env).some(name => name.toUpperCase() === 'DIFFPANEL_LINEAR_API_KEY')))",
+        ], await workingDirectory());
+        expect(result.stdout.toString()).toBe("false");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("bounds a hung tree-kill helper and terminates that helper", async () => {
     const script = "setInterval(() => {}, 1000)";
     let helperPid: number | undefined;

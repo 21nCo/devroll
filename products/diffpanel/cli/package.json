@@ -30,6 +30,7 @@
     "dev": "tsx src/index.ts",
     "lint": "eslint src",
     "test": "vitest run",
+    "test:browser": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -48,6 +49,7 @@
   "devDependencies": {
     "@devroll/local-daemon": "workspace:*",
     "@diffpanel/web": "workspace:*",
+    "@playwright/test": "1.64.1",
     "@types/node": "^22.15.30",
     "tsup": "^8.5.0",
     "tsx": "^4.20.3",

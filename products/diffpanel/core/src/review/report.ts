@@ -192,6 +192,8 @@ export const REPORT_BLOCK_TYPES = [
   "code", "diff", "link", "diagram", "issues",
 ] as const;
 
+const seriesSchema = z.strictObject({ id: text, title: text });
+
 export const reportSchema = z.strictObject({
   /** What produced it: a routine, a tool or an agent. */
   source: text,
@@ -201,7 +203,15 @@ export const reportSchema = z.strictObject({
   parent: text.optional(),
   /** The number shown on the report's card; defaults to its first stat. */
   glance: statSchema.optional(),
+  /** The series this report is an instance of, such as the daily status or the weekly Pulse. */
+  series: seriesSchema.optional(),
+  /** Which day of the series this instance belongs to, as YYYY-MM-DD. Only a report in a series has one. */
+  instanceDate: z.iso.date().optional(),
   blocks: z.array(reportBlockSchema),
+}).superRefine((report, ctx) => {
+  if (report.instanceDate !== undefined && report.series === undefined) {
+    ctx.addIssue({ code: "custom", path: ["instanceDate"], message: "An instance date needs a series" });
+  }
 });
 
 /** A review whose reports form one set, entered at `main`. */
@@ -238,18 +248,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function findTooDeepReportBlock(input: unknown): Path | null {
   if (!isRecord(input) || !Array.isArray(input.items)) return null;
-  const stack: { blocks: unknown[]; depth: number; path: Path }[] = [];
-  input.items.forEach((item, index) => {
-    if (isRecord(item) && isRecord(item.report) && Array.isArray(item.report.blocks)) {
-      stack.push({ blocks: item.report.blocks, depth: 0, path: ["items", index, "report", "blocks"] });
-    }
-  });
-  while (stack.length) {
-    const { blocks, depth, path } = stack.pop()!;
-    for (const [index, block] of blocks.entries()) {
+  for (const [itemIndex, item] of input.items.entries()) {
+    if (!isRecord(item) || !isRecord(item.report) || !Array.isArray(item.report.blocks)) continue;
+    const stack: { blocks: unknown[]; index: number; path: Path }[] = [
+      { blocks: item.report.blocks, index: 0, path: ["items", itemIndex, "report", "blocks"] },
+    ];
+    while (stack.length) {
+      const frame = stack.at(-1)!;
+      if (frame.index === frame.blocks.length) {
+        stack.pop();
+        continue;
+      }
+      const index = frame.index++;
+      const block = frame.blocks[index];
       if (!isRecord(block) || (block.type !== "section" && block.type !== "columns") || !Array.isArray(block.blocks)) continue;
-      if (depth + 1 > MAX_REPORT_NESTING) return [...path, index];
-      stack.push({ blocks: block.blocks, depth: depth + 1, path: [...path, index, "blocks"] });
+      if (stack.length > MAX_REPORT_NESTING) return [...frame.path, index];
+      stack.push({ blocks: block.blocks, index: 0, path: [...frame.path, index, "blocks"] });
     }
   }
   return null;
@@ -311,21 +325,34 @@ function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: P
 }
 
 /**
- * The target of an inline link whose `(` is at `open`, and the index after its closing `)`. The target runs to the
- * `)` that balances the opening one and stops at whitespace; it may hold brackets and nested parentheses.
+ * The index of the closing `)` for a target, or the whitespace or end of text that left it unclosed.
  */
-function inlineTarget(value: string, open: number): { target: string; end: number } | { end: number } {
+function inlineTargetEnd(value: string, open: number): number {
   let depth = 0;
   for (let index = open + 1; index < value.length; index += 1) {
     const char = value[index]!;
-    if (/\s/.test(char)) return { end: index };
+    if (/\s/.test(char)) return index;
     if (char === "(") depth += 1;
     else if (char === ")") {
-      if (depth === 0) return index > open + 1 ? { target: value.slice(open + 1, index), end: index + 1 } : { end: index + 1 };
+      if (depth === 0) return index;
       depth -= 1;
     }
   }
-  return { end: value.length };
+  return value.length;
+}
+
+/** Index the balanced targets inside a failed target so each nested candidate can look up its end. */
+function nestedTargetEnds(value: string, start: number, end: number): Map<number, number> {
+  const closing: number[] = [];
+  const targets = new Map<number, number>();
+  for (let index = end - 1; index >= start; index -= 1) {
+    if (value[index] === ")") closing.push(index);
+    else if (value[index] === "(") {
+      const close = closing.pop();
+      if (close !== undefined && value[index - 1] === "]") targets.set(index, close);
+    }
+  }
+  return targets;
 }
 
 /** A run of report text: plain, or the label of an inline link. */
@@ -345,12 +372,14 @@ function inlineLink(target: string): ReportLink | undefined {
 
 /**
  * Report text split into plain runs and inline links: `[label](r:<item>)`, `[label](r:<item>#<anchor>)` or
- * `[label](https://…)`. A label holds no square brackets; anything that is not a link stays as written. One pass:
- * a failed link resumes where its scan stopped, so text is read once.
+ * `[label](https://…)`. A label holds no square brackets. When a target is unclosed, index the balanced
+ * parentheses in that span once and look for inner links without scanning their targets again.
  */
 export function inlineReportSegments(value: string): ReportTextSegment[] {
   const segments: ReportTextSegment[] = [];
   let plain = 0;
+  let failedTargetEnd = 0;
+  let nestedEnds: Map<number, number> | undefined;
   const push = (text: string, link?: ReportLink): void => {
     if (!text) return;
     const last = segments.at(-1);
@@ -365,14 +394,23 @@ export function inlineReportSegments(value: string): ReportTextSegment[] {
       index = value.indexOf("[", value[close] === "[" ? close : close + 1);
       continue;
     }
-    const found = inlineTarget(value, close + 1);
-    const link = "target" in found ? inlineLink(found.target) : undefined;
+    const open = close + 1;
+    const end = open < failedTargetEnd ? nestedEnds?.get(open) ?? failedTargetEnd : inlineTargetEnd(value, open);
+    if (value[end] !== ")") {
+      if (open >= failedTargetEnd) {
+        nestedEnds = nestedTargetEnds(value, open + 1, end);
+        failedTargetEnd = end;
+      }
+      index = value.indexOf("[", open + 1);
+      continue;
+    }
+    const link = inlineLink(value.slice(open + 1, end));
     if (link) {
       push(value.slice(plain, index));
       push(value.slice(index + 1, close), link);
-      plain = found.end;
+      plain = end + 1;
     }
-    index = value.indexOf("[", found.end);
+    index = value.indexOf("[", end + 1);
   }
   push(value.slice(plain));
   return segments;
@@ -397,6 +435,17 @@ export function checkReportReferences(
   });
 
   if (bundle && !reportOf(bundle.main)) issue(["bundle", "main"], "Bundle main must name a report item");
+
+  // One instance per series and day inside a review, as the library keeps one per series and day.
+  const instances = new Set<string>();
+  items.forEach(({ report }, index) => {
+    if (!report?.series || report.instanceDate === undefined) return;
+    const key = JSON.stringify([report.series.id, report.instanceDate]);
+    if (instances.has(key)) {
+      issue(["items", index, "report", "instanceDate"], `Series ${report.series.id} already has an instance on ${report.instanceDate} in this review`);
+    }
+    instances.add(key);
+  });
 
   items.forEach((item, index) => {
     const path: Path = ["items", index];

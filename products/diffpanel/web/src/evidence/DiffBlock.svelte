@@ -1,9 +1,10 @@
 <script lang="ts">
+  import EvidenceOpenIn from "../open-in/EvidenceOpenIn.svelte";
   import Icon from "../shell/Icon.svelte";
-  import { diffView, safeHref, type DiffEvidence } from "./model";
+  import { diffView, MAX_DIFF_LINES, safeHref, type DiffEvidence } from "./model";
 
-  let { diff }: { diff: DiffEvidence } = $props();
-  const view = $derived(diffView(diff.patch));
+  let { diff, repository }: { diff: DiffEvidence; repository?: string } = $props();
+  const view = $derived(diffView(diff.patch, MAX_DIFF_LINES, diff.path));
   const href = $derived(safeHref(diff.url));
 </script>
 
@@ -15,6 +16,7 @@
     <span class="remove"><span aria-hidden="true">−{view.removals}</span><span class="sr">{view.removals} removed</span></span>
     <span class="grow"></span>
     {#if href}<a {href} target="_blank" rel="noopener noreferrer">Source <Icon name="link" size={12} /></a>{/if}
+    <EvidenceOpenIn path={diff.path} line={view.openLine} repository={diff.repo ?? repository} />
   </figcaption>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
   <pre class="lines" tabindex="0" role="region" aria-label="Changes to {diff.path}"><code>{#each view.lines as line, index (index)}<span class="ln {line.kind}">{line.text || " "}

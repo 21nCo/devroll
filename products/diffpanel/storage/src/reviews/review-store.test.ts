@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { hashReviewSnapshot, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReviewStore } from "./index.js";
+import { ReviewStore, type StoredDecisionOperation } from "./index.js";
 
 const reviewId = "release-checklist";
 const time = "2026-04-01T09:30:00Z";
@@ -224,6 +224,86 @@ describe("ReviewStore", () => {
     expect(await db.listEvents(reviewId)).toHaveLength(2);
   });
 
+  it("returns the latest committed review cursor for each decision operation", async () => {
+    const db = await publishReview();
+    const other = "separate-review";
+    await db.publish({ ...request(), reviewId: other });
+    const steps: { operation: StoredDecisionOperation; kinds: string[] }[] = [
+      { operation: decide("docs"), kinds: ["decided"] },
+      {
+        operation: { ...decide("docs"), type: "change", actionId: later.id, comment: "Defer the docs." },
+        kinds: ["changed"],
+      },
+      { operation: { type: "clear", itemId: "docs" }, kinds: ["cleared"] },
+      { operation: { type: "accept-rest", decidedAt: time }, kinds: ["decided", "decided", "decided"] },
+      { operation: { type: "submit", submittedAt: time }, kinds: ["submitted"] },
+      { operation: { type: "reopen" }, kinds: ["reopened"] },
+    ];
+    let cursor = 0;
+    for (const { operation, kinds } of steps) {
+      const result = await db.applyDecision(reviewId, 1, operation);
+      const snapshot = await db.getReview(reviewId);
+      const events = await db.listEvents(reviewId, cursor);
+      expect(events.map(({ kind }) => kind)).toEqual(kinds);
+      cursor = events.at(-1)!.sequence;
+      expect(snapshot?.cursor).toBe(cursor);
+      expect(result).toMatchObject({ ok: true, decisions: snapshot?.decisions, cursor });
+    }
+
+    const interleaved = await db.applyDecision(other, 1, decide("docs"));
+    expect(interleaved).toMatchObject({ ok: true, cursor: expect.any(Number) });
+    if (!interleaved.ok) throw new Error(interleaved.reason);
+    expect(interleaved.cursor).toBeGreaterThan(cursor);
+
+    const noOp = await db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time });
+    expect(await db.listEvents(reviewId, cursor)).toEqual([]);
+    expect(noOp).toMatchObject({ ok: true, cursor });
+    expect((await db.getReview(reviewId))?.cursor).toBe(cursor);
+  });
+
+  it("pairs queued decision answers with their own committed events", async () => {
+    const db = await publishReview();
+    const [older, newer] = await Promise.all([
+      db.applyDecision(reviewId, 1, decide("docs")),
+      db.applyDecision(reviewId, 1, {
+        ...decide("docs"), type: "change", actionId: later.id, comment: "Defer the docs.",
+      }),
+    ]);
+    const events = await db.listEvents(reviewId);
+    expect(events).toMatchObject([
+      { kind: "decided", decision: { actionId: accept.id } },
+      { kind: "changed", decision: { actionId: later.id } },
+    ]);
+    const [first, second] = events;
+    if (first?.kind !== "decided" || second?.kind !== "changed") throw new Error("Expected decision events");
+    expect(second.sequence).toBeGreaterThan(first.sequence);
+    expect(older).toMatchObject({ ok: true, cursor: first.sequence, decisions: { decisions: [first.decision] } });
+    expect(newer).toMatchObject({ ok: true, cursor: second.sequence, decisions: { decisions: [second.decision] } });
+    expect(await db.getReview(reviewId)).toMatchObject({
+      cursor: second.sequence, decisions: { decisions: [second.decision] },
+    });
+  });
+
+  it("keeps the last committed cursor and decisions when a bulk write aborts", async () => {
+    const db = await publishReview();
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    const before = await db.getReview(reviewId);
+    const beforeEvents = await db.listEvents(reviewId);
+
+    const fault = new Database(db.databasePath);
+    try {
+      fault.exec(`CREATE TRIGGER fail_changelog_event BEFORE INSERT ON events
+        WHEN NEW.kind = 'decided' AND NEW.item_id = 'changelog'
+        BEGIN SELECT RAISE(ABORT, 'test bulk write failure'); END`);
+      await expect(db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time }))
+        .rejects.toThrow("test bulk write failure");
+    } finally {
+      fault.close();
+    }
+    expect(await db.getReview(reviewId)).toEqual(before);
+    expect(await db.listEvents(reviewId)).toEqual(beforeEvents);
+  });
+
   it("rejects malformed Unicode at SQLite text boundaries without recording writes", async () => {
     const db = await publishReview();
     const input = request();
@@ -258,6 +338,52 @@ describe("ReviewStore", () => {
     ];
     for (const entry of [...chronological].reverse()) await db.publish({ ...request(), ...entry });
     expect(await db.listReviews()).toMatchObject(chronological);
+  });
+
+  it("counts the decision items of the current revision in the list", async () => {
+    const db = await reopen();
+    const report: ReviewRequestItem = { id: "week", type: "report", title: "The week", summary: "A synthetic report.", report: { source: "sample", icon: "pulse", blocks: [] } };
+    await db.publish({ ...request(1, [report]), reviewId: "report-only", groups: [] });
+    await db.publish({ ...request(1, [report, item("docs"), item("fixtures")]), reviewId: "mixed" });
+    await db.publish(request());
+    const counts = Object.fromEntries((await db.listReviews()).map(({ reviewId: id, decisionItems }) => [id, decisionItems]));
+    expect(counts).toEqual({ "report-only": 0, mixed: 2, [reviewId]: 3 });
+    await db.publish(request(2, [item("docs")]));
+    expect((await db.listReviews("open")).find(({ reviewId: id }) => id === reviewId)).toMatchObject({ revision: 2, decisionItems: 1 });
+  });
+
+  it("fills in the decision count of a library created before the column existed", async () => {
+    const db = await reopen();
+    const report: ReviewRequestItem = { id: "week", type: "report", title: "The week", summary: "A synthetic report.", report: { source: "sample", icon: "pulse", blocks: [] } };
+    await db.publish({ ...request(1, [report]), reviewId: "report-only", groups: [] });
+    await db.publish(request());
+    await store?.close();
+    store = undefined;
+    // Make the library look like one written before the column existed.
+    const legacy = new Database(join(await realpath(home), "reviews.sqlite"));
+    try {
+      legacy.exec("ALTER TABLE reviews DROP COLUMN decision_items_revision; ALTER TABLE reviews DROP COLUMN decision_items");
+    } finally {
+      legacy.close();
+    }
+    const reopened = await reopen();
+    const counts = Object.fromEntries((await reopened.listReviews()).map(({ reviewId: id, decisionItems }) => [id, decisionItems]));
+    expect(counts).toEqual({ "report-only": 0, [reviewId]: 3 });
+  });
+
+  it("recounts a review whose revision moved on without the count, as an older daemon leaves it", async () => {
+    const db = await reopen();
+    await db.publish(request());
+    await db.publish(request(2, [item("docs")]));
+    await store?.close();
+    store = undefined;
+    const older = new Database(join(await realpath(home), "reviews.sqlite"));
+    try {
+      older.exec("UPDATE reviews SET decision_items = 3, decision_items_revision = 1");
+    } finally {
+      older.close();
+    }
+    expect(await (await reopen()).listReviews()).toMatchObject([{ reviewId, revision: 2, decisionItems: 1 }]);
   });
 
   it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {

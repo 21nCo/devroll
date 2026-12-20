@@ -201,6 +201,47 @@ describe("Diffpanel review HTTP contract", () => {
     };
   }
 
+  function seriesReview(id: string, instanceDate?: string): ReviewRequest {
+    return {
+      schema: "diffpanel.review/1", reviewId: id, revision: 1, title: `Status ${id}`, ask: "Read the status.",
+      requestedBy: { agent: "Test operator" }, createdAt: "2026-06-01T08:00:00Z", groups: [],
+      items: [{
+        id: "status", type: "report", title: `Status of ${id}`, summary: "Ran.",
+        report: { source: "Test routine", blocks: [], series: { id: "daily/status", title: "Daily status" }, ...(instanceDate && { instanceDate }) },
+      }],
+    };
+  }
+
+  it("lists the instances of a report series newest first and refuses a second one on the same date", async () => {
+    for (const [id, date] of [["monday", "2026-06-01"], ["wednesday", "2026-06-03"], ["tuesday", "2026-06-02"]] as const) {
+      expect((await post(collection, seriesReview(id, date))).status).toBe(200);
+    }
+    const listed = await call(`/api/series/${encodeURIComponent("daily/status")}`);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({
+      id: "daily/status", title: "Daily status",
+      instances: [
+        { reviewId: "wednesday", itemId: "status", title: "Status of wednesday", date: "2026-06-03" },
+        { reviewId: "tuesday", itemId: "status", title: "Status of tuesday", date: "2026-06-02" },
+        { reviewId: "monday", itemId: "status", title: "Status of monday", date: "2026-06-01" },
+      ],
+    });
+
+    const refused = await post(collection, seriesReview("another-tuesday", "2026-06-02"));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: {
+      code: "series_instance_conflict", message: "Series daily/status already has an instance on 2026-06-02",
+    } });
+    expect((await call("/api/reviews/another-tuesday")).status).toBe(404);
+  });
+
+  it("answers an empty list for an unknown series and needs the daemon token", async () => {
+    const empty = await call("/api/series/nothing");
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ id: "nothing", title: null, instances: [] });
+    expect((await call("/api/series/nothing", {}, false)).status).toBe(401);
+  });
+
   it("serves the host editor report and rescans on demand", async () => {
     const first = await call("/api/host");
     expect(first.status).toBe(200);
@@ -326,6 +367,38 @@ describe("Diffpanel review HTTP contract", () => {
     for (const event of remaining) expect(await resumed.next()).toEqual(event);
     await resumed.close();
   }, 12_000);
+
+  it("returns the saved event cursor with successful decision POSTs", async () => {
+    await seed();
+    const steps = [
+      { action: "decide", fields: { itemId: "east", actionId: "now" } },
+      { action: "change", fields: { itemId: "east", actionId: "later", comment: "Wait for the load test." } },
+      { action: "clear", fields: { itemId: "east" } },
+      { action: "accept-rest" },
+      { action: "submit", basisCheck: { newlyStale: [], items: [] } },
+      { action: "reopen" },
+    ];
+
+    let cursor = (await getReview()).cursor;
+    for (const { action, fields, basisCheck } of steps) {
+      const response = await mutate(action, fields);
+      expect(response.status).toBe(200);
+      const snapshot = await getReview();
+      expect(snapshot.cursor).toBeGreaterThan(cursor);
+      cursor = snapshot.cursor;
+      expect(await response.json()).toEqual({
+        ...snapshot.decisions, cursor, ...(basisCheck && { basisCheck }),
+      });
+    }
+
+    const before = await getReview();
+    const refused = await mutate("decide", { itemId: "east", actionId: "now" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      schemaVersion: 1, error: { code: "already_decided", message: "already-decided" },
+    });
+    expect(await getReview()).toEqual(before);
+  });
 
   it("tracks refreshes, progress and replies while rejecting stale and malformed writes", async () => {
     await seed();

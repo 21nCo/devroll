@@ -15,7 +15,7 @@
       <li class="sm" class:done={entry.done}>
         <span class="box">{#if entry.done}<Icon name="check" size={11} />{/if}</span>
         <span class="sr">{entry.done ? "Done:" : "Not done:"}</span>
-        <span class="text"><RichText text={entry.text} {from} />{#if entry.note}<span class="xs muted note">· {entry.note}</span>{/if}{#if entry.link} <ReportLink link={entry.link} {from} cls="more xs">{entry.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
+        <span class="text"><RichText text={entry.text} {from} />{#if entry.note}<span class="xs muted note">· {entry.note}</span>{/if}{#if entry.link} <ReportLink link={entry.link} {from} cls="more xs" affordance>{entry.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
       </li>
     {/each}
   </ul>

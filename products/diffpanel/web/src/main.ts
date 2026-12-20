@@ -2,6 +2,18 @@ import "@21n/fonts/styles.css";
 import "./app.css";
 import { mount } from "svelte";
 import { createReviewClient } from "./lib/api";
+import { createHostClient } from "./settings/api";
+import type { EditorBridge } from "./open-in/model";
 import Shell from "./shell/Shell.svelte";
 
-mount(Shell, { target: document.getElementById("app")!, props: { client: createReviewClient() } });
+declare global {
+  interface Window {
+    /** The extension's webview bootstrap can provide this before loading the application bundle. */
+    diffpanelEditorBridge?: EditorBridge;
+  }
+}
+
+mount(Shell, {
+  target: document.getElementById("app")!,
+  props: { client: createReviewClient(), hostClient: createHostClient(), editorBridge: window.diffpanelEditorBridge },
+});

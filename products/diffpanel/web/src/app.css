@@ -8,7 +8,7 @@
   --dp-fg: hsl(0 0% 20%);
   --dp-strong: hsl(0 0% 9%);
   --dp-muted: hsl(0 0% 42%);
-  --dp-faint: hsl(0 0% 44%); /* 4.5:1 or better on every surface; the mockup used 60%. */
+  --dp-faint: hsl(0 0% 42%); /* At least 4.5:1 on the standard light surfaces, including sunken and hover. */
   --dp-border: hsl(45 17% 91%);
   --dp-border-strong: hsl(45 8% 82%);
   --dp-hover: hsl(0 0% 94%);

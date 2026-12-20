@@ -70,8 +70,11 @@ interface Answer {
 }
 
 interface GraphqlBody {
-  data?: { issues?: { nodes?: Array<{ id?: unknown; identifier?: unknown; updatedAt?: unknown }> } } | null;
-  errors?: Array<{ extensions?: { type?: unknown } }>;
+  data?: {
+    issues?: { nodes?: Array<{ id?: unknown; identifier?: unknown; updatedAt?: unknown }> };
+    issue?: { updatedAt?: unknown } | null;
+  } | null;
+  errors?: Array<{ message?: unknown; extensions?: { code?: unknown; type?: unknown } }>;
 }
 
 const reference = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/;
@@ -103,13 +106,23 @@ async function query(references: string[], options: LinearOptions, signal: Abort
 
 const MAX_MOVED_LOOKUPS = 10;
 
-/** One issue by identifier or id, including an identifier it had before moving teams. */
+/** Looks up an issue by identifier or id when the filtered list misses it. */
 async function lookup(issue: string, options: LinearOptions, signal: AbortSignal | undefined, deadline: AbortSignal): Promise<number | undefined> {
-  const body = await post({ query: "query($id: String!) { issue(id: $id) { updatedAt } }", variables: { id: issue } }, options, signal, deadline) as
-    { data?: { issue?: { updatedAt?: unknown } | null }; errors?: unknown[] } | null;
-  const stamp = body?.data?.issue?.updatedAt;
+  const body = await post({ query: "query($id: String!) { issue(id: $id) { updatedAt } }", variables: { id: issue } }, options, signal, deadline) as GraphqlBody | null;
+  const errors = body?.errors ?? [];
+  if (!Array.isArray(errors)) throw new LinearError("Linear reported an error.");
+  if (errors.some((error) => error?.extensions?.type === "authentication error")) throw new LinearError("Linear refused the key.");
+  if (errors.length > 0) {
+    if (errors.every((error) => error?.extensions?.code === "ENTITY_NOT_FOUND"
+      || (error?.extensions?.code === "INPUT_ERROR" && error.message === "Entity not found: Issue"))) return undefined;
+    throw new LinearError("Linear reported an error.");
+  }
+  const result = body?.data?.issue;
+  if (result === null) return undefined;
+  const stamp = result?.updatedAt;
   const time = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
-  return Number.isNaN(time) ? undefined : time;
+  if (Number.isNaN(time)) throw new LinearError("Linear did not return an issue timestamp.");
+  return time;
 }
 
 /**
@@ -138,7 +151,7 @@ export async function checkLinearBases(
         const deadline = deadlineOf(options);
         const { found } = await query(batch.map(([, issue]) => issue), options, signal, deadline);
         for (const [id] of batch) if (found.has(id)) updated.set(id, found.get(id)!);
-        // A moved issue no longer matches its old team and number; `issue(id:)` still resolves the old identifier.
+        // A moved issue no longer matches its old team and number; try its old identifier directly.
         // Only issues the list missed are looked up, within the same time limit. A failed lookup affects only itself.
         const missing = batch.filter(([id]) => !found.has(id));
         await Promise.all(missing.map(async ([id, issue], index) => {

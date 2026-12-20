@@ -6,6 +6,7 @@ import {
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
+import { buildExport, ExportError, writeExport, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
@@ -15,6 +16,7 @@ const MAX_BODY_BYTES = 2_100_000;
 const MAX_ENCODED_REVIEW_ID_BYTES = 8 * 1024;
 const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
+const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
@@ -22,7 +24,7 @@ const actions = [
 ] as const;
 
 type ReviewAction = typeof actions[number];
-type ApiRoute = "list" | "publish" | "get" | HostRoute | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "series" | "download-export" | "write-export" | HostRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -39,13 +41,17 @@ function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & 
 const router = createRouter({
   routes: [
     endpoint("stop", "POST", "/shutdown"),
-    ...["/", "/r/:reviewId", "/schema"].flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
+    ...["/", "/r/:reviewId", "/r/:reviewId/r/:itemId", "/r/:reviewId/r/:itemId/a/:anchor", "/schema"]
+      .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
     endpoint("asset", "HEAD", assetEndpoint),
     ...hostRoutes.map(({ name, method, path }) => endpoint(name, method, path)),
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
+    endpoint("series", "GET", seriesEndpoint),
+    endpoint("download-export", "GET", `${reviewEndpoint}/export`),
+    endpoint("write-export", "POST", `${reviewEndpoint}/export`),
     ...actions.flatMap((action) => {
       const path = `${reviewEndpoint}/${action}`;
       if (action === "events") return [endpoint(action, "GET", path)];
@@ -162,12 +168,14 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
   switch (reason) {
     case "review-not-found":
     case "unknown-item": return new DaemonHttpError(404, code, message);
+    case "renderer-missing": return new DaemonHttpError(500, code, message);
     case "invalid-revision":
     case "revision-conflict":
     case "review-submitted":
     case "review-open":
     case "already-decided":
     case "not-decided":
+    case "series-instance-conflict":
     case "stale-decision": return new DaemonHttpError(409, code, message);
     default: return new DaemonHttpError(400, code, message);
   }
@@ -179,17 +187,22 @@ function isHostRoute(route: ApiRoute): route is HostRoute {
   return hostRouteNames.has(route);
 }
 
-export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
+export async function handleReviewRoute(
+  route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices, exports: ExportServices,
+) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
   try {
-    await dispatch(route, context, store, shutdown, host);
+    await dispatch(route, context, store, shutdown, host, exports);
   } catch (error) {
-    if (error instanceof ReviewStoreError) throw reviewError(error.code, error.message);
+    if (error instanceof ReviewStoreError || error instanceof ExportError) throw reviewError(error.code, error.message);
     throw error;
   }
 }
 
-async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
+async function dispatch(
+  route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
+  host: HostServices, exports: ExportServices,
+) {
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
@@ -208,7 +221,38 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     const publication = await store.publish(body);
     return sendJson(response, 200, { ...publication, ...links }, headers);
   }
+  if (route === "series") return sendJson(response, 200, await store.listSeries(decodeReviewId(params.seriesId!)), headers);
   const reviewId = decodeReviewId(params.reviewId!);
+  if (route === "download-export") {
+    const format = url.searchParams.get("format");
+    if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
+    const rawRevision = url.searchParams.get("revision");
+    const built = await buildExport(store, exports.renderer, {
+      reviewId, reportId: url.searchParams.get("report") ?? undefined, revision: rawRevision === null ? undefined : searchInteger(rawRevision, "revision"),
+    }, exports.now);
+    const data = Buffer.from(format === "html" ? built.html : built.json);
+    response.writeHead(200, {
+      ...headers,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-type": format === "html" ? "text/html; charset=utf-8" : "application/json; charset=utf-8",
+      "content-length": data.byteLength,
+      // A download is data, never a page that runs in the daemon's origin.
+      "content-security-policy": "default-src 'none'; sandbox",
+      "content-disposition": `attachment; filename="${built.files[format]}"`,
+    });
+    response.end(data);
+    return;
+  }
+  if (route === "write-export") {
+    const body = await readJson(request);
+    const built = await buildExport(store, exports.renderer, {
+      reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
+      revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
+    }, exports.now);
+    const { directory, paths } = await writeExport(built, exports.directory);
+    return sendJson(response, 200, { revision: built.revision, directory, files: built.files, paths }, headers);
+  }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
     if (route === "events") {
@@ -263,14 +307,24 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
         ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
+      const answer = { ...result.decisions, cursor: result.cursor };
       return sendJson(response, 200, checked
-        ? { ...result.decisions, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
-        : result.decisions, headers);
+        ? { ...answer, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+        : answer, headers);
     });
     default: {
       const result = await store.applyDecision(reviewId, revision, operation(route, body));
       if (!result.ok) throw reviewError(result.reason);
-      return sendJson(response, 200, result.decisions, headers);
+      switch (route) {
+        case "decide":
+        case "change":
+        case "clear":
+        case "accept-rest":
+        case "reopen":
+          return sendJson(response, 200, { ...result.decisions, cursor: result.cursor }, headers);
+        default:
+          return sendJson(response, 200, result.decisions, headers);
+      }
     }
   }
 }

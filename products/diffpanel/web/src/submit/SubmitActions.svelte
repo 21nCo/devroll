@@ -6,17 +6,22 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onexport, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
     checkingBasis?: boolean;
+    /** A repository folder save is in flight, so a Submit could be checked against the old checkout. */
+    folderSaving?: boolean;
     onrecheck?: () => Promise<void> | undefined;
+    revisionPending?: boolean;
     /** The JSON drawer is open. */
     json: boolean;
     submitting?: boolean;
     reportWriting?: boolean;
     onjson: () => void;
+    /** Absent when this page cannot export: no Export button shows. */
+    onexport?: (opener: HTMLElement) => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
     /** The review changed under the page: load it again. */
@@ -34,7 +39,7 @@
   let busy = $state(false);
   let checking = $state(false);
   let checkFailed = $state(false);
-  const submitBlocked = $derived(busy || submitting || reportWriting);
+  const submitBlocked = $derived(busy || submitting || reportWriting || folderSaving);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
@@ -56,10 +61,10 @@
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
   // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
   });
   $effect(() => {
-    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
@@ -240,6 +245,11 @@
   <button type="button" class="btn ghost sm" bind:this={jsonButton} data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>
+  {#if onexport}
+    <button type="button" class="btn ghost sm" data-export-toggle aria-haspopup="dialog" onclick={(event) => onexport(event.currentTarget)} title="Save the review, or one report, as a self-contained HTML file and its JSON source">
+      <Icon name="send" size={13} /> Export
+    </button>
+  {/if}
   {#if client}
     {#if submitted}
       <button type="button" class="btn sm" bind:this={reopenButton} aria-disabled={busy || undefined} onclick={reopen}>
@@ -313,9 +323,10 @@
 {/if}
 
 <style>
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
   /* The popover places itself against the pinned bar, so it stays inside the review pane at any width. */
-  .pop { position: static; }
+  .pop { position: static; min-width: 0; }
+  .pop > .btn { height: auto; min-height: 30px; padding-block: 4px; white-space: normal; text-align: left; }
   .n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--dp-accent-soft); color: var(--dp-accent); font-size: 11px; }
   .btn[aria-disabled="true"] { cursor: progress; }
   .btn[aria-pressed="true"] { background: var(--dp-hover); color: var(--dp-strong); }

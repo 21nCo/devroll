@@ -2,36 +2,73 @@
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews } from "../lib/sidebar";
-  import { tick } from "svelte";
+  import { groupReviews, normalizeFilter, type ReportEntry } from "../lib/sidebar";
+  import { formatInstanceDate } from "../reports/series/model";
+  import { isReportSummary } from "../reports/standalone/model";
+  import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
+    /** The initial list request failed. */
+    unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
     onschema?: () => void;
+    onsettings?: (event: MouseEvent) => void;
   } = $props();
 
   // Narrow windows start with the rail, so the review keeps the width.
-  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
-  let collapsed = $state(narrow());
+  const breakpoint = typeof matchMedia === "function" ? matchMedia("(max-width: 640px)") : null;
+  let narrow = $state(breakpoint?.matches ?? false);
+  let collapsed = $state(breakpoint?.matches ?? false);
+  let sidebar: HTMLElement;
+
+  function closeOutside(target: EventTarget | null) {
+    if (narrow && !collapsed && target instanceof Node && !sidebar.contains(target)) collapsed = true;
+  }
+
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || !narrow || collapsed) return;
+    event.preventDefault();
+    collapsed = true;
+    sidebar.querySelector<HTMLButtonElement>(".iconbtn")?.focus();
+  }
+
+  onMount(() => {
+    if (!breakpoint) return;
+    const resize = (event: MediaQueryListEvent) => {
+      narrow = event.matches;
+      // Resizing can put the list over a control that already has focus.
+      if (document.activeElement !== document.body) closeOutside(document.activeElement);
+    };
+    if (typeof breakpoint.addEventListener === "function") {
+      breakpoint.addEventListener("change", resize);
+      return () => breakpoint.removeEventListener("change", resize);
+    }
+    breakpoint.addListener?.(resize);
+    return () => breakpoint.removeListener?.(resize);
+  });
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
-  const rail = $derived([...all.open, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
+  const rail = $derived([
+    ...all.open.map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
+    ...all.reports.map(({ review, title, reviewIds }) => ({ review, title, reviewIds })),
+    ...[...all.submitted, ...all.older.flatMap((fold) => fold.reviews)].map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
+  ]);
   const waiting = $derived(all.open.length);
   const filtering = $derived(!!filter.trim());
 
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
   // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
   let foldChoice = $state<Record<string, boolean>>({});
-  const choiceKey = (key: string) => `${filtering ? filter.trim().toLocaleLowerCase() : ""}\n${key}`;
+  const choiceKey = (key: string) => `${normalizeFilter(filter)}\n${key}`;
   const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
     foldChoice[choiceKey(key)] ?? (filtering || members.some((review) => review.reviewId === activeId));
   function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {
@@ -44,17 +81,17 @@
   function open(event: MouseEvent, reviewId: string | null, schema = false) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    // In a narrow window the expanded list leaves the review too little width, so picking one hands the width back.
-    if (!collapsed && narrow()) {
+    if (!collapsed && narrow) {
       const side = (event.currentTarget as HTMLElement).closest("aside");
-      const focused = !!side?.contains(document.activeElement);
+      const focused = document.activeElement;
       collapsed = true;
-      // The picked row leaves the page with the list; keep a keyboard reader's place on the rail.
-      if (focused) void tick().then(() => {
-        const rail = [...(side?.querySelectorAll<HTMLElement>(".railitem, .navitem") ?? [])];
+      // The picked row leaves the page with the list. Links that survive the collapse keep focus.
+      if (focused && side && side.contains(focused)) void tick().then(() => {
+        if (focused.isConnected || document.activeElement !== document.body) return;
+        const rail = [...side.querySelectorAll<HTMLElement>(".railitem, .navitem")];
         const href = schema ? SCHEMA_PATH : reviewId === null ? null : reviewPath(reviewId);
         const target = href === null ? null : rail.find((item) => item.getAttribute("href") === href);
-        (target ?? side?.querySelector<HTMLElement>(".iconbtn"))?.focus();
+        (target ?? side.querySelector<HTMLElement>(".iconbtn"))?.focus();
       });
     }
     if (schema) onschema?.();
@@ -68,12 +105,33 @@
     <span class="meta xs">
       <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
       <span class="faint">·</span>
-      <span>revision {review.revision}</span>
+      <span>{`revision ${review.revision}`}</span>
     </span>
   </a>
 {/snippet}
 
-<aside class="side" class:collapsed aria-label="Reviews">
+{#snippet reportRow({ review, title, editions, reviewIds }: ReportEntry)}
+  {@const on = activeId !== null && reviewIds.includes(activeId)}
+  <a class="row" class:on href={reviewPath(review.reviewId)} aria-current={on ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+    <span class="t">{title}</span>
+    <span class="meta xs">
+      {#if editions}
+        <span>{review.instanceDate ? `Latest ${formatInstanceDate(review.instanceDate)}` : formatDay(review.createdAt)}</span>
+        <span class="faint">·</span>
+        <span>Series · {editions} {editions === 1 ? "edition" : "editions"}</span>
+      {:else}
+        <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
+        <span class="faint">·</span>
+        <span>Report</span>
+      {/if}
+    </span>
+  </a>
+{/snippet}
+
+<svelte:window onkeydown={escape} onpointerdown={(event) => closeOutside(event.target)} />
+<svelte:document onfocusin={(event) => closeOutside(event.target)} />
+
+<aside bind:this={sidebar} class="side" class:collapsed class:narrow aria-label="Reviews">
   <div class="brandrow">
     <a class="brand" href="/" aria-label="Diffpanel" onclick={(event) => open(event, null)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -90,9 +148,10 @@
 
   {#if collapsed}
     <nav class="rail" aria-label="Reviews">
-      {#each rail as review (review.reviewId)}
-        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label="{review.title}, {review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
-          <Icon name={review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
+      {#each rail as { review, title, reviewIds } (review.reviewId)}
+        {@const on = activeId !== null && reviewIds.includes(activeId)}
+        <a class="railitem" class:on href={reviewPath(review.reviewId)} {title} aria-label="{title}, {isReportSummary(review) ? 'report' : review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={on ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+          <Icon name={isReportSummary(review) ? "report" : review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
         </a>
       {/each}
     </nav>
@@ -107,9 +166,18 @@
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{unavailable ? "Review list unavailable." : loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
         {/each}
       </section>
+      <!-- Reports have nothing to decide, so the section shows only while there is one to read. -->
+      {#if groups.reports.length}
+        <section aria-label="Reports">
+          <h2 class="sechead xs"><span>Reports</span><span class="faint">{groups.reports.length}</span></h2>
+          {#each groups.reports as entry (entry.review.reviewId)}
+            {@render reportRow(entry)}
+          {/each}
+        </section>
+      {/if}
       <section aria-label="Submitted">
         <h2 class="sechead xs"><span>Submitted</span>{#if !loading}<span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span>{/if}</h2>
         {#each groups.submitted as review (review.reviewId)}
@@ -136,13 +204,24 @@
         <Icon name="report" size={15} />{#if !collapsed}<span>Report schema</span>{/if}
       </a>
     {/if}
+    {#if onsettings}
+      <button type="button" class="navitem settings" title="Settings" aria-label={collapsed ? "Settings" : undefined} onclick={onsettings}>
+        <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
+      </button>
+    {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
 
 <style>
-  .side { flex: none; width: 248px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--dp-border); background: var(--dp-surface); transition: width .18s; }
-  .side.collapsed { width: 52px; }
+  .side { --rail-width: 52px; --list-width: 248px; flex: none; width: var(--list-width); min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); background: var(--dp-surface); transition: width .18s; }
+  .side.collapsed { width: var(--rail-width); }
+  .side.narrow { max-width: 100vw; transition: none; }
+  .side.narrow:not(.collapsed) {
+    /* Reserve only the rail's width in the flex layout while the list overlaps the pane. */
+    margin-inline-end: calc(var(--rail-width) - min(var(--list-width), 100vw));
+    position: relative; z-index: 20; box-shadow: var(--dp-shadow);
+  }
   .brandrow { display: flex; align-items: center; gap: 6px; height: 50px; padding: 0 8px 0 14px; }
   .collapsed .brandrow { flex-direction: column; justify-content: center; height: auto; padding: 12px 0 6px; gap: 8px; }
   .brand { display: inline-flex; align-items: center; gap: 7px; flex: 1; color: var(--dp-strong); font-weight: 500; }
@@ -159,7 +238,7 @@
   .row { display: grid; gap: 4px; width: 100%; padding: 8px; border-radius: 8px; color: inherit; }
   .row:hover { background: var(--dp-hover); text-decoration: none; }
   .row.on { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
-  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .meta { display: flex; align-items: center; gap: 4px; color: var(--dp-muted); }
   .fold summary { display: flex; align-items: center; gap: 5px; padding: 6px 8px; cursor: pointer; list-style: none; }
   .fold summary::-webkit-details-marker { display: none; }
@@ -172,6 +251,7 @@
   .railitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .foot { display: grid; gap: 2px; padding: 8px 6px 10px; border-top: 1px solid var(--dp-border); }
   .navitem { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--dp-muted); font-size: var(--dp-text-sm); }
+  .settings { border: 0; background: transparent; cursor: pointer; }
   .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
   .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }

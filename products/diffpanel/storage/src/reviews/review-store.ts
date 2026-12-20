@@ -6,14 +6,20 @@ import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/d
 import Database from "better-sqlite3";
 import {
   canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, reportReceiptsForRequest,
-  validateReviewRequest, type ReportReceiptEvent,
+  isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
 import { defaultDiffpanelHome } from "../paths.js";
-import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
+import { initializeReviewSchema, migrateReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
+export type StoredDecisionResult =
+  | (Extract<ReviewDecisionResult, { ok: true }> & {
+      /** The last event for this review in the transaction that saved the decisions. */
+      cursor: number;
+    })
+  | Extract<ReviewDecisionResult, { ok: false }>;
 export type ReviewProgressStatus = "working" | "applied";
 
 export interface ReviewProgress {
@@ -67,10 +73,33 @@ export interface StoredReviewSummary {
   state: ReviewDecisions["state"];
   createdAt: string;
   submittedAt: string | null;
+  /** How many items of the current revision ask for a decision; a review with none is read, not decided. */
+  decisionItems: number;
+  /** The series of the review's first report instance (by item ID), with that instance's date. Absent when it holds none. */
+  series?: { id: string; title: string };
+  instanceDate?: string;
+}
+
+/** One dated instance of a report series, in the review that holds it. */
+export interface SeriesInstance {
+  reviewId: string;
+  itemId: string;
+  /** The report item's title. */
+  title: string;
+  /** The instance date, YYYY-MM-DD. */
+  date: string;
+}
+
+export interface SeriesInstances {
+  id: string;
+  /** The title the newest instance gives the series, or null when the library holds no instance of it. */
+  title: string | null;
+  /** Newest first. */
+  instances: SeriesInstance[];
 }
 
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
-  "review-submitted" | "unknown-item" | "stale-decision";
+  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict";
 
 export class ReviewStoreError extends Error {
   constructor(readonly code: ReviewStoreErrorCode, message: string = code) {
@@ -86,6 +115,21 @@ interface ReviewRow {
   state: ReviewDecisions["state"];
   created_at: string;
   submitted_at: string | null;
+  /** The decision items of the current revision; filled in by the schema migration for older libraries. */
+  decision_items: number | null;
+  /** The revision the count was written for. */
+  decision_items_revision: number | null;
+}
+
+interface SeriesRow {
+  series_id: string;
+  instance_date: string;
+  series_title: string;
+  review_id: string;
+  /** The review revision the row was written for. */
+  revision: number;
+  item_id: string;
+  item_title: string;
 }
 
 interface RevisionRow {
@@ -136,6 +180,53 @@ function requireWellFormedText(value: string, field: string): void {
 
 function toReply(row: ReplyRow): ReviewReply {
   return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
+}
+
+function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series" | "instanceDate"> {
+  return row ? { series: { id: row.series_id, title: row.series_title }, instanceDate: row.instance_date } : {};
+}
+
+/**
+ * The series ID rides in the URL of its list (`/api/series/<id>`). A series ID is a short stable name, so this keeps it
+ * far inside the daemon's 8 KB budget for an encoded path segment: every series that publishes can be listed.
+ */
+const MAX_ENCODED_SERIES_ID = 1024;
+
+/** The rows whose review is still at the revision they were written for; an older daemon's newer revision retires them. */
+function currentSeriesRows(rows: SeriesRow[], reviews: ReadonlyMap<string, number>): SeriesRow[] {
+  return rows.filter((row) => reviews.get(row.review_id) === row.revision);
+}
+
+/** Replaces the review's series instances with those of its new revision; another review's day is refused. */
+async function indexSeries(tx: TransactionAdapter, request: ReviewRequest): Promise<void> {
+  const { reviewId, revision } = request;
+  await tx.delete({ model: "series", where: [eq("review_id", reviewId)] });
+  for (const item of request.items) {
+    if (item.type !== "report") continue;
+    const { series, instanceDate } = item.report;
+    if (!series) continue;
+    // Checked for an undated report too: the report page still asks for its series by this ID.
+    requireWellFormedText(series.id, "Series ID");
+    requireWellFormedText(series.title, "Series title");
+    if (encodeURIComponent(series.id).length > MAX_ENCODED_SERIES_ID) {
+      throw new ReviewStoreError("invalid-input", `Series ID must encode to at most ${MAX_ENCODED_SERIES_ID} characters in a URL`);
+    }
+    if (instanceDate === undefined) continue;
+    const day = [eq("series_id", series.id), eq("instance_date", instanceDate)];
+    const held = await tx.findOne<SeriesRow>({ model: "series", where: day });
+    if (held) {
+      const holder = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", held.review_id)] });
+      if (holder?.revision === held.revision) {
+        throw new ReviewStoreError("series-instance-conflict", `Series ${series.id} already has an instance on ${instanceDate}`);
+      }
+      // The holder moved on without indexing (an older daemon): its row is stale.
+      await tx.delete({ model: "series", where: day });
+    }
+    await tx.create({ model: "series", data: {
+      series_id: series.id, instance_date: instanceDate, series_title: series.title,
+      review_id: reviewId, revision, item_id: item.id, item_title: item.title,
+    } });
+  }
 }
 
 async function appendEvent(tx: TransactionAdapter, reviewId: string, revision: number, detail: ReviewEventDetail) {
@@ -220,6 +311,7 @@ export class ReviewStore {
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
       await initializeReviewSchema(db);
+      migrateReviewSchema(database);
       return new ReviewStore(databasePath, db);
     } catch (error) {
       await db.close();
@@ -251,7 +343,7 @@ export class ReviewStore {
 
       const reviewWhere = [eq("review_id", reviewId)];
       const review = await tx.findOne<ReviewRow>({ model: "reviews", where: reviewWhere });
-      const latest = { revision, title: request.title };
+      const latest = { revision, title: request.title, decision_items: request.items.filter(isDecisionItem).length, decision_items_revision: revision };
       let decisions: ReviewDecisions;
       let cleared: string[] = [];
       if (review) {
@@ -275,6 +367,7 @@ export class ReviewStore {
       }
 
       const key = { review_id: reviewId, revision };
+      await indexSeries(tx, request);
       await tx.create({ model: "revisions", data: { ...key, request_json: canonicalReviewJson(request), snapshot } });
       await tx.create({ model: "decisions", data: { ...key, decisions_json: decisions } });
       for (const itemId of cleared) await appendEvent(tx, reviewId, revision, { kind: "cleared", itemId });
@@ -283,9 +376,18 @@ export class ReviewStore {
   }
 
   async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
-    const rows = await this.db.findMany<ReviewRow>({
-      model: "reviews", where: state ? [eq("state", state)] : [],
-      orderBy: [{ field: "review_id", direction: "asc" }],
+    // One snapshot: a publish between the two reads must not pair a review with another revision's instance.
+    const { rows, instances } = await this.db.transaction(async (tx) => {
+      const reviews = await tx.findMany<ReviewRow>({
+        model: "reviews", where: state ? [eq("state", state)] : [],
+        orderBy: [{ field: "review_id", direction: "asc" }],
+      });
+      const held = await tx.findMany<SeriesRow>({ model: "series", where: [], orderBy: [{ field: "item_id", direction: "desc" }] });
+      const instances = new Map<string, SeriesRow>();
+      for (const instance of currentSeriesRows(held, new Map(reviews.map((review) => [review.review_id, review.revision])))) {
+        instances.set(instance.review_id, instance);
+      }
+      return { rows: reviews, instances };
     });
     return rows.map((row) => ({
       row,
@@ -295,8 +397,32 @@ export class ReviewStore {
     })).sort((a, b) => b.milliseconds - a.milliseconds || b.fraction.localeCompare(a.fraction))
       .map(({ row }) => ({
         reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
-        createdAt: row.created_at, submittedAt: row.submitted_at,
+        createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: row.decision_items ?? 0,
+        ...seriesOf(instances.get(row.review_id)),
       }));
+  }
+
+  /** The instances of a report series that the library holds, newest first. */
+  async listSeries(seriesId: string): Promise<SeriesInstances> {
+    requireWellFormedText(seriesId, "Series ID");
+    const rows = await this.db.transaction(async (tx) => {
+      const held = await tx.findMany<SeriesRow>({
+        model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
+      });
+      // One read of every review's revision, not one lookup per edition: a daily series holds one review per day.
+      const reviews = new Map<string, number>();
+      if (held.length) {
+        for (const review of await tx.findMany<ReviewRow>({ model: "reviews", where: [], select: ["review_id", "revision"] })) {
+          reviews.set(review.review_id, review.revision);
+        }
+      }
+      return currentSeriesRows(held, reviews);
+    });
+    return {
+      id: seriesId,
+      title: rows[0]?.series_title ?? null,
+      instances: rows.map((row) => ({ reviewId: row.review_id, itemId: row.item_id, title: row.item_title, date: row.instance_date })),
+    };
   }
 
   getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {
@@ -318,7 +444,7 @@ export class ReviewStore {
     });
   }
 
-  applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<ReviewDecisionResult> {
+  applyDecision(reviewId: string, revision: number, operation: StoredDecisionOperation): Promise<StoredDecisionResult> {
     return this.db.transaction(async (tx) => {
       if (!decisionOperations.has(operation.type)) throw new ReviewStoreError("invalid-input", "Unknown decision operation");
       if ("itemId" in operation) requireWellFormedText(operation.itemId, "Item ID");
@@ -326,10 +452,11 @@ export class ReviewStore {
       const result = reduceReviewDecisions(current.request, current.decisions, operation);
       if (!result.ok) return result;
 
+      const reviewWhere = [eq("review_id", reviewId)];
       const where = revisionWhere(reviewId, revision);
       await tx.update({ model: "decisions", where, data: { decisions_json: result.decisions } });
       if (result.decisions.state !== current.decisions.state) {
-        await tx.update({ model: "reviews", where: [eq("review_id", reviewId)], data: {
+        await tx.update({ model: "reviews", where: reviewWhere, data: {
           state: result.decisions.state, submitted_at: result.decisions.submittedAt,
         } });
       }
@@ -340,7 +467,7 @@ export class ReviewStore {
         await appendEvent(tx, reviewId, revision, detail);
       }
       if (result.reportEvent) await appendEvent(tx, reviewId, revision, result.reportEvent);
-      return result;
+      return { ...result, cursor: await eventCursor(tx, reviewWhere) };
     });
   }
 

@@ -5,11 +5,13 @@
   import UnreadDot from "../list/UnreadDot.svelte";
   import { attentionCount, reportGlance, REPORTS_TITLE } from "../list/model";
 
-  let { reports, receipts, selected, onpick }: {
+  // The cards pick a report in the app and are links to its anchor in an HTML export (`href` is set).
+  let { reports, receipts, selected = null, onpick, href }: {
     reports: readonly ReviewReportItem[];
     receipts: ReadonlyMap<string, ReportReceipt>;
-    selected: string | null;
-    onpick: (itemId: string) => void;
+    selected?: string | null;
+    onpick?: (itemId: string) => void;
+    href?: (itemId: string) => string;
   } = $props();
 </script>
 
@@ -20,7 +22,7 @@
       {@const glance = reportGlance(report)}
       {@const attention = attentionCount(report)}
       {@const run = report.run}
-      <button type="button" class="card" class:sel={selected === id} aria-current={selected === id ? "true" : undefined} onclick={() => onpick(id)}>
+      {#snippet face()}
         <span class="top xs">
           <span class="icon"><Icon name={reportIcon(report.icon)} size={13} /></span>
           <span class="trunc grow">{title}</span>
@@ -43,7 +45,12 @@
             {#if attention}<span class="attention"><Icon name="warning" size={11} /> {attention} to look at</span>{/if}
           </span>
         {/if}
-      </button>
+      {/snippet}
+      {#if href}
+        <a class="card" href={href(id)}>{@render face()}</a>
+      {:else}
+        <button type="button" class="card" class:sel={selected === id} aria-current={selected === id ? "true" : undefined} onclick={() => onpick?.(id)}>{@render face()}</button>
+      {/if}
     {/each}
   </div>
 </section>
@@ -52,7 +59,8 @@
   .strip { background: var(--dp-surface); }
   .title { padding: 10px 20px 6px; color: var(--dp-strong); font-weight: 500; }
   .cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); gap: 8px; padding: 4px 20px 12px; overflow-x: auto; }
-  .card { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 9px 11px 8px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); text-align: left; cursor: pointer; box-shadow: var(--dp-shadow-sm); overflow-wrap: anywhere; }
+  .card { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 9px 11px 8px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-card); text-align: left; cursor: pointer; color: inherit; box-shadow: var(--dp-shadow-sm); overflow-wrap: anywhere; }
+  a.card { text-decoration: none; }
   .card:hover { border-color: var(--dp-border-strong); }
   .card.sel { border-color: var(--dp-accent); box-shadow: 0 0 0 2px var(--dp-accent-soft); }
   .top { display: flex; align-items: center; gap: 6px; color: var(--dp-strong); font-weight: 500; }

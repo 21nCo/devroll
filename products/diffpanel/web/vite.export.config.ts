@@ -1,0 +1,23 @@
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { defineConfig } from "vite";
+
+// The server-side build of the HTML export (src/export/render.ts): one self-contained module for Node, with Svelte's
+// server runtime bundled in and each component's styles injected into the rendered page. Runs after the app's own
+// build, which empties dist/ first.
+export default defineConfig({
+  plugins: [svelte({ compilerOptions: { css: "injected" } })],
+  ssr: { noExternal: true },
+  build: {
+    ssr: "src/export/render.ts",
+    outDir: "dist/export",
+    emptyOutDir: true,
+    target: "node22",
+    rollupOptions: {
+      output: { entryFileNames: "render.js" },
+      // Zod's bundler hints sit where Rollup cannot read them; it drops them, and the output is the same.
+      onwarn(warning, warn) {
+        if (warning.code !== "INVALID_ANNOTATION") warn(warning);
+      },
+    },
+  },
+});

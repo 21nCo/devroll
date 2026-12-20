@@ -9,6 +9,11 @@ export interface ReviewSummary {
   state: "open" | "submitted";
   createdAt: string;
   submittedAt: string | null;
+  /** How many items ask for a decision. Absent from an older daemon. */
+  decisionItems?: number;
+  /** The series of the review's first report instance and that instance's date. Absent from an older daemon. */
+  series?: { id: string; title: string };
+  instanceDate?: string;
   url: string;
   apiUrl: string;
 }
@@ -52,6 +57,26 @@ export type ReviewEvent = {
   | ReportReceiptEvent
 );
 
+/** One dated instance of a report series, in the review that holds it. */
+export interface SeriesInstance {
+  reviewId: string;
+  itemId: string;
+  title: string;
+  /** YYYY-MM-DD. */
+  date: string;
+}
+
+/** GET /api/series/<seriesId>: the library's instances of the series, newest first. */
+export interface SeriesList {
+  id: string;
+  title: string | null;
+  instances: SeriesInstance[];
+}
+
+export interface SeriesClient {
+  getSeries(seriesId: string): Promise<SeriesList>;
+}
+
 export type StreamStatus = "connecting" | "live" | "offline";
 
 /** Daemon answers that mean the review changed under the page, so the page loads it again. */
@@ -69,6 +94,20 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
+
+export async function apiFailure(response: Response): Promise<ApiError> {
+  let message = `Diffpanel answered ${response.status}`;
+  let code: string | null = null;
+  try {
+    const body = await response.json() as { error?: { message?: unknown; code?: unknown } };
+    if (typeof body.error?.message === "string") message = body.error.message;
+    if (typeof body.error?.code === "string") code = body.error.code;
+  } catch {
+    // Keep the status message when the body is not JSON.
+  }
+  return new ApiError(response.status, message, code);
+}
+
 
 export interface ReviewClient {
   listReviews(): Promise<ReviewSummary[]>;
@@ -89,7 +128,8 @@ export type DecisionChange =
 /** A change to the whole review: decide the rest as recommended, submit, or reopen after a submit. */
 export type ReviewChange = { type: "accept-rest" } | { type: "submit"; seenStale?: string[] } | { type: "reopen" };
 
-export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck };
+/** The decisions plus response metadata the Shell removes before the document is shown or stored. */
+export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck; cursor?: number };
 
 export interface DecisionClient {
   /** Records the change and returns the review's decisions after it. */
@@ -110,9 +150,29 @@ export interface ReportClient {
   applyReportChange(reviewId: string, revision: number, change: ReportChange): Promise<ReviewDecisions>;
 }
 
+/** What the daemon answers when it writes an export: where, under which names. */
+export interface ExportWritten {
+  revision: number;
+  /** The folder the two files are in. */
+  directory: string;
+  files: { html: string; json: string };
+  paths: { html: string; json: string };
+}
+
+export interface ExportClient {
+  /** Writes the review's HTML and JSON export, or one report's, to the exports folder of the Diffpanel data directory. */
+  writeExport(reviewId: string, revision: number, reportId?: string): Promise<ExportWritten>;
+}
+
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
 export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
+}
+
+/** The address a browser downloads an export file from: the review at this revision, or one of its reports. */
+export function exportUrl(reviewId: string, revision: number, format: "html" | "json", reportId?: string): string {
+  const query = new URLSearchParams({ format, revision: String(revision), ...(reportId === undefined ? {} : { report: reportId }) });
+  return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 
 type EventSourceFactory = (url: string) => EventSource;
@@ -120,24 +180,13 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & ReportClient & StaleClient {
-  async function failure(response: Response): Promise<ApiError> {
-    let message = `Diffpanel answered ${response.status}`;
-    let code: string | null = null;
-    try {
-      const body = await response.json() as { error?: { message?: unknown; code?: unknown } };
-      if (typeof body.error?.message === "string") message = body.error.message;
-      if (typeof body.error?.code === "string") code = body.error.code;
-    } catch {
-      // Keep the status message when the body is not JSON.
-    }
-    return new ApiError(response.status, message, code);
+): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient {
+  function get(path: string): Promise<Response> {
+    return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
   }
 
-  async function getJson<T>(path: string): Promise<T | null> {
-    const response = await fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
-    if (response.status === 404) return null;
-    if (!response.ok) throw await failure(response);
+  async function readJson<T>(response: Response): Promise<T> {
+    if (!response.ok) throw await apiFailure(response);
     return await response.json() as T;
   }
 
@@ -148,16 +197,20 @@ export function createReviewClient(
       body: JSON.stringify(body),
       cache: "no-store",
     });
-    if (!response.ok) throw await failure(response);
+    if (!response.ok) throw await apiFailure(response);
     return response;
   }
 
   return {
     async listReviews() {
-      return await getJson<ReviewSummary[]>("/api/reviews") ?? [];
+      return readJson<ReviewSummary[]>(await get("/api/reviews"));
     },
-    getReview(reviewId) {
-      return getJson<StoredReview>(`/api/reviews/${apiReviewSegment(reviewId)}`);
+    async getReview(reviewId) {
+      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
+      return response.status === 404 ? null : readJson<StoredReview>(response);
+    },
+    async getSeries(seriesId) {
+      return readJson<SeriesList>(await get(`/api/series/${apiReviewSegment(seriesId)}`));
     },
     watch(reviewId, cursor, { onevent, onstatus }) {
       const source = openEvents(`/api/reviews/${apiReviewSegment(reviewId)}/events?cursor=${cursor}`);
@@ -187,6 +240,9 @@ export function createReviewClient(
     },
     async recheck(reviewId, revision) {
       return await (await postReview(reviewId, "recheck", { revision })).json() as Awaited<ReturnType<StaleClient["recheck"]>>;
+    },
+    async writeExport(reviewId, revision, reportId) {
+      return await (await postReview(reviewId, "export", { revision, ...(reportId === undefined ? {} : { reportId }) })).json() as ExportWritten;
     },
     async requestRefresh(reviewId, revision, itemId) {
       await postReview(reviewId, "refresh", { revision, itemId });

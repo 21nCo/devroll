@@ -8,6 +8,7 @@ import {
   reportItemSchema,
   reportLinkSchema,
   reportLinkShapes,
+  reportSchema,
 } from "./report.js";
 
 const MAX_REQUEST_BYTES = 2_000_000;
@@ -222,8 +223,6 @@ let jsonSchema: Record<string, unknown> | undefined;
 
 /** Express what JSON Schema cannot read from the validator's refinements. */
 function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknown; jsonSchema: Record<string, unknown> }): void {
-  // URI format alone admits any scheme; the validator takes only http and https.
-  if (zodSchema === httpUrl) node.pattern = "^[Hh][Tt][Tt][Pp][Ss]?://";
   // A link's refinement (to or url, at only with to) has no JSON Schema form of its own; state it as two shapes.
   if (zodSchema === reportLinkSchema) {
     const shapes: Record<string, unknown> = z.toJSONSchema(reportLinkShapes, {
@@ -233,6 +232,8 @@ function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknow
     for (const key of Object.keys(node)) delete node[key];
     Object.assign(node, shapes);
   }
+  // A report's instance date needs its series; the validator's refinement has no JSON Schema form of its own.
+  if (zodSchema === reportSchema) node.dependentRequired = { instanceDate: ["series"] };
 }
 
 /**
