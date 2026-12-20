@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { inlineReportLinks, REPORT_BLOCK_TYPES, validateReviewRequest, type ReportBlock } from "../index.js";
+import { inlineReportSegments, REPORT_BLOCK_TYPES, validateReviewRequest, type ReportBlock } from "../index.js";
 
 // A standalone example report for the schema docs to link to: one invented week of an open-source repository.
 const examplePath = new URL("../../../examples/reports/vite-week.json", import.meta.url);
@@ -22,20 +22,200 @@ const PRIVATE_NAMES = [
   "aravind", "sadhana", "thyaravind",
 ];
 
+type ReportString = { text: string; path: string; urlField?: boolean };
+
 /** Every string in a decoded JSON value, keys included. */
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap(strings);
+function reportStrings(value: unknown, path = "$", urlField = false): ReportString[] {
+  if (typeof value === "string") return [{ text: value, path, urlField }];
+  if (Array.isArray(value)) return value.flatMap((entry, index) => reportStrings(entry, `${path}[${index}]`));
   if (typeof value === "object" && value !== null) {
-    return Object.entries(value).flatMap(([key, entry]) => [key, ...strings(entry)]);
+    return Object.entries(value).flatMap(([key, entry]) => {
+      const entryPath = `${path}[${JSON.stringify(key)}]`;
+      return [{ text: key, path: `${entryPath} (key)` }, ...reportStrings(entry, entryPath, key === "url")];
+    });
   }
   return [];
+}
+
+function strings(value: unknown): string[] {
+  return reportStrings(value).map(({ text }) => text);
+}
+
+function trimUrlWhitespace(text: string): string {
+  // URL parsing trims leading and trailing ASCII controls and space.
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && text.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return text.slice(start, end);
+}
+
+/** Schemes whose URLs read the text after the colon as an authority, even with no slashes or with backslashes. */
+const SPECIAL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
+
+/**
+ * Where a bare URL ends: at whitespace, at a closing bracket that wraps it, or at a bracket that is not IPv6. A
+ * closing bracket wraps the URL when only closing punctuation and brackets separate it from whitespace or the end.
+ */
+function bareUrlEnd(text: string, from: number): number {
+  const ipv6 = /\[[a-f\d:.]+\]/iy;
+  const closing = /[)\].,;:!?'"]*(?:\s|$)/y;
+  // A failed look-ahead covers every position before the character it stopped at, so each is read once.
+  let notWrappingBefore = 0;
+  const wraps = (after: number): boolean => {
+    if (after < notWrappingBefore) return false;
+    closing.lastIndex = after;
+    if (closing.test(text)) return true;
+    notWrappingBefore = after;
+    while (notWrappingBefore < text.length && /[)\].,;:!?'"]/.test(text[notWrappingBefore]!)) notWrappingBefore += 1;
+    return false;
+  };
+  let depth = 0;
+  let index = from;
+  while (index < text.length) {
+    const char = text[index]!;
+    if (/\s/.test(char)) break;
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      if (depth === 0 && wraps(index + 1)) break;
+      depth = Math.max(0, depth - 1);
+    } else if (char === "[") {
+      ipv6.lastIndex = index;
+      if (ipv6.test(text)) {
+        index = ipv6.lastIndex;
+        continue;
+      }
+    } else if (char === "]" && wraps(index + 1)) break;
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * The URLs a parser could read in prose. Each starts at a scheme, so a URL cannot hide behind a line break or tab
+ * (which URL parsing drops) in its `://`, behind backslashes or a missing slash after a special scheme, or behind
+ * whitespace before an `@` in its authority. A bracket in the path belongs to the URL.
+ */
+function bareUrls(text: string): string[] {
+  const urls: string[] = [];
+  const separator = /(?:[\t\r\n]*[/\\])*[\t\r\n]*/y;
+  const whitespaceThenAt = /\s*@/y;
+  // Walk the colons, and read each scheme backwards, so a long run of scheme characters is read once.
+  for (let colon = text.indexOf(":"); colon !== -1; colon = text.indexOf(":", colon + 1)) {
+    let start = colon;
+    while (start > 0 && /[a-z\d+.-]/i.test(text[start - 1]!)) start -= 1;
+    while (start < colon && !/[a-z]/i.test(text[start]!)) start += 1;
+    if (start === colon) continue;
+    separator.lastIndex = colon + 1;
+    separator.test(text);
+    const from = separator.lastIndex;
+    const slashes = text.slice(colon + 1, from).replace(/[\t\r\n]/g, "");
+    const special = SPECIAL_SCHEMES.has(text.slice(start, colon).toLowerCase());
+    if (!special && !slashes.startsWith("//")) continue;
+    let end = bareUrlEnd(text, from);
+    if (end === from) continue;
+    // Whitespace inside the authority, then an @, makes everything before the @ user information.
+    if (end < text.length && !/[/?#\\]/.test(text.slice(from, end))) {
+      whitespaceThenAt.lastIndex = end;
+      if (whitespaceThenAt.test(text)) end = bareUrlEnd(text, whitespaceThenAt.lastIndex);
+    }
+    urls.push(text.slice(start, end));
+  }
+  return urls;
+}
+
+/** Whether the text before `end` finishes in a colon and any slashes: a scheme the next URL would complete. */
+function unfinishedScheme(text: string, end: number): boolean {
+  let index = end;
+  while (index > 0 && (text[index - 1] === "/" || text[index - 1] === "\\")) index -= 1;
+  return text[index - 1] === ":";
+}
+
+/** Prose split where a line break or tab starts a separate URL, in one pass over the whitespace runs. */
+function proseUrlSegments(text: string): string[] {
+  const segments: string[] = [];
+  const scheme = /[a-z][a-z\d+.-]*:\/\//iy;
+  let start = 0;
+  for (const { 0: whitespace, index } of text.matchAll(/\s+/g)) {
+    // A colon before the whitespace leaves an unfinished scheme, which the next URL would complete.
+    if (!/[\t\r\n]/.test(whitespace) || unfinishedScheme(text, index)) continue;
+    scheme.lastIndex = index + whitespace.length;
+    if (!scheme.test(text)) continue;
+    segments.push(trimUrlWhitespace(text.slice(start, index)));
+    start = index + whitespace.length;
+  }
+  if (segments.length === 0) return [text];
+  segments.push(trimUrlWhitespace(text.slice(start)));
+  return segments;
+}
+
+function collectUrlTargets(text: string, urls: Set<string>, fullTarget = false): void {
+  const normalized = trimUrlWhitespace(text).replace(/[\t\r\n]/g, "");
+  const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
+  const endTrimmed = normalized.trimEnd();
+  // Unicode whitespace can belong to a valid URL path.
+  const checkWhole = fullTarget ||
+    (startsWithUrl && !/\s/.test(endTrimmed) && (endTrimmed === normalized || URL.canParse(text)));
+  if (checkWhole) urls.add(text);
+  // The full target covers the opening scheme. Keep scanning for any nested schemes.
+  const bareText = checkWhole && startsWithUrl ? text.slice(text.indexOf(":") + 1) : text;
+  for (const url of bareUrls(bareText)) urls.add(url);
+}
+
+/** Every URL a string can carry: whole structured fields, inline link targets, and URLs in inline text and labels. */
+function reportUrls(value: unknown): { url: string; path: string }[] {
+  return reportStrings(value).flatMap(({ text, path, urlField }) => {
+    const urls = new Set<string>();
+    if (urlField) collectUrlTargets(text, urls, true);
+    else {
+      const spans = inlineReportSegments(text);
+      for (const { text: spanText, link } of spans) {
+        if (link?.url !== undefined) collectUrlTargets(link.url, urls, true);
+        if (link?.to !== undefined) collectUrlTargets(`r:${link.to}${link.at === undefined ? "" : `#${link.at}`}`, urls);
+        const prose = spans.length > 1 || link ? trimUrlWhitespace(spanText) : spanText;
+        for (const segment of proseUrlSegments(prose)) collectUrlTargets(segment, urls);
+      }
+    }
+    return [...urls].map((url) => ({ url, path }));
+  });
+}
+
+function isAllowedUrl(url: string): boolean {
+  const parsedUrl = URL.parse(url);
+  return url === "https://github.com/vitejs/vite" || (parsedUrl !== null &&
+    parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
+    parsedUrl.username === "" && parsedUrl.password === "");
 }
 
 function allBlocks(blocks: ReportBlock[]): ReportBlock[] {
   return blocks.flatMap((block) => block.type === "section" || block.type === "columns"
     ? [block, ...allBlocks(block.blocks)]
     : [block]);
+}
+
+/**
+ * The line totals of the largest-merged-PRs table, in row order. Each is read from the row's displayed `+a / -d`
+ * cell, and must equal the row's sort key. The totals must be in descending order.
+ */
+function mergedPrTotals(value: unknown): number[] {
+  const result = validateReviewRequest(value);
+  if (!result.valid) throw new Error(result.errors.join("\n"));
+  const item = result.request.items[0];
+  if (item?.type !== "report") throw new Error("Expected a report item");
+  const table = allBlocks(item.report.blocks).filter((block) => block.type === "table")
+    .find((block) => block.id === "merged");
+  if (table === undefined) throw new Error("Expected a table with id merged");
+  const totals = table.rows.map((row) => {
+    const cell = /^\+(\d+) \/ -(\d+)$/.exec(row.cells[2] ?? "");
+    if (cell === null) throw new Error(`${row.id}: the lines changed cell is not "+added / -deleted"`);
+    const total = Number(cell[1]) + Number(cell[2]);
+    if (row.sort?.[2] !== total) throw new Error(`${row.id}: displayed total ${total}, sort key ${row.sort?.[2]}`);
+    return total;
+  });
+  if (totals.some((total, index) => index > 0 && total > totals[index - 1]!)) {
+    throw new Error(`Totals are not in descending order: ${totals.join(", ")}`);
+  }
+  return totals;
 }
 
 function parsed() {
@@ -95,22 +275,284 @@ describe("vite-week example report", () => {
   });
 
   it("links only to example.com or the public Vite repository root", () => {
-    // Read decoded strings, so escaped slashes cannot hide a URL. A string that is a URL is checked whole, inline
-    // links by their full target, and any other scheme://, in any case, as found in the text.
-    const urls = strings(example).flatMap((value) => /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? [value] : [
-      ...inlineReportLinks(value).flatMap((link) => link.url === undefined ? [] : [link.url]),
-      ...(value.match(/[a-z][a-z\d+.-]*:\/\/[^\s()[\]]+/gi) ?? []),
-    ]);
+    // Read decoded strings, so escaped slashes cannot hide a URL.
+    const urls = reportUrls(example);
     expect(urls.length).toBeGreaterThan(0);
-    for (const url of urls) {
-      const parsedUrl = new URL(url);
-      const exampleHost = parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
-        parsedUrl.username === "" && parsedUrl.password === "";
-      expect(url === "https://github.com/vitejs/vite" || exampleHost, url).toBe(true);
+    for (const { url, path } of urls) {
+      expect(isAllowedUrl(url), `${path}: ${url}`).toBe(true);
     }
+  });
+
+  it("orders the largest merged PRs by lines changed", () => {
+    const item = parsed().items[0]!;
+    if (item.type !== "report") throw new Error("Expected a report item");
+    const table = allBlocks(item.report.blocks).filter((block) => block.type === "table")
+      .find((block) => block.id === "merged");
+    expect(table?.rows.map((row) => row.sort?.[2])).toEqual([600, 425, 420, 48]);
   });
 
   it("stays under about 300 lines", () => {
     expect(raw.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe("vite-week URL check", () => {
+  const TEXT = '$["text"]';
+  // Each row: the case name, the report value, the URL that must be rejected, and the field path it is reported at.
+  const rejectedUrls: [name: string, value: unknown, url: string, path?: string][] = [
+    ["a second bare URL after a leading URL",
+      { text: "https://example.com/x then HTTPS://outside.example.org/y" }, "HTTPS://outside.example.org/y"],
+    ["a full inline target after a leading URL",
+      { text: "https://example.com/x then [label](https://github.com/vitejs/vite(extra))" },
+      "https://github.com/vitejs/vite(extra)"],
+    ["a full structured URL with leading whitespace",
+      { rows: [{ link: { url: " https://github.com/vitejs/vite(extra)" } }] },
+      " https://github.com/vitejs/vite(extra)", '$["rows"][0]["link"]["url"]'],
+    ["a full standalone URL with trailing whitespace",
+      { text: "https://github.com/vitejs/vite(extra) " }, "https://github.com/vitejs/vite(extra) "],
+    ["a complete target before a line-separated URL",
+      { text: "https://github.com/vitejs/vite(extra)\n  https://example.com/help" },
+      "https://github.com/vitejs/vite(extra)"],
+    ["a nonbreaking space in the path of a standalone URL",
+      { text: "https://github.com/vitejs/vite\u00a0" }, "https://github.com/vitejs/vite\u00a0"],
+    ["line separators inside a structured URL",
+      { url: "https://example.com\nhttps://example.com" }, "https://example.com\nhttps://example.com", '$["url"]'],
+    ["a standalone URL containing a JSON-escaped newline",
+      JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown, "https://\noutside.example.org/y"],
+    ["a bare URL immediately after a numbered prefix",
+      { text: "1.https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a URL embedded in a query value",
+      { text: "See https://example.com/?source=https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a URL embedded in a standalone target",
+      { text: "https://example.com/?source=https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a bare IPv6 URL inside prose",
+      { text: "See https://[2001:db8::1]/y for details" }, "https://[2001:db8::1]/y"],
+    ["a URL in an object key",
+      { "https://outside.example.org/y": "example text" }, "https://outside.example.org/y",
+      '$["https://outside.example.org/y"] (key)'],
+  ];
+
+  const rejectedCases = rejectedUrls.map(([name, value, url, path = TEXT]) => ({ name, value, rejected: { url, path } }));
+
+  it.each(rejectedCases)("rejects $name", ({ value, rejected }) => {
+    expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
+  });
+
+  it.each([
+    {
+      name: "two allowed URLs on separate lines",
+      text: " https://github.com/vitejs/vite\nhttps://example.com/help",
+      allowed: ["https://github.com/vitejs/vite", "https://example.com/help"],
+    },
+    {
+      name: "an allowed URL after a nonbreaking space",
+      text: "\u00a0https://example.com",
+      allowed: ["https://example.com"],
+    },
+    {
+      name: "a nonbreaking space after a URL without a path",
+      text: "https://example.com\u00a0",
+      allowed: ["https://example.com"],
+    },
+    {
+      name: "two unstructured URLs whose concatenation changes the host",
+      text: "https://example.com\nhttps://example.com/help",
+      allowed: ["https://example.com", "https://example.com/help"],
+    },
+    {
+      name: "a standalone URL padded by URL-parser controls",
+      text: "\u0000https://example.com/path(extra)\u001f",
+      allowed: ["\u0000https://example.com/path(extra)\u001f"],
+    },
+  ])("accepts $name", ({ text, allowed }) => {
+    const urls = reportUrls({ text });
+    expect(urls).toEqual(allowed.map((url) => ({ url, path: '$["text"]' })));
+    expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
+  });
+
+  it("accepts a standalone URL with a decoded newline inside the allowed hostname", () => {
+    const url = "https://exa\nmple.com/y";
+    const urls = reportUrls({ text: url });
+    expect(urls).toContainEqual({ url, path: '$["text"]' });
+    expect(urls.filter(({ url: target }) => !isAllowedUrl(target))).toEqual([]);
+  });
+});
+
+describe("vite-week URL check: closed set of forms", () => {
+  // Built at runtime, so no committed line reads as a URL with user information.
+  const AT = String.fromCharCode(64);
+  const at = (path: string) => ({ path });
+
+  it("accepts a valid inline link whose label spans a line break", () => {
+    for (const text of [
+      "[Docs:\nhttps://example.com](https://example.com/help)",
+      "https://github.com/vitejs/vite [Docs:\nhttps://example.com](https://example.com/help)",
+    ]) {
+      const urls = reportUrls({ text });
+      expect(urls.filter(({ url }) => !isAllowedUrl(url)), text).toEqual([]);
+      expect(urls).toContainEqual({ url: "https://example.com/help", ...at('$["text"]') });
+    }
+  });
+
+  it.each(["\n", "\r\n", "\t", " ", "\u00a0"])("scans a long whitespace run once (%j)", (whitespace) => {
+    // Quadratic scanning took about 800 ms for 32,000 newlines. Linear scanning takes a few milliseconds.
+    const run = whitespace.repeat(32_000);
+    const started = performance.now();
+    for (const text of [`See https://example.com${run}`, `${run}https://example.com/help`, `a${run}b`]) {
+      reportUrls({ text });
+    }
+    // Many special-scheme colons with no slash, each followed by a space, then the run.
+    reportUrls({ text: `${"http:x ".repeat(20_000)}${run}end` });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it.each([
+    { name: "a space", gap: " " },
+    { name: "a no-break space", gap: "\u00a0" },
+    { name: "a line break", gap: "\n" },
+    { name: "a tab", gap: "\t" },
+  ])("rejects an allowed URL, $name and an @ sign before another host", ({ gap }) => {
+    const url = `https://example.com${gap}${AT}outside.example.org/y`;
+    expect(URL.parse(url)?.hostname).toBe("outside.example.org");
+    expect(reportUrls({ text: `See ${url} for details` }).filter(({ url: found }) => !isAllowedUrl(found)))
+      .toContainEqual({ url, ...at('$["text"]') });
+    expect(reportUrls({ text: url }).filter(({ url: found }) => !isAllowedUrl(found)))
+      .toContainEqual({ url, ...at('$["text"]') });
+  });
+
+  it.each([
+    { name: "a line break after the colon", url: "https:\n//outside.example.org/y" },
+    { name: "a line break between the slashes", url: "https:/\n/outside.example.org/y" },
+    { name: "a tab after the colon", url: "https:\t//outside.example.org/y" },
+    { name: "backslashes", url: "https:\\\\outside.example.org/y" },
+    { name: "no slashes", url: "https:outside.example.org/y" },
+  ])("rejects a URL with $name in prose", ({ url }) => {
+    expect(URL.parse(url)?.hostname).toBe("outside.example.org");
+    for (const text of [`See ${url}`, url]) {
+      expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
+        .toContainEqual({ url, ...at('$["text"]') });
+    }
+  });
+
+  it("rejects a line break inside the :// of a URL in another URL's query", () => {
+    const nested = "https:\n//outside.example.org/y";
+    expect(reportUrls({ text: `https://example.com/?u=${nested}` }).filter(({ url }) => !isAllowedUrl(url)))
+      .toContainEqual({ url: nested, ...at('$["text"]') });
+  });
+
+  it("rejects a bare URL cut short by a parenthesis in its path", () => {
+    const text = "https://github.com/vitejs/vite(extra) https://example.com/help";
+    expect(reportUrls({ text }).filter(({ url }) => !isAllowedUrl(url)))
+      .toContainEqual({ url: "https://github.com/vitejs/vite(extra)", ...at('$["text"]') });
+  });
+
+  it("accepts an @ sign in a path or after whitespace that follows a path", () => {
+    const text = `https://example.com/a ${AT}b and https://example.com/page${AT}section`;
+    const urls = reportUrls({ text });
+    expect(urls).toEqual([
+      { url: "https://example.com/a", path: '$["text"]' },
+      { url: `https://example.com/page${AT}section`, path: '$["text"]' },
+    ]);
+    expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
+  });
+
+  it.each([
+    { name: "a closing parenthesis before user information", url: `https://example.com)${AT}outside.example.org/y` },
+    { name: "a closing bracket before user information", url: `https://example.com]${AT}outside.example.org/y` },
+    { name: "a closing parenthesis inside the path", url: "https://github.com/vitejs/vite)extra" },
+    { name: "a closing bracket inside the path", url: "https://github.com/vitejs/vite]extra" },
+  ])("rejects a bare URL with $name", ({ url }) => {
+    for (const text of [`See ${url} for details`, `${url} and more`]) {
+      expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
+        .toContainEqual({ url, ...at('$["text"]') });
+    }
+  });
+
+  it.each([
+    "https://github.com/vitejs/vite).extra",
+    "https://github.com/vitejs/vite).json",
+    "https://github.com/vitejs/vite]:x",
+    `https://example.com).${AT}outside.example.org/y`,
+  ])("rejects a bare URL whose closing bracket is followed by more URL text: %s", (url) => {
+    for (const text of [`See ${url} for details`, `${url} and more`]) {
+      expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
+        .toContainEqual({ url, ...at('$["text"]') });
+    }
+  });
+
+  it.each([
+    "https:\nhttps://example.com/help",
+    "https:/\nhttps://example.com/help",
+    "https:\\\nhttps://example.com/help",
+  ])("rejects an unfinished special scheme before a line-separated URL: %j", (url) => {
+    expect(URL.parse(url)?.hostname).toBe("https");
+    for (const text of [url, `See ${url}`, `https://example.com/?u=${url}`]) {
+      expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
+        .toContainEqual({ url, ...at('$["text"]') });
+    }
+  });
+
+  it.each([
+    "(see https://example.com/help).",
+    "(see https://example.com/help), then",
+    "(see https://example.com/help).)",
+    "[see https://example.com/help]!",
+  ])("ends a bare URL at a closing bracket that wraps it: %s", (text) => {
+    const urls = reportUrls({ text });
+    expect(urls).toEqual([{ url: "https://example.com/help", ...at('$["text"]') }]);
+  });
+
+  it.each([
+    { text: "(see https://example.com/help)", allowed: ["https://example.com/help"] },
+    { text: "(see https://github.com/vitejs/vite)", allowed: ["https://github.com/vitejs/vite"] },
+    { text: "(see https://example.com/a(b)c)", allowed: ["https://example.com/a(b)c"] },
+  ])("accepts a bare URL in parentheses in prose: $text", ({ text, allowed }) => {
+    const urls = reportUrls({ text });
+    expect(urls).toEqual(allowed.map((url) => ({ url, ...at('$["text"]') })));
+    expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
+  });
+});
+
+describe("vite-week largest merged PRs table", () => {
+  /** The example with one cell or sort key of the SSR row changed. */
+  function withSsrRow(change: (row: { cells: string[]; sort: (number | null)[] }) => void): unknown {
+    const copy = structuredClone(example) as { items: { report: { blocks: unknown[] } }[] };
+    const rows: { id: string; cells: string[]; sort: (number | null)[] }[] = [];
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (typeof value === "object" && value !== null) {
+        const { id, rows: found } = value as { id?: unknown; rows?: unknown };
+        if (id === "merged" && Array.isArray(found)) rows.push(...(found as typeof rows));
+        Object.values(value).forEach(visit);
+      }
+    };
+    visit(copy);
+    change(rows.find((row) => row.id === "pr-docs-ssr")!);
+    return copy;
+  }
+
+  it("sums each row's displayed additions and deletions to its sort key, in descending order", () => {
+    expect(mergedPrTotals(example)).toEqual([600, 425, 420, 48]);
+  });
+
+  it("fails when a displayed cell no longer matches its sort key", () => {
+    const changed = withSsrRow((row) => { row.cells[2] = "+10 / -5"; });
+    expect(() => mergedPrTotals(changed)).toThrow(/pr-docs-ssr/);
+  });
+
+  it("fails when a sort key no longer matches its displayed cell", () => {
+    const changed = withSsrRow((row) => { row.sort[2] = 480; });
+    expect(() => mergedPrTotals(changed)).toThrow(/pr-docs-ssr/);
+  });
+
+  it("fails when the totals are not in descending order", () => {
+    const changed = withSsrRow((row) => { row.cells[2] = "+100 / -50"; row.sort[2] = 150; });
+    expect(() => mergedPrTotals(changed)).toThrow(/descending/);
+  });
+
+  it("fails when the table is missing", () => {
+    const text = JSON.stringify(example).replaceAll('"merged"', '"gone"');
+    expect(text).not.toBe(JSON.stringify(example));
+    expect(() => mergedPrTotals(JSON.parse(text))).toThrow(/merged/);
   });
 });

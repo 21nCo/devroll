@@ -33,7 +33,7 @@ jobs:
       - name: Install locked dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build audited native dependencies
-        run: pnpm -r rebuild esbuild
+        run: pnpm -r rebuild esbuild better-sqlite3
       - name: Install Chromium
         run: pnpm --filter @iterbar/bar exec playwright install --with-deps chromium
       - name: Select an FFmpeg with VP9 encoding for the media capture smoke test
@@ -61,6 +61,10 @@ jobs:
         env:
           CI: "true"
         run: node scripts/verify-iterbar-browser-consumer.mjs
+      - name: Test Diffpanel report navigation against the daemon
+        run: |
+          pnpm --filter @diffpanel/cli^... build
+          pnpm --filter @diffpanel/cli test:browser
       - name: Keep the Playwright report of a failed run
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -71,5 +75,6 @@ jobs:
             products/iterbar/bar/test-results
             products/iterbar/examples/e2e/playwright-report
             products/iterbar/examples/e2e/test-results
+            products/diffpanel/cli/test-results
           if-no-files-found: ignore
           retention-days: 7

@@ -4,7 +4,11 @@
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
   import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
-  import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
+  import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
+  import { setHostTools, type EditorBridge } from "../open-in/model";
+  import type { HostClient } from "../settings/api";
+  import { HostSession } from "../settings/session.svelte";
+  import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
@@ -18,7 +22,19 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>; now?: Date } = $props();
+  let { client, now, hostClient, editorBridge }: {
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>;
+    now?: Date;
+    hostClient?: HostClient;
+    editorBridge?: EditorBridge;
+  } = $props();
+  const hostSession = $derived(hostClient && new HostSession(hostClient));
+  let settingsOpen = $state(false);
+  function openSettings() {
+    settingsOpen = true;
+    void hostSession?.refreshHost();
+  }
+  setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
@@ -55,7 +71,12 @@
   });
 
   let mainPane = $state<HTMLElement | null>(null);
-  let route = $state<Route>(parseRoute(location.pathname));
+  const currentRoute = () => parseRoute(location.pathname, location.hash);
+  let route = $state<Route>(currentRoute());
+  // An item entry remembers the report it came from and how many history entries ago it was.
+  // Same-report anchor hops retain that origin without collapsing the browser's Back/Forward history.
+  type ItemReturn = { itemId: string; steps: number };
+  let itemReturn = $state<ItemReturn | null>(history.state?.diffpanelItemReturn ?? null);
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
   let listError = $state<string | null>(null);
@@ -345,28 +366,67 @@
     if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
   });
 
+  function showRoute(next: Route, restartSchema = false) {
+    const changed = route.kind !== next.kind ||
+      (route.kind === "review" && next.kind === "review" && route.reviewId !== next.reviewId);
+    if (changed || restartSchema) mainPane?.scrollTo?.({ top: 0 });
+    route = next;
+  }
+
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
-    const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
-    // A path with a fragment (a section of the schema page) counts as elsewhere, so opening the page again starts at
-    // its top. The main pane scrolls for every page, so a new page starts at its top too.
-    const moved = location.pathname !== path;
-    const again = schema && !moved;
-    if (location.pathname + location.hash !== path) history.pushState(null, "", path);
-    if (moved || again) mainPane?.scrollTo?.({ top: 0 });
-    // Opening the review already shown is an explicit retry for both the snapshot and the stream.
-    if (active && reviewId === active.reviewId) {
-      cancelRetry(active.streamRetry);
-      reload(active);
+    // Refresh the current review in place, keeping the selected item and its history.
+    if (route.kind === "review" && route.reviewId === reviewId) {
+      const path = reviewPath(route.reviewId, route.item);
+      if (location.pathname + location.hash !== path) history.replaceState(history.state, "", path);
+      // Opening the review already shown is an explicit retry for both the snapshot and the stream.
+      if (active) cancelRetry(active.streamRetry);
+      reload();
+      return;
     }
-    route = parseRoute(path);
+    const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
+    if (location.pathname + location.hash !== path) history.pushState(null, "", path);
+    itemReturn = null;
+    // The sidebar schema link opens the top, including when a reader is at a schema section.
+    showRoute(parseRoute(path), schema);
+  }
+
+  function openItem(destination: ItemDestination, from: string | null, linked: boolean) {
+    if (route.kind !== "review") return;
+    const { reviewId, item } = route;
+    const path = reviewPath(reviewId, destination);
+    // A bare review URL chooses its default item on load. Preserve the item the owner actually saw.
+    if (!item && from !== null) history.replaceState(null, "", reviewPath(reviewId, { itemId: from }));
+    if (path !== location.pathname + location.search + location.hash) {
+      if (linked && from !== null && from !== destination.itemId) {
+        itemReturn = { itemId: from, steps: 1 };
+      } else if (item?.itemId === destination.itemId && itemReturn) {
+        itemReturn = { itemId: itemReturn.itemId, steps: itemReturn.steps + 1 };
+      } else {
+        itemReturn = null;
+      }
+      // History state is structured-cloned, which rejects a reactive proxy: store a plain copy.
+      history.pushState({ diffpanelItemReturn: itemReturn && { ...itemReturn } }, "", path);
+    }
+    showRoute({ kind: "review", reviewId, item: destination });
+  }
+
+  function backToReport() {
+    if (itemReturn) history.go(-itemReturn.steps);
   }
 
   onMount(() => {
     void loadList();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
-    const onpop = () => (route = parseRoute(location.pathname));
-    const onfocus = () => void loadList();
+    const onpop = (event: PopStateEvent) => {
+      itemReturn = event.state?.diffpanelItemReturn ?? null;
+      showRoute(currentRoute());
+    };
+    const onfocus = () => {
+      void loadList();
+      if (activeId || settingsOpen) void hostSession?.refreshHost();
+      if (activeId) void hostSession?.refreshFolders();
+    };
     const onvisibility = () => {
       if (!active) return;
       if (hidden()) {
@@ -386,6 +446,14 @@
       removeEventListener("focus", onfocus);
       document.removeEventListener("visibilitychange", onvisibility);
     };
+  });
+
+  $effect(() => {
+    const session = hostSession;
+    if (session && activeId !== null) untrack(() => {
+      void session.refreshHost();
+      void session.refreshFolders();
+    });
   });
 
   $effect(() => {
@@ -422,13 +490,13 @@
 
 <div class="app">
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
-    schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+    schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
-      {#if reviewState === "ready" && review}
+      {#if reviewState === "ready" && review?.request.reviewId === route.reviewId}
         {@const shown = review}
         {#if reviewBehindList}
           <div class="catch-up">
@@ -454,6 +522,7 @@
           {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
           {#key shown.request.reviewId}
             <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
+              navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
               onreload={() => reload()} onupdate={applied} />
           {/key}
           {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
@@ -477,6 +546,12 @@
     {/if}
   </main>
 </div>
+
+{#if settingsOpen && hostSession}
+  <Settings session={hostSession}
+    hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
+    onclose={() => (settingsOpen = false)} />
+{/if}
 
 <style>
   .app { display: flex; height: 100vh; }

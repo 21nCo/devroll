@@ -13,41 +13,72 @@ type Node = Record<string, unknown>;
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && !Array.isArray(value);
 const forbidden = (node: Node) => isNode(node.not) && Object.keys(node).length === 1;
 
-/** Walks a JSON Schema on its own terms, independent of the page model, collecting every field name it allows. */
-function fieldNames(schema: Node): Set<string> {
-  const names = new Set<string>();
-  const defs = isNode(schema.$defs) ? schema.$defs : {};
-  const seen = new Set<unknown>();
-  const visit = (value: unknown) => {
-    if (Array.isArray(value)) return value.forEach(visit);
-    if (!isNode(value) || seen.has(value)) return;
-    seen.add(value);
-    if (typeof value.$ref === "string") visit(defs[value.$ref.replace("#/$defs/", "")]);
-    if (isNode(value.properties)) {
-      for (const [name, sub] of Object.entries(value.properties)) {
-        if (isNode(sub) && forbidden(sub)) continue;
-        names.add(name);
-        visit(sub);
-      }
-    }
-    for (const key of ["items", "oneOf", "anyOf", "additionalProperties"]) visit(value[key]);
+const properties = (node: Node) => node.properties as Record<string, Node>;
+const typeOf = (shape: Node) => properties(shape).type!.const as string;
+const choices = (node: Node) => (node.oneOf ?? node.anyOf) as Node[] | undefined;
+
+function itemShapes(schema: Node): Node[] {
+  return choices(properties(schema).items!.items as Node)!;
+}
+
+function resolve(schema: Node, value: Node): Node {
+  return typeof value.$ref === "string" ? (schema.$defs as Record<string, Node>)[value.$ref.replace("#/$defs/", "")]! : value;
+}
+
+/** Follow the report item's blocks reference, independent of the generated definition name or order. */
+function blockSet(schema: Node): Node {
+  const item = itemShapes(schema).find((shape) => typeOf(shape) === "report")!;
+  return resolve(schema, properties(properties(item).report!).blocks!.items as Node);
+}
+
+function blockShapes(schema: Node): Node[] {
+  const variants = (node: Node): Node[] => {
+    const shape = resolve(schema, node);
+    return choices(shape)?.flatMap(variants) ?? [shape];
   };
-  visit(schema);
-  return names;
+  return variants(blockSet(schema));
 }
 
-/** Every block type a report may hold, read from the report item's blocks in the schema. */
-function blockTypes(schema: Node): string[] {
-  const defs = schema.$defs as Node;
-  const items = ((schema.properties as Node).items as Node).items as Node;
-  const report = (items.oneOf as Node[]).find((variant) => ((variant.properties as Node).type as Node).const === "report")!;
-  const ref = ((((report.properties as Node).report as Node).properties as Node).blocks as Node).items as Node;
-  const flatten = (node: Node): Node[] => (Array.isArray(node.oneOf) ? (node.oneOf as Node[]).flatMap(flatten) : [node]);
-  const set = defs[(ref.$ref as string).replace("#/$defs/", "")] as Node;
-  return [...new Set(flatten(set).map((variant) => ((variant.properties as Node).type as Node).const as string))];
+/** Collect paths from each schema shape, following nested objects until a shape has its own section. */
+function fieldPaths(schema: Node): Map<string, string[]> {
+  const items = itemShapes(schema);
+  const blocks = blockShapes(schema);
+  const stats = blocks.find((block) => typeOf(block) === "stats")!;
+  const link = resolve(schema, properties(properties(stats).items!.items as Node).link!);
+  const bundle = properties(schema).bundle!;
+  const shared = new Set([...items, ...blocks, blockSet(schema), bundle, link].map((shape) => JSON.stringify(shape)));
+  const sections = new Map<string, Node>([
+    ["request", schema],
+    ["bundle", bundle],
+    ...items.map((item): [string, Node] => [`item-${typeOf(item)}-item`, item]),
+    ...blocks.map((block): [string, Node] => {
+      const kind = properties(block).kind?.const;
+      return [`block-${typeOf(block)}${kind ? `-${kind}` : ""}`, block];
+    }),
+    ...choices(link)!.map((shape, index): [string, Node] => [`link-${index + 1}`, shape]),
+  ]);
+
+  function paths(shape: Node, prefix: string): string[] {
+    return Object.entries(properties(shape) ?? {}).flatMap(([name, field]) => {
+      if (forbidden(field)) return [];
+      const path = `${prefix}${name}`;
+      return [path, ...nestedPaths(field, path)];
+    });
+  }
+
+  function nestedPaths(value: Node, path: string): string[] {
+    const node = resolve(schema, value);
+    if (shared.has(JSON.stringify(node))) return [];
+    const variants = choices(node);
+    if (variants) return variants.flatMap((variant) => nestedPaths(variant, path));
+    if (isNode(node.items)) return nestedPaths(node.items, `${path}[]`);
+    if (isNode(node.additionalProperties)) return nestedPaths(node.additionalProperties, `${path}.*`);
+    return paths(node, `${path}.`);
+  }
+
+  return new Map([...sections].map(([id, shape]) => [id, paths(shape, "")]));
 }
 
-const lastSegment = (path: string) => path.split(".").at(-1)!.replace(/\[\]$/, "");
 const renderedPaths = (container: HTMLElement) => [...container.querySelectorAll("code.path")].map((code) => code.textContent!);
 
 /** The row of a field in a shape's section, for example the `needle` row in the gauge block. */
@@ -55,23 +86,6 @@ function fieldRow(section: HTMLElement, path: string): HTMLTableRowElement {
   const code = [...section.querySelectorAll("code.path")].find((node) => node.textContent === path);
   if (!code) throw new Error(`No field ${path} in ${section.id}`);
   return code.closest("tr")!;
-}
-
-function findVariant(schema: Node, type: string): Node {
-  let found: Node | null = null;
-  const visit = (value: unknown) => {
-    if (found) return;
-    if (Array.isArray(value)) return value.forEach(visit);
-    if (!isNode(value)) return;
-    if (isNode(value.properties) && isNode(value.properties.type) && value.properties.type.const === type && !("kind" in value.properties)) {
-      found = value;
-      return;
-    }
-    Object.values(value).forEach(visit);
-  };
-  visit(schema.$defs);
-  if (!found) throw new Error(`No ${type} block`);
-  return found;
 }
 
 afterEach(cleanup);
@@ -82,7 +96,7 @@ describe("schema docs page", () => {
     const { container } = render(SchemaDocs, { schema });
 
     const blocks = within(container.querySelector<HTMLElement>("#blocks")!);
-    const types = blockTypes(schema);
+    const types = [...new Set(blockShapes(schema).map(typeOf))];
     expect(types).toEqual(expect.arrayContaining(["text", "stats", "list", "chart", "table", "checklist", "section", "columns", "report", "decision", "code", "diff", "link", "diagram", "issues"]));
     for (const type of types) {
       expect(blocks.getAllByRole("heading", { level: 3, name: new RegExp(`^${type}( · |$)`) }).length).toBeGreaterThan(0);
@@ -92,9 +106,11 @@ describe("schema docs page", () => {
       expect(blocks.getByRole("heading", { level: 3, name: `chart · ${kind}` })).toBeTruthy();
     }
 
-    const shown = new Set(renderedPaths(container).map(lastSegment));
-    const missing = [...fieldNames(schema)].filter((name) => !shown.has(name));
-    expect(missing).toEqual([]);
+    for (const [id, paths] of fieldPaths(schema)) {
+      const section = container.querySelector<HTMLElement>(`#${id}`)!;
+      expect(section, id).not.toBeNull();
+      expect(renderedPaths(section).sort(), id).toEqual(paths.sort());
+    }
 
     // Sections for the request, both item kinds, the bundle and both link shapes.
     for (const id of ["request", "item-decision-item", "item-report-item", "bundle", "link", "blocks", "example"]) {
@@ -137,10 +153,10 @@ describe("schema docs page", () => {
 
   it("shows a field or block added to a test schema without page changes", () => {
     const schema = reviewRequestJsonSchema();
-    const stats = findVariant(schema, "stats");
+    const stats = blockShapes(schema).find((shape) => typeOf(shape) === "stats")!;
     (stats.properties as Node).sparkline = { type: "array", items: { type: "number" } };
     (stats.required as string[]).push("sparkline");
-    const blocks = Object.values(schema.$defs as Node).find((def) => isNode(def) && Array.isArray(def.oneOf)) as Node;
+    const blocks = blockSet(schema);
     (blocks.oneOf as Node[]).push({
       type: "object",
       properties: { type: { type: "string", const: "gauge" }, needle: { type: "number", minimum: 0, maximum: 100 }, caption: { type: "string" } },
@@ -165,6 +181,48 @@ describe("schema docs page", () => {
     expect(fieldRow(request, "reviewer.name").cells[2]!.textContent).toBe("required");
   });
 
+  it("expands an unrelated to/url union inline and keeps the shared Link fields", () => {
+    const schema = reviewRequestJsonSchema();
+    properties(schema).delivery = { oneOf: [
+      { type: "object", properties: { to: { type: "string" }, priority: { type: "number" } }, required: ["to"], additionalProperties: false },
+      { type: "object", properties: { url: { type: "string", format: "uri" }, method: { type: "string" } }, required: ["url"], additionalProperties: false },
+    ] };
+    const { container } = render(SchemaDocs, { schema });
+
+    const request = container.querySelector<HTMLElement>("#request")!;
+    expect(renderedPaths(request)).toEqual(expect.arrayContaining(["delivery.to", "delivery.priority", "delivery.url", "delivery.method"]));
+    expect(within(fieldRow(request, "delivery")).queryByRole("link", { name: "Link" })).toBeNull();
+    expect(renderedPaths(container.querySelector<HTMLElement>("#link-1")!)).toEqual(["to", "at"]);
+    expect(renderedPaths(container.querySelector<HTMLElement>("#link-2")!)).toEqual(["url"]);
+  });
+
+  it("keeps block section and heading anchors unique for a type ending in -title", () => {
+    const schema = reviewRequestJsonSchema();
+    choices(blockSet(schema))!.push({
+      type: "object", properties: { type: { type: "string", const: "text-title" } }, required: ["type"], additionalProperties: false,
+    });
+    const { container } = render(SchemaDocs, { schema });
+
+    const ids = [...container.querySelectorAll("[id]")].map((node) => node.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const blocks = within(container.querySelector<HTMLElement>("#blocks")!);
+    const link = blocks.getByRole("link", { name: "text-title" });
+    expect(link.getAttribute("href")).toBe("#block-text-title");
+    const section = blocks.getByRole("region", { name: "text-title" });
+    expect(section.id).toBe("block-text-title");
+    expect(section.getAttribute("aria-labelledby")).toBe(within(section).getByRole("heading").id);
+  });
+
+  it("keeps legacy heading bookmarks on their corresponding headings", () => {
+    const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema() });
+
+    for (const section of ["schema", "request", "item-report-item", "bundle", "link", "blocks", "block-chart-timeline", "example"]) {
+      const target = container.querySelector(`#${section}-title`);
+      const heading = container.querySelector(`#heading-${section}`);
+      expect(target?.closest("h1, h2, h3"), `#${section}-title`).toBe(heading);
+    }
+  });
+
   it("shows the pattern a string must match", () => {
     const { container } = render(SchemaDocs, { schema: reviewRequestJsonSchema() });
     const createdAt = fieldRow(container.querySelector<HTMLElement>("#request")!, "createdAt");
@@ -180,7 +238,7 @@ describe("schema docs page", () => {
 
   it("gives blocks with the same type their own sections", () => {
     const schema = reviewRequestJsonSchema();
-    const blocks = Object.values(schema.$defs as Node).find((def) => isNode(def) && Array.isArray(def.oneOf)) as Node;
+    const blocks = blockSet(schema);
     const twin = (extra: string) => ({
       type: "object", properties: { type: { type: "string", const: "meter" }, [extra]: { type: "number" } }, required: ["type", extra], additionalProperties: false,
     });

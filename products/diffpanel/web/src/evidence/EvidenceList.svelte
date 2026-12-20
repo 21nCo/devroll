@@ -6,8 +6,9 @@
   import { safeHref, type Evidence } from "./model";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
-  let { evidence, label = "Evidence" }: {
+  let { evidence, repository, label = "Evidence" }: {
     evidence: readonly Evidence[];
+    repository?: string;
     /** The heading above the blocks; null leaves it out, as inside a report, where each block stands alone. */
     label?: string | null;
   } = $props();
@@ -18,9 +19,9 @@
     {#if label}<div class="eyebrow">{label}</div>{/if}
     {#each evidence as entry, index (index)}
       {#if entry.type === "code"}
-        <CodeBlock code={entry} />
+        <CodeBlock code={entry} {repository} />
       {:else if entry.type === "diff"}
-        <DiffBlock diff={entry} />
+        <DiffBlock diff={entry} {repository} />
       {:else if entry.type === "diagram"}
         <SequenceDiagram source={entry.source} />
       {:else if entry.type === "issues"}
@@ -44,6 +45,7 @@
   /* Shared by every block: a bordered card whose long content scrolls inside it instead of widening the page. */
   .evidence :global(.block) { position: relative; min-width: 0; max-width: 100%; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
   .evidence :global(.block > .head) { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--dp-border); background: var(--dp-surface); color: var(--dp-muted); }
+  .evidence :global(.block:is(.code, .diff) > .head) { flex-wrap: wrap; }
   .evidence :global(.block > .head a) { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .evidence :global(.block .path) { color: var(--dp-strong); }
   .evidence :global(.block :is(pre.lines, .scroll):focus-visible) { outline-offset: -2px; }

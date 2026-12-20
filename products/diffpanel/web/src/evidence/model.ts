@@ -56,6 +56,12 @@ export function shortCommit(commit: string): string {
 
 const GITHUB_REPO = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 
+/** Reads the owner/name form also accepted in GitHub source links. */
+export function githubRepository(repo: string | undefined): string | undefined {
+  const match = GITHUB_REPO.exec(repo?.trim() ?? "");
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
 export interface CodeLink {
   href: string;
   /** "GitHub" when the link goes to github.com, else "Source". */
@@ -66,12 +72,12 @@ export interface CodeLink {
 export function codeLink(code: CodeEvidence): CodeLink | undefined {
   const own = safeHref(code.url);
   if (own) return { href: own, label: new URL(own).hostname === "github.com" ? "GitHub" : "Source" };
-  const match = code.repo ? GITHUB_REPO.exec(code.repo.trim()) : null;
-  if (!match) return undefined;
+  const repo = githubRepository(code.repo);
+  if (!repo) return undefined;
   try {
     const path = code.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
     const lines = code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}-L${code.endLine}`;
-    return { href: `https://github.com/${match[1]}/${match[2]}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
+    return { href: `https://github.com/${repo}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
   } catch {
     // A lone surrogate cannot be encoded; the excerpt still renders, without a link.
     return undefined;
@@ -87,14 +93,95 @@ export interface DiffLine {
 
 export interface DiffView {
   lines: DiffLine[];
+  /** First hunk in the requested file, or line one when the patch does not identify it. */
+  openLine: number;
   additions: number;
   removals: number;
   /** Lines past MAX_DIFF_LINES that are not drawn. */
   hidden: number;
 }
 
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+
+/** The initial dot segment is common in evidence paths from command output. */
+export function relativeEvidencePath(path: string): string {
+  return path.replace(/^(?:\.\/)+/, "");
+}
+
+const GIT_PATH_ESCAPES: Record<string, number> = {
+  '"': 34, "\\": 92, a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
+};
+
+const GIT_CROSS_PATH_PREFIX_PAIRS = [
+  ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
+] as const;
+const GIT_PREFIX_PAIRS = [
+  ...GIT_CROSS_PATH_PREFIX_PAIRS,
+  ["i/", "w/"], ["w/", "i/"], ["c/", "i/"], ["i/", "c/"], ["c/", "w/"], ["w/", "c/"],
+] as const;
+
+function decodePatchPath(path: string): string | null {
+  if (!path.startsWith('"')) return path;
+  if (!path.endsWith('"')) return null;
+  // Git quotes unusual bytes using C escapes, including the individual UTF-8 bytes of a Unicode filename.
+  const quoted = path.slice(1, -1);
+  const encode = new TextEncoder();
+  const bytes: number[] = [];
+  let offset = 0;
+  for (const match of quoted.matchAll(/\\([0-3][0-7]{2}|[^])/g)) {
+    const escape = match[1]!;
+    const byte = escape.length === 3 ? Number.parseInt(escape, 8) : GIT_PATH_ESCAPES[escape];
+    if (byte === undefined) return null;
+    for (const value of encode.encode(quoted.slice(offset, match.index))) bytes.push(value);
+    bytes.push(byte);
+    offset = match.index + match[0].length;
+  }
+  for (const value of encode.encode(quoted.slice(offset))) bytes.push(value);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return null;
+  }
+}
+
+interface PatchPaths {
+  path: string;
+  literal?: string;
+}
+
+function patchPaths(oldHeader: string, newHeader: string, gitPaths: string | undefined): PatchPaths | null {
+  const [oldName = "", oldLabel] = oldHeader.slice(4).split("\t", 2);
+  const [newName = "", newLabel] = newHeader.slice(4).split("\t", 2);
+  const oldPath = decodePatchPath(oldName);
+  const newPath = decodePatchPath(newName);
+  if (oldPath === null || newPath === null) return null;
+  const added = oldPath === "/dev/null";
+  const deleted = newPath === "/dev/null";
+  const path = deleted ? oldPath : newPath;
+  const name = deleted ? oldName : newName;
+  // Git repeats the surviving filename on both sides of the diff header.
+  if ((added || deleted) && gitPaths === `${name} ${name}`) return { path };
+  // Plain unified diffs can append labels to literal paths. Git uses a bare tab after paths with spaces.
+  const labeled = Boolean(oldLabel || newLabel);
+  const standard = (added || oldPath.startsWith("a/")) && (deleted || newPath.startsWith("b/"));
+  // A labeled header can also name a literal a/ or b/ directory. Prefer a definite match elsewhere in the patch.
+  if (standard) return { path: path.slice(2), literal: labeled && gitPaths === undefined ? path : undefined };
+  if (labeled) return { path };
+  if (added || deleted) {
+    const quote = name.startsWith('"') ? '"' : "";
+    const tail = name.slice(quote.length + 2);
+    const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
+      path.startsWith(deleted ? oldPrefix : newPrefix) &&
+      gitPaths === `${quote}${oldPrefix}${tail} ${quote}${newPrefix}${tail}`);
+    return { path: prefixed ? path.slice(2) : path };
+  }
+  // Index, worktree and commit comparisons use the same filename unless rename or copy metadata names it.
+  const pairs = oldPath.slice(2) === newPath.slice(2) ? GIT_PREFIX_PAIRS : GIT_CROSS_PATH_PREFIX_PAIRS;
+  const prefixed = pairs.some(([oldPrefix, newPrefix]) =>
+    oldPath.startsWith(oldPrefix) && newPath.startsWith(newPrefix));
+  return { path: prefixed ? newPath.slice(2) : newPath };
+}
 
 /**
  * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
@@ -103,10 +190,20 @@ const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimil
  * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
  * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
  */
-export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
+export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): DiffView {
   // Patches split on line feeds only: a carriage return inside a line is content.
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
   const firstHunk = all.findIndex((text) => text.startsWith("@@"));
+  let openLine: number | null = null;
+  let literalLine: number | null = null;
+  let firstLine: number | null = null;
+  let fileCount = 0;
+  let hasFileHeader = false;
+  let awaitingHeader = false;
+  let gitPaths: string | undefined;
+  let movedTo: string | null = null;
+  const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
+  let fileMatch: "path" | "literal" | null = null;
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
@@ -120,11 +217,40 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
     if (text.startsWith("@@")) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
-      newLeft = counts ? Number(counts[2] ?? 1) : Infinity;
+      newLeft = counts ? Number(counts[3] ?? 1) : Infinity;
+      const start = Number(counts?.[2]);
+      if (Number.isSafeInteger(start)) {
+        if (fileMatch === "path") openLine ??= Math.max(1, start);
+        if (fileMatch === "literal") literalLine ??= Math.max(1, start);
+        firstLine ??= Math.max(1, start);
+        awaitingHeader = false;
+      }
       return { kind: "hunk", text };
     }
+    if (text.startsWith("diff ")) {
+      fileCount += 1;
+      awaitingHeader = true;
+      gitPaths = text.startsWith("diff --git ") ? text.slice("diff --git ".length) : undefined;
+      movedTo = null;
+      fileMatch = null;
+      oldLeft = newLeft = null;
+      return { kind: "meta", text };
+    }
     if (!inHunk()) {
-      if (text.startsWith("--- ") && all[index + 1]?.startsWith("+++ ")) {
+      // Git's rename and copy destinations are already relative to the repository.
+      const moved = awaitingHeader && /^(?:rename|copy) to /.exec(text);
+      if (moved) movedTo = decodePatchPath(text.slice(moved[0].length));
+      const next = all[index + 1];
+      if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
+        if (!awaitingHeader) fileCount += 1;
+        awaitingHeader = false;
+        hasFileHeader = true;
+        const paths: PatchPaths | null = movedTo === null ? patchPaths(text, next, gitPaths) : { path: movedTo };
+        if (paths && relativeEvidencePath(paths.path) === targetPath) fileMatch = "path";
+        else if (paths?.literal && relativeEvidencePath(paths.literal) === targetPath) fileMatch = "literal";
+        else fileMatch = null;
+        gitPaths = undefined;
+        movedTo = null;
         afterOldHeader = true;
         return { kind: "meta", text };
       }
@@ -133,9 +259,6 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
       if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
       // The `-- ` line that opens a format-patch signature, after the last hunk.
       if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
-    } else if (text.startsWith("diff ")) {
-      oldLeft = newLeft = null;
-      return { kind: "meta", text };
     }
     if (text.startsWith("+")) {
       additions += 1;
@@ -152,7 +275,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES): DiffView {
     if (newLeft !== null) newLeft -= 1;
     return { kind: "context", text };
   });
-  return { lines: lines.slice(0, limit), additions, removals, hidden: Math.max(0, lines.length - limit) };
+  const fallback = fileCount <= 1 && (!hasFileHeader || targetPath === undefined) ? firstLine : null;
+  return { lines: lines.slice(0, limit), openLine: openLine ?? literalLine ?? fallback ?? 1, additions, removals, hidden: Math.max(0, lines.length - limit) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";

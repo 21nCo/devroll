@@ -1,5 +1,5 @@
 import { isDecisionItem, type ReviewDecision, type ReviewDecisionItem } from "diffpanel";
-import type { ReviewReply, StoredReview } from "../lib/api";
+import type { DecisionChange, ReviewReply, StoredReview } from "../lib/api";
 import type { DecisionKind } from "../lib/review";
 
 export type ItemFilter = "all" | "open" | "decided" | "stale";
@@ -12,6 +12,19 @@ export const FILTERS: readonly { id: ItemFilter; label: string }[] = [
 
 /** What an item's status marker shows: its decision, or stale or open while undecided. */
 export type ItemStatus = DecisionKind | "open" | "stale";
+
+export interface DecisionControls {
+  decision: ReviewDecision | undefined;
+  stale?: boolean;
+  /** The review is submitted, or decisions cannot be sent from this page. */
+  locked: boolean;
+  busy: boolean;
+  error: string | null;
+  /** The owner's unsaved comment for this item; null while the box shows the stored comment. */
+  draft: string | null;
+  ondraft: (text: string | null) => void;
+  onchange: (change: DecisionChange) => void;
+}
 
 export interface ItemGroup {
   id: string;

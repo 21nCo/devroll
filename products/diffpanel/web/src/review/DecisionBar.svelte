@@ -1,22 +1,9 @@
 <script lang="ts">
-  import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
-  import type { DecisionChange } from "../lib/api";
+  import type { ReviewDecisionItem } from "diffpanel";
   import Icon from "../shell/Icon.svelte";
-  import { actionLabel } from "./model";
+  import { actionLabel, type DecisionControls } from "./model";
 
-  let { item, decision, stale = false, locked, busy, error, draft, ondraft, onchange }: {
-    item: ReviewDecisionItem;
-    decision: ReviewDecision | undefined;
-    stale?: boolean;
-    /** The review is submitted, or decisions cannot be sent from this page. */
-    locked: boolean;
-    busy: boolean;
-    error: string | null;
-    /** The owner's unsaved comment for this item; null while the box shows the stored comment. */
-    draft: string | null;
-    ondraft: (text: string | null) => void;
-    onchange: (change: DecisionChange) => void;
-  } = $props();
+  let { item, decision, stale = false, locked, busy, error, draft, ondraft, onchange }: DecisionControls & { item: ReviewDecisionItem } = $props();
 
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom" } as const;
 
@@ -37,6 +24,11 @@
   );
   const commentChanged = $derived(!!decision && comment.trim() !== stored.trim());
   const commentMissing = $derived(!!decision && required.includes(decision.actionId) && !comment.trim());
+
+  // Another bar for this item may update the shared draft or save its comment.
+  $effect(() => {
+    if (refused !== null && comment.trim()) refused = null;
+  });
 
   function choose(actionId: string) {
     if (locked || busy) return;
@@ -126,11 +118,7 @@
         value={comment}
         disabled={locked}
         aria-invalid={refused !== null || commentMissing}
-        oninput={(event) => {
-          const text = event.currentTarget.value;
-          ondraft(text);
-          if (text.trim()) refused = null;
-        }}
+        oninput={(event) => ondraft(event.currentTarget.value)}
       ></textarea>
     </label>
     {#if commentChanged && !locked}

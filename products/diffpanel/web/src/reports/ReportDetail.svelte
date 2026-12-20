@@ -1,27 +1,34 @@
 <script lang="ts">
-  import type { ReportLink, ReviewReportItem, ReviewRequestItem } from "diffpanel";
-  import { tick } from "svelte";
+  import type { ReportLink, ReviewBundle, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+  import { tick, type Snippet } from "svelte";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
-  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RunStatus } from "./model";
+  import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RenderContext, type RunStatus } from "./model";
+  import Breadcrumbs from "./nav/Breadcrumbs.svelte";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", navigate, receiptControls }: {
+  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
     mode?: "app" | "export";
+    reviewId?: string;
+    bundle?: ReviewBundle;
+    back?: Snippet;
     /** App mode: follows a link to an item or an anchor in place. */
     navigate?: (link: ReportLink, from: string) => void;
     receiptControls?: ReceiptControls;
+    decisionControls?: RenderContext["decisionControls"];
   } = $props();
 
   setRenderContext({
     get mode() { return mode; },
     get items() { return items; },
+    get reviewId() { return mode === "app" ? reviewId : undefined; },
     get navigate() { return navigate; },
     get receiptControls() { return mode === "app" ? receiptControls : undefined; },
+    get decisionControls() { return mode === "app" ? decisionControls : undefined; },
   });
 
   const titleId = $props.id();
@@ -46,8 +53,13 @@
 
 <article class="report" id={anchorId(item.id)} aria-labelledby={titleId} data-report={item.id} bind:this={article}>
   <header>
-    <div class="row xs muted">
-      <span class="eyebrow">Report</span>
+    <div class="row xs muted meta">
+      {#if bundle && mode === "app"}
+        <Breadcrumbs {bundle} {item} {items} />
+      {:else}
+        <span class="eyebrow">Report</span>
+      {/if}
+      {@render back?.()}
       <span class="grow"></span>
       {#if run}
         <span class="chip {RUN_TONES[run.status]}" data-run={run.status} title={run.note}><Icon name={runIcon(run.status)} size={11} /> {runLabel(run.status)}</span>
@@ -88,7 +100,7 @@
   .report { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-bottom: 4px; }
   header { display: grid; gap: 6px; }
   /* Anchors land below the review's pinned header. */
-  .report :global([id]) { scroll-margin-top: 72px; }
+  .report :global([id]) { scroll-margin-top: calc(var(--dp-bar-height, 56px) + 16px); }
   h2 { display: flex; align-items: center; gap: 8px; font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
   h2:focus { outline: none; }
   .icon-box { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--dp-info-soft); color: var(--dp-info-text); }

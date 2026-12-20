@@ -2,7 +2,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { defineConfig } from "vitest/config";
 
-// `diffpanel serve` serves index.html at /, /r/<reviewId> and /schema, and files under /assets only.
+// `diffpanel serve` serves index.html for the review, item and schema routes, and files under /assets only.
 export default defineConfig({
   plugins: [svelte(), svelteTesting()],
   base: "/",
