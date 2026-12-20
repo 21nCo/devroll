@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReportLink, ReviewDecisions } from "diffpanel";
   import { tick, untrack } from "svelte";
-  import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type StaleClient, type StoredReview } from "../lib/api";
+  import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type SeriesClient, type StaleClient, type StoredReview } from "../lib/api";
   import type { ItemDestination } from "../lib/route";
   import type { ReviewBasisCheck } from "../stale/model";
   import ReportDetail from "../reports/ReportDetail.svelte";
@@ -15,7 +15,7 @@
   import ItemList from "./ItemList.svelte";
   import { decisionsInListOrder, decisionsByItem, matchesFilter, type DecisionControls, type ItemFilter } from "./model";
 
-  let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload, navigation, onexport, shownReport = $bindable() }: {
+  let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, loadSeries, onupdate, onreload, navigation, onexport, shownReport = $bindable() }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
@@ -26,6 +26,8 @@
     basisCheck?: ReviewBasisCheck;
     basisError?: string;
     onrefresh?: StaleClient["requestRefresh"];
+    /** Absent when this page cannot read series: a report in a series then shows no list. */
+    loadSeries?: SeriesClient["getSeries"];
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void;
     /** The review changed under the page: load it again. */
@@ -253,7 +255,7 @@
 </script>
 
 {#snippet back()}
-  {#if backReport && navigation}<BackChip title={backReport.title} onback={navigation.back} />{/if}
+  {#if navigation && (backReport || navigation.backTitle)}<BackChip title={backReport?.title ?? navigation.backTitle ?? ""} onback={navigation.back} />{/if}
 {/snippet}
 
 <div class="frame">
@@ -298,6 +300,9 @@
           navigate={(link, from) => void follow(link, from)}
           {decisionControls}
           {onexport}
+          {loadSeries}
+          revision={review.request.revision}
+          onopeninstance={navigation?.openInstance && ((instance) => navigation.openInstance?.(instance, { itemId: report.id, title: report.title }))}
           receiptControls={reportClient && { receipt: receipts.get(report.id), busy: reportBusy, locked: reportLocked, onchange: changeReport }}
         />
         {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}

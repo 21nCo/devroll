@@ -8,6 +8,7 @@ export const reviewTables = {
   progress: "progress",
   replies: "replies",
   events: "events",
+  series: "report_series",
 };
 
 export const reviewJsonSchema = {
@@ -80,6 +81,17 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
       )`,
       `CREATE INDEX IF NOT EXISTS events_cursor ON events (review_id, sequence)`,
       `CREATE INDEX IF NOT EXISTS events_review_item ON events (review_id, item_id, sequence)`,
+      // The current revision's report instances by series and day. A day holds one instance of a series.
+      `CREATE TABLE IF NOT EXISTS report_series (
+        series_id TEXT NOT NULL,
+        instance_date TEXT NOT NULL,
+        series_title TEXT NOT NULL,
+        review_id TEXT NOT NULL REFERENCES reviews (review_id),
+        item_id TEXT NOT NULL,
+        item_title TEXT NOT NULL,
+        PRIMARY KEY (series_id, instance_date)
+      )`,
+      `CREATE INDEX IF NOT EXISTS report_series_review ON report_series (review_id)`,
     ]) await rawSql.execute(statement);
   });
 }

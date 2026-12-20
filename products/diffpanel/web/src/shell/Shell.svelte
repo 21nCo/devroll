@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
-  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
@@ -27,7 +27,7 @@
   const RETRY_MAX_MS = 30_000;
 
   let { client, now, hostClient, editorBridge }: {
-    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient>;
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient>;
     now?: Date;
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
@@ -87,7 +87,8 @@
   let route = $state<Route>(currentRoute());
   // An item entry remembers the report it came from and how many history entries ago it was.
   // Same-report anchor hops retain that origin without collapsing the browser's Back/Forward history.
-  type ItemReturn = { itemId: string; steps: number };
+  // Opening a series instance goes to another review: `fromReview` and `title` then name the report left behind.
+  type ItemReturn = { itemId: string; steps: number; fromReview?: string; title?: string };
   let itemReturn = $state<ItemReturn | null>(history.state?.diffpanelItemReturn ?? null);
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
@@ -485,7 +486,7 @@
       if (linked && from !== null && from !== destination.itemId) {
         itemReturn = { itemId: from, steps: 1 };
       } else if (item?.itemId === destination.itemId && itemReturn) {
-        itemReturn = { itemId: itemReturn.itemId, steps: itemReturn.steps + 1 };
+        itemReturn = { ...itemReturn, steps: itemReturn.steps + 1 };
       } else {
         itemReturn = null;
       }
@@ -493,6 +494,17 @@
       history.pushState({ diffpanelItemReturn: itemReturn && { ...itemReturn } }, "", path);
     }
     showRoute({ kind: "review", reviewId, item: destination });
+  }
+
+  /** Opens a report of another review, an earlier instance of a series, with Back returning to the report it left. */
+  function openInstance(instance: SeriesInstance, from: { itemId: string; title: string }) {
+    if (route.kind !== "review") return;
+    const destination = { itemId: instance.itemId };
+    itemReturn = { itemId: from.itemId, steps: 1, fromReview: route.reviewId, title: from.title };
+    // A bare review URL chooses its default item on load. Preserve the report the owner was reading.
+    if (!route.item) history.replaceState(null, "", reviewPath(route.reviewId, { itemId: from.itemId }));
+    history.pushState({ diffpanelItemReturn: { ...itemReturn } }, "", reviewPath(instance.reviewId, destination));
+    showRoute({ kind: "review", reviewId: instance.reviewId, item: destination });
   }
 
   function backToReport() {
@@ -612,8 +624,12 @@
           {#if reviewError && !reviewBehindList}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
           {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
           {#key shown.request.reviewId}
-            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
-              navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
+            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)} loadSeries={client.getSeries?.bind(client)}
+              navigation={{
+                destination: route.item, open: openItem, back: backToReport, openInstance,
+                // A return to another review has no item here to go back to; its title stands in.
+                ...(itemReturn?.fromReview === undefined ? { backTo: itemReturn?.itemId } : { backTitle: itemReturn.title }),
+              }}
               onreload={() => reload()} onupdate={applied} bind:shownReport
               onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}

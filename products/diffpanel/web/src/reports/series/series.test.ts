@@ -1,0 +1,150 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { createReviewDecisions, type ReviewRequest } from "diffpanel";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReviewClient, ReviewSummary, SeriesClient, SeriesList, StoredReview } from "../../lib/api";
+import { reviewPath } from "../../lib/route";
+import Shell from "../../shell/Shell.svelte";
+import { earlierInstances, formatInstanceDate, SERIES_PREVIEW } from "./model";
+
+// Synthetic reviews only: the repository is public.
+const series = { id: "daily-status", title: "Daily status" };
+
+function statusReview(date: string | undefined, { inSeries = true, reviewId = `status-${date}` } = {}): ReviewRequest {
+  return {
+    schema: "diffpanel.review/1", reviewId, revision: 1, title: `Status ${date}`, ask: "Read the status.",
+    requestedBy: { agent: "Example agent" }, createdAt: "2026-01-10T06:00:00Z", groups: [],
+    items: [{
+      id: "status", type: "report", title: `Status of ${date}`, summary: "Ran.",
+      report: {
+        source: "Example routine", blocks: [{ type: "text", text: `The status of ${date}.` }],
+        ...(inSeries && { series, ...(date && { instanceDate: date }) }),
+      },
+    }],
+  };
+}
+
+function stored(request: ReviewRequest): StoredReview {
+  return { request, decisions: createReviewDecisions(request, "0".repeat(64), []), progress: [], replies: [], cursor: 1 };
+}
+
+function summaryOf(request: ReviewRequest): ReviewSummary {
+  return {
+    reviewId: request.reviewId, title: request.title, revision: 1, createdAt: request.createdAt, state: "open",
+    submittedAt: null, decisionItems: 0, url: reviewPath(request.reviewId), apiUrl: `/api/reviews/${request.reviewId}`,
+  };
+}
+
+function open(reviews: ReviewRequest[], shown: ReviewRequest, getSeries?: SeriesClient["getSeries"]) {
+  history.replaceState(null, "", reviewPath(shown.reviewId));
+  const byId = new Map(reviews.map((request) => [request.reviewId, request]));
+  const list = (id: string): SeriesList => {
+    const instances = reviews.flatMap((request) => request.items.flatMap((item) => {
+      const report = item.type === "report" ? item.report : undefined;
+      return report?.series?.id === id && report.instanceDate
+        ? [{ reviewId: request.reviewId, itemId: item.id, title: item.title, date: report.instanceDate }] : [];
+    }));
+    // The daemon answers newest first.
+    return { id, title: instances.length ? series.title : null, instances: instances.sort((a, b) => b.date.localeCompare(a.date)) };
+  };
+  const client: ReviewClient & SeriesClient = {
+    listReviews: async () => reviews.map(summaryOf),
+    getReview: vi.fn(async (reviewId: string) => { const found = byId.get(reviewId); return found ? stored(found) : null; }),
+    getSeries: getSeries ?? vi.fn(async (id: string) => list(id)),
+    watch: () => () => {},
+  };
+  render(Shell, { client, now: new Date(2026, 0, 12) });
+  return client;
+}
+
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, "", "/");
+});
+
+const dates = ["2026-01-08", "2026-01-06", "2026-01-07", "2026-01-05"];
+const requests = dates.map((date) => statusReview(date));
+const listed = () => within(screen.getByRole("list", { name: "Earlier reports" })).getAllByRole("listitem");
+
+describe("earlier instances of a series", () => {
+  it("keeps only the earlier dates, newest first, whatever order the daemon sent", () => {
+    const list: SeriesList = { id: series.id, title: series.title, instances: ["2026-01-06", "2026-01-08", "2026-01-05", "2026-01-07"].map((date) => ({ reviewId: date, itemId: "status", title: date, date })) };
+    expect(earlierInstances(list, "2026-01-07").map(({ date }) => date)).toEqual(["2026-01-06", "2026-01-05"]);
+    expect(earlierInstances(list, undefined)).toEqual([]);
+  });
+
+  it("formats a date without a time zone moving the day", () => {
+    expect(formatInstanceDate("2026-01-05")).toBe("5 Jan 2026");
+    expect(formatInstanceDate("not a date")).toBe("not a date");
+  });
+
+  it("shows the series title, the date and the earlier instances newest first", async () => {
+    open(requests, requests[0]!);
+    expect(await screen.findByTestId("series-title")).toHaveProperty("textContent", "Daily status");
+    expect(within(screen.getByTestId("series")).getByText("8 Jan 2026")).toBeTruthy();
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(listed().map((entry) => entry.textContent)).toEqual([
+      "7 Jan 2026 Status of 2026-01-07", "6 Jan 2026 Status of 2026-01-06", "5 Jan 2026 Status of 2026-01-05",
+    ]);
+  });
+
+  it("shows the title and an empty list for the first instance of a series", async () => {
+    open(requests, requests[3]!);
+    expect(await screen.findByTestId("series-empty")).toBeTruthy();
+    expect(screen.getByTestId("series-title").textContent).toBe("Daily status");
+    expect(screen.queryByRole("list", { name: "Earlier reports" })).toBeNull();
+  });
+
+  it("shows no list, and does not ask for one, for a report without a series", async () => {
+    const plain = statusReview("2026-01-09", { inSeries: false });
+    const client = open([...requests, plain], plain);
+    await screen.findByRole("heading", { name: "Status of 2026-01-09" });
+    expect(screen.queryByTestId("series")).toBeNull();
+    expect(client.getSeries).not.toHaveBeenCalled();
+  });
+
+  it("opens an earlier instance in place, with Back returning to the report it left", async () => {
+    open(requests, requests[0]!);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06" }));
+    await screen.findByRole("heading", { name: "Status of 2026-01-06" });
+    expect(location.pathname).toBe(reviewPath("status-2026-01-06", { itemId: "status" }));
+    // The opened instance lists only what is earlier than it.
+    await waitFor(() => expect(listed().map((entry) => entry.textContent)).toEqual(["5 Jan 2026 Status of 2026-01-05"]));
+    await fireEvent.click(screen.getByRole("button", { name: "Back to Status of 2026-01-08" }));
+    await screen.findByRole("heading", { name: "Status of 2026-01-08" });
+    // Opening the instance gave the bare review address the report that was on screen.
+    expect(location.pathname).toBe(reviewPath("status-2026-01-08", { itemId: "status" }));
+    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+  });
+
+  it("offers Back on the opened instance and follows the browser Back too", async () => {
+    open(requests, requests[0]!);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    await fireEvent.click(within(listed()[0]!).getByRole("link"));
+    await screen.findByRole("heading", { name: "Status of 2026-01-07" });
+    expect(screen.getByRole("button", { name: "Back to Status of 2026-01-08" })).toBeTruthy();
+    history.back();
+    await screen.findByRole("heading", { name: "Status of 2026-01-08" });
+  });
+
+  it("shows only the newest ones first and the rest on request", async () => {
+    const many = Array.from({ length: SERIES_PREVIEW + 5 }, (_, index) => statusReview(`2026-02-${String(index + 1).padStart(2, "0")}`));
+    const newest = statusReview("2026-03-01");
+    open([...many, newest], newest);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(listed()).toHaveLength(SERIES_PREVIEW);
+    await fireEvent.click(screen.getByRole("button", { name: `Show all ${many.length} earlier reports` }));
+    expect(listed()).toHaveLength(many.length);
+  });
+
+  it("says so when the list cannot load, and tries again on request", async () => {
+    const getSeries = vi.fn<SeriesClient["getSeries"]>()
+      .mockRejectedValueOnce(new Error("Diffpanel answered 500"))
+      .mockResolvedValue({ id: series.id, title: series.title, instances: [{ reviewId: "status-2026-01-05", itemId: "status", title: "Status of 2026-01-05", date: "2026-01-05" }] });
+    open(requests, requests[0]!, getSeries);
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load earlier reports: Diffpanel answered 500");
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(listed()).toHaveLength(1);
+  });
+});

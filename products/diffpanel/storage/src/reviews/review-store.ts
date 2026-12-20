@@ -77,8 +77,26 @@ export interface StoredReviewSummary {
   decisionItems: number;
 }
 
+/** One dated instance of a report series, in the review that holds it. */
+export interface SeriesInstance {
+  reviewId: string;
+  itemId: string;
+  /** The report item's title. */
+  title: string;
+  /** The instance date, YYYY-MM-DD. */
+  date: string;
+}
+
+export interface SeriesInstances {
+  id: string;
+  /** The title the newest instance gives the series, or null when the library holds no instance of it. */
+  title: string | null;
+  /** Newest first. */
+  instances: SeriesInstance[];
+}
+
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
-  "review-submitted" | "unknown-item" | "stale-decision";
+  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict";
 
 export class ReviewStoreError extends Error {
   constructor(readonly code: ReviewStoreErrorCode, message: string = code) {
@@ -98,6 +116,15 @@ interface ReviewRow {
   decision_items: number | null;
   /** The revision the count was written for. */
   decision_items_revision: number | null;
+}
+
+interface SeriesRow {
+  series_id: string;
+  instance_date: string;
+  series_title: string;
+  review_id: string;
+  item_id: string;
+  item_title: string;
 }
 
 interface RevisionRow {
@@ -148,6 +175,25 @@ function requireWellFormedText(value: string, field: string): void {
 
 function toReply(row: ReplyRow): ReviewReply {
   return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
+}
+
+/** Replaces the review's series instances with those of its new revision; another review's day is refused. */
+async function indexSeries(tx: TransactionAdapter, request: ReviewRequest): Promise<void> {
+  const { reviewId } = request;
+  await tx.delete({ model: "series", where: [eq("review_id", reviewId)] });
+  for (const item of request.items) {
+    if (item.type !== "report") continue;
+    const { series, instanceDate } = item.report;
+    if (!series || instanceDate === undefined) continue;
+    const day = [eq("series_id", series.id), eq("instance_date", instanceDate)];
+    if (await tx.findOne<SeriesRow>({ model: "series", where: day })) {
+      throw new ReviewStoreError("series-instance-conflict", `Series ${series.id} already has an instance on ${instanceDate}`);
+    }
+    await tx.create({ model: "series", data: {
+      series_id: series.id, instance_date: instanceDate, series_title: series.title,
+      review_id: reviewId, item_id: item.id, item_title: item.title,
+    } });
+  }
 }
 
 async function appendEvent(tx: TransactionAdapter, reviewId: string, revision: number, detail: ReviewEventDetail) {
@@ -288,6 +334,7 @@ export class ReviewStore {
       }
 
       const key = { review_id: reviewId, revision };
+      await indexSeries(tx, request);
       await tx.create({ model: "revisions", data: { ...key, request_json: canonicalReviewJson(request), snapshot } });
       await tx.create({ model: "decisions", data: { ...key, decisions_json: decisions } });
       for (const itemId of cleared) await appendEvent(tx, reviewId, revision, { kind: "cleared", itemId });
@@ -310,6 +357,19 @@ export class ReviewStore {
         reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
         createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: row.decision_items ?? 0,
       }));
+  }
+
+  /** The instances of a report series that the library holds, newest first. */
+  async listSeries(seriesId: string): Promise<SeriesInstances> {
+    requireWellFormedText(seriesId, "Series ID");
+    const rows = await this.db.findMany<SeriesRow>({
+      model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
+    });
+    return {
+      id: seriesId,
+      title: rows[0]?.series_title ?? null,
+      instances: rows.map((row) => ({ reviewId: row.review_id, itemId: row.item_id, title: row.item_title, date: row.instance_date })),
+    };
   }
 
   getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {

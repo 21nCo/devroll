@@ -1,0 +1,107 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReviewStore, ReviewStoreError } from "./index.js";
+
+const daily = { id: "daily-status", title: "Daily status" };
+const weekly = { id: "weekly-pulse", title: "Weekly Pulse" };
+
+function request(
+  reviewId: string, revision: number, reports: { series?: typeof daily; instanceDate?: string; title?: string }[],
+): ReviewRequest {
+  return {
+    schema: "diffpanel.review/1", reviewId, revision, title: `Review ${reviewId}`, ask: "Read it.",
+    requestedBy: { agent: "Test agent" }, createdAt: "2026-04-01T09:30:00Z", groups: [],
+    items: reports.map(({ series, instanceDate, title }, index) => ({
+      id: `report-${index}`, type: "report" as const, title: title ?? `Report ${index}`, summary: "Ran.",
+      report: { source: "Test routine", blocks: [], ...(series && { series }), ...(instanceDate && { instanceDate }) },
+    })),
+  };
+}
+
+describe("report series in the review library", () => {
+  let store: ReviewStore;
+
+  beforeEach(async () => {
+    vi.stubEnv("DIFFPANEL_HOME", await mkdtemp(join(tmpdir(), "diffpanel-series-")));
+    store = await ReviewStore.open();
+  });
+
+  afterEach(async () => {
+    const { databasePath } = store;
+    await store.close();
+    await rm(join(databasePath, ".."), { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  });
+
+  it("returns the instances of one series newest first, whatever order they were published in", async () => {
+    await store.publish(request("status-2", 1, [{ series: daily, instanceDate: "2026-04-02", title: "Second" }]));
+    await store.publish(request("status-3", 1, [{ series: daily, instanceDate: "2026-04-03", title: "Third" }]));
+    await store.publish(request("status-1", 1, [{ series: daily, instanceDate: "2026-03-31", title: "First" }]));
+    expect(await store.listSeries(daily.id)).toEqual({
+      id: daily.id,
+      title: daily.title,
+      instances: [
+        { reviewId: "status-3", itemId: "report-0", title: "Third", date: "2026-04-03" },
+        { reviewId: "status-2", itemId: "report-0", title: "Second", date: "2026-04-02" },
+        { reviewId: "status-1", itemId: "report-0", title: "First", date: "2026-03-31" },
+      ],
+    });
+  });
+
+  it("keeps two series apart and skips reports with no series or no date", async () => {
+    await store.publish(request("mixed", 1, [
+      { series: daily, instanceDate: "2026-04-01" },
+      { series: weekly, instanceDate: "2026-04-01" },
+      { series: weekly },
+      {},
+    ]));
+    expect((await store.listSeries(daily.id)).instances.map(({ itemId }) => itemId)).toEqual(["report-0"]);
+    expect((await store.listSeries(weekly.id)).instances.map(({ itemId }) => itemId)).toEqual(["report-1"]);
+  });
+
+  it("returns an empty list for a series the library does not hold", async () => {
+    expect(await store.listSeries("nothing-here")).toEqual({ id: "nothing-here", title: null, instances: [] });
+  });
+
+  it("rejects a second instance of a series on one date, naming the series and the date", async () => {
+    await store.publish(request("status-a", 1, [{ series: daily, instanceDate: "2026-04-01" }]));
+    const failure = await store.publish(request("status-b", 1, [{ series: daily, instanceDate: "2026-04-01" }])).catch((error) => error);
+    expect(failure).toBeInstanceOf(ReviewStoreError);
+    expect(failure.code).toBe("series-instance-conflict");
+    expect(failure.message).toBe("Series daily-status already has an instance on 2026-04-01");
+    // The refused review left nothing behind.
+    expect(await store.getReview("status-b")).toBeNull();
+    expect((await store.listSeries(daily.id)).instances).toHaveLength(1);
+  });
+
+  it("lets a new revision of a review keep, move or drop its instance", async () => {
+    await store.publish(request("status", 1, [{ series: daily, instanceDate: "2026-04-01", title: "Old" }]));
+    await store.publish(request("status", 2, [{ series: daily, instanceDate: "2026-04-01", title: "Same day again" }]));
+    expect((await store.listSeries(daily.id)).instances).toEqual([
+      { reviewId: "status", itemId: "report-0", title: "Same day again", date: "2026-04-01" },
+    ]);
+    await store.publish(request("status", 3, [{ series: daily, instanceDate: "2026-04-02" }]));
+    expect((await store.listSeries(daily.id)).instances.map(({ date }) => date)).toEqual(["2026-04-02"]);
+    // The day it left is free for another review.
+    await store.publish(request("other", 1, [{ series: daily, instanceDate: "2026-04-01" }]));
+    await store.publish(request("status", 4, [{}]));
+    expect((await store.listSeries(daily.id)).instances.map(({ reviewId }) => reviewId)).toEqual(["other"]);
+  });
+
+  it("accepts the same revision again without touching the series", async () => {
+    const same = request("status", 1, [{ series: daily, instanceDate: "2026-04-01" }]);
+    await store.publish(same);
+    await store.publish(same);
+    expect((await store.listSeries(daily.id)).instances).toHaveLength(1);
+  });
+
+  it("holds the series across a reopen of the library", async () => {
+    await store.publish(request("status", 1, [{ series: daily, instanceDate: "2026-04-01" }]));
+    await store.close();
+    store = await ReviewStore.open();
+    expect((await store.listSeries(daily.id)).instances).toHaveLength(1);
+  });
+});

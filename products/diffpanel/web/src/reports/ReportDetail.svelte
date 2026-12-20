@@ -1,14 +1,16 @@
 <script lang="ts">
   import type { ReportLink, ReviewBundle, ReviewReportItem, ReviewRequestItem } from "diffpanel";
   import { tick, type Snippet } from "svelte";
+  import type { SeriesClient, SeriesInstance } from "../lib/api";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import Blocks from "./blocks/Blocks.svelte";
   import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RenderContext, type RunStatus } from "./model";
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
+  import SeriesInstances from "./series/SeriesInstances.svelte";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, onexport, includes, decisions, stale }: {
+  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -22,6 +24,10 @@
     decisionControls?: RenderContext["decisionControls"];
     /** App mode: opens the export sheet for this report. */
     onexport?: (opener: HTMLElement) => void;
+    /** App mode: lists the report's series, and opens one of its earlier instances. Absent, no list shows. */
+    loadSeries?: SeriesClient["getSeries"];
+    onopeninstance?: (instance: SeriesInstance) => void;
+    revision?: number;
     /** Export mode: whether the file holds an item; links to other items stay text. */
     includes?: RenderContext["includes"];
     /** Export mode: the decisions at export time. */
@@ -86,6 +92,10 @@
     </div>
     {#if run?.note}<p class="run-note xs">{run.note}</p>{/if}
   </header>
+
+  {#if mode === "app" && report.series}
+    <SeriesInstances series={report.series} date={report.instanceDate} revision={revision ?? 0} load={loadSeries} onopen={onopeninstance} />
+  {/if}
 
   <Blocks blocks={report.blocks} from={item.id} />
 

@@ -8,6 +8,7 @@ import {
   reportItemSchema,
   reportLinkSchema,
   reportLinkShapes,
+  reportSchema,
 } from "./report.js";
 
 const MAX_REQUEST_BYTES = 2_000_000;
@@ -231,6 +232,8 @@ function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknow
     for (const key of Object.keys(node)) delete node[key];
     Object.assign(node, shapes);
   }
+  // A report's instance date needs its series; the validator's refinement has no JSON Schema form of its own.
+  if (zodSchema === reportSchema) node.dependentRequired = { instanceDate: ["series"] };
 }
 
 /**
