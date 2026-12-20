@@ -25,7 +25,9 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
   let open = 0;
   for (let i = 0; i < css.length; i++) {
     const ch = css[i];
-    if (ch === "{") {
+    if (ch === ";" && depth === 0) {
+      start = i + 1; // A statement such as `@layer a, b;` or `@import ...;` has no block.
+    } else if (ch === "{") {
       if (depth === 0) open = i;
       depth++;
     } else if (ch === "}") {
@@ -43,11 +45,18 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
+/** The `--dp-*` declarations in a rule body; the last may omit its semicolon. */
+export function parseDeclarations(body: string): TokenMap {
+  const tokens: TokenMap = {};
+  for (const [, name, value] of body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+)(?:;|$)/g)) tokens[name!] = value!.trim();
+  return tokens;
+}
+
 function declarations(selector: string): TokenMap {
   const tokens: TokenMap = {};
   for (const rule of rules) {
     if (rule.selector !== selector) continue;
-    for (const [, name, value] of rule.body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+);/g)) tokens[name!] = value!.trim();
+    Object.assign(tokens, parseDeclarations(rule.body));
   }
   return tokens;
 }

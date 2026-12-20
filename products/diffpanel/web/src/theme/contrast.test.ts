@@ -22,6 +22,11 @@ describe("Diffpanel colour contrast", () => {
     expect(() => contrast({ "--a": "#fff" }, "--a", "--missing")).toThrow("not defined");
   });
 
+  it("clamps an alpha above 1, as CSS does", () => {
+    const tokens = { "--a": "rgb(102 102 102 / 2)", "--b": "rgb(40 40 40)" };
+    expect(contrast(tokens, "--a", "--b")).toBeCloseTo(contrast({ ...tokens, "--a": "rgb(102 102 102)" }, "--a", "--b"), 5);
+  });
+
   it("measures a known pair", () => {
     expect(contrast({ "--a": "hsl(0 0% 0%)", "--b": "hsl(0 0% 100%)" }, "--a", "--b")).toBeCloseTo(21, 1);
     expect(contrast({ "--a": "rgb(255 255 255 / 0)", "--b": "#fff" }, "--a", "--b")).toBeCloseTo(1, 5);

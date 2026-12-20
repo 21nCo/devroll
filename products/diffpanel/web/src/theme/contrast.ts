@@ -18,10 +18,10 @@ function parseColour(value: string): Colour {
       const k = (n + h * 12) % 12;
       return (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
     };
-    return { rgb: [channel(0), channel(8), channel(4)], alpha: hsl[4] ? Number(hsl[4]) : 1 };
+    return { rgb: [channel(0), channel(8), channel(4)], alpha: hsl[4] ? Math.min(Number(hsl[4]), 1) : 1 };
   }
   const rgb = value.match(new RegExp(String.raw`^rgb\(\s*${NUM}\s+${NUM}\s+${NUM}(?:\s*/\s*${NUM})?\s*\)$`));
-  if (rgb) return { rgb: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] ? Number(rgb[4]) : 1 };
+  if (rgb) return { rgb: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] ? Math.min(Number(rgb[4]), 1) : 1 };
   if (value === "#fff") return { rgb: [255, 255, 255], alpha: 1 };
   throw new Error(`Cannot read the colour ${value}`);
 }

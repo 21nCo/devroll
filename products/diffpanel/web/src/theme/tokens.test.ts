@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dark, darkOnly, light, SCHEME_INDEPENDENT, topLevelRules } from "./tokens";
+import { dark, darkOnly, light, parseDeclarations, SCHEME_INDEPENDENT, topLevelRules } from "./tokens";
 
 // The light tokens as they stood on main before the dark scheme: none may change.
 const BASE_LIGHT: Record<string, string> = {
@@ -87,5 +87,14 @@ describe("Diffpanel colour tokens", () => {
   it("counts only rules that apply unconditionally", () => {
     const css = ':root { --dp-a: 1; } @media (prefers-color-scheme: dark) { :root[data-theme="dark"] { --dp-a: 2; } }';
     expect(topLevelRules(css)).toEqual([{ selector: ":root", body: " --dp-a: 1; " }]);
+  });
+
+  it("skips block-less at-rules", () => {
+    const css = "@layer reset, components; :root { --dp-a: 1; }";
+    expect(topLevelRules(css)).toEqual([{ selector: ":root", body: " --dp-a: 1; " }]);
+  });
+
+  it("reads a last declaration without a semicolon", () => {
+    expect(parseDeclarations(" --dp-a: 1; --dp-b: 2 ")).toEqual({ "--dp-a": "1", "--dp-b": "2" });
   });
 });
