@@ -368,7 +368,8 @@ describe("Diffpanel review HTTP contract", () => {
         expect((await call("/api/settings", {
           method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoArchiveDays: 14 }),
         })).status).toBe(200);
-        clock += 15 * DAY;
+        // 15 days after `newer` was submitted: past the saved 14 days, inside the default 30.
+        clock = Date.now() + 15 * DAY;
         await vi.advanceTimersByTimeAsync(hour - 1);
         expect(await ids()).toEqual(["newer"]);
         await vi.advanceTimersByTimeAsync(1);
@@ -380,13 +381,24 @@ describe("Diffpanel review HTTP contract", () => {
         expect(vi.getTimerCount()).toBe(0);
       });
 
-      it("stops the hourly timer as soon as a shutdown request is accepted", async () => {
+      it("stops the hourly timer as soon as a shutdown request is accepted, while a request is still open", async () => {
         await daemon.close();
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         await startOnEphemeralPort();
         expect(vi.getTimerCount()).toBe(1);
-        expect((await call("/shutdown", { method: "POST" })).status).toBe(204);
-        expect(vi.getTimerCount()).toBe(0);
+        // A write whose body never ends keeps the daemon from finishing its close.
+        const open = httpRequest(`${daemon.url}${collection}`, {
+          method: "POST", headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json", "content-length": "1000" },
+        });
+        open.on("error", () => undefined);
+        open.write("{");
+        await sleep(100);
+        try {
+          expect((await call("/shutdown", { method: "POST" })).status).toBe(204);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          open.destroy();
+        }
       });
 
       it("never archives when the age is Never", async () => {
