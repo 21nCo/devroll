@@ -1,0 +1,342 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import jpeg from "jpeg-js";
+import { PNG } from "pngjs";
+import { crc32 } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AssetError, AssetStore, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
+
+// A 1 x 1 lossless WebP, made by the reference encoder.
+const WEBP_1X1 = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+
+function png(width: number, height: number, fill: [number, number, number, number] = [10, 20, 30, 255]): Buffer {
+  const image = new PNG({ width, height });
+  for (let at = 0; at < image.data.length; at += 4) image.data.set(fill, at);
+  return PNG.sync.write(image);
+}
+
+function jpegImage(width: number, height: number): Buffer {
+  const data = Buffer.alloc(width * height * 4, 128);
+  return jpeg.encode({ data, width, height }, 80).data;
+}
+
+function chunk(name: string, data: Buffer): Buffer {
+  const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(data.length);
+  const tail = Buffer.alloc(4);
+  tail.writeUInt32BE(crc32(body));
+  return Buffer.concat([head, body, tail]);
+}
+
+/** The still PNG with an animation control chunk ahead of its data, which makes it an animated PNG. */
+function animatedPng(): Buffer {
+  const still = png(2, 2);
+  const split = 8 + 12 + 13;
+  return Buffer.concat([still.subarray(0, split), chunk("acTL", Buffer.from([0, 0, 0, 2, 0, 0, 0, 0])), still.subarray(split)]);
+}
+
+function riff(...chunks: Buffer[]): Buffer {
+  const body = Buffer.concat([Buffer.from("WEBP", "latin1"), ...chunks]);
+  const head = Buffer.alloc(8);
+  head.write("RIFF", 0, "latin1");
+  head.writeUInt32LE(body.length, 4);
+  return Buffer.concat([head, body]);
+}
+
+function webpChunk(name: string, data: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.write(name, 0, "latin1");
+  head.writeUInt32LE(data.length, 4);
+  return Buffer.concat([head, data, Buffer.alloc(data.length & 1)]);
+}
+
+async function rejection(promise: Promise<unknown>): Promise<AssetError> {
+  const error = await promise.then(() => null, (caught: unknown) => caught);
+  expect(error).toBeInstanceOf(AssetError);
+  return error as AssetError;
+}
+
+async function files(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch(() => []);
+  return entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+}
+
+describe("assets store", () => {
+  let home: string;
+  let store: AssetStore;
+  const opened: AssetStore[] = [];
+
+  async function open(hooks?: Parameters<typeof AssetStore.open>[1]): Promise<AssetStore> {
+    const next = await AssetStore.open(home, hooks);
+    opened.push(next);
+    return next;
+  }
+
+  function rows(table: string): number {
+    const database = new Database(join(home, "assets.sqlite"), { readonly: true });
+    try {
+      return (database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count;
+    } finally {
+      database.close();
+    }
+  }
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "diffpanel-assets-"));
+    store = await open();
+  });
+
+  afterEach(async () => {
+    for (const next of opened.splice(0)) next.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  describe("adding", () => {
+    it("returns a sha256 ref and a record for a PNG, a JPEG and a WebP", async () => {
+      const added = await store.addBytes(png(3, 2));
+      expect(added.created).toBe(true);
+      expect(added.asset).toMatchObject({ type: "image/png", width: 3, height: 2 });
+      expect(added.asset.ref).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(added.asset.bytes).toBe(png(3, 2).length);
+      expect(Date.parse(added.asset.createdAt)).not.toBeNaN();
+
+      expect((await store.addBytes(jpegImage(5, 4))).asset).toMatchObject({ type: "image/jpeg", width: 5, height: 4 });
+      expect((await store.addBytes(WEBP_1X1)).asset).toMatchObject({ type: "image/webp", width: 1, height: 1 });
+    });
+
+    it("keeps the file at assets/sha256/<2 hex>/<64 hex>.<ext>", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      const hex = asset.ref.slice("sha256:".length);
+      const path = join(store.assetsPath, "sha256", hex.slice(0, 2), `${hex}.png`);
+      expect(store.pathOf(asset.ref)).toBe(path);
+      expect(await readFile(path)).toEqual(png(2, 2));
+    });
+
+    it("gives one ref, one stored file and one row for the same file added twice", async () => {
+      const first = await store.addBytes(png(4, 4));
+      const second = await store.addBytes(Buffer.from(png(4, 4)));
+      expect(second.asset).toEqual(first.asset);
+      expect(first.created).toBe(true);
+      expect(second.created).toBe(false);
+      expect(await files(join(store.assetsPath, "sha256"))).toHaveLength(1);
+      expect(rows("assets")).toBe(1);
+    });
+
+    it("gives different refs for different bytes", async () => {
+      const first = await store.addBytes(png(4, 4));
+      const second = await store.addBytes(png(4, 4, [200, 0, 0, 255]));
+      expect(second.asset.ref).not.toBe(first.asset.ref);
+      expect(rows("assets")).toBe(2);
+    });
+
+    it("adds a file by path", async () => {
+      const path = join(home, "shot.png");
+      await writeFile(path, png(2, 3));
+      const added = await store.addFile(path);
+      expect(added.asset).toMatchObject({ width: 2, height: 3 });
+      expect((await store.addBytes(png(2, 3))).asset.ref).toBe(added.asset.ref);
+    });
+
+    it("keeps a record across reopening the library", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      store.close();
+      expect((await open()).get(asset.ref)).toEqual(asset);
+    });
+
+    it("leaves one file and one row when the same bytes are added together", async () => {
+      const second = await open();
+      const bytes = png(40, 40);
+      const results = await Promise.all(Array.from({ length: 10 }, (_, index) => (index % 2 ? store : second).addBytes(bytes)));
+      expect(new Set(results.map((result) => result.asset.ref)).size).toBe(1);
+      expect(results.filter((result) => result.created)).toHaveLength(1);
+      expect(await files(join(store.assetsPath, "sha256"))).toHaveLength(1);
+      expect(await readdir(join(store.assetsPath, "tmp"))).toEqual([]);
+      expect(rows("assets")).toBe(1);
+    });
+
+    it("leaves nothing under the ref when the write stops before the rename", async () => {
+      store.close();
+      const interrupted = await open({ beforeRename: async (temporaryPath) => {
+        expect(await readFile(temporaryPath)).toEqual(png(6, 6));
+        throw new Error("stopped before the rename");
+      } });
+      await expect(interrupted.addBytes(png(6, 6))).rejects.toThrow("stopped before the rename");
+
+      expect(await files(join(home, "assets", "sha256"))).toEqual([]);
+      expect(await readdir(join(home, "assets", "tmp"))).toEqual([]);
+      expect(rows("assets")).toBe(0);
+
+      const retried = await (await open()).addBytes(png(6, 6));
+      expect(retried.created).toBe(true);
+      expect(await files(join(home, "assets", "sha256"))).toHaveLength(1);
+    });
+
+    it("keeps a half-written temporary file out of the refs and removes it once it is stale", async () => {
+      const partial = join(home, "assets", "tmp", "crashed.partial");
+      await writeFile(partial, png(2, 2).subarray(0, 20));
+      expect(await files(join(home, "assets", "sha256"))).toEqual([]);
+      const { utimes } = await import("node:fs/promises");
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await utimes(partial, old, old);
+      await open();
+      expect(await readdir(join(home, "assets", "tmp"))).toEqual([]);
+    });
+
+    it("writes the row again when a crash left the file without one", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      store.close();
+      const database = new Database(join(home, "assets.sqlite"));
+      database.prepare("DELETE FROM assets").run();
+      database.close();
+      const again = await (await open()).addBytes(png(2, 2));
+      expect(again.asset.ref).toBe(asset.ref);
+      expect(rows("assets")).toBe(1);
+    });
+
+    it("writes the file again when the row has no file", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      await rm(store.pathOf(asset.ref));
+      await store.addBytes(png(2, 2));
+      expect(await readFile(store.pathOf(asset.ref))).toEqual(png(2, 2));
+    });
+  });
+
+  describe("limits", () => {
+    const rejected: Array<[string, () => Buffer, AssetErrorCode]> = [
+      ["SVG", () => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>'), "svg"],
+      ["SVG with an XML prolog", () => Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>'), "svg"],
+      ["a GIF", () => Buffer.from("GIF89a\u0001\u0000\u0001\u0000", "latin1"), "unsupported-type"],
+      ["a text file", () => Buffer.from("not an image"), "unsupported-type"],
+      ["an animated PNG", animatedPng, "animated"],
+      ["an animated WebP", () => riff(
+        webpChunk("VP8X", Buffer.from([0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0])), webpChunk("ANIM", Buffer.alloc(6)),
+      ), "animated"],
+      ["a truncated PNG", () => png(4, 4).subarray(0, 40), "corrupt-image"],
+      ["a PNG with a damaged chunk", () => { const bytes = png(4, 4); bytes.writeUInt8(bytes.readUInt8(20) ^ 0xff, 20); return bytes; }, "corrupt-image"],
+      ["a truncated WebP", () => WEBP_1X1.subarray(0, 20), "corrupt-image"],
+    ];
+
+    it.each(rejected)("rejects %s", async (_name, make, code) => {
+      expect((await rejection(store.addBytes(make()))).code).toBe(code);
+      expect(await files(join(home, "assets", "sha256"))).toEqual([]);
+      expect(rows("assets")).toBe(0);
+    });
+
+    it("rejects a file over 10 MB with the byte limit named, from bytes and from a path", async () => {
+      const big = Buffer.concat([png(2, 2), Buffer.alloc(MAX_ASSET_BYTES)]);
+      const error = await rejection(store.addBytes(big));
+      expect(error).toMatchObject({ code: "too-large", limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: big.length } });
+      const path = join(home, "big.png");
+      await writeFile(path, big);
+      expect((await rejection(store.addFile(path))).limit?.name).toBe("maxBytes");
+      expect((await store.addBytes(Buffer.concat([png(2, 2), Buffer.alloc(MAX_ASSET_BYTES - png(2, 2).length)]))).asset.bytes).toBe(MAX_ASSET_BYTES);
+    });
+
+    it("rejects an image over 8000 px on a side with the size limit named", async () => {
+      const wide = await rejection(store.addBytes(png(9000, 1)));
+      expect(wide).toMatchObject({ code: "dimensions", limit: { name: "maxSide", max: 8000, actual: 9000 } });
+      expect((await rejection(store.addBytes(png(1, 8001)))).code).toBe("dimensions");
+      expect((await store.addBytes(png(8000, 1))).asset.width).toBe(8000);
+    });
+
+    it("reads the size of a JPEG and a WebP from the header for the size limit", async () => {
+      const tall = jpegImage(2, 3);
+      tall.writeUInt16BE(9000, tall.indexOf(Buffer.from([0xff, 0xc0])) + 5);
+      expect((await rejection(store.addBytes(tall))).limit?.name).toBe("maxSide");
+
+      const canvas = Buffer.alloc(10);
+      canvas.writeUIntLE(8999, 4, 3);
+      expect((await rejection(store.addBytes(riff(webpChunk("VP8X", canvas), webpChunk("VP8L", WEBP_1X1.subarray(20)))))).code).toBe("dimensions");
+    });
+  });
+
+  describe("refs", () => {
+    it("rejects a ref that is not sha256 and 64 lowercase hex digits", () => {
+      for (const ref of ["", "sha256:abc", `sha256:${"A".repeat(64)}`, `../${"a".repeat(64)}`, `sha256:${"a".repeat(64)}/../x`]) {
+        expect(() => store.get(ref), ref).toThrow(expect.objectContaining({ code: "invalid-ref" }));
+      }
+    });
+
+    it("finds no record for a ref that was never added", async () => {
+      const ref = `sha256:${"a".repeat(64)}`;
+      expect(store.get(ref)).toBeNull();
+      expect(() => store.pathOf(ref)).toThrow(expect.objectContaining({ code: "not-found" }));
+      expect((await rejection(store.getDiff(ref, ref))).code).toBe("not-found");
+    });
+  });
+
+  describe("diff masks", () => {
+    async function pair(before: Buffer, after: Buffer): Promise<[string, string]> {
+      return [(await store.addBytes(before)).asset.ref, (await store.addBytes(after)).asset.ref];
+    }
+
+    function patched(width: number, height: number, changed: number): Buffer {
+      const image = new PNG({ width, height });
+      for (let at = 0; at < image.data.length; at += 4) image.data.set(at / 4 < changed ? [255, 255, 255, 255] : [0, 0, 0, 255], at);
+      return PNG.sync.write(image);
+    }
+
+    it("marks the changed pixels and scores the change", async () => {
+      const [before, after] = await pair(patched(4, 4, 0), patched(4, 4, 4));
+      const diff = await store.getDiff(before, after);
+      expect(diff).toMatchObject({ width: 4, height: 4, changedPixels: 4, totalPixels: 16, score: 0.25, reused: false });
+      const mask = PNG.sync.read(await readFile(diff.maskPath));
+      expect([mask.width, mask.height]).toEqual([4, 4]);
+      expect([...mask.data.subarray(0, 4)]).toEqual([255, 0, 128, 255]);
+      expect([...mask.data.subarray(4 * 4 * 4 - 4)]).toEqual([0, 0, 0, 0]);
+    });
+
+    it("scores identical images 0 and ignores a difference within the tolerance", async () => {
+      const [before, after] = await pair(png(3, 3, [100, 100, 100, 255]), png(3, 3, [104, 96, 100, 255]));
+      expect(await store.getDiff(before, after)).toMatchObject({ changedPixels: 0, score: 0 });
+    });
+
+    it("counts pixels that only one image covers as changed", async () => {
+      const [before, after] = await pair(png(2, 2), png(4, 2));
+      expect(await store.getDiff(before, after)).toMatchObject({ width: 4, height: 2, changedPixels: 4, totalPixels: 8, score: 0.5 });
+    });
+
+    it("diffs a JPEG against a WebP", async () => {
+      const [before, after] = await pair(jpegImage(2, 2), WEBP_1X1);
+      const diff = await store.getDiff(before, after);
+      expect(diff).toMatchObject({ width: 2, height: 2, totalPixels: 4 });
+      expect(diff.changedPixels).toBeGreaterThanOrEqual(3);
+    });
+
+    it("computes a pair once and reads the stored result on the second call", async () => {
+      const [before, after] = await pair(patched(4, 4, 0), patched(4, 4, 8));
+      const first = await store.getDiff(before, after);
+      expect(first.reused).toBe(false);
+      expect(rows("asset_diffs")).toBe(1);
+
+      // The stored result needs neither image: with both files gone, the second call and a reopened library still answer.
+      await rm(store.pathOf(before));
+      await rm(store.pathOf(after));
+      const second = await store.getDiff(before, after);
+      expect(second).toEqual({ ...first, reused: true });
+      store.close();
+      expect(await (await open()).getDiff(before, after)).toEqual({ ...first, reused: true });
+      expect(rows("asset_diffs")).toBe(1);
+    });
+
+    it("keeps one row and one mask when the same pair is asked for together", async () => {
+      const [before, after] = await pair(patched(4, 4, 0), patched(4, 4, 8));
+      const results = await Promise.all(Array.from({ length: 6 }, () => store.getDiff(before, after)));
+      expect(new Set(results.map((result) => result.score))).toEqual(new Set([0.5]));
+      expect(rows("asset_diffs")).toBe(1);
+      expect(await files(join(store.assetsPath, "diffs"))).toHaveLength(1);
+      expect(await readdir(join(store.assetsPath, "tmp"))).toEqual([]);
+    });
+
+    it("keeps an image too big to diff but names the pixel limit when asked to diff it", async () => {
+      const [before, after] = await pair(png(5000, 1), png(1, 5001));
+      expect(MAX_DIFF_PIXELS).toBeLessThan(5000 * 5001);
+      const error = await rejection(store.getDiff(before, after));
+      expect(error).toMatchObject({ code: "diff-too-large", limit: { name: "maxDiffPixels", max: MAX_DIFF_PIXELS, actual: 25_005_000 } });
+      expect(rows("asset_diffs")).toBe(0);
+    });
+  });
+});
