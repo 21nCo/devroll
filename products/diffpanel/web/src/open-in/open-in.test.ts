@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostInfo } from "diffpanel";
 import type { ReviewClient, StoredReview } from "../lib/api";
-import { createHostClient } from "../settings/api";
+import { createHostClient, type HostClient } from "../settings/api";
 import { HostSession } from "../settings/session.svelte";
 import Shell from "../shell/Shell.svelte";
 import OpenIn from "./OpenIn.svelte";
@@ -23,6 +23,23 @@ const host: HostInfo = {
 const repositories = [{ repository: "Example/Demo", folder: checkout, source: "found" as const }];
 const cursorLink = "cursor://file/work/Synthetic%20repo/src/a%20%23.ts:12";
 const codeLink = "vscode://file/work/Synthetic%20repo/src/a%20%23.ts:12";
+
+function hostSession(overrides: Partial<HostClient>) {
+  return new HostSession({
+    getHost: async () => host,
+    getSettings: async () => ({ editor: "cursor" }),
+    rescan: async () => host,
+    setEditor: async (editor) => ({ editor }),
+    getRepositories: async () => ({ repositories }),
+    ...overrides,
+  });
+}
+
+function pendingHostRead() {
+  let finish!: (info: HostInfo) => void;
+  const response = new Promise<HostInfo>((resolve) => { finish = resolve; });
+  return { finish, response };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -114,6 +131,25 @@ describe("Open in", () => {
     expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(1);
   });
 
+  it.each([
+    ["a/file.ts", "a/file.ts", "/dev/null", "@@ -2 +0,0 @@\n-old"],
+    ["b/file.ts", "/dev/null", "b/file.ts", "@@ -0,0 +1 @@\n+new"],
+  ])("keeps the real directory of an unprefixed add or delete of %s", (path, oldPath, newPath, hunk) => {
+    const patch = [
+      `diff --git ${path} ${path}`,
+      `--- ${oldPath}`,
+      `+++ ${newPath}`,
+      hunk,
+      "diff --git file.ts file.ts",
+      "--- file.ts",
+      "+++ file.ts",
+      "@@ -8 +8 @@",
+      "-before",
+      "+after",
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(8);
+  });
+
   it("keeps a review path from resolving outside the host checkout", () => {
     render(OpenIn, { ...file, path: "../outside.ts", host, repositories, onsettings: vi.fn() });
     expect(screen.queryByRole("link", { name: /Open in/ })).toBeNull();
@@ -122,15 +158,43 @@ describe("Open in", () => {
 });
 
 describe("Settings from a review", () => {
+  it("reads the saved editor preference after the rescan returns", async () => {
+    const scan = pendingHostRead();
+    let editor: HostInfo["currentEditor"] = "cursor";
+    const session = hostSession({
+      rescan: () => scan.response,
+      getSettings: async () => ({ editor }),
+    });
+    const result = session.rescan();
+    editor = "vscode";
+    scan.finish({ ...host, currentEditor: editor });
+    await result;
+    expect(session.host?.currentEditor).toBe("vscode");
+    expect(session.preferredEditor).toBe("vscode");
+  });
+
+  it("keeps a rescan preference warning visible until a queued refresh completes", async () => {
+    const refresh = pendingHostRead();
+    const getSettings = vi.fn<HostClient["getSettings"]>()
+      .mockRejectedValueOnce(new Error("Test preference read failed."))
+      .mockResolvedValue({ editor: "cursor" });
+    const session = hostSession({ getSettings, getHost: () => refresh.response });
+    const rescan = session.rescan();
+    void session.refreshHost();
+    await rescan;
+    expect(session.editorBusy).toBe(true);
+    expect(session.editorError).toContain("Test preference read failed.");
+
+    refresh.finish(host);
+    await waitFor(() => expect(session.editorBusy).toBe(false));
+    expect(session.editorError).toBeNull();
+  });
+
   it("keeps a failed save visible through a queued refresh until the user retries", async () => {
     let rejectSave!: (error: Error) => void;
     const failedSave = new Promise<{ editor: "vscode" }>((_, reject) => { rejectSave = reject; });
-    const session = new HostSession({
-      getHost: async () => host,
-      getSettings: async () => ({ editor: "cursor" }),
-      rescan: async () => host,
+    const session = hostSession({
       setEditor: vi.fn(async () => ({ editor: "vscode" as const })).mockReturnValueOnce(failedSave),
-      getRepositories: async () => ({ repositories }),
     });
     await session.refreshHost();
     const save = session.setEditor("vscode");

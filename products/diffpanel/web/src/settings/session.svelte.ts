@@ -31,7 +31,8 @@ export class HostSession {
   }
 
   rescan() {
-    return this.updateHost(() => this.readEditors(this.client.rescan()), true);
+    // Read the preference after the scan so it includes saves made while scanning.
+    return this.updateHost(async () => this.readEditors(await this.client.rescan()), true);
   }
 
   setEditor(editor: EditorId) {
@@ -39,7 +40,7 @@ export class HostSession {
     if (host) return this.updateHost(async () => ({ host, editor: (await this.client.setEditor(editor)).editor }), true);
   }
 
-  private async readEditors(scan: Promise<HostInfo>) {
+  private async readEditors(scan: HostInfo | Promise<HostInfo>) {
     const settings = this.client.getSettings().then(
       ({ editor }) => ({ editor }),
       (error: unknown) => ({
@@ -58,7 +59,6 @@ export class HostSession {
     if (this.editorBusy) return;
     this.editorBusy = true;
     if (fromSettings) this.#editorActionError = null;
-    this.#editorReadError = null;
     try {
       const { host, editor, warning } = await load();
       // The daemon can rescan between requests. Use one editor list for both the picker and Open in.

@@ -137,11 +137,18 @@ function decodePatchPath(path: string): string | null {
   }
 }
 
-function patchPath(oldHeader: string, newHeader: string): string | null {
-  const oldPath = decodePatchPath(oldHeader.slice(4).split("\t", 1)[0]!);
-  const newPath = decodePatchPath(newHeader.slice(4).split("\t", 1)[0]!);
+function patchPath(oldHeader: string, newHeader: string, gitPaths: string | undefined): string | null {
+  const oldName = oldHeader.slice(4).split("\t", 1)[0]!;
+  const newName = newHeader.slice(4).split("\t", 1)[0]!;
+  const oldPath = decodePatchPath(oldName);
+  const newPath = decodePatchPath(newName);
   if (oldPath === null || newPath === null) return null;
   const path = newPath === "/dev/null" ? oldPath : newPath;
+  if (oldPath === "/dev/null" || newPath === "/dev/null") {
+    // Git repeats the surviving path in the diff header even when a file header is /dev/null.
+    const name = newPath === "/dev/null" ? oldName : newName;
+    if (gitPaths === `${name} ${name}`) return path;
+  }
   const prefixed = (oldPath.startsWith("a/") || oldPath === "/dev/null") &&
     (newPath.startsWith("b/") || newPath === "/dev/null");
   return prefixed ? path.slice(2) : path;
@@ -162,6 +169,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   let firstLine: number | null = null;
   let fileCount = 0;
   let awaitingHeader = false;
+  let gitPaths: string | undefined;
   let movedTo: string | null = null;
   const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
   let inTargetFile = false;
@@ -190,6 +198,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     if (text.startsWith("diff ")) {
       fileCount += 1;
       awaitingHeader = true;
+      gitPaths = text.startsWith("diff --git ") ? text.slice("diff --git ".length) : undefined;
       movedTo = null;
       inTargetFile = false;
       oldLeft = newLeft = null;
@@ -203,7 +212,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
       if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
         if (!awaitingHeader) fileCount += 1;
         awaitingHeader = false;
-        inTargetFile = (movedTo ?? patchPath(text, next)) === targetPath;
+        inTargetFile = (movedTo ?? patchPath(text, next, gitPaths)) === targetPath;
+        gitPaths = undefined;
         movedTo = null;
         afterOldHeader = true;
         return { kind: "meta", text };
