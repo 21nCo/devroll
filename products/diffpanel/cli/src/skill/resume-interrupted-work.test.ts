@@ -178,7 +178,7 @@ describe("resuming a review after an interruption", () => {
     expect(skill).toMatch(/call `mark_working`, do only what remains, call `mark_applied`, and go on to the next item/);
     expect(skill).toMatch(/already succeeded, call `mark_applied` without repeating it, and go on to the next item/);
     expect(skill).toMatch(/effects of an earlier action are present, handle the item as a `changed` one: reconcile them before anything else/);
-    expect(skill).toMatch(/no trace of any action, continue with step 3/);
+    expect(skill).toMatch(/If you can verify that no action has run, continue with step 3\. A check that finds no trace but cannot rule one out counts as unverified/);
     expect(skill).toMatch(/3\. Otherwise call `mark_working`/);
     expect(skill).toMatch(/until a call times out/);
     expect(skill).toMatch(/held for a correction you could not reconcile or for earlier work you could not verify/);
