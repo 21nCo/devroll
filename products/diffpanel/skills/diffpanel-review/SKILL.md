@@ -38,13 +38,24 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
    - `invalid_request` returns an `issues` list of JSON paths and rules. Fix each and publish again.
    - `revision_not_newer` means the review already has that revision or a newer one. Read the current revision with `get_decisions`, then find a confirmed copy of the request for that revision. `get_decisions` omits the request, so a copy is confirmed only when it is the exact request published for that revision, from your own publish or from the publisher's receipt or an authorized read of the store, and the `snapshot` it was published with equals the `snapshot` in `get_decisions`. A draft whose publish was rejected is not confirmed. Apply your intended edits to that copy, preserving newer content outside those edits, and publish with the current stored revision plus one. If another publish wins, repeat the reconciliation. If you cannot verify the current request or resolve conflicting edits, pause and ask the owner how to proceed.
    - `review_submitted` means the owner already submitted. Wait for the owner to reopen the review before you publish again.
-   - After `daemon_unavailable`, check with `get_decisions` whether the revision was stored before you retry.
+   - After `daemon_unavailable`, the revision may be stored while you lack its URL. Follow "Recover a lost publish response" below before you retry.
    - For any other error, follow its message.
 2. The result has `url`, the local review page. Post it where the ask lives as a link titled **Review in Diffpanel**, with one line on what the owner is deciding:
    - **Orca item**: put the link in the item update with the harness's own Orca tools.
    - **Linear issue or PR**: post it as a comment with the tool you have for that place. Follow any rule that says to ask the owner before posting to a workspace.
    - **Chat**: write it in your next message.
 3. Tell the owner that the page is on their machine and opens there.
+
+## Recover a lost publish response
+
+The daemon can store a publish while its response is lost. `get_decisions` returns neither the URL nor the request, so the link comes from `list_reviews` and stays unconfirmed until the owner matches it to your intended request.
+
+1. Call `get_decisions`. `review_not_found`, or a revision below the one you sent, means nothing was stored: publish the same request again, unchanged. A revision equal to or above yours may be your publish or someone else's: note its `revision` and `snapshot` and continue.
+2. Call `list_reviews` and take the row whose `reviewId` and `revision` match. Its `url` is the review page. With no matching row, pause and ask the owner.
+3. For a first publish, call `wait_for_decisions` once without a cursor and keep its `cursor`; for a later revision keep the cursor you already hold. Act on nothing it returns until step 5.
+4. Share the link as unconfirmed, only through a channel the owner authorized for this review (for example a private chat with them), together with the title, ask and items you meant to publish and the noted `revision` and `snapshot`. Ask the owner to open the page and confirm it shows that request. Keep the request content inside such private surfaces; where the ask lives, say only that the review awaits confirmation.
+5. The review is confirmed only when the owner's answer names that revision and snapshot and a fresh `get_decisions` still returns both. If either differs, or the owner does not confirm, hold every decision and refresh, tell the owner, and reconcile through `revision_not_newer` above, using only a confirmed copy. On later reads, a different `revision` or `snapshot` also puts the review back on hold.
+6. After confirmation, handle what `wait_for_decisions` returns from the kept cursor, including `refresh_requested` events that arrived on hold, together with later events. If the owner may have opened the review from the library before step 3, ask them to repeat any refresh they requested then, since the cursor starts after it.
 
 ## 3. Wait and act
 
