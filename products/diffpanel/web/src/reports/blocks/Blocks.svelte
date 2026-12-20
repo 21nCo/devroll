@@ -2,13 +2,13 @@
   import type { ReportBlock } from "diffpanel";
   import EvidenceList from "../../evidence/EvidenceList.svelte";
   import Icon from "../../shell/Icon.svelte";
-  import { anchorId, isPlaceholder } from "../model";
+  import { anchorId } from "../model";
+  import ReportCard from "./card/ReportCard.svelte";
   import ChartBlock from "./chart/ChartBlock.svelte";
   import Self from "./Blocks.svelte";
   import ChecklistBlock from "./ChecklistBlock.svelte";
   import DecisionBlock from "./decision/DecisionBlock.svelte";
   import ListBlock from "./ListBlock.svelte";
-  import Placeholder from "./Placeholder.svelte";
   import RichText from "./RichText.svelte";
   import StatsBlock from "./StatsBlock.svelte";
   import TableBlock from "./table/TableBlock.svelte";
@@ -42,8 +42,8 @@
       <div class="columns" id={id(block.id)} data-block="columns"><Self blocks={block.blocks} {from} nested /></div>
     {:else if block.type === "decision"}
       <DecisionBlock {block} {from} />
-    {:else if isPlaceholder(block)}
-      <Placeholder {block} {from} />
+    {:else if block.type === "report"}
+      <ReportCard {block} {from} />
     {:else}
       <div data-block={block.type}><EvidenceList evidence={[block]} label={null} /></div>
     {/if}

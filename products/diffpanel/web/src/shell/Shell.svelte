@@ -4,7 +4,7 @@
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
   import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
-  import { parseRoute, reviewPath, SCHEMA_PATH, type Route } from "../lib/route";
+  import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
@@ -55,7 +55,12 @@
   });
 
   let mainPane = $state<HTMLElement | null>(null);
-  let route = $state<Route>(parseRoute(location.pathname));
+  const currentRoute = () => parseRoute(location.pathname, location.hash);
+  let route = $state<Route>(currentRoute());
+  // An item entry remembers the report it came from and how many history entries ago it was.
+  // Same-report anchor hops retain that origin without collapsing the browser's Back/Forward history.
+  type ItemReturn = { itemId: string; steps: number };
+  let itemReturn = $state<ItemReturn | null>(history.state?.diffpanelItemReturn ?? null);
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
   let listError = $state<string | null>(null);
@@ -318,18 +323,50 @@
 
   /** Opens a review, the list (null) or the schema page. */
   function navigate(reviewId: string | null, schema = false) {
+    // Refresh the current review in place, keeping the selected item and its history.
+    if (route.kind === "review" && route.reviewId === reviewId) {
+      const path = reviewPath(route.reviewId, route.item);
+      if (location.pathname + location.hash !== path) history.replaceState(history.state, "", path);
+      reload();
+      return;
+    }
     const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
-    // Opening the review already shown loads it again, for example after a failed load.
-    if (reviewId !== null && reviewId === activeId) reload();
+    itemReturn = null;
     // The sidebar schema link opens the top, including when a reader is at a schema section.
     showRoute(parseRoute(path), schema);
+  }
+
+  function openItem(destination: ItemDestination, from: string | null, linked: boolean) {
+    if (route.kind !== "review") return;
+    const { reviewId, item } = route;
+    const path = reviewPath(reviewId, destination);
+    // A bare review URL chooses its default item on load. Preserve the item the owner actually saw.
+    if (!item && from !== null) history.replaceState(null, "", reviewPath(reviewId, { itemId: from }));
+    if (path !== location.pathname + location.search + location.hash) {
+      if (linked && from !== null && from !== destination.itemId) {
+        itemReturn = { itemId: from, steps: 1 };
+      } else if (item?.itemId === destination.itemId && itemReturn) {
+        itemReturn = { itemId: itemReturn.itemId, steps: itemReturn.steps + 1 };
+      } else {
+        itemReturn = null;
+      }
+      history.pushState({ diffpanelItemReturn: itemReturn }, "", path);
+    }
+    showRoute({ kind: "review", reviewId, item: destination });
+  }
+
+  function backToReport() {
+    if (itemReturn) history.go(-itemReturn.steps);
   }
 
   onMount(() => {
     void loadList();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
-    const onpop = () => showRoute(parseRoute(location.pathname));
+    const onpop = (event: PopStateEvent) => {
+      itemReturn = event.state?.diffpanelItemReturn ?? null;
+      showRoute(currentRoute());
+    };
     const onfocus = () => void loadList();
     const onvisibility = () => {
       if (!active) return;
@@ -390,7 +427,7 @@
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
-      {#if reviewState === "ready" && review}
+      {#if reviewState === "ready" && review?.request.reviewId === route.reviewId}
         {@const shown = review}
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
@@ -405,6 +442,7 @@
         {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
         {#key shown.request.reviewId}
           <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
+            navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
             onreload={() => reload()} onupdate={applied} />
         {/key}
         {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}

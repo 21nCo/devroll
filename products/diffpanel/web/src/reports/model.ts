@@ -2,6 +2,7 @@ import { inlineReportSegments, type Report, type ReportBlock, type ReportLink, t
 import { getContext, setContext } from "svelte";
 import { safeHref } from "../evidence/model";
 import type { ReportChange } from "../lib/api";
+import { reviewPath } from "../lib/route";
 import type { DecisionControls } from "../review/model";
 import type { IconName } from "../shell/icons";
 
@@ -19,8 +20,6 @@ export type Direction = "up" | "down" | "flat" | "new";
 /** Blocks that can fall back to a placeholder when this renderer cannot show them. */
 export const PLACEHOLDER_BLOCKS = ["report", "decision"] as const;
 export type PlaceholderBlock = Extract<ReportBlock, { type: (typeof PLACEHOLDER_BLOCKS)[number] }>;
-export const isPlaceholder = (block: ReportBlock): block is PlaceholderBlock =>
-  (PLACEHOLDER_BLOCKS as readonly string[]).includes(block.type);
 
 export function isReportItem(item: ReviewRequestItem): item is ReviewReportItem {
   return item.type === "report";
@@ -65,6 +64,8 @@ export interface RenderContext {
   readonly mode: "app" | "export";
   /** The request's items, for titles of link targets and placeholders. */
   readonly items: readonly ReviewRequestItem[];
+  /** The live review's ID for shareable links. Static rendering uses document anchors. */
+  readonly reviewId?: string;
   /** App mode: follows a link to an item or anchor in place. `from` is the report the link sits in. */
   readonly navigate?: (link: ReportLink, from: string) => void;
   /** App mode: the selected report's receipt and its available actions. */
@@ -77,10 +78,11 @@ const KEY = Symbol("diffpanel-report-render");
 export const setRenderContext = (context: RenderContext): RenderContext => setContext(KEY, context);
 export const getRenderContext = (): RenderContext => getContext<RenderContext>(KEY);
 
-/** The link's address: an http or https URL, or the target's in-page anchor. An unsafe URL has none. */
-export function linkHref(link: ReportLink): string | undefined {
+/** The link's address in a live review or a static report document. */
+export function linkHref(link: ReportLink, reviewId?: string): string | undefined {
   if (link.url !== undefined) return safeHref(link.url);
   if (link.to === undefined) return undefined;
+  if (reviewId !== undefined) return reviewPath(reviewId, { itemId: link.to, anchor: link.at });
   return `#${anchorId(link.to, link.at)}`;
 }
 

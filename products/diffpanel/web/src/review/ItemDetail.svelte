@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ReviewDecision, ReviewDecisionItem } from "diffpanel";
+  import type { Snippet } from "svelte";
   import EvidenceList from "../evidence/EvidenceList.svelte";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
@@ -9,7 +10,7 @@
   import DecisionBar from "./DecisionBar.svelte";
   import { actionLabel, decisionsInListOrder, itemThread, nextOpen } from "./model";
 
-  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick }: {
+  let { review, item, decision, checks, basisError, refreshRequested, onrefresh, locked, busy, error, draft, ondraft, onchange, onpick, back }: {
     review: StoredReview;
     item: ReviewDecisionItem;
     decision: ReviewDecision | undefined;
@@ -24,6 +25,7 @@
     ondraft: (text: string | null) => void;
     onchange: (change: DecisionChange) => void;
     onpick: (itemId: string) => void;
+    back?: Snippet;
   } = $props();
 
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
@@ -45,10 +47,11 @@
 
 <article class="detail" aria-labelledby="item-title">
   <header>
-    <div class="row xs muted">
+    <div class="row xs muted wrap">
       <span class="eyebrow">{group?.title ?? ""}</span>
       <span class="faint">·</span>
       <span>{index + 1} of {items.length}</span>
+      {@render back?.()}
       <span class="grow"></span>
       {#if progress}
         <span class="chip {progress.status === 'applied' ? 'ok' : 'info'}" title={progress.note ?? "Reported by the agent"}>

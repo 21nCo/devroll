@@ -11,12 +11,13 @@
     children: Snippet;
   } = $props();
   const context = getRenderContext();
-  const href = $derived(link ? linkHref(link) : undefined);
+  const href = $derived(link ? linkHref(link, context.reviewId) : undefined);
   const external = $derived(link?.url !== undefined);
 
   function follow(event: MouseEvent) {
     // Outgoing links and export mode keep the browser's own behaviour: a new tab, or an in-page anchor.
     if (!link || external || context.mode !== "app" || !context.navigate) return;
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     context.navigate(link, from);
   }
