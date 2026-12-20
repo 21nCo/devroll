@@ -642,7 +642,7 @@ describe("Settings repository folders", () => {
       const settings = within(screen.getByRole("dialog", { name: "Settings" }));
       const row = settings.getByText(repository).closest("li")!;
       expect(within(row).getByText("Not found")).toBeTruthy();
-      await fireEvent.click(within(row).getByRole("button", { name: "Set" }));
+      await fireEvent.click(within(row).getByRole("button", { name: `Set folder for ${repository}` }));
 
       const input = settings.getByRole<HTMLInputElement>("textbox", { name: `Folder for ${repository}` });
       await fireEvent.input(input, { target: { value: "relative/checkout" } });
@@ -658,7 +658,7 @@ describe("Settings repository folders", () => {
         { repository, folder: "/work/saved-checkout" },
       ]);
       expect(settings.queryByRole("alert")).toBeNull();
-      expect(within(row).getByRole("button", { name: "Change" })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: `Change folder for ${repository}` })).toBeTruthy();
       await waitFor(() => expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
         .toBe("vscode://file/work/saved-checkout/src/main.ts:7"));
     } finally {

@@ -2,6 +2,16 @@ import type { EditorId, HostInfo } from "diffpanel";
 import { ApiError } from "../lib/api";
 import type { HostClient, RepositoryFolder } from "./api";
 
+/** Collapses repeated slashes and dot segments the way the daemon stores an absolute folder. */
+function normalizedFolder(folder: string) {
+  const parts: string[] = [];
+  for (const part of folder.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 type HostUpdate = () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>;
@@ -149,6 +159,7 @@ export class HostSession {
     const save = this.client.setFolder?.bind(this.client);
     if (!save) throw new Error("This host cannot change repository folders.");
     if (this.folderSaving) return false;
+    folder = folder.trim();
     this.folderSaving = true;
     this.#folderVersion += 1;
     try {
@@ -186,7 +197,7 @@ export class HostSession {
     this.#folderVersion += 1;
     this.repositories = current;
     const entry = current.find((candidate) => candidate.repository.toLowerCase() === repository.toLowerCase());
-    if (entry?.source !== "set" || entry.folder?.replace(/\/+$/, "") !== folder.trim().replace(/\/+$/, "")) {
+    if (entry?.source !== "set" || entry.folder === null || normalizedFolder(entry.folder) !== normalizedFolder(folder)) {
       throw new Error("The folder was not saved. Try again.");
     }
     return current;

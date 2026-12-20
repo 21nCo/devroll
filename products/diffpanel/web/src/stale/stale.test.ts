@@ -376,6 +376,8 @@ describe("repository folder changes during a review", () => {
     }
   });
 
+  const normalizeForTest = (value: string) => `/${value.split("/").filter((part) => part && part !== ".").join("/")}`;
+
   /** The daemon's answers for one review whose basis result depends on the saved checkout. */
   function folderDaemon(options: { folder: string | null; staleAnyCheckout?: boolean }) {
     const request: ReviewRequest = {
@@ -391,7 +393,7 @@ describe("repository folder changes during a review", () => {
     const failedChecks = new Set<number>();
     const folderWrites: string[] = [];
     const submitted: string[][] = [];
-    const behavior: { saveReply?: "lost" | { status: number; message: string }; submit?: Promise<void>; unreadable?: boolean } = {};
+    const behavior: { saveReply?: "lost" | { status: number; message: string }; saveReplyGate?: Promise<void>; submit?: Promise<void>; unreadable?: boolean } = {};
     const staleFor = (entry: RepositoryFolder) => {
       const stale = entry.folder && (options.staleAnyCheckout || entry.source === "set") ? ["code"] : [];
       return lateStale && entry.folder ? [...stale, "late"] : stale;
@@ -420,7 +422,8 @@ describe("repository folder changes during a review", () => {
         folderWrites.push(next);
         const reply = behavior.saveReply;
         if (typeof reply === "object") return Response.json({ error: { message: reply.message } }, { status: reply.status });
-        folder = { ...folder, folder: next, source: "set" };
+        folder = { ...folder, folder: normalizeForTest(next), source: "set" };
+        await behavior.saveReplyGate;
         if (reply === "lost") throw new TypeError("Failed to fetch");
         return Response.json({ repositories: [folder] });
       }
@@ -473,7 +476,7 @@ describe("repository folder changes during a review", () => {
     const settings = within(screen.getByRole("dialog", { name: "Settings" }));
     // Every repository the review cites is listed, so pick the row for the one with the sample checkout.
     const row = (await settings.findByText(git.repo)).closest("li")!;
-    const edit = await within(row).findByRole("button", { name: action });
+    const edit = await within(row).findByRole("button", { name: `${action} folder for ${git.repo}` });
     await waitFor(() => expect(edit.getAttribute("aria-disabled")).toBeNull());
     await fireEvent.click(edit);
     return settings;
@@ -582,10 +585,10 @@ describe("repository folder changes during a review", () => {
     const daemon = folderDaemon({ folder: oldFolder });
     await waitFor(() => expect(gated()).toBe(false));
     daemon.behavior.saveReply = "lost";
-    daemon.behavior.unreadable = true;
     const fresh = daemon.holdCheck(2);
 
     const settings = await openFolderEditor("Change");
+    daemon.behavior.unreadable = true;
     await saveFolder(settings, newFolder);
     expect((await settings.findByRole("alert")).textContent).toContain("could not be confirmed");
     expect(daemon.folderWrites).toEqual([newFolder]);
@@ -614,13 +617,13 @@ describe("repository folder changes during a review", () => {
     await fireEvent.click(settings.getByRole("button", { name: "Cancel" }));
     expect(settings.queryByRole("alert")).toBeNull();
 
-    await fireEvent.click(await settings.findByRole("button", { name: "Change" }));
+    await fireEvent.click(await settings.findByRole("button", { name: `Change folder for ${git.repo}` }));
     await saveFolder(settings, "relative/path");
     await settings.findByRole("alert");
     await closeSettings(settings);
     await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const reopened = within(screen.getByRole("dialog", { name: "Settings" }));
-    await fireEvent.click(await reopened.findByRole("button", { name: "Change" }));
+    await fireEvent.click(await reopened.findByRole("button", { name: `Change folder for ${git.repo}` }));
     expect(reopened.queryByRole("alert")).toBeNull();
     expect(daemon.checked).toEqual([oldFolder]);
   });
@@ -649,5 +652,58 @@ describe("repository folder changes during a review", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByText("src/sample.ts")).toBeNull();
     expect(screen.getByText("src/new-sample.ts")).toBeTruthy();
+  });
+  it("keeps a review gated when the save reply arrives after returning to the review list", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    const reply = gate();
+    daemon.behavior.saveReplyGate = reply.pending;
+    daemon.failCheck(2);
+
+    const settings = await openFolderEditor("Change");
+    await saveFolder(settings, newFolder);
+    await waitFor(() => expect(daemon.folderWrites).toEqual([newFolder]));
+    await closeSettings(settings);
+    await go("/");
+    reply.release();
+    await waitFor(() => expect(daemon.folder().folder).toBe(newFolder));
+    await go(reviewPath(reviewId));
+    // The open check for the saved checkout fails, and its result is the one the gate waits for.
+    await waitFor(() => expect(daemon.checked).toEqual([oldFolder, newFolder]));
+    await screen.findByRole("button", { name: "Retry basis check" });
+    expect(gated()).toBe(true);
+    daemon.passChecks();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry basis check" }));
+    await waitFor(() => expect(gated()).toBe(false));
+  });
+
+  it("treats a normalized or padded folder as the saved one when the reply is lost", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    daemon.behavior.saveReply = "lost";
+
+    const settings = await openFolderEditor("Change");
+    await saveFolder(settings, `  /work//./new-checkout/  `);
+    await settings.findByText(newFolder);
+    expect(settings.queryByRole("alert")).toBeNull();
+    expect(daemon.folderWrites).toEqual(["/work//./new-checkout/"]);
+  });
+
+  it("lists Settings folders from the review list and keeps cited rows when the list fails to load", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    daemon.behavior.unreadable = true;
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    let settings = within(screen.getByRole("dialog", { name: "Settings" }));
+    expect((await settings.findByRole("alert")).textContent).toContain("Could not refresh repository folders.");
+    expect(settings.getByRole("button", { name: "Retry folders" })).toBeTruthy();
+    expect(settings.getByRole("button", { name: `Change folder for ${git.repo}` })).toBeTruthy();
+    await closeSettings(settings);
+
+    daemon.behavior.unreadable = false;
+    await go("/");
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    settings = within(screen.getByRole("dialog", { name: "Settings" }));
+    expect(await settings.findByText(oldFolder)).toBeTruthy();
   });
 });

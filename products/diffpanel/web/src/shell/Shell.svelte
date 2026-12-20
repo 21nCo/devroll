@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
   import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
@@ -34,17 +34,20 @@
   function openSettings() {
     settingsOpen = true;
     void hostSession?.refreshHost();
+    // Settings lists the host's checkouts even from the review list, where no review has loaded them yet.
+    void hostSession?.refreshFolders();
   }
   setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
   // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
-  let folderGeneration = 0;
+  let folderGeneration = $state(0);
   const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
-  // Reviews that must reconcile a basis check against the current checkout before a decision can be written.
-  // This outlives navigation: leaving a review and coming back must not release the gate after a failed check.
-  const awaitingFolderCheck = new SvelteSet<string>();
+  // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
+  // check at the new generation before a decision can be written. This outlives navigation and covers a save whose
+  // reply arrives after the review is no longer shown.
+  const checkedGeneration = new SvelteMap<string, number>();
   type WritePhase = "report" | "submit" | "refresh-after-submit";
   const writes = new SvelteMap<string, { revision: number; phase: WritePhase }>();
 
@@ -297,7 +300,6 @@
     folderGeneration += 1;
     const target = active;
     if (!client.recheck || !target || !review || !openWithBases) return;
-    awaitingFolderCheck.add(target.reviewId);
     basisCheck = undefined;
     retryBasis();
   }
@@ -332,7 +334,7 @@
         if (matchesStale(review.decisions.stale, decisions.stale)) {
           basisCheck = checked;
           basisError = undefined;
-          awaitingFolderCheck.delete(reviewId);
+          checkedGeneration.set(reviewId, generation);
           return;
         }
       }
@@ -356,7 +358,7 @@
   const openWithBases = $derived(review?.decisions.state === "open" && review.request.items.some((item) =>
     isDecisionItem(item) && item.basis.some(({ kind }) => kind === "git" || kind === "linear")));
   const checkingBasis = $derived(Boolean(client.recheck && openWithBases && !basisCheck && !basisError));
-  const folderCheckPending = $derived(Boolean(client.recheck && openWithBases && review && awaitingFolderCheck.has(review.request.reviewId)));
+  const folderCheckPending = $derived(Boolean(client.recheck && openWithBases && review && (checkedGeneration.get(review.request.reviewId) ?? 0) < folderGeneration));
   // Decisions wait for the result for the saved checkout, including while a save or a failed check is unresolved.
   const decisionsWaitForBasis = $derived(checkingBasis || folderCheckPending || Boolean(client.recheck && openWithBases && hostSession?.folderSaving));
   $effect(() => {

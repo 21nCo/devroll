@@ -17,6 +17,7 @@
   let editing = $state<string | null>(null);
   let folder = $state("");
   let saveError = $state<string | null>(null);
+  const saveErrorId = `${titleId}-save-error`;
   let folderInput: HTMLInputElement | undefined = $state();
   const host = $derived(session.host);
   const picked = $derived(host?.editors.find((editor) => editor.id === session.preferredEditor)?.id);
@@ -131,8 +132,13 @@
     <section aria-label="Repository folders">
       <h3>Repository folders</h3>
       <p class="xs muted">Diffpanel finds checkouts from Git remotes. Set a folder when a checkout is missing or change it to use a different checkout.</p>
-      {#if session.repositories}
-        {#if session.folderError}<p role="alert" class="xs error">Could not refresh repository folders. {session.folderError}</p>{/if}
+      {#if session.folderError}
+        <p role="alert" class="xs error">Could not {session.repositories ? "refresh" : "load"} repository folders. {session.folderError}</p>
+        <button type="button" class="btn sm" onclick={() => session.refreshFolders()}>Retry folders</button>
+      {:else if !session.repositories && session.folderLoading}
+        <p class="xs muted" role="status">Loading repository folders…</p>
+      {/if}
+      {#if session.repositories || repositories.length}
         <ul>
           {#each repositories as entry (entry.repository)}
             <li>
@@ -142,7 +148,7 @@
                   <span class="xs muted">{entry.folder ?? "Not found"}</span>
                 </div>
                 {#if session.canSetFolder && editing !== entry.repository}
-                  <button type="button" class="btn ghost sm edit-folder" aria-disabled={session.folderSaving || undefined} onclick={() => edit(entry)}>
+                  <button type="button" class="btn ghost sm edit-folder" aria-label={`${entry.folder ? "Change" : "Set"} folder for ${entry.repository}`} aria-disabled={session.folderSaving || undefined} onclick={() => edit(entry)}>
                     {entry.folder ? "Change" : "Set"}
                   </button>
                 {/if}
@@ -150,9 +156,10 @@
               {#if editing === entry.repository}
                 <form class="folder-form" onsubmit={(event) => save(event, entry.repository)}>
                   <label class="repo xs">Folder for {entry.repository}
-                    <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderSaving} placeholder="/path/to/checkout" />
+                    <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderSaving}
+                      aria-invalid={saveError ? "true" : undefined} aria-describedby={saveError ? saveErrorId : undefined} placeholder="/path/to/checkout" />
                   </label>
-                  {#if saveError}<p role="alert" class="xs error">Could not save the folder. {saveError}</p>{/if}
+                  {#if saveError}<p role="alert" id={saveErrorId} class="xs error">Could not save the folder. {saveError}</p>{/if}
                   <div class="row">
                     <button type="submit" class="btn sm primary" aria-disabled={session.folderSaving || !folder.trim() || undefined}>Save folder</button>
                     <button type="button" class="btn sm ghost" aria-disabled={session.folderSaving || undefined} onclick={cancel}>Cancel</button>
@@ -164,11 +171,6 @@
             <li class="xs muted">No repositories found.</li>
           {/each}
         </ul>
-      {:else if session.folderLoading}
-        <p class="xs muted" role="status">Loading repository folders…</p>
-      {:else if session.folderError}
-        <p role="alert" class="xs error">Could not load repository folders. {session.folderError}</p>
-        <button type="button" class="btn sm" onclick={() => session.refreshFolders()}>Retry folders</button>
       {/if}
     </section>
   </div>
