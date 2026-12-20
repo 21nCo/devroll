@@ -103,9 +103,10 @@
     untrack(() => void changeReport({ type: "read-report", itemId }));
   });
   /** Unsaved comments by item, kept while the owner looks at other items, with the action each began under. */
-  let drafts = $state(new Map<string, { text: string; action: string | null }>());
+  let drafts = $state(new Map<string, { text: string; action: string | null; id: number }>());
+  let draftCount = 0;
   /** Comments the daemon accepted whose draft stays until the shown snapshot carries the saved comment. */
-  let settling = $state(new Map<string, { text: string; action: string | null }>());
+  let settling = $state(new Map<string, { text: string; action: string | null; draft: number | null }>());
   let pane: HTMLElement | undefined = $state();
   let scrollRequest = 0;
   let focusNext = true;
@@ -127,7 +128,7 @@
     else {
       // The action is read once, when the draft starts: a null (the item was undecided) must outlive later keystrokes.
       const prior = next.get(itemId);
-      next.set(itemId, { text, action: prior ? prior.action : decided.get(itemId)?.actionId ?? null });
+      next.set(itemId, { text, action: prior ? prior.action : decided.get(itemId)?.actionId ?? null, id: prior ? prior.id : ++draftCount });
     }
     drafts = next;
   }
@@ -135,14 +136,15 @@
   // A saved comment stops being a draft only once the snapshot on screen shows it. An answer the shell dropped (a
   // newer snapshot loaded meanwhile) leaves the draft in place until the reload that follows carries the comment.
   $effect(() => {
-    for (const [itemId, { text: sent, action }] of settling) {
+    for (const [itemId, { text: sent, action, draft: sentDraft }] of settling) {
       const decision = decided.get(itemId);
       if (!decision || !sameComment(sent, decision.comment ?? "")) continue;
       const draft = untrack(() => drafts.get(itemId));
-      // Text typed since the save is not what was saved: it stays a draft. When the shown decision is the one this save
-      // set, the draft is now written under that action; a draft begun under a newer decision keeps its own.
+      // Text typed since the save is not what was saved: it stays a draft. A draft that already existed when the save was
+      // sent, and that shows the decision the save set, is now written under that action; a draft begun after the send
+      // (under whatever decision was shown then) keeps its own.
       if (draft && sameComment(draft.text, sent)) untrack(() => setDraft(itemId, null));
-      else if (draft && action !== null && decision.actionId === action) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
+      else if (draft && draft.id === sentDraft && action !== null && decision.actionId === action) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
       const rest = new Map(untrack(() => settling));
       rest.delete(itemId);
       untrack(() => (settling = rest));
@@ -216,13 +218,14 @@
     // The comment this change saves: once the snapshot shows it stored, the box shows the stored comment again,
     // unless the owner typed on while it was being sent.
     const sent = next.type === "clear" ? null : next.comment ?? "";
+    const sentDraft = drafts.get(next.itemId)?.id ?? null;
     // Clearing a decision empties the box that showed its stored comment. Seed the draft with that comment first, so
     // an action that needs a comment does not have to be retyped.
     const seeded = next.type === "clear" && !drafts.has(next.itemId) ? decided.get(next.itemId)?.comment ?? null : null;
     if (seeded) setDraft(next.itemId, seeded);
     try {
       const answer = await client.applyDecision(reviewId, revision, next);
-      if (sent !== null && next.type !== "clear") settling = new Map(settling).set(next.itemId, { text: sent, action: next.actionId });
+      if (sent !== null && next.type !== "clear") settling = new Map(settling).set(next.itemId, { text: sent, action: next.actionId, draft: sentDraft });
       onupdate(answer);
     } catch (failure) {
       if (seeded && drafts.get(next.itemId)?.text === seeded) setDraft(next.itemId, null);

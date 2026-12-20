@@ -553,22 +553,28 @@ async function openShell(shell: ReturnType<typeof heldShell>, review: StoredRevi
 
 const answerFor = (review: StoredReview) => ({ ...review.decisions, cursor: review.cursor });
 
+/** A decided item is cleared (and the clear answered) while a read that began before the clear is still waiting. */
+async function clearWhileReading() {
+  const decided = decide(stored(), "one", "ship", 3);
+  const cleared = without(decided, "one", 4);
+  const shell = heldShell(decided);
+  await openShell(shell, decided);
+  await fireEvent.click(row("one"));
+  shell.hold();
+  shell.wake();
+  await waitFor(() => expect(shell.reads).toHaveLength(1));
+  await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+  await waitFor(() => expect(shell.writes).toHaveLength(1));
+  shell.writes[0]!(answerFor(cleared));
+  await waitFor(() => expect(count("decided")).toBe("0"));
+  return { decided, cleared, shell };
+}
+
 describe("snapshot and answer ordering", () => {
   afterEach(() => history.replaceState(null, "", "/"));
 
   it("does not bring a cleared decision back from a read that started before the clear", async () => {
-    const before = decide(stored(), "one", "ship", 3);
-    const cleared = without(before, "one", 4);
-    const shell = heldShell(before);
-    await openShell(shell, before);
-    await fireEvent.click(row("one"));
-    shell.hold();
-    shell.wake();
-    await waitFor(() => expect(shell.reads).toHaveLength(1));
-    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
-    await waitFor(() => expect(shell.writes).toHaveLength(1));
-    shell.writes[0]!(answerFor(cleared));
-    await waitFor(() => expect(count("decided")).toBe("0"));
+    const { decided: before, cleared, shell } = await clearWhileReading();
     // The read that began before the clear finishes after it, still showing the decision.
     shell.reads[0]!(before);
     await waitFor(() => expect(shell.reads).toHaveLength(2));
@@ -912,18 +918,7 @@ describe("review round 2 fixes", () => {
   afterEach(() => history.replaceState(null, "", "/"));
 
   it("does not roll back a change accepted while the second read was in flight", async () => {
-    const decided = decide(stored(), "one", "ship", 3);
-    const cleared = without(decided, "one", 4);
-    const shell = heldShell(decided);
-    await openShell(shell, decided);
-    await fireEvent.click(row("one"));
-    shell.hold();
-    shell.wake();
-    await waitFor(() => expect(shell.reads).toHaveLength(1));
-    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
-    await waitFor(() => expect(shell.writes).toHaveLength(1));
-    shell.writes[0]!(answerFor(cleared));
-    await waitFor(() => expect(count("decided")).toBe("0"));
+    const { decided, cleared, shell } = await clearWhileReading();
     // The first read is older than the clear, so the page reads again; the owner decides again before that read ends.
     shell.reads[0]!(decided);
     await waitFor(() => expect(shell.reads).toHaveLength(2));
@@ -955,5 +950,32 @@ describe("review round 2 fixes", () => {
     // The draft began under Drop it, the decision still is Drop it: no confirmation.
     expect(screen.queryByRole("alert")).toBeNull();
     expect(vi.mocked(shell.client.applyDecision).mock.calls.at(-1)![2]).toMatchObject({ type: "change", actionId: "drop", comment: "Under drop." });
+  });
+});
+
+describe("review round 3 fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("keeps a draft begun after a save was sent under the decision shown then, when that save settles", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(row("one"));
+    await fireEvent.click(action("Drop it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // Another tab sets Rework (with a comment, which the page shows) before this tab's Drop save answers.
+    shell.serve(decide(base, "one", "rework", 4, "Rework words."));
+    shell.wake();
+    await waitFor(() => expect(within(row("one")).getByText("Rework")).toBeTruthy());
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(box, { target: { value: "Written under rework." } });
+    // The Drop save wins on the daemon; the page then shows Drop with the blank comment the save sent.
+    shell.serve(decide(base, "one", "drop", 5));
+    shell.wake();
+    shell.writes[0]!(answerFor(decide(base, "one", "drop", 5)));
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    // The words were written for Rework: saving them under Drop asks first.
+    expect(screen.getByRole("alert").textContent).toContain("started while the decision was Rework");
   });
 });
