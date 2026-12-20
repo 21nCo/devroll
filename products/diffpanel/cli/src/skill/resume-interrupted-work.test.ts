@@ -78,6 +78,25 @@ describe("resuming a review after an interruption", () => {
     expect(response.status, await response.clone().text()).toBeLessThan(300);
   }
 
+  type Session = Awaited<ReturnType<typeof session>>;
+
+  /** The owner decides the item, and the agent reads that decision and starts working on it. */
+  async function decideAndStart(agent: Session): Promise<void> {
+    await owner("decide", { itemId: "nightly", actionId: "move" });
+    await agent("get_decisions", { reviewId });
+    await agent("mark_working", { reviewId, itemId: "nightly" });
+  }
+
+  /** Marks the item applied and checks the progress a later read shows for it. */
+  async function applyAndCheck(agent: Session): Promise<void> {
+    await agent("mark_applied", { reviewId, itemId: "nightly" });
+    expect((await agent("get_decisions", { reviewId })).progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+  }
+
+  function expectDecision(read: Body, actionId: string): void {
+    expect(read.decisions.decisions).toMatchObject([{ itemId: "nightly", actionId }]);
+  }
+
   it("shows an item left working by an exited agent, which the next session verifies before retrying", async () => {
     const first = await session();
     await first("publish_review", { request: request() });
@@ -90,22 +109,19 @@ describe("resuming a review after an interruption", () => {
     // The agent exits here, before mark_applied. The new session finds only the decision and a working marker.
     const second = await session();
     const read = await second("get_decisions", { reviewId });
-    expect(read.decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "move" }]);
+    expectDecision(read, "move");
     expect(read.progress).toMatchObject([{ itemId: "nightly", status: "working", note: "Moving the job." }]);
     // The replay from the saved cursor has nothing pending: a timeout ends the replay, and the item is still verified and finished.
     expect((await second("wait_for_decisions", { reviewId, cursor: processed, timeoutSeconds: 1 })).outcome).toBe("timeout");
 
     // The agent checked the queue, saw the job already moved, and records it without moving it again.
-    await second("mark_applied", { reviewId, itemId: "nightly" });
-    expect((await second("get_decisions", { reviewId })).progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+    await applyAndCheck(second);
   });
 
   it("shows a decision carried to a later revision without its working marker", async () => {
     const first = await session();
     await first("publish_review", { request: request() });
-    await owner("decide", { itemId: "nightly", actionId: "move" });
-    await first("get_decisions", { reviewId });
-    await first("mark_working", { reviewId, itemId: "nightly" });
+    await decideAndStart(first);
     await first("publish_review", { request: request(2) });
 
     const second = await session();
@@ -114,8 +130,7 @@ describe("resuming a review after an interruption", () => {
     // Progress is scoped to the revision, so nothing here says the action may already have run.
     expect(read.progress).toEqual([]);
 
-    await second("mark_applied", { reviewId, itemId: "nightly" });
-    expect((await second("get_decisions", { reviewId })).progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+    await applyAndCheck(second);
   });
 
   it("replays a change made while the agent was offline from the saved cursor, before acting on it", async () => {
@@ -134,7 +149,7 @@ describe("resuming a review after an interruption", () => {
     const second = await session();
     // The fresh read shows only B: the applied progress for A was deleted, so it cannot reveal that A ran.
     const read = await second("get_decisions", { reviewId });
-    expect(read.decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "later" }]);
+    expectDecision(read, "later");
     expect(read.progress).toEqual([]);
 
     // The saved cursor keeps the change event, which sends the agent to reconcile A first.
@@ -145,10 +160,8 @@ describe("resuming a review after an interruption", () => {
     // The agent reconciles A's side effect first, then starts B.
     expect(ledger).toEqual(["moved the job today"]);
     await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciling the first move, then delaying." });
-    ledger.push("moved the job back");
-    ledger.push("moved the job next week");
-    await second("mark_applied", { reviewId, itemId: "nightly" });
-    expect((await second("get_decisions", { reviewId })).progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+    ledger.push("moved the job back", "moved the job next week");
+    await applyAndCheck(second);
     expect(ledger).toEqual(["moved the job today", "moved the job back", "moved the job next week"]);
   });
 
@@ -159,29 +172,31 @@ describe("resuming a review after an interruption", () => {
     await owner("decide", { itemId: "nightly", actionId: "move" });
 
     const second = await session();
-    const read = await second("get_decisions", { reviewId });
-    expect(read.decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "move" }]);
+    expectDecision(await second("get_decisions", { reviewId }), "move");
     const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
     expect(replay.events).toMatchObject([{ kind: "decided", itemId: "nightly" }]);
     expect(replay.cursor).not.toBe(saved);
   });
 
   it("tells agents the resume steps the transcripts above follow", () => {
-    expect(skill).toMatch(/When you resume in a new session, read the current state with `get_decisions` and act on nothing yet/);
-    expect(skill).toMatch(/with the last cursor you processed and a short `timeoutSeconds`/);
-    expect(skill).toMatch(/every `changed` and `cleared` event from while you were away replays before you act on any decision you read fresh/);
-    expect(skill).toMatch(/Without a saved cursor, compare what you last acted on with the fresh decisions/);
-    expect(skill).toMatch(/In a new session, treat every decided item whose progress is not `applied` as possibly acted on already/);
-    expect(skill).toMatch(/If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`/);
-    expect(skill).toMatch(/Progress is also empty after a new revision or after the owner changed the decision/);
-    expect(skill).toMatch(/call `mark_applied` without repeating it/);
-    expect(skill).toMatch(/call `mark_working`, do only what remains, call `mark_applied`, and go on to the next item/);
-    expect(skill).toMatch(/already succeeded, call `mark_applied` without repeating it, and go on to the next item/);
-    expect(skill).toMatch(/effects of an earlier action are present, handle the item as a `changed` one: reconcile them before anything else/);
-    expect(skill).toMatch(/If you can verify that no action has run, continue with step 3\. A check that finds no trace but cannot rule one out counts as unverified/);
-    expect(skill).toMatch(/3\. Otherwise call `mark_working`/);
-    expect(skill).toMatch(/until a call times out/);
-    expect(skill).toMatch(/held for a correction you could not reconcile or for earlier work you could not verify/);
+    const steps = [
+      /When you resume in a new session, read the current state with `get_decisions` and act on nothing yet/,
+      /with the last cursor you processed and a short `timeoutSeconds`/,
+      /every `changed` and `cleared` event from while you were away replays before you act on any decision you read fresh/,
+      /Without a saved cursor, compare what you last acted on with the fresh decisions/,
+      /In a new session, treat every decided item whose progress is not `applied` as possibly acted on already/,
+      /If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`/,
+      /Progress is also empty after a new revision or after the owner changed the decision/,
+      /call `mark_applied` without repeating it/,
+      /call `mark_working`, do only what remains, call `mark_applied`, and go on to the next item/,
+      /already succeeded, call `mark_applied` without repeating it, and go on to the next item/,
+      /effects of an earlier action are present, handle the item as a `changed` one: reconcile them before anything else/,
+      /If you can verify that no action has run, continue with step 3\. A check that finds no trace but cannot rule one out counts as unverified/,
+      /3\. Otherwise call `mark_working`/,
+      /until a call times out/,
+      /held for a correction you could not reconcile or for earlier work you could not verify/,
+    ];
+    for (const step of steps) expect(skill).toMatch(step);
     // Replay and reconciliation come before the ordinary per-item steps, so B is never started before A is reconciled.
     const at = (text: string) => {
       const index = skill.indexOf(text);
