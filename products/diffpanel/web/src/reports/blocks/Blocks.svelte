@@ -6,6 +6,7 @@
   import ChartBlock from "./chart/ChartBlock.svelte";
   import Self from "./Blocks.svelte";
   import ChecklistBlock from "./ChecklistBlock.svelte";
+  import DecisionBlock from "./decision/DecisionBlock.svelte";
   import ListBlock from "./ListBlock.svelte";
   import Placeholder from "./Placeholder.svelte";
   import RichText from "./RichText.svelte";
@@ -39,6 +40,8 @@
       </details>
     {:else if block.type === "columns"}
       <div class="columns" id={id(block.id)} data-block="columns"><Self blocks={block.blocks} {from} nested /></div>
+    {:else if block.type === "decision"}
+      <DecisionBlock {block} {from} />
     {:else if isPlaceholder(block)}
       <Placeholder {block} {from} />
     {:else}

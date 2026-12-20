@@ -3,6 +3,7 @@
   import EvidenceList from "../evidence/EvidenceList.svelte";
   import type { DecisionChange, StoredReview } from "../lib/api";
   import { formatDateTime } from "../lib/review";
+  import { repositoryName } from "../open-in/model";
   import Icon from "../shell/Icon.svelte";
   import StaleBanner from "../stale/StaleBanner.svelte";
   import type { BasisCheck } from "../stale/model";
@@ -26,6 +27,16 @@
     onpick: (itemId: string) => void;
   } = $props();
 
+  const repository = $derived.by(() => {
+    const repositories = new Map<string, string>();
+    for (const basis of item.basis) {
+      if (basis.kind === "git") {
+        const name = repositoryName(basis.repo) ?? basis.repo;
+        repositories.set(name.toLowerCase(), name);
+      }
+    }
+    return repositories.size === 1 ? repositories.values().next().value : undefined;
+  });
   const group = $derived(review.request.groups.find((entry) => entry.id === item.group));
   const items = $derived(decisionsInListOrder(review));
   const index = $derived(items.findIndex((entry) => entry.id === item.id));
@@ -123,7 +134,7 @@
   {/if}
 
   <!-- The decision bar below stays in view while the evidence scrolls. -->
-  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} /></div>
+  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} /></div>
 
   <footer>
     {#if decision?.basis === "stale"}
