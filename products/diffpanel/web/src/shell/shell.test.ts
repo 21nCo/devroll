@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import type { ReviewRequest } from "diffpanel";
+import { isDecisionItem, type HostInfo, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
 import { parseRoute, reviewPath } from "../lib/route";
@@ -319,6 +319,42 @@ describe("header", () => {
 });
 
 describe("shell", () => {
+  it("refreshes the editor preference when reopening a review from the list", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const review = stored();
+    review.request.items.find(isDecisionItem)!.evidence = [{
+      type: "code", repo: "example/demo", path: "src/main.ts",
+      commit: "test-commit", startLine: 4, endLine: 6, excerpt: "first\nsecond\nthird", focusLines: [90, 6, 5],
+    }];
+    let editor: HostInfo["currentEditor"] = "cursor";
+    const host: HostInfo = {
+      kind: "diffpanel.host/1", currentEditor: editor, scannedAt: at(11, 16),
+      editors: [
+        { id: "cursor", name: "Cursor", command: "cursor", found: { via: "path", path: "/test/bin/cursor" } },
+        { id: "vscode", name: "VS Code", command: "code", found: { via: "path", path: "/test/bin/code" } },
+      ],
+    };
+    render(Shell, {
+      client: fakeClient(review).client, now: NOW,
+      hostClient: {
+        getHost: async () => ({ ...host, currentEditor: editor }),
+        getSettings: async () => ({ editor }),
+        rescan: async () => host,
+        setEditor: async (id) => ({ editor: id }),
+        getRepositories: async () => ({ repositories: [{ repository: "example/demo", folder: "/test/demo", source: "found" }] }),
+      },
+    });
+    expect(await screen.findByRole("link", { name: "Open in Cursor" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("link", { name: "Diffpanel" }));
+    expect(await screen.findByText("Pick a review from the list.")).toBeTruthy();
+
+    editor = "vscode";
+    await fireEvent.focus(window);
+    await fireEvent.click(screen.getByText("Approve the sample rollout plan", { selector: ".t" }).closest("a")!);
+    expect((await screen.findByRole("link", { name: "Open in VS Code" })).getAttribute("href"))
+      .toBe("vscode://file/test/demo/src/main.ts:5");
+  });
+
   it("opens the routed review and updates the progress from a streamed event", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const fake = fakeClient(stored(["one"], { cursor: 7 }));
