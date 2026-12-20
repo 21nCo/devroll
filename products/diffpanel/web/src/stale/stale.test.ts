@@ -473,7 +473,10 @@ describe("stale review items", () => {
     expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["issue"] } });
   });
 
-  it("keeps matching guarded Submit details when an older automatic check answers afterwards", async () => {
+  it.each([
+    { title: "keeps matching guarded Submit details when an older automatic check answers afterwards", changesAgain: false },
+    { title: "re-checks a stale set that changes while the superseded check settles", changesAgain: true },
+  ])("$title", async ({ changesAgain }) => {
     const daemon = setup();
     await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
     await decide();
@@ -499,6 +502,8 @@ describe("stale review items", () => {
       await screen.findByText("src/new-sample.ts");
 
       const reloaded = new Promise<void>((resolve) => daemon.onNextLoad(resolve));
+      // Another tab can persist a new stale list before the superseded check reloads the snapshot.
+      if (changesAgain) daemon.moveOnNextLoad("code");
       await act(async () => {
         answer.release();
         await reloaded;
@@ -506,7 +511,12 @@ describe("stale review items", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(screen.queryByText("src/sample.ts")).toBeNull();
-      expect(screen.getByText("src/new-sample.ts")).toBeTruthy();
+      if (changesAgain) {
+        await waitFor(() => expect(daemon.history.at(-1)).toEqual({ action: "recheck", body: { revision: 2 } }));
+        await waitFor(() => expect(screen.queryByText("Re-checking item bases…")).toBeNull());
+        expect(screen.getByRole("button", { name: "Stale 1" })).toBeTruthy();
+      }
+      await screen.findByText("src/new-sample.ts");
     } finally {
       check.release();
       answer.release();

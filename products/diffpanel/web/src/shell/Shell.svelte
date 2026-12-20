@@ -375,7 +375,8 @@
     const { reviewId, revision } = review.request;
     const generation = folderGeneration;
     const prior = target.checking;
-    if (prior?.revision === revision && prior.folderGeneration === generation) return prior.promise;
+    // A check that a guarded Submit superseded shows nothing, so a new one queues behind it.
+    if (prior?.revision === revision && prior.folderGeneration === generation && !supersededChecks.has(prior.token)) return prior.promise;
     const stillShowing = () => active === target && folderGeneration === generation &&
       review?.request.revision === revision && review.decisions.state === "open";
     const token = {};
