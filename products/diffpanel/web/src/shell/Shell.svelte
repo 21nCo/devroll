@@ -215,6 +215,7 @@
         try {
           const write = untrack(() => writes.get(target.reviewId));
           const pendingBasis = target.pendingBasis;
+          const floor = target.cursor;
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return false;
           if (latest && behindList(latest)) {
@@ -228,7 +229,8 @@
             target.retryingOlderSnapshot = true;
             throw new Error("The review list shows a newer revision. Retrying…");
           }
-          if (latest && target.cursor !== undefined && latest.cursor < target.cursor && !triedNewer) {
+          // The second read is shown even with a lower cursor, unless a change was accepted while it was in flight.
+          if (latest && target.cursor !== undefined && latest.cursor < target.cursor && (!triedNewer || target.cursor !== floor)) {
             // This read started before a change the page already accepted (a Clear, a Submit) and finished after it.
             // Showing it would bring the older state back, so read again. The second read starts after the accepted
             // change, so it is shown even with a lower cursor (a store restored from a backup counts from a lower one).

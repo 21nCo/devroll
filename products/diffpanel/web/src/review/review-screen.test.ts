@@ -907,3 +907,53 @@ describe("review round fixes", () => {
     expect(document.activeElement).toBe(box());
   });
 });
+
+describe("review round 2 fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("does not roll back a change accepted while the second read was in flight", async () => {
+    const decided = decide(stored(), "one", "ship", 3);
+    const cleared = without(decided, "one", 4);
+    const shell = heldShell(decided);
+    await openShell(shell, decided);
+    await fireEvent.click(row("one"));
+    shell.hold();
+    shell.wake();
+    await waitFor(() => expect(shell.reads).toHaveLength(1));
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    shell.writes[0]!(answerFor(cleared));
+    await waitFor(() => expect(count("decided")).toBe("0"));
+    // The first read is older than the clear, so the page reads again; the owner decides again before that read ends.
+    shell.reads[0]!(decided);
+    await waitFor(() => expect(shell.reads).toHaveLength(2));
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(2));
+    shell.writes[1]!(answerFor(decide(cleared, "one", "ship", 5)));
+    await waitFor(() => expect(count("decided")).toBe("1"));
+    shell.reads[1]!(cleared);
+    await waitFor(() => expect(shell.reads).toHaveLength(3));
+    expect(count("decided")).toBe("1");
+  });
+
+  it("keeps a draft begun under a newer decision when an older save settles", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    // Another tab changes the action to Drop; this tab shows it before its own save answers.
+    shell.serve(decide(decide(base, "one", "ship", 3), "one", "drop", 4));
+    shell.wake();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    const box = screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+    await fireEvent.input(box, { target: { value: "Under drop." } });
+    shell.hold();
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 3)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    // The draft began under Drop it, the decision still is Drop it: no confirmation.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(vi.mocked(shell.client.applyDecision).mock.calls.at(-1)![2]).toMatchObject({ type: "change", actionId: "drop", comment: "Under drop." });
+  });
+});

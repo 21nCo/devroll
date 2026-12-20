@@ -139,9 +139,10 @@
       const decision = decided.get(itemId);
       if (!decision || !sameComment(sent, decision.comment ?? "")) continue;
       const draft = untrack(() => drafts.get(itemId));
-      // Text typed since the save is not what was saved: it stays a draft, now written under the action this save set.
+      // Text typed since the save is not what was saved: it stays a draft. When the shown decision is the one this save
+      // set, the draft is now written under that action; a draft begun under a newer decision keeps its own.
       if (draft && sameComment(draft.text, sent)) untrack(() => setDraft(itemId, null));
-      else if (draft && action !== null) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
+      else if (draft && action !== null && decision.actionId === action) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
       const rest = new Map(untrack(() => settling));
       rest.delete(itemId);
       untrack(() => (settling = rest));
