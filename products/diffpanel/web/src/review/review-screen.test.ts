@@ -815,3 +815,95 @@ describe("decision bar and list edge cases", () => {
     expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
   });
 });
+
+describe("review round fixes", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+  const box = () => screen.getByRole("textbox", { name: "Comment for the agent" }) as HTMLTextAreaElement;
+
+  it("shows a read taken after a saved change even when its cursor is lower (a restored store)", async () => {
+    const before = decide(stored(), "one", "ship", 5);
+    const shell = heldShell(before);
+    await openShell(shell, before);
+    shell.hold();
+    shell.wake();
+    await waitFor(() => expect(shell.reads).toHaveLength(1));
+    // The first read comes from a store that counts from a lower cursor; the page reads once more and then shows it.
+    shell.reads[0]!({ ...stored(), cursor: 2 });
+    await waitFor(() => expect(shell.reads).toHaveLength(2));
+    expect(count("decided")).toBe("1");
+    shell.reads[1]!({ ...stored(), cursor: 2 });
+    await waitFor(() => expect(count("decided")).toBe("0"));
+  });
+
+  it("does not let a late item answer undo an answer without a cursor that was shown after it was sent", async () => {
+    const base = stored();
+    const shell = heldShell(base);
+    await openShell(shell, base);
+    await fireEvent.click(action("Ship it"));
+    await waitFor(() => expect(shell.writes).toHaveLength(1));
+    await fireEvent.click(screen.getByRole("button", { name: /^Accept the rest as recommended/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Accept \d/ }));
+    await waitFor(() => expect(shell.writes).toHaveLength(2));
+    const rest = reduceReviewDecisions(base.request, base.decisions, { type: "accept-rest", decidedAt: CREATED });
+    if (!rest.ok) throw new Error(rest.reason);
+    shell.hold();
+    shell.writes[1]!(rest.decisions);
+    await waitFor(() => expect(count("decided")).toBe("4"));
+    shell.writes[0]!(answerFor(decide(base, "one", "ship", 4)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(count("decided")).toBe("4");
+  });
+
+  it("keeps a draft begun on an undecided item marked as such through later keystrokes", async () => {
+    const base = stored();
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.input(box(), { target: { value: "Written before any decision." } });
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.input(box(), { target: { value: "Written before any decision.!" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toContain("started while the decision was not made");
+  });
+
+  it("does not ask about a change this tab made itself while the owner kept typing", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "X" } });
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(action("Drop it"));
+    await fireEvent.input(box(), { target: { value: "Xy" } });
+    release();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls.at(-1)).toEqual({ type: "change", itemId: "one", actionId: "drop", comment: "Xy" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks again when the action changes once more while the confirmation is open, and keeps focus in the box", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    const { rerender } = renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    await fireEvent.input(box(), { target: { value: "Words." } });
+    await rerender({ review: decide(base, "one", "drop", 4) });
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(screen.getByRole("button", { name: "Save with Drop it" })).toBeTruthy();
+    await rerender({ review: decide(decide(base, "one", "drop", 4), "one", "rework", 5, "Stored.") });
+    await fireEvent.input(box(), { target: { value: "Words, again." } });
+    // The prompt was for Drop it: it does not authorise Rework.
+    expect(screen.queryByRole("button", { name: "Save with Rework" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("button", { name: "Save with Rework" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(document.activeElement).toBe(box());
+  });
+});

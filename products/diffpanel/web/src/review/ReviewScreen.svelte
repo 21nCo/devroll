@@ -105,7 +105,7 @@
   /** Unsaved comments by item, kept while the owner looks at other items, with the action each began under. */
   let drafts = $state(new Map<string, { text: string; action: string | null }>());
   /** Comments the daemon accepted whose draft stays until the shown snapshot carries the saved comment. */
-  let settling = $state(new Map<string, string>());
+  let settling = $state(new Map<string, { text: string; action: string | null }>());
   let pane: HTMLElement | undefined = $state();
   let scrollRequest = 0;
   let focusNext = true;
@@ -124,19 +124,24 @@
   function setDraft(itemId: string, text: string | null) {
     const next = new Map(drafts);
     if (text === null) next.delete(itemId);
-    else next.set(itemId, { text, action: next.get(itemId)?.action ?? decided.get(itemId)?.actionId ?? null });
+    else {
+      // The action is read once, when the draft starts: a null (the item was undecided) must outlive later keystrokes.
+      const prior = next.get(itemId);
+      next.set(itemId, { text, action: prior ? prior.action : decided.get(itemId)?.actionId ?? null });
+    }
     drafts = next;
   }
 
   // A saved comment stops being a draft only once the snapshot on screen shows it. An answer the shell dropped (a
   // newer snapshot loaded meanwhile) leaves the draft in place until the reload that follows carries the comment.
   $effect(() => {
-    for (const [itemId, sent] of settling) {
+    for (const [itemId, { text: sent, action }] of settling) {
       const decision = decided.get(itemId);
       if (!decision || !sameComment(sent, decision.comment ?? "")) continue;
       const draft = untrack(() => drafts.get(itemId));
-      // Text typed since the save is not what was saved: it stays a draft.
+      // Text typed since the save is not what was saved: it stays a draft, now written under the action this save set.
       if (draft && sameComment(draft.text, sent)) untrack(() => setDraft(itemId, null));
+      else if (draft && action !== null) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
       const rest = new Map(untrack(() => settling));
       rest.delete(itemId);
       untrack(() => (settling = rest));
@@ -216,7 +221,7 @@
     if (seeded) setDraft(next.itemId, seeded);
     try {
       const answer = await client.applyDecision(reviewId, revision, next);
-      if (sent !== null) settling = new Map(settling).set(next.itemId, sent);
+      if (sent !== null && next.type !== "clear") settling = new Map(settling).set(next.itemId, { text: sent, action: next.actionId });
       onupdate(answer);
     } catch (failure) {
       if (seeded && drafts.get(next.itemId)?.text === seeded) setDraft(next.itemId, null);

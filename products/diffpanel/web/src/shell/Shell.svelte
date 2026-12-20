@@ -162,6 +162,8 @@
      * answer. Anything carrying an older cursor is older than what the page shows, whatever order it arrived in.
      */
     cursor?: number;
+    /** The load count after the last answer without a cursor was shown; an older request cannot be ordered against it. */
+    unorderedLoad?: number;
   }
   let active: Active | null = null;
   // A check whose evidence a matching guarded Submit has replaced still reloads the snapshot, but shows no details.
@@ -226,17 +228,12 @@
             target.retryingOlderSnapshot = true;
             throw new Error("The review list shows a newer revision. Retrying…");
           }
-          if (latest && target.cursor !== undefined && latest.cursor < target.cursor) {
+          if (latest && target.cursor !== undefined && latest.cursor < target.cursor && !triedNewer) {
             // This read started before a change the page already accepted (a Clear, a Submit) and finished after it.
-            // Showing it would bring the older state back, so read again; a snapshot without a cursor is never held back.
-            if (!triedNewer) {
-              triedNewer = true;
-              target.again = true;
-              continue;
-            }
-            target.again = false;
-            failed = true;
-            reviewError = "The review loaded is older than the change just saved. Retrying…";
+            // Showing it would bring the older state back, so read again. The second read starts after the accepted
+            // change, so it is shown even with a lower cursor (a store restored from a backup counts from a lower one).
+            triedNewer = true;
+            target.again = true;
             continue;
           }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
@@ -370,11 +367,15 @@
     // while it was in flight; an older answer (a late item answer after a newer Submit) is ignored. An answer with no
     // cursor, or the same cursor as the shown state, shows only when no snapshot loaded meanwhile.
     const quiet = started.load === loadCount;
-    const newest = typeof cursor !== "number" || target.cursor === undefined ? quiet : cursor > target.cursor || (cursor === target.cursor && quiet);
+    // An answer with no cursor (a report receipt) that was applied after this one was requested may be newer than it,
+    // and its place in the order is unknown, so the answer then falls back to the no-snapshot-meanwhile rule.
+    const ordered = typeof cursor === "number" && target.cursor !== undefined && started.load >= (target.unorderedLoad ?? 0);
+    const newest = !ordered ? quiet : cursor > target.cursor! || (cursor === target.cursor && quiet);
     if (newest) {
       showSnapshot({ ...review, decisions: answer, progress: progressAfter(review, answer) });
       loadCount += 1;
       if (typeof cursor === "number") target.cursor = Math.max(target.cursor ?? cursor, cursor);
+      else target.unorderedLoad = loadCount;
     }
     // The checked details describe the checkout that was current when the answer was requested.
     const pendingBasis = checked && (answer.state !== "open" || started.folderGeneration === folderGeneration)

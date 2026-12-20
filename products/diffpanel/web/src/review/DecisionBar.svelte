@@ -27,7 +27,9 @@
   // The draft began under another action than the decision now shows (another tab changed it): saving would
   // attach words written for one action to a different one, so the owner confirms first.
   const movedUnder = $derived(!!decision && draft !== null && draftAction !== undefined && draftAction !== decision.actionId ? decision : null);
-  let confirmingSave = $state(false);
+  // The action the owner was asked about. Another change of the action while the prompt is open asks again.
+  let confirmed = $state<string | null>(null);
+  const confirmingSave = $derived(confirmed !== null && confirmed === movedUnder?.actionId);
   const commentMissing = $derived(!!decision && required.includes(decision.actionId) && !comment.trim());
 
   // Another bar for this item may update the shared draft or save its comment.
@@ -35,7 +37,7 @@
     if (refused !== null && comment.trim()) refused = null;
   });
   $effect(() => {
-    if (!movedUnder || !commentChanged) confirmingSave = false;
+    if (!movedUnder || !commentChanged) confirmed = null;
   });
 
   function choose(actionId: string) {
@@ -50,20 +52,20 @@
     if (decision?.actionId === actionId && !commentChanged && !confirmsStale) return;
     // Pressing the chosen action saves the comment too, so it asks the same question as Save comment.
     if (decision?.actionId === actionId && commentChanged && movedUnder && !confirmingSave) {
-      confirmingSave = true;
+      confirmed = movedUnder.actionId;
       return;
     }
-    confirmingSave = false;
+    confirmed = null;
     onchange({ type: decision ? "change" : "decide", itemId: item.id, actionId, ...(text && { comment }) });
   }
 
   function saveComment() {
     if (!decision || locked || busy || commentMissing) return;
     if (movedUnder && !confirmingSave) {
-      confirmingSave = true;
+      confirmed = movedUnder.actionId;
       return;
     }
-    confirmingSave = false;
+    confirmed = null;
     refocusText = true;
     const text = comment.trim();
     onchange({ type: "change", itemId: item.id, actionId: decision.actionId, ...(text && { comment }) });
@@ -146,7 +148,7 @@
     {#if commentChanged && !locked}
       <button type="button" class="btn sm" disabled={commentMissing} aria-disabled={busy || undefined} onclick={saveComment}>{confirmingSave && movedUnder ? `Save with ${actionLabel(item, movedUnder.actionId)}` : "Save comment"}</button>
       {#if confirmingSave}
-        <button type="button" class="btn ghost sm" onclick={() => (confirmingSave = false)}>Keep editing</button>
+        <button type="button" class="btn ghost sm" onclick={() => { confirmed = null; textarea?.focus(); }}>Keep editing</button>
       {/if}
     {/if}
   </div>
