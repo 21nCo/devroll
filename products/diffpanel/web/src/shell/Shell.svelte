@@ -87,6 +87,12 @@
   }
   const reviewBehindList = $derived(review !== null && behindList(review));
 
+  interface Retry {
+    timer: ReturnType<typeof setTimeout> | null;
+    delay: number;
+  }
+  const newRetry = (): Retry => ({ timer: null, delay: RETRY_MIN_MS });
+
   /** The routed review: one load at a time, retried with backoff after a failure, and its event stream. */
   interface Active {
     reviewId: string;
@@ -94,8 +100,8 @@
     loading: Promise<boolean> | null;
     again: boolean;
     stop: (() => void) | null;
-    retry: ReturnType<typeof setTimeout> | null;
-    delay: number;
+    snapshotRetry: Retry;
+    streamRetry: Retry;
     checking?: { revision: number; promise: Promise<void> };
     pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
   }
@@ -112,8 +118,7 @@
   }
 
   async function load(target: Active) {
-    if (target.retry) clearTimeout(target.retry);
-    target.retry = null;
+    cancelRetry(target.snapshotRetry);
     let failed = false;
     let triedCatchUp = false;
     try {
@@ -136,6 +141,7 @@
           }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
+          target.snapshotRetry.delay = RETRY_MIN_MS;
           const previous = review;
           const sameRevision = latest?.request.revision === previous?.request.revision;
           if (!sameRevision || (previous?.decisions.state === "submitted" && latest?.decisions.state === "open")) {
@@ -164,20 +170,29 @@
     } finally {
       target.loading = null;
     }
-    if (failed) scheduleRetry(target);
+    if (failed) scheduleRetry(target, target.snapshotRetry);
     return !failed;
   }
 
-  function scheduleRetry(target: Active) {
-    if (target.closed || target.retry) return;
-    target.retry = setTimeout(() => reload(target), target.delay);
-    target.delay = Math.min(target.delay * 2, RETRY_MAX_MS);
+  function cancelRetry(retry: Retry) {
+    if (retry.timer !== null) clearTimeout(retry.timer);
+    retry.timer = null;
+  }
+
+  function scheduleRetry(target: Active, retry: Retry) {
+    if (target.closed || retry.timer !== null) return;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      reload(target);
+    }, retry.delay);
+    retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
   }
 
   // Each event reloads the review. A hidden tab holds no stream, so open tabs never use up the browser's
   // connections to the daemon; the tab reloads and resumes from the new cursor when it is shown again.
   function openStream(target: Active, cursor: number) {
-    if (target.stop || target.closed || hidden()) return;
+    // A list refresh can load a newer snapshot while the stream is still waiting to reconnect.
+    if (target.stop || target.closed || target.streamRetry.timer !== null || hidden()) return;
     target.stop = client.watch(target.reviewId, cursor, {
       onevent(event) {
         reload(target);
@@ -186,12 +201,12 @@
       onstatus(status) {
         if (target.closed) return;
         stream = status;
-        if (status === "live") target.delay = RETRY_MIN_MS;
+        if (status === "live") target.streamRetry.delay = RETRY_MIN_MS;
         // The browser gave up on the stream (for example a 503 while the daemon restarts): drop it and load
         // a fresh snapshot after a backoff, which opens a new stream from its cursor.
         if (status === "offline") {
           closeStream(target);
-          scheduleRetry(target);
+          scheduleRetry(target, target.streamRetry);
         }
       },
     });
@@ -206,7 +221,7 @@
   function syncActive() {
     // While a load is in flight, reload() queues one more after it, so a newer revision is never dropped.
     const target = active;
-    if (!target || target.retry) return;
+    if (!target || target.snapshotRetry.timer !== null) return;
     const listed = reviews.find((entry) => entry.reviewId === target.reviewId);
     const behind = !!listed && !!review && review.request.reviewId === listed.reviewId && listed.revision !== review.request.revision;
     if (behind || reviewState === "missing" || reviewState === "error" || reviewError) reload();
@@ -334,8 +349,11 @@
     const again = schema && !moved;
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
     if (moved || again) mainPane?.scrollTo?.({ top: 0 });
-    // Opening the review already shown loads it again, for example after a failed load.
-    if (reviewId !== null && reviewId === activeId) reload();
+    // Opening the review already shown is an explicit retry for both the snapshot and the stream.
+    if (active && reviewId === active.reviewId) {
+      cancelRetry(active.streamRetry);
+      reload(active);
+    }
     route = parseRoute(path);
   }
 
@@ -375,7 +393,7 @@
       });
       return;
     }
-    const target: Active = { reviewId, closed: false, loading: null, again: false, stop: null, retry: null, delay: RETRY_MIN_MS };
+    const target: Active = { reviewId, closed: false, loading: null, again: false, stop: null, snapshotRetry: newRetry(), streamRetry: newRetry() };
     active = target;
     untrack(() => {
       review = null;
@@ -390,7 +408,8 @@
     return () => {
       target.closed = true;
       closeStream(target);
-      if (target.retry) clearTimeout(target.retry);
+      cancelRetry(target.snapshotRetry);
+      cancelRetry(target.streamRetry);
       if (active === target) active = null;
     };
   });
@@ -403,27 +422,39 @@
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
-      {#if reviewState === "ready" && review && !reviewBehindList}
+      {#if reviewState === "ready" && review}
         {@const shown = review}
-        <ReviewHeader review={shown} {stream} bind:barHeight>
-          {#snippet actions()}
-            {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
-                {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
-            {/key}
-          {/snippet}
-        </ReviewHeader>
-        {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
-        {#if reviewError}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
-        {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
-        {#key shown.request.reviewId}
-          <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
-            onreload={() => reload()} onupdate={applied} />
-        {/key}
-        {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
+        {#if reviewBehindList}
+          <div class="catch-up">
+            {#if reviewError}
+              <p class="notice xs" role="alert">Could not load the newer revision: {reviewError}</p>
+            {:else}
+              <p class="notice xs" role="status">Loading the newer review revision…</p>
+            {/if}
+          </div>
+        {/if}
+        <!-- Keep the editor and its draft comments mounted until the newer snapshot arrives. -->
+        <div class:behind={reviewBehindList} inert={reviewBehindList}>
+          <ReviewHeader review={shown} {stream} bind:barHeight>
+            {#snippet actions()}
+              {#key shown.request.reviewId}
+                <SubmitActions review={shown} client={decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
+              {/key}
+            {/snippet}
+          </ReviewHeader>
+          {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
+          {#if reviewError && !reviewBehindList}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
+          {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
+          {#key shown.request.reviewId}
+            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
+              onreload={() => reload()} onupdate={applied} />
+          {/key}
+          {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
+        </div>
       {:else if reviewState === "missing"}
         <div class="empty"><h1>Review not found</h1><p class="muted sm">Diffpanel has no review with this ID. It may have been removed, or the link is incomplete.</p></div>
-      {:else if reviewState === "error" || (reviewBehindList && reviewError)}
+      {:else if reviewState === "error"}
         <div class="empty"><h1>Could not load this review</h1><p class="muted sm">{reviewError}</p></div>
       {:else}
         <div class="empty"><p class="muted sm">Loading…</p></div>
@@ -446,4 +477,6 @@
   main { flex: 1; min-width: 0; overflow: auto; position: relative; }
   .empty { display: grid; gap: 6px; padding: 48px 20px; max-width: 560px; }
   .notice { margin: 8px 20px 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
+  .catch-up { position: sticky; top: 0; height: 0; display: flow-root; }
+  .behind { visibility: hidden; }
 </style>

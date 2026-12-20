@@ -442,6 +442,22 @@ describe("review loading", () => {
     return SUMMARIES.map((review) => review.reviewId === "open-newer" ? { ...review, revision } : review);
   }
 
+  it("keeps a filtered fold closed across equivalent dotted-I spellings", async () => {
+    const entry = summary("sample-office", "İstanbul office", "submitted", at(9, 5), at(9, 6));
+    render(ReviewSidebar, { reviews: [entry], now: NOW, onopen: vi.fn() });
+    const filter = screen.getByRole("textbox", { name: "Filter reviews" });
+    await fireEvent.input(filter, { target: { value: "İstanbul" } });
+    const fold = screen.getByText("October 2026").closest("details")!;
+    expect(fold.open).toBe(true);
+    fold.open = false;
+    await fireEvent(fold, new Event("toggle"));
+
+    for (const value of ["istanbul", "I\u0307stanbul"]) {
+      await fireEvent.input(filter, { target: { value } });
+      expect(fold.open).toBe(false);
+    }
+  });
+
   it("catches up when the list gets ahead during the first load", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const older = stored();
@@ -478,7 +494,7 @@ describe("review loading", () => {
     const fake = fakeClient(older);
     let reads = 0;
     vi.mocked(fake.client.getReview).mockImplementation(async () => {
-      if (++reads > 5) throw new Error("Unexpected extra review request");
+      if (++reads > 9) throw new Error("Unexpected extra review request");
       return older;
     });
     const { unmount } = render(Shell, { client: fake.client, now: NOW });
@@ -490,17 +506,51 @@ describe("review loading", () => {
       window.dispatchEvent(new Event("focus"));
       await vi.advanceTimersByTimeAsync(0);
       expect(fake.client.getReview).toHaveBeenCalledTimes(3);
-      expect(screen.queryByRole("heading", { name: older.request.title })).toBeNull();
-      expect(screen.getByRole("heading", { name: "Could not load this review" })).toBeTruthy();
+      const staleHeading = screen.getByRole("heading", { name: older.request.title, hidden: true });
+      expect(staleHeading.closest<HTMLElement>(".behind")?.inert).toBe(true);
+      expect(screen.getByRole("alert").textContent).toContain("Could not load the newer revision");
       await vi.advanceTimersByTimeAsync(1_999);
       expect(fake.client.getReview).toHaveBeenCalledTimes(3);
 
       await vi.advanceTimersByTimeAsync(1);
       expect(fake.client.getReview).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.client.listReviews).toHaveBeenCalledTimes(3);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(9);
     } finally {
       unmount();
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the draft and dismisses the old Submit sheet while a newer revision loads", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const older = stored(["one"]);
+    const newer = stored(["one"]);
+    newer.request = { ...newer.request, title: "Approve the revised sample plan", revision: 4 };
+    newer.decisions.revision = 4;
+    const fake = fakeClient(older);
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+    render(Shell, { client: { ...fake.client, applyDecision: vi.fn(async () => older.decisions) }, now: NOW });
+    const comment = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment for the agent" });
+    await fireEvent.input(comment, { target: { value: "A draft about the sample." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    let finish!: (value: StoredReview) => void;
+    vi.mocked(fake.client.getReview).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("Loading the newer review revision…");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(comment.closest<HTMLElement>(".behind")?.inert).toBe(true);
+
+    finish(newer);
+    await screen.findByRole("heading", { name: newer.request.title });
+    expect(screen.getByRole("textbox", { name: "Comment for the agent" })).toBe(comment);
+    expect(comment.value).toBe("A draft about the sample.");
   });
 
   it("backs off to 30 seconds across successful snapshots until a stream goes live", async () => {
@@ -526,6 +576,58 @@ describe("review loading", () => {
       expect(fake.client.getReview).toHaveBeenCalledTimes(7);
       await vi.advanceTimersByTimeAsync(1);
       expect(fake.client.getReview).toHaveBeenCalledTimes(8);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("loads a newly listed revision without interrupting a pending stream reconnect", async () => {
+    vi.useFakeTimers();
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+    const { unmount } = render(Shell, { client: fake.client, now: NOW });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      fake.streams[0]!.onstatus("offline");
+      const newer = stored([], { cursor: 9 });
+      newer.request = { ...newer.request, title: "Approve the revised sample plan", revision: 4 };
+      newer.decisions.revision = 4;
+      fake.set(newer);
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(screen.getByRole("heading", { name: newer.request.title })).toBeTruthy();
+      expect(fake.streams).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets snapshot retry after a successful read on a stream that stays live", async () => {
+    vi.useFakeTimers();
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(stored());
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+    const { unmount } = render(Shell, { client: fake.client, now: NOW });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = fake.streams[0]!;
+      stream.onstatus("live");
+      for (const sequence of [5, 6]) {
+        vi.mocked(fake.client.getReview).mockRejectedValueOnce(new Error("Sample snapshot failure"));
+        stream.onevent({ kind: "cleared", itemId: "one", sequence, reviewId: "open-newer", revision: 3, createdAt: at(11, 17) });
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(screen.getByRole("alert").textContent).toContain("Sample snapshot failure");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+      expect(fake.streams).toHaveLength(1);
     } finally {
       unmount();
       vi.useRealTimers();
