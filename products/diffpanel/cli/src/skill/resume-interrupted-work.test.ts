@@ -144,8 +144,8 @@ describe("resuming a review after an interruption", () => {
 
     // The agent reconciles A's side effect first, then starts B.
     expect(ledger).toEqual(["moved the job today"]);
+    await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciling the first move, then delaying." });
     ledger.push("moved the job back");
-    await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciled the first move, then delaying." });
     ledger.push("moved the job next week");
     await second("mark_applied", { reviewId, itemId: "nightly" });
     expect((await second("get_decisions", { reviewId })).progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
@@ -175,14 +175,21 @@ describe("resuming a review after an interruption", () => {
     expect(skill).toMatch(/If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`/);
     expect(skill).toMatch(/Progress is also empty after a new revision or after the owner changed the decision/);
     expect(skill).toMatch(/call `mark_applied` without repeating it/);
-    expect(skill).toMatch(/call `mark_working` first, then do only what remains/);
+    expect(skill).toMatch(/call `mark_working`, do only what remains, call `mark_applied`, and go on to the next item/);
+    expect(skill).toMatch(/already succeeded, call `mark_applied` without repeating it, and go on to the next item/);
+    expect(skill).toMatch(/3\. Otherwise call `mark_working`/);
+    expect(skill).toMatch(/until a call times out/);
     expect(skill).toMatch(/held for a correction you could not reconcile or for earlier work you could not verify/);
     // Replay and reconciliation come before the ordinary per-item steps, so B is never started before A is reconciled.
-    const at = (text: string) => skill.indexOf(text);
+    const at = (text: string) => {
+      const index = skill.indexOf(text);
+      expect(index, text).toBeGreaterThanOrEqual(0);
+      return index;
+    };
     expect(at("When you resume in a new session")).toBeGreaterThan(0);
     expect(at("When you resume in a new session")).toBeLessThan(at("First handle items with `changed` or `cleared` events"));
     expect(at("First handle items with `changed` or `cleared` events")).toBeLessThan(at("For each remaining decided item"));
-    expect(at("check where the action's effect lives before acting")).toBeLessThan(at("do what that action's `outcome` says"));
+    expect(at("check where the effects of the item's actions live")).toBeLessThan(at("do what that action's `outcome` says"));
     expect(skill).toMatch(/Never redo an item whose progress is `applied`/);
   });
 });
