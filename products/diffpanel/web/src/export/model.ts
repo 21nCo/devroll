@@ -15,6 +15,8 @@ export interface ExportInput {
   exportedAt: string;
   /** Export this report alone; leave it out for the whole review, every report and decision. */
   reportId?: string;
+  /** Name the files after the revision too (`<review>-r<revision>`), so exports of two revisions sit side by side. */
+  revisioned?: boolean;
 }
 
 export interface ExportScope {
@@ -83,8 +85,24 @@ export interface ExportFiles {
   json: string;
 }
 
-/** `<review>.html` and `<review>.json`, or `<review>-<report>` for one report; characters a file name should not hold become "-". */
-export function exportFiles({ request, reportId }: Pick<ExportInput, "request" | "reportId">): ExportFiles {
+/** A name part that is safe in a file name; one that had to change ends with a hash of the original, so two IDs never share a file. */
+function namePart(text: string, max: number, fallback: string): string {
+  const clean = text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+  if (clean === text) return clean;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+  return `${clean || fallback}~${hash.toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * `<review>.html` and `<review>.json`, or `<review>-<report>` for one report; characters a file name should not hold
+ * become "-". Revisioned names are `<review>-r<revision>` and `<review>-r<revision>-<report>`.
+ */
+export function exportFiles({ request, reportId, revisioned }: Pick<ExportInput, "request" | "reportId" | "revisioned">): ExportFiles {
+  if (revisioned) {
+    const stem = `${namePart(request.reviewId, 48, "review") || "review"}-r${request.revision}${reportId === undefined ? "" : `-${namePart(reportId, 40, "report")}`}`;
+    return { html: `${stem}.html`, json: `${stem}.json` };
+  }
   const clean = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, 80);
   const stem = clean(reportId === undefined ? request.reviewId : `${request.reviewId}-${reportId}`) || "review";
   return { html: `${stem}.html`, json: `${stem}.json` };

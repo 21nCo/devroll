@@ -6,7 +6,7 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onexport, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
@@ -18,6 +18,8 @@
     submitting?: boolean;
     reportWriting?: boolean;
     onjson: () => void;
+    /** Absent when this page cannot export: no Export button shows. */
+    onexport?: () => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
     /** The review changed under the page: load it again. */
@@ -241,6 +243,11 @@
   <button type="button" class="btn ghost sm" bind:this={jsonButton} data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>
+  {#if onexport}
+    <button type="button" class="btn ghost sm" data-export-toggle aria-haspopup="dialog" onclick={onexport} title="Save the review, or one report, as a self-contained HTML file and its JSON source">
+      <Icon name="send" size={13} /> Export
+    </button>
+  {/if}
   {#if client}
     {#if submitted}
       <button type="button" class="btn sm" bind:this={reopenButton} aria-disabled={busy || undefined} onclick={reopen}>

@@ -30,6 +30,7 @@ Requires Node.js 22.13 or newer.
 | `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
 | `diffpanel serve` | Run the local review daemon and the review web app (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
 | `diffpanel mcp` | Run the MCP server on stdin and stdout. Tools: `publish_review`, `get_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply`, `wait_for_decisions`. It starts `diffpanel serve` when no daemon answers |
+| `diffpanel export <review-id> [--report <item-id>] [--out <dir>]` | Write a review, or one of its reports, as a self-contained HTML file and its JSON source (`<review-id>-r<revision>[-<item-id>].html` and `.json`), by default into the `exports` folder of the Diffpanel data directory, and print both paths. A second export of the same revision replaces the files whole. The review app's Export sheet makes the same files |
 | `diffpanel doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
 `prep` captures the working tree (`--worktree`), staged changes (`--staged`), a ref range (`main...feature`) or a

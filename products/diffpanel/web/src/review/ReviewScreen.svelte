@@ -15,7 +15,7 @@
   import ItemList from "./ItemList.svelte";
   import { decisionsInListOrder, decisionsByItem, matchesFilter, type DecisionControls, type ItemFilter } from "./model";
 
-  let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload, navigation }: {
+  let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, onupdate, onreload, navigation, onexport, shownReport = $bindable() }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions; the bar is then read-only. */
     client?: DecisionClient;
@@ -31,6 +31,10 @@
     /** The review changed under the page: load it again. */
     onreload: () => void;
     navigation?: ItemNavigation;
+    /** Absent when this page cannot export: the report footer then has no Export button. */
+    onexport?: (reportId: string) => void;
+    /** The ID of the report on screen, for the export sheet; undefined while a decision is. */
+    shownReport?: string;
   } = $props();
 
   const items = $derived(decisionsInListOrder(review));
@@ -60,6 +64,9 @@
   });
   const item = $derived(items.find((entry) => entry.id === selected));
   const report = $derived(item ? undefined : reports.find((entry) => entry.id === selected));
+  $effect.pre(() => {
+    shownReport = report?.id;
+  });
   const backReport = $derived(reports.find((entry) => entry.id === navigation?.backTo && entry.id !== selected));
   // Keep the fallback once it is shown, so deciding that item does not move the selection on.
   $effect(() => {
@@ -290,6 +297,7 @@
           {back}
           navigate={(link, from) => void follow(link, from)}
           {decisionControls}
+          onexport={onexport && (() => onexport(report.id))}
           receiptControls={reportClient && { receipt: receipts.get(report.id), busy: reportBusy, locked: reportLocked, onchange: changeReport }}
         />
         {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}

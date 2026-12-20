@@ -1,0 +1,162 @@
+<script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import { exportUrl, type ExportClient, type ExportWritten, type StoredReview } from "../../lib/api";
+  import Icon from "../../shell/Icon.svelte";
+  import { plural } from "../../submit/model";
+  import { portal } from "../../submit/portal";
+  import { exportPlan, type ExportChoice } from "./model";
+
+  let { review, client, reportId, initial = "review", onclose }: {
+    review: StoredReview;
+    client: ExportClient;
+    /** The report on screen: the one "This report" exports. Absent when the review is on a decision. */
+    reportId?: string;
+    initial?: ExportChoice;
+    onclose: () => void;
+  } = $props();
+
+  const { reviewId, revision } = $derived(review.request);
+  const report = $derived(review.request.items.find((item) => item.id === reportId));
+  // Scope is a choice only when one report is a part of the review.
+  const choosable = $derived(!!report && review.request.items.length > 1);
+  let picked = $state<ExportChoice>(untrack(() => initial));
+  const choice = $derived<ExportChoice>(choosable ? picked : "review");
+  const plan = $derived(exportPlan(review, choice, reportId));
+
+  let sheet: HTMLElement | undefined = $state();
+  onMount(() => sheet?.querySelector<HTMLElement>('[aria-checked="true"], a[href]')?.focus());
+
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let written = $state<ExportWritten | null>(null);
+
+  // A written export is for the scope it was made for; choosing the other scope starts over.
+  function choose(next: ExportChoice) {
+    picked = next;
+    written = null;
+    error = null;
+  }
+
+  async function save() {
+    if (busy) return;
+    busy = true;
+    error = null;
+    try {
+      written = await client.writeExport(reviewId, revision, plan.reportId);
+    } catch (failure) {
+      written = null;
+      error = failure instanceof Error ? failure.message : String(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Escape closes the sheet; Tab stays inside it while it is open. */
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onclose();
+      return;
+    }
+    if (event.key !== "Tab" || !sheet) return;
+    const focusable = [...sheet.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+</script>
+
+<!-- Moved to the end of the page, like the submit sheet: the pinned bar would clip a fixed scrim to the bar. The page behind it is inert. -->
+<div class="layer" use:portal>
+<div class="scrim" role="presentation" onclick={onclose}></div>
+<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="export-title" tabindex="-1" bind:this={sheet} {onkeydown}>
+  <div class="row">
+    <h2 id="export-title">Export</h2>
+    <span class="grow"></span>
+    <button type="button" class="btn ghost sm" onclick={onclose} aria-label="Close"><Icon name="x" size={14} /></button>
+  </div>
+
+  {#if choosable}
+    <div class="seg" role="radiogroup" aria-label="What to export">
+      <button type="button" role="radio" aria-checked={choice === "review"} class:on={choice === "review"} onclick={() => choose("review")}>
+        Whole review <span class="faint">{plural(exportPlan(review, "review").reports, "report")}, {plural(exportPlan(review, "review").decisions, "decision")}</span>
+      </button>
+      <button type="button" role="radio" aria-checked={choice === "report"} class:on={choice === "report"} onclick={() => choose("report")}>
+        This report <span class="faint">{report?.title}</span>
+      </button>
+    </div>
+  {/if}
+
+  <section class="card" aria-label="Files">
+    <div class="eyebrow">Files</div>
+    <div class="file">
+      <div class="grow">
+        <div class="sm mono" data-testid="html-name">{plan.files.html}</div>
+        <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
+      </div>
+      <a class="btn sm" href={exportUrl(reviewId, revision, "html", plan.reportId)} download={plan.files.html}>Download HTML</a>
+    </div>
+    <div class="file">
+      <div class="grow">
+        <div class="sm mono" data-testid="json-name">{plan.files.json}</div>
+        <div class="xs muted">The source: {choice === "review" ? "the request, the decisions and the report receipts" : "this report, its receipt and the decisions it shows"} as they are now.</div>
+      </div>
+      <a class="btn sm" href={exportUrl(reviewId, revision, "json", plan.reportId)} download={plan.files.json}>Download JSON</a>
+    </div>
+    <p class="xs muted">{plural(plan.reports, "report")}{plan.decisions ? `, ${plural(plan.decisions, "decision")} with their state at export` : ""}. Revision {revision}.</p>
+  </section>
+
+  <section class="card" aria-label="Exports folder">
+    <div class="eyebrow">Exports folder</div>
+    <p class="xs muted">Save both files into the exports folder of the Diffpanel data directory. <code>diffpanel export</code> writes the same files.</p>
+    {#if written}
+      <div class="written sm" role="status" data-testid="written">
+        <p><Icon name="check" size={13} /> Written to the exports folder.</p>
+        <p class="mono xs" data-testid="written-directory">{written.directory}</p>
+        <ul class="mono xs">
+          <li>{written.files.html}</li>
+          <li>{written.files.json}</li>
+        </ul>
+      </div>
+    {/if}
+    {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
+    <div class="row end">
+      <button type="button" class="btn sm" aria-disabled={busy || undefined} onclick={save}>
+        <Icon name={written ? "refresh" : "send"} size={13} /> {written ? "Save again" : "Save to the exports folder"}
+      </button>
+    </div>
+  </section>
+
+</div>
+</div>
+
+<style>
+  .scrim { position: fixed; inset: 0; z-index: 40; background: rgb(15 20 30 / .28); }
+  .sheet {
+    position: fixed; z-index: 41; top: 10vh; left: 50%; transform: translateX(-50%); width: min(580px, calc(100vw - 32px));
+    max-height: 80vh; overflow: auto; display: grid; gap: 12px; padding: 18px 20px; border-radius: 12px; background: var(--dp-card); box-shadow: var(--dp-shadow);
+  }
+  .sheet:focus { outline: none; }
+  h2 { font-size: 17px; }
+  .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
+  .seg button { flex: 1; min-width: 0; display: grid; gap: 1px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-sm); text-align: left; cursor: pointer; }
+  .seg button span { font-size: var(--dp-text-xs); overflow-wrap: anywhere; }
+  .seg button.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
+  .card { display: grid; gap: 9px; padding: 12px 14px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-surface); }
+  .file { display: flex; gap: 10px; align-items: center; }
+  .file .btn { flex: none; }
+  .mono { font-family: var(--dp-mono); color: var(--dp-strong); overflow-wrap: anywhere; }
+  .written { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; background: var(--dp-ok-soft); color: var(--dp-ok-text); }
+  .written p { display: flex; gap: 6px; align-items: center; }
+  .written ul { margin: 0; padding-left: 19px; }
+  .warn { display: flex; gap: 5px; align-items: center; color: var(--dp-warn-text); }
+  .end { justify-content: flex-end; }
+  .btn[aria-disabled="true"] { cursor: progress; }
+</style>

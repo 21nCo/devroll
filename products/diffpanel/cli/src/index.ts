@@ -294,6 +294,22 @@ program
   });
 
 program
+  .command("export")
+  .description("Write a review, or one of its reports, as a self-contained HTML file and its JSON source, and print both paths.")
+  .argument("<review-id>", "Review ID")
+  .option("--report <item-id>", "Export this report alone")
+  .option("--out <dir>", "Folder to write to (default: the exports folder of the Diffpanel data directory)")
+  .action(async (reviewId: string, options: { report?: string; out?: string }) => {
+    const [{ runExport }, { rendererFrom }, { webDirectory }] = await Promise.all([
+      import("./export/export-command.js"), import("./export/export.js"), import("./web-directory.js"),
+    ]);
+    process.stdout.write(await runExport(
+      { reviewId, report: options.report, out: options.out ? resolve(options.out) : undefined },
+      { renderer: rendererFrom(webDirectory) },
+    ));
+  });
+
+program
   .command("mcp")
   .description("Run the Diffpanel MCP server on stdin and stdout for a coding agent.")
   .action(async () => {
