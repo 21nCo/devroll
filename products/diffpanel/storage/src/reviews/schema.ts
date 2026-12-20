@@ -32,7 +32,8 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
         state TEXT NOT NULL CHECK (state IN ('open', 'submitted')),
         created_at TEXT NOT NULL,
         submitted_at TEXT,
-        decision_items INTEGER
+        decision_items INTEGER,
+        decision_items_revision INTEGER
       )`,
       `CREATE TABLE IF NOT EXISTS revisions (
         review_id TEXT NOT NULL REFERENCES reviews (review_id),
@@ -88,12 +89,17 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
  * The list reads this column, so it never has to open the requests.
  */
 export function migrateReviewSchema(database: Database.Database): void {
-  const columns = database.prepare("PRAGMA table_info(reviews)").all() as Array<{ name: string }>;
-  if (!columns.some(({ name }) => name === "decision_items")) database.exec("ALTER TABLE reviews ADD COLUMN decision_items INTEGER");
+  const columns = new Set((database.prepare("PRAGMA table_info(reviews)").all() as Array<{ name: string }>).map(({ name }) => name));
+  if (!columns.has("decision_items")) database.exec("ALTER TABLE reviews ADD COLUMN decision_items INTEGER");
+  if (!columns.has("decision_items_revision")) database.exec("ALTER TABLE reviews ADD COLUMN decision_items_revision INTEGER");
+  // A count counts only for the revision it was written with: an older daemon can publish revisions without it.
   // Report items are the only read-only kind (isDecisionItem in the core package).
-  database.exec(`UPDATE reviews SET decision_items = (
-      SELECT COUNT(*) FROM revisions, json_each(revisions.request_json, '$.items') AS item
-      WHERE revisions.review_id = reviews.review_id AND revisions.revision = reviews.revision
-        AND json_extract(item.value, '$.type') IS NOT 'report'
-    ) WHERE decision_items IS NULL`);
+  database.exec(`UPDATE reviews SET
+      decision_items = (
+        SELECT COUNT(*) FROM revisions, json_each(revisions.request_json, '$.items') AS item
+        WHERE revisions.review_id = reviews.review_id AND revisions.revision = reviews.revision
+          AND json_extract(item.value, '$.type') IS NOT 'report'
+      ),
+      decision_items_revision = revision
+    WHERE decision_items IS NULL OR decision_items_revision IS NOT revision`);
 }

@@ -282,13 +282,28 @@ describe("ReviewStore", () => {
     // Make the library look like one written before the column existed.
     const legacy = new Database(join(await realpath(home), "reviews.sqlite"));
     try {
-      legacy.exec("ALTER TABLE reviews DROP COLUMN decision_items");
+      legacy.exec("ALTER TABLE reviews DROP COLUMN decision_items_revision; ALTER TABLE reviews DROP COLUMN decision_items");
     } finally {
       legacy.close();
     }
     const reopened = await reopen();
     const counts = Object.fromEntries((await reopened.listReviews()).map(({ reviewId: id, decisionItems }) => [id, decisionItems]));
     expect(counts).toEqual({ "report-only": 0, [reviewId]: 3 });
+  });
+
+  it("recounts a review whose revision moved on without the count, as an older daemon leaves it", async () => {
+    const db = await reopen();
+    await db.publish(request());
+    await db.publish(request(2, [item("docs")]));
+    await store?.close();
+    store = undefined;
+    const older = new Database(join(await realpath(home), "reviews.sqlite"));
+    try {
+      older.exec("UPDATE reviews SET decision_items = 3, decision_items_revision = 1");
+    } finally {
+      older.close();
+    }
+    expect(await (await reopen()).listReviews()).toMatchObject([{ reviewId, revision: 2, decisionItems: 1 }]);
   });
 
   it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {

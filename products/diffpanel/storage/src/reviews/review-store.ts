@@ -90,6 +90,8 @@ interface ReviewRow {
   submitted_at: string | null;
   /** The decision items of the current revision; filled in by the schema migration for older libraries. */
   decision_items: number | null;
+  /** The revision the count was written for. */
+  decision_items_revision: number | null;
 }
 
 interface RevisionRow {
@@ -256,7 +258,7 @@ export class ReviewStore {
 
       const reviewWhere = [eq("review_id", reviewId)];
       const review = await tx.findOne<ReviewRow>({ model: "reviews", where: reviewWhere });
-      const latest = { revision, title: request.title, decision_items: request.items.filter(isDecisionItem).length };
+      const latest = { revision, title: request.title, decision_items: request.items.filter(isDecisionItem).length, decision_items_revision: revision };
       let decisions: ReviewDecisions;
       let cleared: string[] = [];
       if (review) {
