@@ -41,12 +41,24 @@ function strings(value: unknown): string[] {
   return reportStrings(value).map(({ text }) => text);
 }
 
+function trimUrlWhitespace(text: string): string {
+  // URL parsing trims leading and trailing ASCII controls and space.
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && text.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return text.slice(start, end);
+}
+
 function reportUrls(value: unknown): { url: string; path: string }[] {
   return reportStrings(value).flatMap(({ text, path, urlField }) => {
     const urls = new Set<string>();
-    const normalized = text.replace(/[\t\r\n]/g, "").trim();
+    const trimmed = trimUrlWhitespace(text);
+    const normalized = trimmed.replace(/[\t\r\n]/g, "");
     const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
-    const checkWhole = urlField || (startsWithUrl && !/\s/.test(normalized));
+    // A scheme after a line break or tab can start a separate prose URL.
+    const separateUrls = /[\t\r\n][a-z][a-z\d+.-]*:\/\//i.test(trimmed);
+    const checkWhole = urlField || (startsWithUrl && !/\s/.test(normalized) && !separateUrls);
     if (checkWhole) urls.add(text);
     for (const link of inlineReportLinks(text)) {
       if (link.url !== undefined) urls.add(link.url);
@@ -206,6 +218,28 @@ describe("vite-week URL check", () => {
     },
   ])("rejects $name", ({ value, rejected }) => {
     expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
+  });
+
+  it.each([
+    {
+      name: "two allowed URLs on separate lines",
+      text: " https://github.com/vitejs/vite\nhttps://example.com/help",
+      allowed: ["https://github.com/vitejs/vite", "https://example.com/help"],
+    },
+    {
+      name: "an allowed URL after a nonbreaking space",
+      text: "\u00a0https://example.com",
+      allowed: ["https://example.com"],
+    },
+    {
+      name: "a standalone URL padded by URL-parser controls",
+      text: "\u0000https://example.com/path(extra)\u001f",
+      allowed: ["\u0000https://example.com/path(extra)\u001f"],
+    },
+  ])("accepts $name", ({ text, allowed }) => {
+    const urls = reportUrls({ text });
+    expect(urls).toEqual(allowed.map((url) => ({ url, path: '$["text"]' })));
+    expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
   });
 
   it("accepts a standalone URL with a decoded newline inside the allowed hostname", () => {
