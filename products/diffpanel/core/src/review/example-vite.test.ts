@@ -297,73 +297,43 @@ describe("vite-week example report", () => {
 });
 
 describe("vite-week URL check", () => {
-  it.each([
-    {
-      name: "a second bare URL after a leading URL",
-      value: { text: "https://example.com/x then HTTPS://outside.example.org/y" },
-      rejected: { url: "HTTPS://outside.example.org/y", path: '$["text"]' },
-    },
-    {
-      name: "a full inline target after a leading URL",
-      value: { text: "https://example.com/x then [label](https://github.com/vitejs/vite(extra))" },
-      rejected: { url: "https://github.com/vitejs/vite(extra)", path: '$["text"]' },
-    },
-    {
-      name: "a full structured URL with leading whitespace",
-      value: { rows: [{ link: { url: " https://github.com/vitejs/vite(extra)" } }] },
-      rejected: { url: " https://github.com/vitejs/vite(extra)", path: '$["rows"][0]["link"]["url"]' },
-    },
-    {
-      name: "a full standalone URL with trailing whitespace",
-      value: { text: "https://github.com/vitejs/vite(extra) " },
-      rejected: { url: "https://github.com/vitejs/vite(extra) ", path: '$["text"]' },
-    },
-    {
-      name: "a complete target before a line-separated URL",
-      value: { text: "https://github.com/vitejs/vite(extra)\n  https://example.com/help" },
-      rejected: { url: "https://github.com/vitejs/vite(extra)", path: '$["text"]' },
-    },
-    {
-      name: "a nonbreaking space in the path of a standalone URL",
-      value: { text: "https://github.com/vitejs/vite\u00a0" },
-      rejected: { url: "https://github.com/vitejs/vite\u00a0", path: '$["text"]' },
-    },
-    {
-      name: "line separators inside a structured URL",
-      value: { url: "https://example.com\nhttps://example.com" },
-      rejected: { url: "https://example.com\nhttps://example.com", path: '$["url"]' },
-    },
-    {
-      name: "a standalone URL containing a JSON-escaped newline",
-      value: JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown,
-      rejected: { url: "https://\noutside.example.org/y", path: '$["text"]' },
-    },
-    {
-      name: "a bare URL immediately after a numbered prefix",
-      value: { text: "1.https://outside.example.org/y" },
-      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
-    },
-    {
-      name: "a URL embedded in a query value",
-      value: { text: "See https://example.com/?source=https://outside.example.org/y" },
-      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
-    },
-    {
-      name: "a URL embedded in a standalone target",
-      value: { text: "https://example.com/?source=https://outside.example.org/y" },
-      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
-    },
-    {
-      name: "a bare IPv6 URL inside prose",
-      value: { text: "See https://[2001:db8::1]/y for details" },
-      rejected: { url: "https://[2001:db8::1]/y", path: '$["text"]' },
-    },
-    {
-      name: "a URL in an object key",
-      value: { "https://outside.example.org/y": "example text" },
-      rejected: { url: "https://outside.example.org/y", path: '$["https://outside.example.org/y"] (key)' },
-    },
-  ])("rejects $name", ({ value, rejected }) => {
+  const TEXT = '$["text"]';
+  // Each row: the case name, the report value, the URL that must be rejected, and the field path it is reported at.
+  const rejectedUrls: [name: string, value: unknown, url: string, path?: string][] = [
+    ["a second bare URL after a leading URL",
+      { text: "https://example.com/x then HTTPS://outside.example.org/y" }, "HTTPS://outside.example.org/y"],
+    ["a full inline target after a leading URL",
+      { text: "https://example.com/x then [label](https://github.com/vitejs/vite(extra))" },
+      "https://github.com/vitejs/vite(extra)"],
+    ["a full structured URL with leading whitespace",
+      { rows: [{ link: { url: " https://github.com/vitejs/vite(extra)" } }] },
+      " https://github.com/vitejs/vite(extra)", '$["rows"][0]["link"]["url"]'],
+    ["a full standalone URL with trailing whitespace",
+      { text: "https://github.com/vitejs/vite(extra) " }, "https://github.com/vitejs/vite(extra) "],
+    ["a complete target before a line-separated URL",
+      { text: "https://github.com/vitejs/vite(extra)\n  https://example.com/help" },
+      "https://github.com/vitejs/vite(extra)"],
+    ["a nonbreaking space in the path of a standalone URL",
+      { text: "https://github.com/vitejs/vite\u00a0" }, "https://github.com/vitejs/vite\u00a0"],
+    ["line separators inside a structured URL",
+      { url: "https://example.com\nhttps://example.com" }, "https://example.com\nhttps://example.com", '$["url"]'],
+    ["a standalone URL containing a JSON-escaped newline",
+      JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown, "https://\noutside.example.org/y"],
+    ["a bare URL immediately after a numbered prefix",
+      { text: "1.https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a URL embedded in a query value",
+      { text: "See https://example.com/?source=https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a URL embedded in a standalone target",
+      { text: "https://example.com/?source=https://outside.example.org/y" }, "https://outside.example.org/y"],
+    ["a bare IPv6 URL inside prose",
+      { text: "See https://[2001:db8::1]/y for details" }, "https://[2001:db8::1]/y"],
+    ["a URL in an object key",
+      { "https://outside.example.org/y": "example text" }, "https://outside.example.org/y",
+      '$["https://outside.example.org/y"] (key)'],
+  ];
+
+  it.each(rejectedUrls.map(([name, value, url, path = TEXT]) => ({ name, value, rejected: { url, path } })))
+  ("rejects $name", ({ value, rejected }) => {
     expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
   });
 
