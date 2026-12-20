@@ -64,6 +64,8 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   let beforeNextLoad: (() => void) | undefined;
   let delayNextCheckAnswer: (() => Promise<void>) | undefined;
   let loadWait: Promise<void> | undefined;
+  let loads = 0;
+  const heldLoads = new Map<number, Promise<void>>();
   let loadStarted: (() => void) | undefined;
   const replies: ReviewReply[] = [];
   let notify: (reply: ReviewReply) => void = () => undefined;
@@ -94,8 +96,11 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
       beforeNextLoad = undefined;
       beforeLoad?.();
       const snapshot = Response.json({ request, decisions, progress: [], replies, cursor: replies.length });
+      loads += 1;
+      const held = heldLoads.get(loads);
       loadStarted?.();
       await loadWait;
+      await held;
       return snapshot;
     }
     const action = String(input).slice(base.length + 1);
@@ -143,6 +148,12 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
         change: { files: [{ path: "src/new-sample.ts", additions: 1, deletions: 0 }], commits: [] },
       }];
     },
+    changeCodeEvidence(path: string) {
+      basisChecks.code = [{
+        status: "stale", repository: git.repo, ref: git.ref,
+        change: { files: [{ path, additions: 1, deletions: 0 }], commits: [] },
+      }];
+    },
     moveOnNextLoad: (...itemIds: string[]) => { staleOnLoad = itemIds; },
     onNextLoad: (action: () => void) => { beforeNextLoad = action; },
     resubmit(submittedAt: string) {
@@ -163,6 +174,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     },
     pauseSubmit: (pending: Promise<void>) => { submitWait = pending; },
     failNextLoad: () => { failLoad = true; },
+    holdLoadAfterThis(pending: Promise<void>) { heldLoads.set(loads + 2, pending); },
     pauseLoads(pending: Promise<void>) {
       loadWait = pending;
       return new Promise<void>((resolve) => { loadStarted = resolve; });
@@ -520,6 +532,38 @@ describe("stale review items", () => {
     } finally {
       check.release();
       answer.release();
+    }
+  });
+
+  it("shows a newer check's details when the Submit's snapshot read discarded the Submit's evidence", async () => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+
+    // The guarded Submit answers with one stale set, but its first snapshot read sees another and a newer check
+    // restores the first while a later queued read is still in flight.
+    const held = pause();
+    daemon.move("code", "issue");
+    daemon.moveCodeAgain();
+    daemon.moveOnNextLoad("code");
+    daemon.onNextLoad(() => {
+      daemon.move("code", "issue");
+      daemon.changeCodeEvidence("src/latest-sample.ts");
+      daemon.holdLoadAfterThis(held.pending);
+      daemon.reply();
+    });
+    try {
+      await confirmSubmit();
+      const checks = () => daemon.history.filter(({ action }) => action === "recheck").length;
+      const before = checks();
+      await waitFor(() => expect(checks()).toBeGreaterThan(before));
+      held.release();
+      await screen.findByText("src/latest-sample.ts");
+      expect(screen.queryByText("src/new-sample.ts")).toBeNull();
+    } finally {
+      held.release();
     }
   });
 });

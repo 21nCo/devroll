@@ -340,7 +340,11 @@
         return false;
       }
       if (matchesBasisSnapshot(review.decisions, answer)) {
-        showSubmitBasis(target, pendingBasis);
+        // A snapshot read that already consumed the evidence installed it or discarded it. A newer check supplies the details.
+        if (target.pendingBasis === pendingBasis) {
+          target.pendingBasis = undefined;
+          showSubmitBasis(target, pendingBasis);
+        }
       } else if (answer.state === "open" && review.decisions.state === "open") {
         // An open guarded Submit is waiting for an updated sheet, so reconcile any newer basis results.
         try {
