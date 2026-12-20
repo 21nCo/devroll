@@ -75,8 +75,10 @@ function checkSyntheticData(value: unknown): { urlCount: number; problems: strin
         if (link.url !== undefined) urls.add(link.url);
       }
     }
-    // Retain the bare URL scan across the original text, including URLs inside other targets.
-    for (const url of text.match(/https?:\/\/[^\s"()]+/gi) ?? []) urls.add(url);
+    // Use a lookahead so a bare URL match doesn't consume any nested URL starts.
+    for (const [, url] of text.matchAll(/(?=(https?:\/\/[^\s"()]+))/gi)) {
+      if (url !== undefined) urls.add(url);
+    }
     for (const url of urls) checkUrl(url, path);
   };
   const visit = (entry: unknown, path: string, urlField = false): void => {
@@ -194,6 +196,7 @@ describe("the Monday example synthetic-data guard", () => {
   const outsideUrl = ["https://example.test(note)", "outside.invalid/reports"].join("@");
   const embeddedUrl = "https://outside.invalid/report";
   const exampleUrlWithSource = `https://example.test/wiki/Foo_(bar)?source=${embeddedUrl}`;
+  const exampleRedirect = `https://example.test/redirect?source=${embeddedUrl}`;
 
   it.each([
     { value: { origin: { url: outsideUrl } }, path: "$.origin.url", url: outsideUrl },
@@ -203,6 +206,8 @@ describe("the Monday example synthetic-data guard", () => {
     { value: { text: "[Child](r:sample) and https://outside.invalid/x" }, path: "$.text", url: "https://outside.invalid/x" },
     { value: { context: [{ url: exampleUrlWithSource }] }, path: "$.context[0].url", url: embeddedUrl },
     { value: { text: `[Report](${exampleUrlWithSource})` }, path: "$.text", url: embeddedUrl },
+    { value: { origin: { url: exampleRedirect } }, path: "$.origin.url", url: embeddedUrl },
+    { value: { text: `[Report](${exampleRedirect})` }, path: "$.text", url: embeddedUrl },
     { value: { ask: `[Source](r:${embeddedUrl})` }, path: "$.ask", url: embeddedUrl },
   ])("reports the full non-example URL in $path", ({ value, path, url }) => {
     expect(checkSyntheticData(value).problems).toEqual([`${path}: unexpected URL ${url}`]);
