@@ -121,9 +121,9 @@
             ],
             "rows": [
               { "id": "pr-core-hmr", "cells": ["Batch HMR updates per module graph", "core", "+412 / -188", "3"], "sort": [null, null, 600, 3], "link": { "url": "https://example.com/vite/pull/9001" } },
+              { "id": "pr-docs-ssr", "cells": ["Rewrite the SSR guide", "docs", "+220 / -205", "6"], "sort": [null, null, 425, 6] },
               { "id": "pr-css-pipeline", "cells": ["New CSS pipeline behind a flag", "core", "+380 / -40", "9"], "sort": [null, null, 420, 9], "tone": "info" },
-              { "id": "pr-legacy-patch", "cells": ["Legacy plugin: fix polyfill order", "plugins", "+36 / -12", "1"], "sort": [null, null, 48, 1] },
-              { "id": "pr-docs-ssr", "cells": ["Rewrite the SSR guide", "docs", "+220 / -205", "6"], "sort": [null, null, 425, 6] }
+              { "id": "pr-legacy-patch", "cells": ["Legacy plugin: fix polyfill order", "plugins", "+36 / -12", "1"], "sort": [null, null, 48, 1] }
             ],
             "filter": true,
             "note": "Lines changed are additions and deletions; sort uses their sum."

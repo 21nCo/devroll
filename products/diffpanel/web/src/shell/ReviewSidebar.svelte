@@ -2,16 +2,19 @@
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews } from "../lib/sidebar";
+  import { groupReviews, normalizeFilter } from "../lib/sidebar";
+  import { isReportSummary } from "../reports/standalone/model";
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema, onsettings }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
+    /** The initial list request failed. */
+    unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
@@ -53,14 +56,14 @@
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
-  const rail = $derived([...all.open, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
+  const rail = $derived([...all.open, ...all.reports, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
   const waiting = $derived(all.open.length);
   const filtering = $derived(!!filter.trim());
 
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
   // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
   let foldChoice = $state<Record<string, boolean>>({});
-  const choiceKey = (key: string) => `${filtering ? filter.trim().toLocaleLowerCase() : ""}\n${key}`;
+  const choiceKey = (key: string) => `${normalizeFilter(filter)}\n${key}`;
   const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
     foldChoice[choiceKey(key)] ?? (filtering || members.some((review) => review.reviewId === activeId));
   function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {
@@ -91,13 +94,13 @@
   }
 </script>
 
-{#snippet row(review: ReviewSummary)}
+{#snippet row(review: ReviewSummary, report = false)}
   <a class="row" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
     <span class="t">{review.title}</span>
     <span class="meta xs">
       <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
       <span class="faint">·</span>
-      <span>revision {review.revision}</span>
+      <span>{report ? "Report" : `revision ${review.revision}`}</span>
     </span>
   </a>
 {/snippet}
@@ -123,8 +126,8 @@
   {#if collapsed}
     <nav class="rail" aria-label="Reviews">
       {#each rail as review (review.reviewId)}
-        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label="{review.title}, {review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
-          <Icon name={review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
+        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label="{review.title}, {isReportSummary(review) ? 'report' : review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+          <Icon name={isReportSummary(review) ? "report" : review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
         </a>
       {/each}
     </nav>
@@ -139,9 +142,18 @@
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{unavailable ? "Review list unavailable." : loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
         {/each}
       </section>
+      <!-- Reports have nothing to decide, so the section shows only while there is one to read. -->
+      {#if groups.reports.length}
+        <section aria-label="Reports">
+          <h2 class="sechead xs"><span>Reports</span><span class="faint">{groups.reports.length}</span></h2>
+          {#each groups.reports as review (review.reviewId)}
+            {@render row(review, true)}
+          {/each}
+        </section>
+      {/if}
       <section aria-label="Submitted">
         <h2 class="sechead xs"><span>Submitted</span>{#if !loading}<span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span>{/if}</h2>
         {#each groups.submitted as review (review.reviewId)}

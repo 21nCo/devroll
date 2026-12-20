@@ -1,3 +1,4 @@
+import { isReportSummary } from "../reports/standalone/model.js";
 import type { ReviewSummary } from "./api.js";
 
 export interface MonthFold {
@@ -10,6 +11,8 @@ export interface MonthFold {
 export interface SidebarGroups {
   /** Open reviews, newest first. */
   open: ReviewSummary[];
+  /** Reviews with no decision items, standalone reports and report bundles, newest first. */
+  reports: ReviewSummary[];
   /** Submitted reviews from the current month, most recently submitted first. */
   submitted: ReviewSummary[];
   /** Older submitted reviews, one fold per month, newest month first. */
@@ -24,13 +27,20 @@ const submittedTime = (review: ReviewSummary) => {
 const newestFirst = (a: number, b: number) => (Number.isNaN(b) ? -1 : Number.isNaN(a) ? 1 : b - a);
 const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
+export function normalizeFilter(text: string): string {
+  // The locale-independent lowercase of İ is i followed by a combining dot.
+  return text.trim().toLowerCase().replaceAll("i\u0307", "i");
+}
+
 export function matchesFilter(review: ReviewSummary, filter: string): boolean {
-  const query = filter.trim().toLocaleLowerCase();
-  return !query || `${review.title}\n${review.reviewId}`.toLocaleLowerCase().includes(query);
+  const query = normalizeFilter(filter);
+  return !query || normalizeFilter(`${review.title}\n${review.reviewId}`).includes(query);
 }
 
 export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {
-  const shown = reviews.filter((review) => matchesFilter(review, filter));
+  const matching = reviews.filter((review) => matchesFilter(review, filter));
+  const reports = matching.filter(isReportSummary).sort((a, b) => newestFirst(time(a.createdAt), time(b.createdAt)));
+  const shown = matching.filter((review) => !isReportSummary(review));
   const open = shown.filter((review) => review.state === "open")
     .sort((a, b) => newestFirst(time(a.createdAt), time(b.createdAt)));
   const submitted = shown.filter((review) => review.state === "submitted")
@@ -54,5 +64,5 @@ export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now
     }
     fold.reviews.push(review);
   }
-  return { open, submitted: recent, older: [...folds.values()] };
+  return { open, reports, submitted: recent, older: [...folds.values()] };
 }

@@ -33,7 +33,7 @@
 {/if}
 
 <style>
-  :global(.report-card.rlink) { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: 10px; color: var(--dp-strong); background: var(--dp-surface); text-decoration: none; overflow-wrap: anywhere; }
+  :global(.report-card) { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--dp-border); border-radius: 10px; color: var(--dp-strong); background: var(--dp-surface); text-decoration: none; overflow-wrap: anywhere; }
   :global(.report-card.rlink:hover) { border-color: var(--dp-accent); }
   strong { font-weight: 600; }
   .value { font-size: 17px; font-weight: 600; }

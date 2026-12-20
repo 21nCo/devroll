@@ -6,12 +6,12 @@ import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/d
 import Database from "better-sqlite3";
 import {
   canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, reportReceiptsForRequest,
-  validateReviewRequest, type ReportReceiptEvent,
+  isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
 import { defaultDiffpanelHome } from "../paths.js";
-import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
+import { initializeReviewSchema, migrateReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
 export type ReviewProgressStatus = "working" | "applied";
@@ -67,6 +67,8 @@ export interface StoredReviewSummary {
   state: ReviewDecisions["state"];
   createdAt: string;
   submittedAt: string | null;
+  /** How many items of the current revision ask for a decision; a review with none is read, not decided. */
+  decisionItems: number;
 }
 
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
@@ -86,6 +88,10 @@ interface ReviewRow {
   state: ReviewDecisions["state"];
   created_at: string;
   submitted_at: string | null;
+  /** The decision items of the current revision; filled in by the schema migration for older libraries. */
+  decision_items: number | null;
+  /** The revision the count was written for. */
+  decision_items_revision: number | null;
 }
 
 interface RevisionRow {
@@ -220,6 +226,7 @@ export class ReviewStore {
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
       await initializeReviewSchema(db);
+      migrateReviewSchema(database);
       return new ReviewStore(databasePath, db);
     } catch (error) {
       await db.close();
@@ -251,7 +258,7 @@ export class ReviewStore {
 
       const reviewWhere = [eq("review_id", reviewId)];
       const review = await tx.findOne<ReviewRow>({ model: "reviews", where: reviewWhere });
-      const latest = { revision, title: request.title };
+      const latest = { revision, title: request.title, decision_items: request.items.filter(isDecisionItem).length, decision_items_revision: revision };
       let decisions: ReviewDecisions;
       let cleared: string[] = [];
       if (review) {
@@ -295,7 +302,7 @@ export class ReviewStore {
     })).sort((a, b) => b.milliseconds - a.milliseconds || b.fraction.localeCompare(a.fraction))
       .map(({ row }) => ({
         reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
-        createdAt: row.created_at, submittedAt: row.submitted_at,
+        createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: row.decision_items ?? 0,
       }));
   }
 
