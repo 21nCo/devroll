@@ -122,8 +122,8 @@ function installed(name: string, directory: string): Installed | null | typeof U
   }
 }
 
-/** An installed package, including files it vendors without a manifest of their own. */
-type PackageTarget = { readonly kind: "package"; readonly name: string; readonly installed: Installed; readonly vendored?: true };
+/** An installed package, including files it vendors without a manifest of their own (`vendored` names the nested package). */
+type PackageTarget = { readonly kind: "package"; readonly name: string; readonly installed: Installed; readonly vendored?: string };
 
 /** A load target by its real path ({@link VariantsAnalysis.#classify}): code outside `node_modules`, a package in it, or unreadable. */
 type Target =
@@ -168,13 +168,15 @@ function packageIn(segments: readonly string[], at: number): PackageTarget | typ
   const parent = enclosing.lastIndexOf("node_modules");
   if (parent === -1 || PACKAGES.includes(name)) return UNREADABLE;
   try {
+    // The vendored directory must exist, by its real path: a virtual module under a missing one belongs to no package.
+    if (relative(realpathSync(directory), directory) !== "" || !statSync(directory).isDirectory()) return UNREADABLE;
     // A dangling manifest symlink also yields ENOENT when read.
     if (lstatSync(join(directory, "package.json"), { throwIfNoEntry: false })) return UNREADABLE;
   } catch {
     return UNREADABLE;
   }
   const owner = packageIn(enclosing, parent);
-  return owner === UNREADABLE ? UNREADABLE : { ...owner, vendored: true };
+  return owner === UNREADABLE ? UNREADABLE : { ...owner, vendored: name };
 }
 
 /** The path of module `id` without its query and virtual-module prefix. */
@@ -398,7 +400,7 @@ export class VariantsAnalysis {
   #label(id: string, root: SourceRoot): string {
     const target = this.#classifyId(id);
     if (target === null) return id;
-    if (target !== UNREADABLE) return target.kind === "package" ? target.name : analysisPath(root, target.path) ?? id;
+    if (target !== UNREADABLE) return target.kind === "package" ? target.vendored ?? target.name : analysisPath(root, target.path) ?? id;
     return specifierPackage(modulePath(id).split(/[\\/]node_modules[\\/]/).at(-1) ?? "") ?? id;
   }
 
