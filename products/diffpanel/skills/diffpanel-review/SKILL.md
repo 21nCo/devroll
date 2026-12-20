@@ -63,14 +63,14 @@ Call `wait_for_decisions` with the `reviewId` and the cursor you kept in step 2.
 
 Every return carries all current decisions, not only new ones, and a `progress` list with each item's reported status. On an `events` outcome, act on the decisions you got, even if the review is not complete.
 
-When you resume in a new session, read the current state with `get_decisions` and act on nothing yet. Then call `wait_for_decisions` with the last cursor you processed and a short `timeoutSeconds`, so the `changed` and `cleared` events from while you were away replay before you act on any decision you read fresh. Handle them as described next, then continue with the remaining items. Without a saved cursor, compare each fresh decision with the one you last acted on and treat any difference as a `changed` event.
+When you resume in a new session, read the current state with `get_decisions` and act on nothing yet. Then call `wait_for_decisions` with the last cursor you processed and a short `timeoutSeconds`, so the `changed` and `cleared` events from while you were away replay before you act on any decision you read fresh. Handle them as described next, then continue with the remaining items; a `timeout` only means no event is waiting. Without a saved cursor, compare what you last acted on with the fresh decisions, and treat an item that now differs as `changed` and one that is gone as `cleared`. In a new session, treat every decided item whose progress is not `applied` as possibly acted on already: neither `get_decisions` nor a later revision's carry-over shows whether an earlier session ran the action.
 
 First handle items with `changed` or `cleared` events, which can arrive after `mark_applied` succeeded. Use the same recovery if a fresh read shows a decision you already acted on now differs, even when no event came with it, or if `mark_working` or `mark_applied` fails with `decision_changed`. Read the latest decision with `get_decisions`. If it already shows the item as `applied`, skip the item. Otherwise check what work already happened. If the decision is now cleared, stop acting on it and report any side effect from work already done. If there is a current decision and no prior work to reconcile, handle it in the steps below. Otherwise, reconcile prior work with the current decision only where you are authorized. Call `mark_working` successfully before making a corrective change, and reread the decision if it changed again. Report any side effect you cannot reconcile, and do not run the item's new action until the owner resolves it. If the result already satisfies the current decision or reconciliation completes it, call `mark_applied` without repeating the action. Leave undecided items untouched.
 
 For each remaining decided item whose `progress` status is not `applied`:
 
 1. Call `get_decisions` and take the item's action, outcome and comment from that fresh read, not from the wait result. Skip the item if the fresh read shows no decision for it.
-2. If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`. If it is empty on a decision carried over from an earlier revision, progress was reset with the revision. In both cases, unless your own record shows you never acted on the item, check where the action's effect lives before acting. If the action already succeeded, call `mark_applied` without repeating it. If only part is done, do what remains. If you cannot verify the result, report the uncertainty and leave the item alone.
+2. If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`. Progress is also empty after a new revision or after the owner changed the decision. In a new session, and in both of those cases, unless your own record shows you never acted on the item, check where the action's effect lives before acting. If the action already succeeded, call `mark_applied` without repeating it. If only part is done, call `mark_working` first, then do only what remains. If you cannot verify the result, report the uncertainty where the ask lives and leave the item alone.
 3. Call `mark_working` with a short note, and do what that action's `outcome` says.
 4. Call `mark_applied` when it is done.
 
@@ -84,13 +84,13 @@ Use `list_reviews` to find a review whose `reviewId` you no longer have.
 
 ## 4. Summary and resolve
 
-The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item that is not yet `applied`, except an item held for a correction you could not reconcile (step 3): leave that item alone and report it where the ask lives. Then read the review once more with `get_decisions`. Only if it is still `submitted` and every current decision is handled, post one line where the ask lives, using the `summary` from the decisions, for example:
+The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item that is not yet `applied`, except an item held for a correction you could not reconcile or for earlier work you could not verify (step 3): leave that item alone and report it where the ask lives. Then read the review once more with `get_decisions`. Only if it is still `submitted` and every current decision is handled, post one line where the ask lives, using the `summary` from the decisions, for example:
 
 ```
 Review submitted: 3 of 3 decided: 2 accept, 1 split.
 ```
 
-Add what you did about the items that matter (for example the custom action and the owner's comment on it). Do not resolve the ask while an item is held for an unreconciled correction. Resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
+Add what you did about the items that matter (for example the custom action and the owner's comment on it). Do not resolve the ask while an item is held for an unreconciled correction or unverified work. Resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
 
 ## Rules
 
