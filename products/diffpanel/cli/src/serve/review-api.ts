@@ -3,6 +3,7 @@ import {
   DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
+import type { ConfirmedDecision } from "diffpanel";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
@@ -122,6 +123,25 @@ function text(value: unknown, field: string): string {
   return value;
 }
 
+function textList(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw invalidRequest(`${field} must be a list of text`);
+  return value.map((entry) => text(entry, field));
+}
+
+/** The decisions the owner confirmed, when the caller says which. Older callers send none and are not checked. */
+function confirmedDecisions(value: unknown): ConfirmedDecision[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw invalidRequest("confirmedDecisions must be a list of decisions");
+  return value.map((entry) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw invalidRequest("confirmedDecisions must be a list of decisions");
+    }
+    const { itemId, actionId, decidedAt } = entry as Body;
+    return { itemId: text(itemId, "itemId"), actionId: text(actionId, "actionId"), decidedAt: text(decidedAt, "decidedAt") };
+  });
+}
+
 function searchInteger(raw: string, field: string, minimum = 1): number {
   if (!/^\d+$/.test(raw)) throw invalidRequest(`Invalid ${field}`);
   return integer(Number(raw), field, minimum);
@@ -150,8 +170,14 @@ function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies
         decidedAt: new Date().toISOString(),
       };
     case "clear": return { type: route, itemId: text(body.itemId, "itemId") };
-    case "accept-rest": return { type: route, decidedAt: new Date().toISOString() };
-    case "submit": return { type: route, submittedAt: new Date().toISOString() };
+    case "accept-rest": {
+      const confirmedItemIds = textList(body.confirmedItemIds, "confirmedItemIds");
+      return { type: route, decidedAt: new Date().toISOString(), ...(confirmedItemIds && { confirmedItemIds }) };
+    }
+    case "submit": {
+      const confirmed = confirmedDecisions(body.confirmedDecisions);
+      return { type: route, submittedAt: new Date().toISOString(), ...(confirmed && { confirmedDecisions: confirmed }) };
+    }
     case "reopen": return { type: route };
     case "read-report":
     case "acknowledge-report":
@@ -182,6 +208,9 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
     case "already-decided":
     case "not-decided":
     case "series-instance-conflict":
+    case "plan-changed":
+    case "decisions-changed":
+    case "no-decisions":
     case "stale-decision": return new DaemonHttpError(409, code, message);
     default: return new DaemonHttpError(400, code, message);
   }
@@ -321,8 +350,15 @@ async function dispatch(
       const checked = await (seen === undefined ? checking.catch(() => null) : checking);
       const seenIds = new Set(seen);
       const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
+      const submitOperation = operation(route, body);
+      // The owner confirmed these decisions before the check found more stale items: they must still hold.
       const result = await store.applyDecision(reviewId, revision, {
-        ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+        ...(unseenStale
+          ? { type: "recheck", ...(submitOperation.type === "submit" && submitOperation.confirmedDecisions && {
+              confirmedDecisions: submitOperation.confirmedDecisions,
+            }) }
+          : submitOperation),
+        ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
       const answer = { ...result.decisions, cursor: result.cursor };

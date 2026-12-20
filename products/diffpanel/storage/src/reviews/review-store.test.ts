@@ -397,4 +397,35 @@ describe("ReviewStore", () => {
     expect(await db.listEvents(reviewId)).toEqual([]);
     await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("checks a confirmed plan or decision set in the write transaction and writes nothing when it refuses", async () => {
+    const db = await publishReview();
+    await db.applyDecision(reviewId, 1, decide("docs"));
+    await db.applyDecision(reviewId, 1, decide("fixtures"));
+    const confirmed = (await db.getReview(reviewId))!.decisions.decisions
+      .map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
+    await db.applyDecision(reviewId, 1, { type: "clear", itemId: "fixtures" });
+    const before = await db.getReview(reviewId);
+
+    const refusals: [StoredDecisionOperation, string][] = [
+      [{ type: "accept-rest", decidedAt: time, confirmedItemIds: ["changelog"] }, "plan-changed"],
+      [{ type: "accept-rest", decidedAt: time, confirmedItemIds: ["fixtures"] }, "plan-changed"],
+      [{ type: "submit", submittedAt: time, confirmedDecisions: confirmed }, "decisions-changed"],
+      [{ type: "recheck", confirmedDecisions: confirmed, freshness: { stale: ["docs"], current: [] } }, "decisions-changed"],
+    ];
+    for (const [operation, reason] of refusals) {
+      expect(await db.applyDecision(reviewId, 1, operation)).toEqual({ ok: false, reason });
+      expect(await db.getReview(reviewId)).toEqual(before);
+    }
+
+    await db.applyDecision(reviewId, 1, { type: "clear", itemId: "docs" });
+    expect(await db.applyDecision(reviewId, 1, { type: "submit", submittedAt: time, confirmedDecisions: [confirmed[0]!] }))
+      .toEqual({ ok: false, reason: "no-decisions" });
+    expect((await db.getReview(reviewId))?.decisions.state).toBe("open");
+
+    const open = ["docs", "fixtures", "changelog"];
+    const accepted = await db.applyDecision(reviewId, 1, { type: "accept-rest", decidedAt: time, confirmedItemIds: open });
+    expect(accepted).toMatchObject({ ok: true });
+    expect((await db.getReview(reviewId))?.decisions.open).toEqual([]);
+  });
 });

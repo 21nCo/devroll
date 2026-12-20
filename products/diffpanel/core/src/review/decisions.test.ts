@@ -312,3 +312,96 @@ describe("diffpanel.decisions/1", () => {
     expect(recorded(request()).summary).toBe("0 of 0 decided.");
   });
 });
+
+describe("confirmed plans and decision sets", () => {
+  const input = request(item("first"), item("second"), item("third"), item("blocked", { recommended: "split" }));
+  const confirmed = (state: ReviewDecisions) => state.decisions.map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
+
+  it("accepts the rest when the confirmed items are the ones it would decide, in any order", () => {
+    const state = recorded(input, "first");
+    const result = apply(input, state, { type: "accept-rest", decidedAt: later, confirmedItemIds: ["third", "second"] });
+    expect(result.decisions.decisions.map(({ itemId }) => itemId)).toEqual(["first", "second", "third"]);
+  });
+
+  it.each([
+    { name: "an item was cleared after a smaller plan was confirmed", decided: ["first"], confirmedItemIds: ["third"] },
+    { name: "an item was decided after the plan was confirmed", decided: ["first", "second"], confirmedItemIds: ["second", "third"] },
+    { name: "the plan repeats an item", decided: ["first"], confirmedItemIds: ["second", "second", "third"] },
+    { name: "nothing was confirmed but items remain", decided: ["first"], confirmedItemIds: [] },
+  ])("refuses accept-the-rest and decides nothing when $name", ({ decided, confirmedItemIds }) => {
+    const state = recorded(input, ...decided);
+    const result = reduceReviewDecisions(input, state, { type: "accept-rest", decidedAt: later, confirmedItemIds });
+    expect(result).toEqual({ ok: false, reason: "plan-changed" });
+  });
+
+  it("refuses accept-the-rest when an item went stale since the plan was confirmed", () => {
+    const state = recorded(input);
+    const result = reduceReviewDecisions(input, state, {
+      type: "accept-rest", decidedAt: later, confirmedItemIds: ["first", "second", "third"], freshness: { stale: ["third"], current: [] },
+    });
+    expect(result).toEqual({ ok: false, reason: "plan-changed" });
+  });
+
+  it("submits the confirmed decisions", () => {
+    const state = recorded(input, "first", "second");
+    const result = apply(input, state, { type: "submit", submittedAt: later, confirmedDecisions: confirmed(state).reverse() });
+    expect(result.decisions.state).toBe("submitted");
+  });
+
+  it.each([
+    {
+      name: "a decision was added",
+      current: (state: ReviewDecisions) => apply(input, state, decide("third")).decisions,
+      reason: "decisions-changed",
+    },
+    {
+      name: "a decision was cleared",
+      current: (state: ReviewDecisions) => apply(input, state, { type: "clear", itemId: "second" }).decisions,
+      reason: "decisions-changed",
+    },
+    {
+      name: "a decision took another action",
+      current: (state: ReviewDecisions) => apply(input, state, { type: "change", itemId: "first", actionId: "split", comment: "Split it.", decidedAt: later }).decisions,
+      reason: "decisions-changed",
+    },
+    {
+      name: "a decision was made again at a later time",
+      current: (state: ReviewDecisions) => apply(input, state, { type: "change", itemId: "first", actionId: "accept", decidedAt: later }).decisions,
+      reason: "decisions-changed",
+    },
+    {
+      name: "every decision was cleared",
+      current: (state: ReviewDecisions) => ["first", "second"].reduce((next, itemId) => apply(input, next, { type: "clear", itemId }).decisions, state),
+      reason: "no-decisions",
+    },
+  ])("refuses a submit and stays open when $name", ({ current, reason }) => {
+    const seen = recorded(input, "first", "second");
+    const result = reduceReviewDecisions(input, current(seen), { type: "submit", submittedAt: later, confirmedDecisions: confirmed(seen) });
+    expect(result).toEqual({ ok: false, reason });
+  });
+
+  it("refuses to submit a confirmed set that names a decision twice", () => {
+    const state = recorded(input, "first", "second");
+    const [first] = confirmed(state);
+    const result = reduceReviewDecisions(input, state, { type: "submit", submittedAt: later, confirmedDecisions: [first!, first!] });
+    expect(result).toEqual({ ok: false, reason: "decisions-changed" });
+  });
+
+  it("refuses a check that found unseen stale items when the confirmed decisions changed, and keeps the review as it was", () => {
+    const seen = recorded(input, "first", "second");
+    const now = apply(input, seen, { type: "clear", itemId: "second" }).decisions;
+    const result = reduceReviewDecisions(input, now, {
+      type: "recheck", confirmedDecisions: confirmed(seen), freshness: { stale: ["first"], current: [] },
+    });
+    expect(result).toEqual({ ok: false, reason: "decisions-changed" });
+    const kept = apply(input, seen, { type: "recheck", confirmedDecisions: confirmed(seen), freshness: { stale: ["first"], current: [] } });
+    expect(kept.decisions.state).toBe("open");
+    expect(kept.decisions.stale).toEqual(["first"]);
+  });
+
+  it("does not check a submit or accept-the-rest that carries no confirmation", () => {
+    const state = recorded(input);
+    expect(apply(input, state, { type: "accept-rest", decidedAt: later }).decisions.decisions).toHaveLength(3);
+    expect(apply(input, state, { type: "submit", submittedAt: later }).decisions.state).toBe("submitted");
+  });
+});
