@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostInfo } from "diffpanel";
 import type { ReviewClient, StoredReview } from "../lib/api";
 import { createHostClient, type HostClient } from "../settings/api";
+import Settings from "../settings/Settings.svelte";
 import { HostSession } from "../settings/session.svelte";
 import Shell from "../shell/Shell.svelte";
 import OpenIn from "./OpenIn.svelte";
@@ -158,6 +159,27 @@ describe("Open in", () => {
 });
 
 describe("Settings from a review", () => {
+  it("keeps Escape from reaching the review while allowing native dialog dismissal", async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const native = Object.getOwnPropertyDescriptor(prototype, "showModal");
+    Object.defineProperty(prototype, "showModal", {
+      configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+    });
+    const onWindowKey = vi.fn();
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      render(Settings, { session: hostSession({}), onclose: vi.fn() });
+      const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await fireEvent(screen.getByRole("button", { name: "Close Settings" }), escape);
+      expect(onWindowKey).not.toHaveBeenCalled();
+      expect(escape.defaultPrevented).toBe(false);
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+      if (native) Object.defineProperty(prototype, "showModal", native);
+      else Reflect.deleteProperty(prototype, "showModal");
+    }
+  });
+
   it("reads the saved editor preference after the rescan returns", async () => {
     const scan = pendingHostRead();
     let editor: HostInfo["currentEditor"] = "cursor";

@@ -34,7 +34,8 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={titleId} onclose={onclose}>
+<dialog bind:this={dialog} aria-labelledby={titleId} onclose={onclose}
+  onkeydown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
   <div class="sheet">
     <header class="row">
       <h2 class="grow" id={titleId}>Settings</h2>
