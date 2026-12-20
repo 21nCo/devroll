@@ -70,13 +70,13 @@ Use `list_reviews` to find a review whose `reviewId` you no longer have.
 
 ## 4. Summary and resolve
 
-The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item that is not yet `applied`, then read the review once more with `get_decisions`. Only if it is still `submitted` and every current decision is handled, post one line where the ask lives, using the `summary` from the decisions, for example:
+The review is done when `wait_for_decisions` reports it submitted (`state` is `submitted` in the decisions). Finish applying every decided item that is not yet `applied`, except an item held for a correction you could not reconcile (step 3): leave that item alone and report it where the ask lives. Then read the review once more with `get_decisions`. Only if it is still `submitted` and every current decision is handled, post one line where the ask lives, using the `summary` from the decisions, for example:
 
 ```
 Review submitted: 3 of 3 decided: 2 accept, 1 split.
 ```
 
-Add what you did about the items that matter (for example the custom action and the owner's comment on it). Then resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
+Add what you did about the items that matter (for example the custom action and the owner's comment on it). Do not resolve the ask while an item is held for an unreconciled correction. Resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
 
 ## Rules
 
