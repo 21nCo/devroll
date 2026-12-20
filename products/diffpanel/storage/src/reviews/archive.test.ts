@@ -210,13 +210,29 @@ describe("archiving reviews, reports and series", () => {
       expect(await store.unarchiveSeries(daily.id)).toEqual({ reviewIds: ["multi"] });
     });
 
-    it("keeps an archived series archived while a run is revised, and live once a run is live", async () => {
+    it("ends the series archive when a run is revised, until the series is archived again", async () => {
       await publishRuns();
       await store.archiveSeries(daily.id);
       await store.publish(reportReview("status-1", [{ series: daily, instanceDate: "2026-02-01" }], 2));
       // The revised run came back to the list, so the series is no longer archived through and through.
       expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
+      // Archived again on its own, after the series was: that is not the series archived as a whole.
       await store.archiveReview("status-1");
+      expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
+      await store.archiveSeries(daily.id);
+      expect(await store.listSeries(daily.id)).toMatchObject({ archivedBy: "owner" });
+    });
+
+    it("does not bring an old series archive back when a run published after it is archived", async () => {
+      await publishRuns();
+      await store.archiveSeries(daily.id);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await store.publish(reportReview("status-4", [{ series: daily, instanceDate: "2026-02-04" }]));
+      await store.archiveReview("status-4");
+      expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const before = await store.archiveSeries(daily.id);
+      expect(before.reviewIds).toHaveLength(4);
       expect(await store.listSeries(daily.id)).toMatchObject({ archivedBy: "owner" });
     });
 

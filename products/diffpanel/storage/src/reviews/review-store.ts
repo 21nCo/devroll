@@ -107,7 +107,7 @@ export interface SeriesInstances {
   title: string | null;
   /** Newest first. Archived instances are listed, marked as archived. */
   instances: SeriesInstance[];
-  /** Set while the series was archived as a whole and every run it holds is still archived. */
+  /** Set while the series is archived as a whole: every run it holds was archived with it, or before. */
   archivedAt?: string;
   archivedBy?: ArchivedBy;
 }
@@ -341,6 +341,14 @@ function decisionEvents(
   }
 }
 
+/**
+ * A series is archived as a whole while every run it holds was archived no later than its record: a run restored, or
+ * published or archived afterwards, ends it, so a stale record never brings back a series the owner did not archive.
+ */
+function archivedThrough(record: SeriesArchiveRow, runs: ReadonlyArray<Pick<ReviewRow, "archived_at">>): boolean {
+  return runs.length > 0 && runs.every((run) => run.archived_at !== null && run.archived_at <= record.archived_at);
+}
+
 /** The reviews that hold a current instance of the series. */
 async function seriesReviewIds(tx: TransactionAdapter, seriesId: string): Promise<string[]> {
   const held = await tx.findMany<SeriesRow>({ model: "series", where: [eq("series_id", seriesId)] });
@@ -500,8 +508,7 @@ export class ReviewStore {
         reviewId: row.review_id, itemId: row.item_id, title: row.item_title, date: row.instance_date,
         ...archiveOf(reviews.get(row.review_id)!),
       })),
-      // The record counts only while the series is archived through and through: a restored run or a new run ends it.
-      ...(archive && rows.length && rows.every((row) => reviews.get(row.review_id)!.archived_at !== null)
+      ...(archive && archivedThrough(archive, rows.map((row) => reviews.get(row.review_id)!))
         ? { archivedAt: archive.archived_at, archivedBy: archive.archived_by } : {}),
     };
   }
@@ -516,7 +523,7 @@ export class ReviewStore {
     if (!changed) await this.requireReview(reviewId);
   }
 
-  /** Brings an archived review back. If it belonged to an archived series, that series is no longer archived as a whole. */
+  /** Brings an archived review back. A series it belongs to is no longer archived as a whole. */
   unarchiveReview(reviewId: string): Promise<void> {
     return this.db.transaction(async (tx) => {
       requireWellFormedText(reviewId, "Review ID");
@@ -524,9 +531,6 @@ export class ReviewStore {
       const changed = await restoreReviews(tx, [eq("review_id", reviewId)]);
       if (!changed && !(await tx.count({ model: "reviews", where: [eq("review_id", reviewId)] }))) {
         throw new ReviewStoreError("review-not-found");
-      }
-      for (const { series_id } of await tx.findMany<SeriesRow>({ model: "series", where: [eq("review_id", reviewId)] })) {
-        await tx.delete({ model: "seriesArchive", where: [eq("series_id", series_id)] });
       }
     });
   }
@@ -541,8 +545,13 @@ export class ReviewStore {
       const reviewIds = await seriesReviewIds(tx, seriesId);
       if (!reviewIds.length) throw new ReviewStoreError("series-not-found");
       const archivedAt = new Date().toISOString();
-      // An archived series keeps the time it was first archived.
-      if (!(await tx.count({ model: "seriesArchive", where }))) {
+      // A series that is still archived through and through keeps the time it was archived; otherwise this archives it anew.
+      const held = await tx.findOne<SeriesArchiveRow>({ model: "seriesArchive", where });
+      const runs = await tx.findMany<ReviewRow>({
+        model: "reviews", where: [{ field: "review_id", operator: "in", value: reviewIds }], select: ["review_id", "archived_at"],
+      });
+      if (!held || !archivedThrough(held, runs)) {
+        await tx.delete({ model: "seriesArchive", where });
         await tx.create({ model: "seriesArchive", data: { series_id: seriesId, archived_at: archivedAt, archived_by: "owner" } });
       }
       await tx.updateMany({
