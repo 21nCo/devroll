@@ -7,6 +7,8 @@ import Settings from "../settings/Settings.svelte";
 import { HostSession } from "../settings/session.svelte";
 import Shell from "../shell/Shell.svelte";
 import OpenIn from "./OpenIn.svelte";
+import * as hostTools from "./model";
+import DiffBlock from "../evidence/DiffBlock.svelte";
 import { diffView, MAX_DIFF_LINES } from "../evidence/model";
 
 const checkout = "/work/Synthetic repo";
@@ -40,6 +42,10 @@ function pendingHostRead() {
   let finish!: (info: HostInfo) => void;
   const response = new Promise<HostInfo>((resolve) => { finish = resolve; });
   return { finish, response };
+}
+
+function patchFile(oldName: string, newName: string, start: number) {
+  return `diff --git ${oldName} ${newName}\n--- ${oldName}\n+++ ${newName}\n@@ -2 +${start} @@\n-old\n+new`;
 }
 
 afterEach(() => {
@@ -109,6 +115,135 @@ describe("Open in", () => {
     expect(diffView(`${patch}\n${quoted}`, MAX_DIFF_LINES, "./src/café.ts").openLine).toBe(10);
     const mnemonic = "--- i/src/main.ts\n+++ w/src/main.ts\n@@ -2 +7 @@\n-c\n+d";
     expect(diffView(mnemonic, MAX_DIFF_LINES, "src/main.ts").openLine).toBe(7);
+  });
+
+  it.each([
+    ["a/", "b/"], ["i/", "w/"], ["w/", "i/"], ["c/", "i/"], ["i/", "c/"],
+    ["c/", "w/"], ["w/", "c/"], ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"], ["", ""], ["./", "./"],
+  ])("matches only the named file with prefixes %j and %j", (oldPrefix, newPrefix) => {
+    const patch = [
+      patchFile(`${oldPrefix}src/first.ts`, `${newPrefix}src/first.ts`, 100),
+      patchFile(`${oldPrefix}src/second.ts`, `${newPrefix}src/second.ts`, 7),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "src/first.ts").openLine).toBe(100);
+    expect(diffView(patch, MAX_DIFF_LINES, "src/second.ts").openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "src/missing.ts").openLine).toBe(1);
+  });
+
+  it("decodes quoted mnemonic paths and preserves unprefixed directories", () => {
+    const patch = [
+      patchFile("w/src/first.ts", "w/src/first.ts", 100),
+      patchFile(String.raw`"i/src/caf\303\251 test.ts"`, String.raw`"w/src/caf\303\251 test.ts"`, 7),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "w/src/first.ts").openLine).toBe(100);
+    expect(diffView(patch, MAX_DIFF_LINES, "src/first.ts").openLine).toBe(1);
+    expect(diffView(patch, MAX_DIFF_LINES, "./src/café test.ts").openLine).toBe(7);
+  });
+
+  it.each([
+    ["i", "w"], ["w", "i"], ["c", "i"], ["i", "c"], ["c", "w"], ["w", "c"],
+  ])("keeps the directory when an unprefixed patch compares different %s/ and %s/ paths", (oldDir, newDir) => {
+    const destination = `${newDir}/after.ts`;
+    const patch = [
+      patchFile(`${oldDir}/before.ts`, destination, 7),
+      patchFile("after.ts", "after.ts", 100),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, destination).openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "after.ts").openLine).toBe(100);
+  });
+
+  it.each([
+    ["o", "w"], ["w", "o"], ["1", "2"], ["2", "1"],
+  ])("matches the destination of a %s/%s comparison between different filenames", (oldPrefix, newPrefix) => {
+    const patch = patchFile(`${oldPrefix}/before.ts`, `${newPrefix}/after.ts`, 7);
+    expect(diffView(patch, MAX_DIFF_LINES, "after.ts").openLine).toBe(7);
+  });
+
+  it("keeps literal paths in timestamped unified diff headers", () => {
+    const patch = "--- i/file.ts\t2026-12-20 12:00:00\n+++ w/file.ts\t2026-12-20 12:01:00\n@@ -7 +7 @@\n-old\n+new";
+    expect(diffView(patch, MAX_DIFF_LINES, "w/file.ts").openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(1);
+  });
+
+  it.each([
+    ["a/src/second.ts", "b/src/second.ts", "@@ -7 +7 @@\n-old\n+new"],
+    ["/dev/null", "b/src/second.ts", "@@ -0,0 +7 @@\n+new"],
+    ["a/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],
+  ])("matches standard paths in timestamped headers %s and %s", (oldName, newName, hunk) => {
+    const patch = [
+      patchFile("a/src/first.ts", "b/src/first.ts", 100),
+      `--- ${oldName}\t2026-12-20 12:00:00.000000000 +0000`,
+      `+++ ${newName}\t2026-12-20 12:01:00.000000000 +0000`,
+      hunk,
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "src/second.ts").openLine).toBe(7);
+  });
+
+  it.each([
+    ["a/file.ts", "b/file.ts", "b/file.ts", "@@ -7 +7 @@\n-old\n+new"],
+    ["/dev/null", "b/file.ts", "b/file.ts", "@@ -0,0 +7 @@\n+new"],
+    ["a/file.ts", "/dev/null", "a/file.ts", "@@ -8 +7,0 @@\n-old"],
+  ])("matches literal paths in timestamped headers %s and %s", (oldName, newName, path, hunk) => {
+    const patch = `--- ${oldName}\t2026-12-20 12:00:00\n+++ ${newName}\t2026-12-20 12:01:00\n${hunk}`;
+    expect(diffView(patch, MAX_DIFF_LINES, path).openLine).toBe(7);
+  });
+
+  it("uses the exact file hunk before an ambiguous header with timestamps", () => {
+    const patch = [
+      "--- a/file.ts\t2026-12-20 12:00:00\n+++ b/file.ts\t2026-12-20 12:01:00\n@@ -2 +100 @@\n-old\n+new",
+      patchFile("a/b/file.ts", "b/b/file.ts", 7),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "b/file.ts").openLine).toBe(7);
+  });
+
+  it("keeps literal paths when unified diff headers carry revision labels", () => {
+    const patch = "--- i/file.ts\t(revision 3)\n+++ w/file.ts\t(working copy)\n@@ -7 +7 @@\n-old\n+new";
+    expect(diffView(patch, MAX_DIFF_LINES, "w/file.ts").openLine).toBe(7);
+  });
+
+  it("strips mnemonic prefixes when Git terminates paths with spaces with a tab", () => {
+    const patch = patchFile("i/src/with spaces.ts", "w/src/with spaces.ts", 7).replace(/^(--- |\+\+\+ ).+$/gm, "$&\t");
+    expect(diffView(patch, MAX_DIFF_LINES, "src/with spaces.ts").openLine).toBe(7);
+  });
+
+  it.each([
+    ["c/src/second.ts", "w/src/second.ts", "/dev/null", "w/src/second.ts", "@@ -0,0 +7 @@\n+new"],
+    ["w/src/second.ts", "i/src/second.ts", "w/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],
+    ["w/src/second.ts", "w/src/second.ts", "w/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],
+  ])("uses the surviving file in a patch with headers %s and %s", (oldName, newName, oldPath, newPath, hunk) => {
+    const patch = [
+      patchFile("src/first.ts", "src/first.ts", 100),
+      `diff --git ${oldName} ${newName}\n--- ${oldPath}\n+++ ${newPath}\n${hunk}`,
+    ].join("\n");
+    const path = oldName === newName ? "w/src/second.ts" : "src/second.ts";
+    expect(diffView(patch, MAX_DIFF_LINES, path).openLine).toBe(7);
+  });
+
+  it("falls back to line one for a contradictory single-file header and keeps a headerless hunk", () => {
+    const patch = patchFile("a/src/other.ts", "b/src/other.ts", 100);
+    expect(diffView(patch, MAX_DIFF_LINES, "src/second.ts").openLine).toBe(1);
+    expect(diffView(patch.slice(patch.indexOf("\n") + 1), MAX_DIFF_LINES, "src/second.ts").openLine).toBe(1);
+    expect(diffView("@@ -2 +7 @@\n-old\n+new", MAX_DIFF_LINES, "src/second.ts").openLine).toBe(7);
+  });
+
+  it.each([["i", "w"], ["w", "i"]])("opens and copies the second file's line with %s/%s headers", async (oldPrefix, newPrefix) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const session = hostSession({});
+    await Promise.all([session.refreshHost(), session.refreshFolders()]);
+    vi.spyOn(hostTools, "getHostTools").mockReturnValue({
+      getSession: () => session, getBridge: () => undefined, openSettings: vi.fn(),
+    });
+    const file = "src/second.ts";
+    const patch = [
+      patchFile(`${oldPrefix}/src/first.ts`, `${newPrefix}/src/first.ts`, 100),
+      patchFile(`${oldPrefix}/${file}`, `${newPrefix}/${file}`, 7),
+    ].join("\n");
+    render(DiffBlock, { diff: { type: "diff", path: file, patch, repo: repository } });
+    expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
+      .toBe("cursor://file/work/Synthetic%20repo/src/second.ts:7");
+    await fireEvent.click(screen.getByText("Copy path and line"));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("src/second.ts:7");
   });
 
   it("uses the repository-relative rename destination in an unprefixed multi-file patch", () => {
