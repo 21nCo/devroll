@@ -520,6 +520,32 @@ describe("review loading", () => {
     return SUMMARIES.map((review) => review.reviewId === "open-newer" ? { ...review, revision } : review);
   }
 
+  /** The stored review one revision after the default one, as the daemon serves it after a publish. */
+  function revised(decided: string[] = [], options: { cursor?: number } = {}) {
+    const next = stored(decided, options);
+    next.request = { ...next.request, title: "Approve the revised sample plan", revision: 4 };
+    next.decisions.revision = 4;
+    return next;
+  }
+
+  type Fake = ReturnType<typeof fakeClient>;
+  /** Renders the routed review under fake timers, past its first load, and always restores real timers. */
+  async function underFakeTimers(first: StoredReview, run: (fake: Fake) => Promise<void>, options: { listed?: number; prepare?: (fake: Fake) => void } = {}) {
+    vi.useFakeTimers();
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(first);
+    options.prepare?.(fake);
+    if (options.listed !== undefined) vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(options.listed));
+    const { unmount } = render(Shell, { client: fake.client, now: NOW });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await run(fake);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  }
+
   it("keeps a filtered fold closed across equivalent dotted-I spellings", async () => {
     const entry = summary("sample-office", "İstanbul office", "submitted", at(9, 5), at(9, 6));
     render(ReviewSidebar, { reviews: [entry], now: NOW, onopen: vi.fn() });
@@ -566,18 +592,9 @@ describe("review loading", () => {
   });
 
   it("yields after one catch-up if the store keeps returning an older revision", async () => {
-    vi.useFakeTimers();
-    history.replaceState(null, "", reviewPath("open-newer"));
     const older = stored();
-    const fake = fakeClient(older);
     let reads = 0;
-    vi.mocked(fake.client.getReview).mockImplementation(async () => {
-      if (++reads > 9) throw new Error("Unexpected extra review request");
-      return older;
-    });
-    const { unmount } = render(Shell, { client: fake.client, now: NOW });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
+    await underFakeTimers(older, async (fake) => {
       expect(screen.getByRole("heading", { name: older.request.title })).toBeTruthy();
 
       vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
@@ -604,18 +621,18 @@ describe("review loading", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(fake.client.listReviews).toHaveBeenCalledTimes(3);
       expect(fake.client.getReview).toHaveBeenCalledTimes(9);
-    } finally {
-      unmount();
-      vi.useRealTimers();
-    }
+    }, {
+      prepare: (fake) => vi.mocked(fake.client.getReview).mockImplementation(async () => {
+        if (++reads > 9) throw new Error("Unexpected extra review request");
+        return older;
+      }),
+    });
   });
 
   it("keeps the draft and dismisses the old Submit sheet while a newer revision loads", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const older = stored(["one"]);
-    const newer = stored(["one"]);
-    newer.request = { ...newer.request, title: "Approve the revised sample plan", revision: 4 };
-    newer.decisions.revision = 4;
+    const newer = revised(["one"]);
     const fake = fakeClient(older);
     vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
     render(Shell, { client: { ...fake.client, applyDecision: vi.fn(async () => older.decisions) }, now: NOW });
@@ -639,13 +656,7 @@ describe("review loading", () => {
   });
 
   it("backs off to 30 seconds across successful snapshots until a stream goes live", async () => {
-    vi.useFakeTimers();
-    history.replaceState(null, "", reviewPath("open-newer"));
-    const fake = fakeClient(stored());
-    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
-    const { unmount } = render(Shell, { client: fake.client, now: NOW });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
+    await underFakeTimers(stored(), async (fake) => {
       for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
         fake.streams[index]!.onstatus("offline");
         await vi.advanceTimersByTimeAsync(delay - 1);
@@ -661,24 +672,13 @@ describe("review loading", () => {
       expect(fake.client.getReview).toHaveBeenCalledTimes(7);
       await vi.advanceTimersByTimeAsync(1);
       expect(fake.client.getReview).toHaveBeenCalledTimes(8);
-    } finally {
-      unmount();
-      vi.useRealTimers();
-    }
+    }, { listed: 3 });
   });
 
   it("loads a newly listed revision without interrupting a pending stream reconnect", async () => {
-    vi.useFakeTimers();
-    history.replaceState(null, "", reviewPath("open-newer"));
-    const fake = fakeClient(stored());
-    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
-    const { unmount } = render(Shell, { client: fake.client, now: NOW });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
+    await underFakeTimers(stored(), async (fake) => {
       fake.streams[0]!.onstatus("offline");
-      const newer = stored([], { cursor: 9 });
-      newer.request = { ...newer.request, title: "Approve the revised sample plan", revision: 4 };
-      newer.decisions.revision = 4;
+      const newer = revised([], { cursor: 9 });
       fake.set(newer);
       vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
       window.dispatchEvent(new Event("focus"));
@@ -688,20 +688,11 @@ describe("review loading", () => {
       expect(fake.streams).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
-    } finally {
-      unmount();
-      vi.useRealTimers();
-    }
+    }, { listed: 3 });
   });
 
   it("resets snapshot retry after a successful read on a stream that stays live", async () => {
-    vi.useFakeTimers();
-    history.replaceState(null, "", reviewPath("open-newer"));
-    const fake = fakeClient(stored());
-    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
-    const { unmount } = render(Shell, { client: fake.client, now: NOW });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
+    await underFakeTimers(stored(), async (fake) => {
       const stream = fake.streams[0]!;
       stream.onstatus("live");
       for (const sequence of [5, 6]) {
@@ -713,20 +704,11 @@ describe("review loading", () => {
         expect(screen.queryByRole("alert")).toBeNull();
       }
       expect(fake.streams).toHaveLength(1);
-    } finally {
-      unmount();
-      vi.useRealTimers();
-    }
+    }, { listed: 3 });
   });
 
   it("waits for a pending snapshot retry when a stream reconnect is due first", async () => {
-    vi.useFakeTimers();
-    history.replaceState(null, "", reviewPath("open-newer"));
-    const fake = fakeClient(stored());
-    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
-    const { unmount } = render(Shell, { client: fake.client, now: NOW });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
+    await underFakeTimers(stored(), async (fake) => {
       fake.streams[0]!.onstatus("offline");
       await vi.advanceTimersByTimeAsync(1_900);
       vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
@@ -738,17 +720,11 @@ describe("review loading", () => {
       expect(fake.client.getReview).toHaveBeenCalledTimes(3);
       expect(fake.streams).toHaveLength(1);
 
-      const newer = stored([], { cursor: 9 });
-      newer.request.revision = 4;
-      newer.decisions.revision = 4;
-      fake.set(newer);
+      fake.set(revised([], { cursor: 9 }));
       await vi.advanceTimersByTimeAsync(1);
       expect(fake.client.getReview).toHaveBeenCalledTimes(4);
       expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
-    } finally {
-      unmount();
-      vi.useRealTimers();
-    }
+    }, { listed: 3 });
   });
 
   it("shows a list 404 as an error and treats an individual review 404 as missing", async () => {
