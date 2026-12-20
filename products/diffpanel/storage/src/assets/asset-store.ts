@@ -9,6 +9,7 @@ import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetTy
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
 const STALE_TEMP_MS = 60 * 60 * 1000;
+const diffsInProgress = new Map<string, Promise<AssetDiff>>();
 
 export interface AssetRecord {
   ref: string;
@@ -122,7 +123,10 @@ export class AssetStore {
   }
 
   /** Stores an image from its bytes and returns its ref and record. */
-  async addBytes(bytes: Uint8Array): Promise<AddAssetResult> {
+  async addBytes(input: Uint8Array): Promise<AddAssetResult> {
+    if (input.length > MAX_ASSET_BYTES) throw tooLarge(input.length);
+    // A private copy, so a caller that reuses its buffer cannot change what is hashed, checked and written.
+    const bytes = new Uint8Array(input);
     const info = inspectImage(bytes);
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
@@ -141,9 +145,18 @@ export class AssetStore {
 
   /** Stores the image in a file. The size is read first so a file over the limit is never loaded. */
   async addFile(path: string): Promise<AddAssetResult> {
-    const size = (await stat(path)).size;
-    if (size > MAX_ASSET_BYTES) throw tooLarge(size);
-    return this.addBytes(await readFile(path));
+    const handle = await open(path, "r");
+    try {
+      const size = (await handle.stat()).size;
+      if (size > MAX_ASSET_BYTES) throw tooLarge(size);
+      // Read at most one byte past the limit, in case the file grew since it was measured.
+      const buffer = Buffer.alloc(MAX_ASSET_BYTES + 1);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead > MAX_ASSET_BYTES) throw tooLarge(bytesRead);
+      return await this.addBytes(buffer.subarray(0, bytesRead));
+    } finally {
+      await handle.close();
+    }
   }
 
   get(ref: string): AssetRecord | null {
@@ -164,6 +177,18 @@ export class AssetStore {
    * calls read the stored result.
    */
   async getDiff(beforeRef: string, afterRef: string): Promise<AssetDiff> {
+    parseRef(beforeRef);
+    parseRef(afterRef);
+    // Requests for the same pair in this process share one computation.
+    const key = `${this.databasePath}\0${beforeRef}\0${afterRef}`;
+    const running = diffsInProgress.get(key);
+    if (running) return running;
+    const started = this.getDiffOnce(beforeRef, afterRef).finally(() => diffsInProgress.delete(key));
+    diffsInProgress.set(key, started);
+    return started;
+  }
+
+  private async getDiffOnce(beforeRef: string, afterRef: string): Promise<AssetDiff> {
     const stored = this.findDiff(beforeRef, afterRef);
     if (stored && (await fileSize(stored.maskPath)) !== null) return { ...stored, reused: true };
 
@@ -234,6 +259,9 @@ export class AssetStore {
       } catch (error) {
         if ((await fileSize(path)) !== bytes.length) throw error;
       }
+      // The renamed entry must be on disk before a row names it.
+      await syncDirectory(dirname(path));
+      await syncDirectory(dirname(dirname(path)));
     } finally {
       await rm(temporaryPath, { force: true });
     }
@@ -246,6 +274,19 @@ export class AssetStore {
       const info = await stat(path).catch(() => null);
       if (info && Date.now() - info.mtimeMs > STALE_TEMP_MS) await rm(path, { force: true });
     }
+  }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  try {
+    const handle = await open(path, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Some platforms cannot open or flush a directory; the file itself was flushed.
   }
 }
 

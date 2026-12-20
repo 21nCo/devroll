@@ -1,8 +1,9 @@
 import { createRequire } from "node:module";
+import { inflateSync } from "node:zlib";
 import { PNG } from "pngjs";
 import jpeg from "jpeg-js";
 import { AssetError } from "./errors.js";
-import type { AssetType } from "./format.js";
+import { readPngParts, type AssetType } from "./format.js";
 
 const require = createRequire(import.meta.url);
 
@@ -32,11 +33,13 @@ export interface DiffResult {
 export function decodeImage(type: AssetType, bytes: Uint8Array): DecodedImage {
   try {
     if (type === "image/png") {
-      const png = PNG.sync.read(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      assertPngInflatesToItsSize(view);
+      const png = PNG.sync.read(view.subarray(0, readPngParts(view).end));
       return { width: png.width, height: png.height, data: png.data };
     }
     if (type === "image/jpeg") {
-      const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 100, maxMemoryUsageInMB: 1024 });
+      const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: MAX_DIFF_PIXELS / 1_000_000, maxMemoryUsageInMB: 1024 });
       return { width: image.width, height: image.height, data: image.data };
     }
     const { decode } = require("@cwasm/webp") as { decode(source: Uint8Array): DecodedImage };
@@ -46,6 +49,33 @@ export function decodeImage(type: AssetType, bytes: Uint8Array): DecodedImage {
     if (error instanceof AssetError) throw error;
     throw new AssetError("corrupt-image", `The image could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] as const;
+
+/**
+ * The decoder inflates a PNG without a bound, so a small file could grow without limit. Inflating the data here first,
+ * stopped at the size the header promises, keeps that from happening, and also finds data that is cut short.
+ */
+function assertPngInflatesToItsSize(view: Buffer): void {
+  const { width, height, bitDepth, colorType, interlaced, data } = readPngParts(view);
+  const bitsPerPixel = bitDepth * ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType] ?? 4);
+  const rowBytes = (columns: number) => 1 + Math.ceil((columns * bitsPerPixel) / 8);
+  let expected = 0;
+  if (interlaced) {
+    for (const [x, y, stepX, stepY] of ADAM7) {
+      const columns = Math.ceil((width - x) / stepX);
+      const rows = Math.ceil((height - y) / stepY);
+      if (columns > 0 && rows > 0) expected += rows * rowBytes(columns);
+    }
+  } else expected = height * rowBytes(width);
+  let inflated: Buffer;
+  try {
+    inflated = inflateSync(Buffer.concat(data), { maxOutputLength: expected });
+  } catch (error) {
+    throw new AssetError("corrupt-image", `The PNG data does not match its header: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (inflated.length !== expected) throw new AssetError("corrupt-image", "The PNG data is shorter than its header says.");
 }
 
 /** The pixel limit for a pair, from the size in their headers, so it is checked before anything is decoded. */

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
-import { crc32 } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssetError, AssetStore, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
 
@@ -36,6 +36,16 @@ function animatedPng(): Buffer {
   const still = png(2, 2);
   const split = 8 + 12 + 13;
   return Buffer.concat([still.subarray(0, split), chunk("acTL", Buffer.from([0, 0, 0, 2, 0, 0, 0, 0])), still.subarray(split)]);
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function ihdr(width: number, height: number, interlace = 0): Buffer {
+  const data = Buffer.alloc(13);
+  data.writeUInt32BE(width, 0);
+  data.writeUInt32BE(height, 4);
+  data.set([8, 0, 0, 0, interlace], 8);
+  return chunk("IHDR", data);
 }
 
 function riff(...chunks: Buffer[]): Buffer {
@@ -140,6 +150,21 @@ describe("assets store", () => {
       expect((await store.addBytes(png(2, 3))).asset.ref).toBe(added.asset.ref);
     });
 
+    it("stores the bytes it was given when the caller reuses its buffer while the add is pending", async () => {
+      const bytes = Buffer.from(png(4, 4));
+      const pending = store.addBytes(bytes);
+      bytes.fill(0);
+      const { asset } = await pending;
+      expect(await readFile(store.pathOf(asset.ref))).toEqual(png(4, 4));
+      expect(asset.ref).toBe((await store.addBytes(png(4, 4))).asset.ref);
+    });
+
+    it("rejects a file that grew past the limit after it was measured", async () => {
+      const path = join(home, "grown.png");
+      await writeFile(path, Buffer.concat([png(2, 2), Buffer.alloc(MAX_ASSET_BYTES + 100)]));
+      expect((await rejection(store.addFile(path))).code).toBe("too-large");
+    });
+
     it("keeps a record across reopening the library", async () => {
       const { asset } = await store.addBytes(png(2, 2));
       store.close();
@@ -214,6 +239,18 @@ describe("assets store", () => {
       ["an animated WebP", () => riff(
         webpChunk("VP8X", Buffer.from([0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0])), webpChunk("ANIM", Buffer.alloc(6)),
       ), "animated"],
+      ["a UTF-16 SVG with a byte-order mark", () => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>', "utf16le")]), "svg"],
+      ["a PNG with a second header chunk", () => {
+        const still = png(2, 2);
+        return Buffer.concat([still.subarray(0, 33), ihdr(9000, 9000), still.subarray(33)]);
+      }, "corrupt-image"],
+      ["a JPEG with two frame headers", () => {
+        const bytes = jpegImage(2, 2);
+        const at = bytes.indexOf(Buffer.from([0xff, 0xc0]));
+        const frame = bytes.subarray(at, at + 2 + bytes.readUInt16BE(at + 2));
+        return Buffer.concat([bytes.subarray(0, at), frame, frame, bytes.subarray(at + frame.length)]);
+      }, "corrupt-image"],
+      ["a WebP with a canvas header and no image", () => riff(webpChunk("VP8X", Buffer.alloc(10))), "corrupt-image"],
       ["a truncated PNG", () => png(4, 4).subarray(0, 40), "corrupt-image"],
       ["a PNG with a damaged chunk", () => { const bytes = png(4, 4); bytes.writeUInt8(bytes.readUInt8(20) ^ 0xff, 20); return bytes; }, "corrupt-image"],
       ["a truncated WebP", () => WEBP_1X1.subarray(0, 20), "corrupt-image"],
@@ -329,6 +366,29 @@ describe("assets store", () => {
       expect(rows("asset_diffs")).toBe(1);
       expect(await files(join(store.assetsPath, "diffs"))).toHaveLength(1);
       expect(await readdir(join(store.assetsPath, "tmp"))).toEqual([]);
+    });
+
+    it("diffs a PNG that has bytes after its end chunk", async () => {
+      const [before, after] = await pair(Buffer.concat([png(2, 2), Buffer.alloc(64)]), png(2, 2, [200, 0, 0, 255]));
+      expect(await store.getDiff(before, after)).toMatchObject({ changedPixels: 4, score: 1 });
+    });
+
+    it("stops a PNG that inflates past the size its header gives before the decoder sees it", async () => {
+      const bomb = Buffer.concat([PNG_SIGNATURE, ihdr(1, 1, 1), chunk("IDAT", deflateSync(Buffer.alloc(64 * 1024 * 1024))), chunk("IEND", Buffer.alloc(0))]);
+      const [before, after] = await pair(bomb, png(1, 1));
+      expect((await rejection(store.getDiff(before, after))).code).toBe("corrupt-image");
+      const short = Buffer.concat([PNG_SIGNATURE, ihdr(4, 4), chunk("IDAT", deflateSync(Buffer.alloc(3))), chunk("IEND", Buffer.alloc(0))]);
+      expect((await rejection(store.getDiff((await store.addBytes(short)).asset.ref, after))).code).toBe("corrupt-image");
+    });
+
+    it("computes a pair once when it is asked for together", async () => {
+      let writes = 0;
+      store.close();
+      store = await open({ beforeRename: () => { writes += 1; } });
+      const [before, after] = await pair(patched(4, 4, 0), patched(4, 4, 8));
+      writes = 0;
+      await Promise.all(Array.from({ length: 6 }, () => store.getDiff(before, after)));
+      expect(writes).toBe(1);
     });
 
     it("keeps an image too big to diff but names the pixel limit when asked to diff it", async () => {
