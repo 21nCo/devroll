@@ -11,7 +11,7 @@ import {
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
 import { defaultDiffpanelHome } from "../paths.js";
-import { initializeReviewSchema, migrateReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
+import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
 export type StoredDecisionResult =
@@ -21,6 +21,11 @@ export type StoredDecisionResult =
     })
   | Extract<ReviewDecisionResult, { ok: false }>;
 export type ReviewProgressStatus = "working" | "applied";
+export type ArchivedBy = "owner" | "auto";
+/** The ages, in days, that the auto-archive setting offers besides never. */
+export const AUTO_ARCHIVE_DAYS = [14, 30, 90] as const;
+export type AutoArchiveDays = (typeof AUTO_ARCHIVE_DAYS)[number];
+const DAY_MS = 86_400_000;
 
 export interface ReviewProgress {
   itemId: string;
@@ -78,6 +83,9 @@ export interface StoredReviewSummary {
   /** The series of the review's first report instance (by item ID), with that instance's date. Absent when it holds none. */
   series?: { id: string; title: string };
   instanceDate?: string;
+  /** Set while the review is archived. An archived review is hidden from the default list and otherwise unchanged. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
 }
 
 /** One dated instance of a report series, in the review that holds it. */
@@ -88,18 +96,41 @@ export interface SeriesInstance {
   title: string;
   /** The instance date, YYYY-MM-DD. */
   date: string;
+  /** Set while the review that holds the instance is archived. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
 }
 
 export interface SeriesInstances {
   id: string;
   /** The title the newest instance gives the series, or null when the library holds no instance of it. */
   title: string | null;
-  /** Newest first. */
+  /** Newest first. Archived instances are listed, marked as archived. */
   instances: SeriesInstance[];
+  /** Set while the series is archived as a whole: dropped when one of its runs is restored or a new run is published. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
+}
+
+export interface ListReviewsOptions {
+  /** Include archived reviews. Default false. */
+  includeArchived?: boolean;
+}
+
+export interface AutoArchiveOptions {
+  /** Archive items that were done at least this many days ago; null is Never. Default 30. */
+  olderThanDays?: AutoArchiveDays | null;
+  /** The clock of the pass. */
+  now?: Date;
+}
+
+export interface AutoArchiveResult {
+  /** The reviews this pass moved, by review ID. A review that another pass moved first is not listed. */
+  archivedReviewIds: string[];
 }
 
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
-  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict";
+  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict" | "series-not-found";
 
 export class ReviewStoreError extends Error {
   constructor(readonly code: ReviewStoreErrorCode, message: string = code) {
@@ -119,6 +150,16 @@ interface ReviewRow {
   decision_items: number | null;
   /** The revision the count was written for. */
   decision_items_revision: number | null;
+  archived_at: string | null;
+  archived_by: ArchivedBy | null;
+  /** When the owner last restored the review; the auto pass counts the age of a restored review from then. */
+  restored_at: string | null;
+}
+
+interface SeriesArchiveRow {
+  series_id: string;
+  archived_at: string;
+  archived_by: ArchivedBy;
 }
 
 interface SeriesRow {
@@ -164,7 +205,7 @@ const decisionOperations = new Set<StoredDecisionOperation["type"]>([
 ]);
 const newestEvent = [{ field: "sequence", direction: "desc" }] as const;
 
-function eq(field: string, value: string | number): WhereClause {
+function eq(field: string, value: string | number | null): WhereClause {
   return { field, operator: "eq", value };
 }
 
@@ -180,6 +221,10 @@ function requireWellFormedText(value: string, field: string): void {
 
 function toReply(row: ReplyRow): ReviewReply {
   return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
+}
+
+function archiveOf(row: { archived_at: string | null; archived_by: ArchivedBy | null }) {
+  return row.archived_at === null ? {} : { archivedAt: row.archived_at, archivedBy: row.archived_by ?? undefined };
 }
 
 function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series" | "instanceDate"> {
@@ -212,6 +257,8 @@ async function indexSeries(tx: TransactionAdapter, request: ReviewRequest): Prom
       throw new ReviewStoreError("invalid-input", `Series ID must encode to at most ${MAX_ENCODED_SERIES_ID} characters in a URL`);
     }
     if (instanceDate === undefined) continue;
+    // A new run makes an archived series live again.
+    await tx.delete({ model: "seriesArchive", where: [eq("series_id", series.id)] });
     const day = [eq("series_id", series.id), eq("instance_date", instanceDate)];
     const held = await tx.findOne<SeriesRow>({ model: "series", where: day });
     if (held) {
@@ -296,6 +343,26 @@ function decisionEvents(
   }
 }
 
+/** The reviews that hold a current instance of the series. */
+async function seriesReviewIds(tx: TransactionAdapter, seriesId: string): Promise<string[]> {
+  const held = await tx.findMany<SeriesRow>({ model: "series", where: [eq("series_id", seriesId)] });
+  if (!held.length) return [];
+  const reviews = await tx.findMany<ReviewRow>({
+    model: "reviews", where: [{ field: "review_id", operator: "in", value: held.map((row) => row.review_id) }],
+    select: ["review_id", "revision"],
+  });
+  return currentSeriesRows(held, new Map(reviews.map((review) => [review.review_id, review.revision])))
+    .map((row) => row.review_id).sort();
+}
+
+/** Restores the archived reviews that match, and notes the restore so the auto pass does not take them straight back. */
+function restoreReviews(tx: TransactionAdapter, where: WhereClause[]): Promise<number> {
+  return tx.updateMany({
+    model: "reviews", where: [...where, { field: "archived_at", operator: "ne", value: null }],
+    data: { archived_at: null, archived_by: null, restored_at: new Date().toISOString() },
+  });
+}
+
 /** Local review library. The daemon owns writes and drains pending operations before closing it. */
 export class ReviewStore {
   private constructor(readonly databasePath: string, private readonly db: Adapter) {}
@@ -310,8 +377,7 @@ export class ReviewStore {
     const kysely = new Kysely({ dialect: new SqliteDialect({ database }) });
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
-      await initializeReviewSchema(db);
-      migrateReviewSchema(database);
+      initializeReviewSchema(database);
       return new ReviewStore(databasePath, db);
     } catch (error) {
       await db.close();
@@ -375,11 +441,11 @@ export class ReviewStore {
     });
   }
 
-  async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
+  async listReviews(state?: ReviewDecisions["state"], { includeArchived = false }: ListReviewsOptions = {}): Promise<StoredReviewSummary[]> {
     // One snapshot: a publish between the two reads must not pair a review with another revision's instance.
     const { rows, instances } = await this.db.transaction(async (tx) => {
       const reviews = await tx.findMany<ReviewRow>({
-        model: "reviews", where: state ? [eq("state", state)] : [],
+        model: "reviews", where: [...(state ? [eq("state", state)] : []), ...(includeArchived ? [] : [eq("archived_at", null)])],
         orderBy: [{ field: "review_id", direction: "asc" }],
       });
       const held = await tx.findMany<SeriesRow>({ model: "series", where: [], orderBy: [{ field: "item_id", direction: "desc" }] });
@@ -398,31 +464,156 @@ export class ReviewStore {
       .map(({ row }) => ({
         reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
         createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: row.decision_items ?? 0,
-        ...seriesOf(instances.get(row.review_id)),
+        ...seriesOf(instances.get(row.review_id)), ...archiveOf(row),
       }));
   }
 
   /** The instances of a report series that the library holds, newest first. */
   async listSeries(seriesId: string): Promise<SeriesInstances> {
     requireWellFormedText(seriesId, "Series ID");
-    const rows = await this.db.transaction(async (tx) => {
+    const { rows, reviews, archive } = await this.db.transaction(async (tx) => {
       const held = await tx.findMany<SeriesRow>({
         model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
       });
       // One read of every review's revision, not one lookup per edition: a daily series holds one review per day.
-      const reviews = new Map<string, number>();
+      const reviews = new Map<string, ReviewRow>();
       if (held.length) {
-        for (const review of await tx.findMany<ReviewRow>({ model: "reviews", where: [], select: ["review_id", "revision"] })) {
-          reviews.set(review.review_id, review.revision);
-        }
+        for (const review of await tx.findMany<ReviewRow>({
+          model: "reviews", where: [], select: ["review_id", "revision", "archived_at", "archived_by"],
+        })) reviews.set(review.review_id, review);
       }
-      return currentSeriesRows(held, reviews);
+      const archive = await tx.findOne<SeriesArchiveRow>({ model: "seriesArchive", where: [eq("series_id", seriesId)] });
+      return {
+        rows: currentSeriesRows(held, new Map([...reviews].map(([id, { revision }]) => [id, revision]))), reviews, archive,
+      };
     });
     return {
       id: seriesId,
       title: rows[0]?.series_title ?? null,
-      instances: rows.map((row) => ({ reviewId: row.review_id, itemId: row.item_id, title: row.item_title, date: row.instance_date })),
+      instances: rows.map((row) => ({
+        reviewId: row.review_id, itemId: row.item_id, title: row.item_title, date: row.instance_date,
+        ...archiveOf(reviews.get(row.review_id)!),
+      })),
+      ...(archive ? { archivedAt: archive.archived_at, archivedBy: archive.archived_by } : {}),
     };
+  }
+
+  /** Hides a review, a report or a report set from the default list. Nothing is deleted; archiving an archived review changes nothing. */
+  async archiveReview(reviewId: string): Promise<void> {
+    requireWellFormedText(reviewId, "Review ID");
+    const changed = await this.db.updateMany({
+      model: "reviews", where: [eq("review_id", reviewId), eq("archived_at", null)],
+      data: { archived_at: new Date().toISOString(), archived_by: "owner" },
+    });
+    if (!changed) await this.requireReview(reviewId);
+  }
+
+  /** Brings an archived review back. If it belonged to an archived series, that series is no longer archived as a whole. */
+  unarchiveReview(reviewId: string): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      requireWellFormedText(reviewId, "Review ID");
+      // The write comes first so the transaction holds the database's write lock before it reads.
+      const changed = await restoreReviews(tx, [eq("review_id", reviewId)]);
+      if (!changed && !(await tx.count({ model: "reviews", where: [eq("review_id", reviewId)] }))) {
+        throw new ReviewStoreError("review-not-found");
+      }
+      for (const { series_id } of await tx.findMany<SeriesRow>({ model: "series", where: [eq("review_id", reviewId)] })) {
+        await tx.delete({ model: "seriesArchive", where: [eq("series_id", series_id)] });
+      }
+    });
+  }
+
+  /** Archives every run of a series and records the series as archived. All of it or none. */
+  archiveSeries(seriesId: string): Promise<{ reviewIds: string[] }> {
+    requireWellFormedText(seriesId, "Series ID");
+    return this.db.transaction(async (tx) => {
+      const where = [eq("series_id", seriesId)];
+      // The write comes first so the transaction holds the database's write lock before it reads.
+      await tx.delete({ model: "seriesArchive", where });
+      const reviewIds = await seriesReviewIds(tx, seriesId);
+      if (!reviewIds.length) throw new ReviewStoreError("series-not-found");
+      const archivedAt = new Date().toISOString();
+      await tx.create({ model: "seriesArchive", data: { series_id: seriesId, archived_at: archivedAt, archived_by: "owner" } });
+      await tx.updateMany({
+        model: "reviews", where: [{ field: "review_id", operator: "in", value: reviewIds }, eq("archived_at", null)],
+        data: { archived_at: archivedAt, archived_by: "owner" },
+      });
+      return { reviewIds };
+    });
+  }
+
+  /** Brings every run of a series back and drops the series record. */
+  unarchiveSeries(seriesId: string): Promise<{ reviewIds: string[] }> {
+    requireWellFormedText(seriesId, "Series ID");
+    return this.db.transaction(async (tx) => {
+      // The write comes first so the transaction holds the database's write lock before it reads.
+      await tx.delete({ model: "seriesArchive", where: [eq("series_id", seriesId)] });
+      const reviewIds = await seriesReviewIds(tx, seriesId);
+      if (!reviewIds.length) throw new ReviewStoreError("series-not-found");
+      await restoreReviews(tx, [{ field: "review_id", operator: "in", value: reviewIds }]);
+      return { reviewIds };
+    });
+  }
+
+  /**
+   * Archives what is done and older than the setting: submitted reviews, and reports and report sets that are all read.
+   * Open reviews and unread reports never move. A review the owner restored counts its age from the restore.
+   * Every review moves in its own single statement that holds only while the facts it was chosen on still hold, so a pass
+   * that two processes run at once gives one result, and a pass that stops partway leaves whole reviews for the next to finish.
+   */
+  async autoArchive({ olderThanDays = 30, now = new Date() }: AutoArchiveOptions = {}): Promise<AutoArchiveResult> {
+    if (olderThanDays !== null && !AUTO_ARCHIVE_DAYS.includes(olderThanDays)) {
+      throw new ReviewStoreError("invalid-input", "Auto-archive age must be 14, 30 or 90 days, or null for never");
+    }
+    if (olderThanDays === null) return { archivedReviewIds: [] };
+    const cutoff = now.getTime() - olderThanDays * DAY_MS;
+    const archivedReviewIds: string[] = [];
+    for (const { row, guard } of await this.autoArchiveCandidates(cutoff)) {
+      const changed = await this.db.updateMany({
+        model: "reviews", where: [eq("review_id", row.review_id), eq("revision", row.revision), eq("archived_at", null),
+          eq("restored_at", row.restored_at), ...guard],
+        data: { archived_at: now.toISOString(), archived_by: "auto" },
+      });
+      if (changed) archivedReviewIds.push(row.review_id);
+    }
+    return { archivedReviewIds };
+  }
+
+  private autoArchiveCandidates(cutoff: number): Promise<Array<{ row: ReviewRow; guard: WhereClause[] }>> {
+    return this.db.transaction(async (tx) => {
+      const candidates: Array<{ row: ReviewRow; guard: WhereClause[] }> = [];
+      const rows = await tx.findMany<ReviewRow>({
+        model: "reviews", where: [eq("archived_at", null)], orderBy: [{ field: "review_id", direction: "asc" }],
+      });
+      for (const row of rows) {
+        let doneAt: number | undefined;
+        let guard: WhereClause[];
+        if ((row.decision_items ?? 0) > 0) {
+          if (row.state === "submitted" && row.submitted_at !== null) doneAt = Date.parse(row.submitted_at);
+          guard = [eq("state", "submitted"), eq("submitted_at", row.submitted_at)];
+        } else {
+          // Report items are the only read-only kind. A review holding any other item is not a report, whatever its stored count.
+          const stored = await readRevision(tx, row.review_id, row.revision);
+          const receipts = stored?.decisions.reports ?? [];
+          if (stored && receipts.length && stored.request.items.every((item) => !isDecisionItem(item)) &&
+              receipts.every((receipt) => receipt.readAt !== undefined)) {
+            doneAt = Math.max(...receipts.map((receipt) => Date.parse(receipt.readAt!)));
+          }
+          guard = [eq("state", row.state)];
+        }
+        const restoredAt = row.restored_at === null ? 0 : Date.parse(row.restored_at);
+        if (doneAt !== undefined && Number.isFinite(doneAt) && Number.isFinite(restoredAt) && Math.max(doneAt, restoredAt) < cutoff) {
+          candidates.push({ row, guard });
+        }
+      }
+      return candidates;
+    });
+  }
+
+  private async requireReview(reviewId: string): Promise<void> {
+    if (!(await this.db.count({ model: "reviews", where: [eq("review_id", reviewId)] }))) {
+      throw new ReviewStoreError("review-not-found");
+    }
   }
 
   getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {
