@@ -57,57 +57,67 @@ describe("releasing an item held for an unreconciled correction", () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  async function ok(name: string, args: Body = {}): Promise<Body> {
+  /** An agent tool call that must succeed. */
+  const agent = async (name: string, args: Body = {}): Promise<Body> => {
     const result = await client.callTool({ name, arguments: args }) as CallToolResult;
     expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
     return result.structuredContent as Body;
-  }
+  };
 
-  async function owner(action: string, body: Body): Promise<void> {
+  /** The owner acting in the review page: decide, change, submit or reopen. */
+  const owner = async (action: string, body: Body = {}): Promise<void> => {
     const response = await fetch(`${daemon.url}/api/reviews/${reviewId}/${action}`, {
       method: "POST",
       headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
       body: JSON.stringify({ revision: 1, ...body }),
     });
     expect(response.status, await response.clone().text()).toBeLessThan(300);
-  }
+  };
 
-  it("lets a thread reply release a held item in a submitted review, and the summary then posts", async () => {
-    await ok("publish_review", { request });
+  const progressOf = async () => (await agent("get_decisions", { reviewId })).progress as Body[];
+
+  it("releases a held item in a submitted review when the owner changes the decision, and the summary then posts", async () => {
+    await agent("publish_review", { request });
     await owner("decide", { itemId: "nightly", actionId: "move" });
-    const first = await ok("wait_for_decisions", { reviewId });
-    // The agent acts on the first decision, then the owner changes it and submits before the agent reconciles.
-    await ok("mark_working", { reviewId, itemId: "nightly", note: "Moving the job." });
-    await ok("mark_applied", { reviewId, itemId: "nightly" });
+    const first = await agent("wait_for_decisions", { reviewId });
+    await agent("mark_working", { reviewId, itemId: "nightly", note: "Moving the job." });
+    await agent("mark_applied", { reviewId, itemId: "nightly" });
+    expect(await progressOf()).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+
+    // The owner changes the decision after the move and submits: the agent cannot undo the move, so the item is held.
     await owner("change", { itemId: "nightly", actionId: "later", comment: "Keep the old queue until next week." });
-    await owner("submit", {});
-    const held = await ok("wait_for_decisions", { reviewId, cursor: first.cursor, timeoutSeconds: 5 });
+    await owner("submit");
+    const held = await agent("wait_for_decisions", { reviewId, cursor: first.cursor, timeoutSeconds: 5 });
     expect(held.events.map((event: Body) => event.kind)).toEqual(expect.arrayContaining(["changed", "submitted"]));
-    expect(held.decisions.state).toBe("submitted");
-    // The move cannot be undone here, so the item stays held: no summary, no resolved ask.
-    expect(held.replies).toEqual([]);
+    expect(held.decisions).toMatchObject({ state: "submitted", decisions: [{ itemId: "nightly", actionId: "later" }] });
+    expect(held.progress).toEqual([]);
 
-    // The owner's answer in the item's thread does not end the wait; only a fresh read shows it.
-    await owner("replies", { itemId: "nightly", text: "Leave the job where it is, and report the new queue." });
-    const quiet = await ok("wait_for_decisions", { reviewId, cursor: held.cursor, timeoutSeconds: 1 });
-    expect(quiet.outcome).toBe("timeout");
-    expect(quiet.events).toEqual([]);
-    const released = await ok("get_decisions", { reviewId });
-    expect(released.replies).toMatchObject([{ itemId: "nightly", text: "Leave the job where it is, and report the new queue." }]);
+    // The agent's own reply is not an answer: it wakes nothing and releases nothing.
+    await agent("reply", { reviewId, itemId: "nightly", text: "The job already moved; holding this item." });
+    const quiet = await agent("wait_for_decisions", { reviewId, cursor: held.cursor, timeoutSeconds: 1 });
+    expect(quiet).toMatchObject({ outcome: "timeout", events: [] });
+    expect(await progressOf()).toEqual([]);
 
-    // On release the agent finishes the item, and the review is still submitted, so the summary posts.
-    await ok("mark_working", { reviewId, itemId: "nightly", note: "Reconciled with the owner's reply." });
-    await ok("mark_applied", { reviewId, itemId: "nightly" });
-    const final = await ok("get_decisions", { reviewId });
+    // The owner reopens the review and changes the decision to match the result. The agent reads it, completes the
+    // item without repeating the move, and the review, submitted again, has its summary.
+    await owner("reopen");
+    await owner("change", { itemId: "nightly", actionId: "move", comment: "Leave the job on the new queue." });
+    const released = await agent("wait_for_decisions", { reviewId, cursor: quiet.cursor, timeoutSeconds: 5 });
+    expect(released.events.map((event: Body) => event.kind)).toContain("changed");
+    expect((await agent("get_decisions", { reviewId })).decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "move" }]);
+    await agent("mark_applied", { reviewId, itemId: "nightly" });
+    await owner("submit");
+    const final = await agent("get_decisions", { reviewId });
     expect(final.decisions.state).toBe("submitted");
-    expect(`Review submitted: ${final.decisions.summary}`).toBe("Review submitted: 1 of 1 decided: 1 delay.");
+    expect(final.progress).toMatchObject([{ itemId: "nightly", status: "applied" }]);
+    expect(`Review submitted: ${final.decisions.summary}`).toBe("Review submitted: 1 of 1 decided: 1 move.");
   });
 
   it("tells agents how a hold is released and what supplies a confirmed copy", () => {
-    expect(skill).toMatch(/releases the hold by changing the decision, by a `reply` in the item's thread, or by an answer where the ask lives/);
-    expect(skill).toMatch(/A thread `reply` does not end `wait_for_decisions`, so while an item is held call `get_decisions` after each `timeout` and read its `replies`/);
-    expect(skill).toMatch(/Once the item is handled and the review is still `submitted`, post the summary/);
-    expect(skill).toMatch(/the publisher's receipt holds only `reviewId`, `revision` and `snapshot`, so it supplies the snapshot to compare, never the request/);
+    expect(skill).toMatch(/releases the hold by changing the decision again \(a `changed` event; a submitted review must be reopened first\) or by an answer where the ask lives/);
+    expect(skill).toMatch(/Your own `reply` is never an answer, and the owner cannot post one/);
+    expect(skill).toMatch(/When every held item is released and handled, read `get_decisions` again and, if the review is still `submitted` and no item is held, post the summary/);
+    expect(skill).toMatch(/the publish result carries identifiers and the `snapshot`, never the request, so it supplies the snapshot to compare/);
     expect(skill).not.toMatch(/from your own publish or from the publisher's receipt/);
   });
 });
