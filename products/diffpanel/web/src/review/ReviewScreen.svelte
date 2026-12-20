@@ -32,7 +32,7 @@
     onreload: () => void;
     navigation?: ItemNavigation;
     /** Absent when this page cannot export: the report footer then has no Export button. */
-    onexport?: (reportId: string) => void;
+    onexport?: (opener: HTMLElement) => void;
     /** The ID of the report on screen, for the export sheet; undefined while a decision is. */
     shownReport?: string;
   } = $props();
@@ -297,7 +297,7 @@
           {back}
           navigate={(link, from) => void follow(link, from)}
           {decisionControls}
-          onexport={onexport && (() => onexport(report.id))}
+          {onexport}
           receiptControls={reportClient && { receipt: receipts.get(report.id), busy: reportBusy, locked: reportLocked, onchange: changeReport }}
         />
         {#if readFailure?.itemId === report.id && readFailure.revision === review.request.revision && !receipts.get(report.id)?.readAt}

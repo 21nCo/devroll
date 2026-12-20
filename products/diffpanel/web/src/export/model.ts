@@ -85,10 +85,14 @@ export interface ExportFiles {
   json: string;
 }
 
-/** A name part that is safe in a file name; one that had to change ends with a hash of the original, so two IDs never share a file. */
-function namePart(text: string, max: number, fallback: string): string {
+/**
+ * A name part that is safe in a file name. One that had to change, holds a capital (a case-insensitive file system
+ * would read "Weekly" and "weekly" as one file) or, for the review part, holds "-r<digits>" (which would read as
+ * the revision) ends with a hash of the original, so two IDs never share a file.
+ */
+function namePart(text: string, max: number, fallback: string, review = false): string {
   const clean = text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, max).replace(/-+$/, "");
-  if (clean === text) return clean;
+  if (clean === text && !/[A-Z]/.test(text) && !(review && /-r\d/.test(text))) return clean;
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
   return `${clean || fallback}~${hash.toString(16).padStart(8, "0")}`;
@@ -100,7 +104,7 @@ function namePart(text: string, max: number, fallback: string): string {
  */
 export function exportFiles({ request, reportId, revisioned }: Pick<ExportInput, "request" | "reportId" | "revisioned">): ExportFiles {
   if (revisioned) {
-    const stem = `${namePart(request.reviewId, 48, "review") || "review"}-r${request.revision}${reportId === undefined ? "" : `-${namePart(reportId, 40, "report")}`}`;
+    const stem = `${namePart(request.reviewId, 48, "review", true) || "review"}-r${request.revision}${reportId === undefined ? "" : `-${namePart(reportId, 40, "report")}`}`;
     return { html: `${stem}.html`, json: `${stem}.json` };
   }
   const clean = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, 80);

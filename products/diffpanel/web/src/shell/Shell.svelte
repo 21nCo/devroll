@@ -94,18 +94,18 @@
   let json = $state(false);
   /** The report on screen, as the review screen reports it. */
   let shownReport = $state<string>();
-  let exporting = $state<{ initial: ExportChoice; opener: Element | null } | null>(null);
+  let exporting = $state<{ initial: ExportChoice; opener: HTMLElement } | null>(null);
   let barHeight = $state(56);
 
   /** Opens the export sheet, and brings focus back to what opened it when it closes. */
-  function openExport(initial: ExportChoice) {
-    exporting = { initial, opener: document.activeElement };
+  function openExport(initial: ExportChoice, opener: HTMLElement) {
+    exporting = { initial, opener };
   }
   function closeExport() {
     const opener = exporting?.opener;
     exporting = null;
     void tick().then(() => {
-      if (opener instanceof HTMLElement && opener.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+      if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
     });
   }
 
@@ -532,7 +532,7 @@
             {#snippet actions()}
               {#key shown.request.reviewId}
                 <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
-                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && (() => openExport("review"))} onupdate={applied} onreload={() => reload()} />
+                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()} />
               {/key}
             {/snippet}
           </ReviewHeader>
@@ -543,7 +543,7 @@
             <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
               navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
               onreload={() => reload()} onupdate={applied} bind:shownReport
-              onexport={client.writeExport && (() => openExport("report"))} />
+              onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}
           {#if exporting && client.writeExport}
             <ExportSheet review={shown} client={{ writeExport: client.writeExport.bind(client) }} reportId={shownReport} initial={exporting.initial} onclose={closeExport} />

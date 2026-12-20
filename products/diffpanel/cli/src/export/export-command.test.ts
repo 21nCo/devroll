@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { writeExport } from "./export.js";
+import { ExportError, rendererFrom, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
 import { clock, decisionId, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
 
@@ -173,5 +173,21 @@ describe("writing an export", () => {
     };
     await expect(writeExport(built("new"), directory, fs)).rejects.toThrow("no space");
     expect(await readdir(directory)).toEqual([]);
+  });
+});
+
+describe("loading the renderer", () => {
+  it("says the renderer is not built when render.js is missing", async () => {
+    const load = rendererFrom(join(home, "no-web"));
+    await expect(load()).rejects.toMatchObject({ code: "renderer-missing" });
+    await expect(load()).rejects.toBeInstanceOf(ExportError);
+  });
+
+  it("reports another missing module as what it is, not as a build to run", async () => {
+    await mkdir(join(home, "web", "export"), { recursive: true });
+    await writeFile(join(home, "web", "export", "render.js"), 'import "./gone.js";\nexport const renderExport = () => ({});\n');
+    const failure = await rendererFrom(join(home, "web"))().catch((error: unknown) => error);
+    expect(failure).not.toBeInstanceOf(ExportError);
+    expect((failure as Error).message).toContain("gone.js");
   });
 });

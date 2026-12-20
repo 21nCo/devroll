@@ -61,19 +61,19 @@ describe("the Export sheet from the review header", () => {
     expect(link(dialog, /Download JSON/).getAttribute("download")).toBe(files.json);
     expect(dialog.textContent).toContain("5 reports, 3 decisions");
     // A decision is on screen, so there is no report to choose instead of the whole review.
-    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).queryByRole("group", { name: "What to export" })).toBeNull();
   });
 
   it("offers this report as the other scope when a report is on screen, and the files follow the choice", async () => {
     open(reviewPath(ID, { itemId: "build-health" }));
     await fireEvent.click(await screen.findByRole("button", { name: /^Export$/ }));
     const dialog = await sheet();
-    const scope = within(dialog).getByRole("radiogroup", { name: "What to export" });
-    expect(within(scope).getByRole("radio", { name: /Whole review/ }).getAttribute("aria-checked")).toBe("true");
+    const scope = within(dialog).getByRole("group", { name: "What to export" });
+    expect(within(scope).getByRole("button", { name: /Whole review/ }).getAttribute("aria-pressed")).toBe("true");
     expect(link(dialog, /Download HTML/).getAttribute("href")).toBe(exportUrl(ID, 1, "html"));
 
-    await fireEvent.click(within(scope).getByRole("radio", { name: /This report/ }));
-    expect(within(scope).getByRole("radio", { name: /This report/ }).getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(within(scope).getByRole("button", { name: /This report/ }));
+    expect(within(scope).getByRole("button", { name: /This report/ }).getAttribute("aria-pressed")).toBe("true");
     expect(within(dialog).getByTestId("html-name").textContent).toBe(`${ID}-r1-build-health.html`);
     expect(link(dialog, /Download HTML/).getAttribute("href")).toBe(exportUrl(ID, 1, "html", "build-health"));
     expect(link(dialog, /Download JSON/).getAttribute("href")).toBe(exportUrl(ID, 1, "json", "build-health"));
@@ -96,6 +96,17 @@ describe("the Export sheet from the review header", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Export" })).toBeNull());
   });
 
+  it("puts focus back on the button that was clicked, even when the browser did not focus it", async () => {
+    open(reviewPath(ID, { itemId: "build-health" }));
+    const json = await screen.findByRole("button", { name: /JSON/ });
+    const footer = await screen.findByRole("button", { name: /Export this report/ });
+    // Safari does not focus a button on a mouse click: something else keeps focus.
+    json.focus();
+    await fireEvent.click(footer);
+    await fireEvent.keyDown(await sheet(), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(footer));
+  });
+
   it("is not offered by a page that cannot write exports", async () => {
     open(reviewPath(ID, { itemId: DECISION.id }), bundle, null);
     await screen.findByRole("button", { name: /JSON/ });
@@ -106,7 +117,7 @@ describe("the Export sheet from the review header", () => {
     open(reviewPath(vite.reviewId), vite);
     await fireEvent.click(await screen.findByRole("button", { name: /^Export$/ }));
     const dialog = await sheet();
-    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).queryByRole("group", { name: "What to export" })).toBeNull();
     expect(within(dialog).getByTestId("html-name").textContent).toBe(`${vite.reviewId}-r${vite.revision}.html`);
   });
 });
@@ -116,11 +127,11 @@ describe("the Export sheet from a report's footer", () => {
     open(reviewPath(ID, { itemId: "build-health" }));
     await fireEvent.click(await screen.findByRole("button", { name: /Export this report/ }));
     const dialog = await sheet();
-    expect(within(dialog).getByRole("radio", { name: /This report/ }).getAttribute("aria-checked")).toBe("true");
+    expect(within(dialog).getByRole("button", { name: /This report/ }).getAttribute("aria-pressed")).toBe("true");
     expect(within(dialog).getByTestId("html-name").textContent).toBe(`${ID}-r1-build-health.html`);
     expect(link(dialog, /Download HTML/).getAttribute("href")).toBe(exportUrl(ID, 1, "html", "build-health"));
     // The owner can still take the whole review.
-    await fireEvent.click(within(dialog).getByRole("radio", { name: /Whole review/ }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
     expect(link(dialog, /Download HTML/).getAttribute("href")).toBe(exportUrl(ID, 1, "html"));
   });
 
@@ -144,11 +155,28 @@ describe("saving to the exports folder", () => {
     expect(done.textContent).toContain(`${ID}-r1.json`);
 
     // Another scope is another export: what was written says nothing about it.
-    await fireEvent.click(within(dialog).getByRole("radio", { name: /This report/ }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
     expect(within(dialog).queryByTestId("written")).toBeNull();
     await fireEvent.click(within(dialog).getByRole("button", { name: /Save to the exports folder/ }));
     await within(dialog).findByTestId("written");
     expect(writeExport).toHaveBeenLastCalledWith(ID, 1, "build-health");
+  });
+
+  it("shows a save only for the scope it was asked for, even when it answers after the scope changed", async () => {
+    let answer!: (value: ExportWritten) => void;
+    const writeExport = vi.fn<ExportClient["writeExport"]>(() => new Promise((resolve) => { answer = resolve; }));
+    open(reviewPath(ID, { itemId: "build-health" }), bundle, writeExport);
+    await fireEvent.click(await screen.findByRole("button", { name: /^Export$/ }));
+    const dialog = await sheet();
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Save to the exports folder/ }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
+    answer(written());
+    await waitFor(() => expect(writeExport).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    // The whole-review files were written; the sheet shows the report, which was not.
+    expect(within(dialog).queryByTestId("written")).toBeNull();
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
+    expect(within(await screen.findByRole("dialog", { name: "Export" })).getByTestId("written").textContent).toContain(`${ID}-r1.html`);
   });
 
   it("shows why a write failed, and lets the owner try again", async () => {

@@ -19,7 +19,7 @@
     reportWriting?: boolean;
     onjson: () => void;
     /** Absent when this page cannot export: no Export button shows. */
-    onexport?: () => void;
+    onexport?: (opener: HTMLElement) => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
     /** The review changed under the page: load it again. */
@@ -244,7 +244,7 @@
     <Icon name="braces" size={14} /> JSON
   </button>
   {#if onexport}
-    <button type="button" class="btn ghost sm" data-export-toggle aria-haspopup="dialog" onclick={onexport} title="Save the review, or one report, as a self-contained HTML file and its JSON source">
+    <button type="button" class="btn ghost sm" data-export-toggle aria-haspopup="dialog" onclick={(event) => onexport(event.currentTarget)} title="Save the review, or one report, as a self-contained HTML file and its JSON source">
       <Icon name="send" size={13} /> Export
     </button>
   {/if}

@@ -24,28 +24,25 @@
   const plan = $derived(exportPlan(review, choice, reportId));
 
   let sheet: HTMLElement | undefined = $state();
-  onMount(() => sheet?.querySelector<HTMLElement>('[aria-checked="true"], a[href]')?.focus());
+  onMount(() => sheet?.querySelector<HTMLElement>('[aria-pressed="true"], a[href]')?.focus());
 
   let busy = $state(false);
-  let error = $state<string | null>(null);
-  let written = $state<ExportWritten | null>(null);
-
-  // A written export is for the scope it was made for; choosing the other scope starts over.
-  function choose(next: ExportChoice) {
-    picked = next;
-    written = null;
-    error = null;
-  }
+  // What a save answered, with the revision and report it was asked for: it shows only while those are what the
+  // sheet shows, so a save still in flight when the scope or the revision changes never reads as the new one.
+  const target = $derived(`${revision}/${plan.reportId ?? ""}`);
+  let outcome = $state<{ target: string; written?: ExportWritten; error?: string } | null>(null);
+  const written = $derived(outcome?.target === target ? outcome.written : undefined);
+  const error = $derived(outcome?.target === target ? outcome.error : undefined);
 
   async function save() {
     if (busy) return;
     busy = true;
-    error = null;
+    const asked = target;
+    outcome = null;
     try {
-      written = await client.writeExport(reviewId, revision, plan.reportId);
+      outcome = { target: asked, written: await client.writeExport(reviewId, revision, plan.reportId) };
     } catch (failure) {
-      written = null;
-      error = failure instanceof Error ? failure.message : String(failure);
+      outcome = { target: asked, error: failure instanceof Error ? failure.message : String(failure) };
     } finally {
       busy = false;
     }
@@ -84,11 +81,11 @@
   </div>
 
   {#if choosable}
-    <div class="seg" role="radiogroup" aria-label="What to export">
-      <button type="button" role="radio" aria-checked={choice === "review"} class:on={choice === "review"} onclick={() => choose("review")}>
+    <div class="seg" role="group" aria-label="What to export">
+      <button type="button" aria-pressed={choice === "review"} class:on={choice === "review"} onclick={() => (picked = "review")}>
         Whole review <span class="faint">{plural(exportPlan(review, "review").reports, "report")}, {plural(exportPlan(review, "review").decisions, "decision")}</span>
       </button>
-      <button type="button" role="radio" aria-checked={choice === "report"} class:on={choice === "report"} onclick={() => choose("report")}>
+      <button type="button" aria-pressed={choice === "report"} class:on={choice === "report"} onclick={() => (picked = "report")}>
         This report <span class="faint">{report?.title}</span>
       </button>
     </div>

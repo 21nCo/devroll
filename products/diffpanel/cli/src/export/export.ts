@@ -41,11 +41,13 @@ export class ExportError extends Error {
 /** Loads the renderer from a built review app folder (`dist/web`), once, when the first export needs it. */
 export function rendererFrom(webDirectory: string): () => Promise<ExportRenderer> {
   let loaded: Promise<ExportRenderer> | undefined;
-  return () => loaded ??= import(pathToFileURL(join(webDirectory, "export", "render.js")).href).then(
+  const renderPath = join(webDirectory, "export", "render.js");
+  return () => loaded ??= import(pathToFileURL(renderPath).href).then(
     (module: ExportRenderer) => module,
     (error: NodeJS.ErrnoException) => {
       loaded = undefined;
-      if (error.code === "ERR_MODULE_NOT_FOUND") {
+      // Only when render.js itself is missing: one of its own imports being gone is another failure, and says so.
+      if (error.code === "ERR_MODULE_NOT_FOUND" && error.message.startsWith(`Cannot find module '${renderPath}'`)) {
         throw new ExportError("renderer-missing", "The export renderer is not built. Run `pnpm --filter @diffpanel/web build` and build this package again.");
       }
       throw error;
@@ -111,8 +113,10 @@ export interface WrittenExport {
 
 /**
  * Writes both files into `directory` (made when missing). Each is written under a temporary name in the same folder and
- * renamed into place, so an earlier export of the same revision is replaced whole or not at all, and a failed write
- * leaves no partial file behind.
+ * renamed into place, so an earlier export of the same revision is replaced file by file, never half written, and a
+ * failed write leaves no temporary file behind. The two renames are not one step: if the process stops between them,
+ * or two exports of one target overlap, the page may sit beside the source of another export of the same revision;
+ * each file is still whole and valid.
  */
 export async function writeExport(
   built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },

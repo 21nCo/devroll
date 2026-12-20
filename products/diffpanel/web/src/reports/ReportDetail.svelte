@@ -21,7 +21,7 @@
     receiptControls?: ReceiptControls;
     decisionControls?: RenderContext["decisionControls"];
     /** App mode: opens the export sheet for this report. */
-    onexport?: () => void;
+    onexport?: (opener: HTMLElement) => void;
     /** Export mode: whether the file holds an item; links to other items stay text. */
     includes?: RenderContext["includes"];
     /** Export mode: the decisions at export time. */
@@ -94,7 +94,7 @@
       <span class="row"><Icon name="info" size={13} /> No decision needed.{#if receiptControls?.receipt?.readAt} Marked read.{/if}</span>
       <span class="actions">
       {#if onexport}
-        <button type="button" class="btn sm ghost" title="Save this report as a self-contained HTML file and its JSON source" onclick={onexport}><Icon name="send" size={13} /> Export this report</button>
+        <button type="button" class="btn sm ghost" title="Save this report as a self-contained HTML file and its JSON source" onclick={(event) => onexport(event.currentTarget)}><Icon name="send" size={13} /> Export this report</button>
       {/if}
       {#if receiptControls}
         <button
