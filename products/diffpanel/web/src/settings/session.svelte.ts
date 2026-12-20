@@ -196,6 +196,8 @@ export class HostSession {
     }
     this.#folderVersion += 1;
     this.repositories = current;
+    // The daemon rejects relative folders and dot-dot segments, so such an input can't have been the one it stored.
+    if (!folder.startsWith("/") || folder.split("/").includes("..")) throw new Error("The folder was not saved. Try again.");
     const entry = current.find((candidate) => candidate.repository.toLowerCase() === repository.toLowerCase());
     if (entry?.source !== "set" || entry.folder === null || normalizedFolder(entry.folder) !== normalizedFolder(folder)) {
       throw new Error("The folder was not saved. Try again.");

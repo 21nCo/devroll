@@ -6,11 +6,13 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
     checkingBasis?: boolean;
+    /** A repository folder save is in flight, so a Submit could be checked against the old checkout. */
+    folderSaving?: boolean;
     onrecheck?: () => Promise<void> | undefined;
     /** The JSON drawer is open. */
     json: boolean;
@@ -34,7 +36,7 @@
   let busy = $state(false);
   let checking = $state(false);
   let checkFailed = $state(false);
-  const submitBlocked = $derived(busy || submitting || reportWriting);
+  const submitBlocked = $derived(busy || submitting || reportWriting || folderSaving);
   let error = $state<string | null>(null);
   /** The error is a refusal because the review changed. */
   let conflicted = false;

@@ -57,10 +57,13 @@
     void session.setEditor(id);
   }
 
+  // Repositories match without regard to case, so a list that spells the name differently keeps the edit open.
+  const repoKey = (repository: string) => repository.toLowerCase();
+
   async function edit(entry: RepositoryFolder) {
     if (session.folderSaving) return;
     saveError = null;
-    editing = entry.repository;
+    editing = repoKey(entry.repository);
     folder = entry.folder ?? "";
     await tick();
     folderInput?.focus();
@@ -140,20 +143,20 @@
       {/if}
       {#if session.repositories || repositories.length}
         <ul>
-          {#each repositories as entry (entry.repository)}
+          {#each repositories as entry (repoKey(entry.repository))}
             <li>
               <div class="row">
                 <div class="repo grow">
                   <span class="mono">{entry.repository}</span>
                   <span class="xs muted">{entry.folder ?? "Not found"}</span>
                 </div>
-                {#if session.canSetFolder && editing !== entry.repository}
+                {#if session.canSetFolder && editing !== repoKey(entry.repository)}
                   <button type="button" class="btn ghost sm edit-folder" aria-label={`${entry.folder ? "Change" : "Set"} folder for ${entry.repository}`} aria-disabled={session.folderSaving || undefined} onclick={() => edit(entry)}>
                     {entry.folder ? "Change" : "Set"}
                   </button>
                 {/if}
               </div>
-              {#if editing === entry.repository}
+              {#if editing === repoKey(entry.repository)}
                 <form class="folder-form" onsubmit={(event) => save(event, entry.repository)}>
                   <label class="repo xs">Folder for {entry.repository}
                     <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderSaving}

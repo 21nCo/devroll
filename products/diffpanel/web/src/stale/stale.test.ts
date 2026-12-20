@@ -393,7 +393,7 @@ describe("repository folder changes during a review", () => {
     const failedChecks = new Set<number>();
     const folderWrites: string[] = [];
     const submitted: string[][] = [];
-    const behavior: { saveReply?: "lost" | { status: number; message: string }; saveReplyGate?: Promise<void>; submit?: Promise<void>; unreadable?: boolean } = {};
+    const behavior: { saveReply?: "lost" | { status: number; message: string }; saveReplyGate?: Promise<void>; submit?: Promise<void>; unreadable?: boolean; listGate?: Promise<void>; listName?: string } = {};
     const staleFor = (entry: RepositoryFolder) => {
       const stale = entry.folder && (options.staleAnyCheckout || entry.source === "set") ? ["code"] : [];
       return lateStale && entry.folder ? [...stale, "late"] : stale;
@@ -415,7 +415,8 @@ describe("repository folder changes during a review", () => {
       if (input === "/api/settings") return Response.json({ editor: null });
       if (input === "/api/repositories") {
         if (behavior.unreadable) throw new TypeError("Failed to fetch");
-        return Response.json({ repositories: [folder] });
+        await behavior.listGate;
+        return Response.json({ repositories: [{ ...folder, repository: behavior.listName ?? folder.repository }] });
       }
       if (input === "/api/repositories/folder") {
         const next = JSON.parse(String(init?.body)).folder as string;
@@ -705,5 +706,52 @@ describe("repository folder changes during a review", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     settings = within(screen.getByRole("dialog", { name: "Settings" }));
     expect(await settings.findByText(oldFolder)).toBeTruthy();
+  });
+  it("holds Submit while a folder save is in flight", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    await decide();
+    const reply = gate();
+    daemon.behavior.saveReplyGate = reply.pending;
+    const submit = screen.getByRole("button", { name: /^Submit/ });
+    expect(submit.getAttribute("aria-disabled")).toBeNull();
+
+    const settings = await openFolderEditor("Change");
+    await saveFolder(settings, newFolder);
+    await waitFor(() => expect(daemon.folderWrites).toEqual([newFolder]));
+    await closeSettings(settings);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
+    await fireEvent.click(submit);
+    expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
+
+    reply.release();
+    await waitFor(() => expect(submit.getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("does not take a relative folder for the saved one when the reply is lost", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    daemon.behavior.saveReply = "lost";
+
+    const settings = await openFolderEditor("Change");
+    daemon.behavior.unreadable = false;
+    await saveFolder(settings, "work/new-checkout");
+    expect((await settings.findByRole("alert")).textContent).toContain("The folder was not saved.");
+    expect(settings.getByRole<HTMLInputElement>("textbox", { name: /^Folder for/ }).value).toBe("work/new-checkout");
+  });
+
+  it("keeps an open folder edit when the host list spells the repository with different case", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    const list = gate();
+    daemon.behavior.listGate = list.pending;
+    daemon.behavior.listName = "Example/Sample";
+
+    const settings = await openFolderEditor("Change");
+    await fireEvent.input(settings.getByRole("textbox", { name: /^Folder for/ }), { target: { value: "/work/draft" } });
+    list.release();
+    await settings.findByText("Example/Sample", { exact: false }).catch(() => undefined);
+    await waitFor(() => expect(daemon.checked).toEqual([oldFolder]));
+    expect(settings.getByRole<HTMLInputElement>("textbox", { name: /^Folder for/ }).value).toBe("/work/draft");
   });
 });
