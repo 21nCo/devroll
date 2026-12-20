@@ -141,6 +141,25 @@ describe("Open in", () => {
   });
 
   it.each([
+    ["i", "w"], ["w", "i"], ["c", "i"], ["i", "c"], ["c", "w"], ["w", "c"],
+  ])("keeps the directory when an unprefixed patch compares different %s/ and %s/ paths", (oldDir, newDir) => {
+    const destination = `${newDir}/after.ts`;
+    const patch = [
+      patchFile(`${oldDir}/before.ts`, destination, 7),
+      patchFile("after.ts", "after.ts", 100),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, destination).openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "after.ts").openLine).toBe(100);
+  });
+
+  it.each([
+    ["o", "w"], ["w", "o"], ["1", "2"], ["2", "1"],
+  ])("matches the destination of a %s/%s comparison between different filenames", (oldPrefix, newPrefix) => {
+    const patch = patchFile(`${oldPrefix}/before.ts`, `${newPrefix}/after.ts`, 7);
+    expect(diffView(patch, MAX_DIFF_LINES, "after.ts").openLine).toBe(7);
+  });
+
+  it.each([
     ["c/src/second.ts", "w/src/second.ts", "/dev/null", "w/src/second.ts", "@@ -0,0 +7 @@\n+new"],
     ["w/src/second.ts", "i/src/second.ts", "w/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],
     ["w/src/second.ts", "w/src/second.ts", "w/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],

@@ -113,9 +113,12 @@ const GIT_PATH_ESCAPES: Record<string, number> = {
   '"': 34, "\\": 92, a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
 };
 
+const GIT_CROSS_PATH_PREFIX_PAIRS = [
+  ["a/", "b/"], ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
+] as const;
 const GIT_PREFIX_PAIRS = [
-  ["a/", "b/"], ["i/", "w/"], ["w/", "i/"], ["c/", "i/"], ["i/", "c/"],
-  ["c/", "w/"], ["w/", "c/"], ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
+  ...GIT_CROSS_PATH_PREFIX_PAIRS,
+  ["i/", "w/"], ["w/", "i/"], ["c/", "i/"], ["i/", "c/"], ["c/", "w/"], ["w/", "c/"],
 ] as const;
 
 function decodePatchPath(path: string): string | null {
@@ -161,7 +164,9 @@ function patchPath(oldHeader: string, newHeader: string, gitPaths: string | unde
       gitPaths === `${quote}${oldPrefix}${tail} ${quote}${newPrefix}${tail}`);
     return prefixed || path.startsWith(deleted ? "a/" : "b/") ? path.slice(2) : path;
   }
-  const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
+  // Index, worktree and commit comparisons use the same filename unless rename or copy metadata names it.
+  const pairs = oldPath.slice(2) === newPath.slice(2) ? GIT_PREFIX_PAIRS : GIT_CROSS_PATH_PREFIX_PAIRS;
+  const prefixed = pairs.some(([oldPrefix, newPrefix]) =>
     oldPath.startsWith(oldPrefix) && newPath.startsWith(newPrefix));
   return prefixed ? newPath.slice(2) : newPath;
 }
