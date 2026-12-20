@@ -88,7 +88,7 @@ export const screenshotsSchema = z.strictObject({
   id: text,
   title: text,
   caption: text.optional(),
-  for: z.strictObject({ items: z.array(text).min(1) }).superRefine((target, ctx) => {
+  for: z.strictObject({ items: z.array(text).min(1).meta({ uniqueItems: true }) }).superRefine((target, ctx) => {
     const seen = new Set<string>();
     target.items.forEach((id, index) => {
       if (seen.has(id)) ctx.addIssue({ code: "custom", path: ["items", index], message: "Duplicate item id" });

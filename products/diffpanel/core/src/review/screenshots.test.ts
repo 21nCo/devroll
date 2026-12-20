@@ -131,6 +131,7 @@ describe("screenshots on a decision item", () => {
     expect(check(request([block([shot("one")])]))).toBe(true);
     expect(check(request([block([shot("one", { before: null, after: null })])]))).toBe(false);
     expect(check(request([block([shot("one", { before: null })])]))).toBe(true);
+    expect(check(request([block([shot("one")], { for: { items: ["item-1", "item-1"] } })]))).toBe(false);
   });
 });
 
