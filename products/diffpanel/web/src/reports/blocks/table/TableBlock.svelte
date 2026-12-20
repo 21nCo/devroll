@@ -82,7 +82,8 @@
         </tr>
       </thead>
       <tbody>
-        {#each rows as row (row)}
+        <!-- Row ids are unique in a report. Keying by id keeps a linked row, and the focus on it, through a reload. -->
+        {#each rows as row (row.id ?? row)}
           <tr
             class="tone-{row.tone ?? 'none'}"
             class:linked={row.link !== undefined}

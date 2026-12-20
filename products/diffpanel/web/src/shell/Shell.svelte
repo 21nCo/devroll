@@ -367,7 +367,8 @@
       } else {
         itemReturn = null;
       }
-      history.pushState({ diffpanelItemReturn: itemReturn }, "", path);
+      // History state is structured-cloned, which rejects a reactive proxy: store a plain copy.
+      history.pushState({ diffpanelItemReturn: itemReturn && { ...itemReturn } }, "", path);
     }
     showRoute({ kind: "review", reviewId, item: destination });
   }
