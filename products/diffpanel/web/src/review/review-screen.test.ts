@@ -384,7 +384,7 @@ describe("decision bar", () => {
     expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
     await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
     await waitFor(() => expect(count("decided")).toBe("0"));
-    expect(box().value).toBe("");
+    expect(box().value).toBe("Saved while away.");
   });
 
   it("leaves focus in the comment box when the owner types while a clear is sent", async () => {
@@ -733,6 +733,31 @@ describe("decision bar and list edge cases", () => {
     } finally {
       Element.prototype.getBoundingClientRect = original;
     }
+  });
+
+  it("keeps the stored comment in the box after clearing the decision", async () => {
+    const base = decide(stored(), "one", "rework", 3, "Needs the second case.");
+    renderScreen(base, fakeDaemon(base).client);
+    await fireEvent.click(row("one"));
+    expect(box().value).toBe("Needs the second case.");
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(count("decided")).toBe("0"));
+    expect(box().value).toBe("Needs the second case.");
+    // The action that needs a comment can be chosen again without retyping it.
+    await fireEvent.click(action("Rework"));
+    await waitFor(() => expect(count("decided")).toBe("1"));
+  });
+
+  it("does not keep a seeded comment when the clear is refused", async () => {
+    const base = decide(stored(), "one", "ship", 3, "Stored words.");
+    const { client } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    vi.mocked(client.applyDecision).mockRejectedValueOnce(new ApiError(500, "Disk full"));
+    await fireEvent.click(within(bar()).getByRole("button", { name: "Clear decision" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not save: Disk full"));
+    expect(box().value).toBe("Stored words.");
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull();
   });
 
   it("numbers an item by its place in the list, which follows the groups", async () => {

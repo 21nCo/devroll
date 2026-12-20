@@ -210,11 +210,16 @@
     // The comment this change saves: once the snapshot shows it stored, the box shows the stored comment again,
     // unless the owner typed on while it was being sent.
     const sent = next.type === "clear" ? null : next.comment ?? "";
+    // Clearing a decision empties the box that showed its stored comment. Seed the draft with that comment first, so
+    // an action that needs a comment does not have to be retyped.
+    const seeded = next.type === "clear" && !drafts.has(next.itemId) ? decided.get(next.itemId)?.comment ?? null : null;
+    if (seeded) setDraft(next.itemId, seeded);
     try {
       const answer = await client.applyDecision(reviewId, revision, next);
       if (sent !== null) settling = new Map(settling).set(next.itemId, sent);
       onupdate(answer);
     } catch (failure) {
+      if (seeded && drafts.get(next.itemId)?.text === seeded) setDraft(next.itemId, null);
       const conflict = isConflict(failure);
       setError(next.itemId, {
         message: conflict
