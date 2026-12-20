@@ -10,6 +10,7 @@
   import { HostSession } from "../settings/session.svelte";
   import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
+  import { standaloneReport } from "../reports/standalone/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
@@ -461,7 +462,7 @@
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+              <SubmitActions review={shown} client={standaloneReport(shown.request) ? undefined : decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
                 {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
             {/key}
           {/snippet}
@@ -487,7 +488,7 @@
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
-        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open") ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
+        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
       </div>
     {:else}
       <div class="empty"><h1>Page not found</h1><p class="muted sm"><a href="/" onclick={(event) => { event.preventDefault(); navigate(null); }}>Open the review list</a></p></div>

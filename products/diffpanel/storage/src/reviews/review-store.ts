@@ -6,7 +6,7 @@ import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/d
 import Database from "better-sqlite3";
 import {
   canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, reportReceiptsForRequest,
-  validateReviewRequest, type ReportReceiptEvent,
+  isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
@@ -67,6 +67,8 @@ export interface StoredReviewSummary {
   state: ReviewDecisions["state"];
   createdAt: string;
   submittedAt: string | null;
+  /** How many items of the current revision ask for a decision; a review with none is read, not decided. */
+  decisionItems: number;
 }
 
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
@@ -282,21 +284,31 @@ export class ReviewStore {
     });
   }
 
-  async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
-    const rows = await this.db.findMany<ReviewRow>({
-      model: "reviews", where: state ? [eq("state", state)] : [],
-      orderBy: [{ field: "review_id", direction: "asc" }],
+  listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
+    return this.db.transaction(async (tx) => {
+      const rows = await tx.findMany<ReviewRow>({
+        model: "reviews", where: state ? [eq("state", state)] : [],
+        orderBy: [{ field: "review_id", direction: "asc" }],
+      });
+      const sorted = rows.map((row) => ({
+        row,
+        milliseconds: Date.parse(row.created_at),
+        // Keep precision beyond milliseconds and treat equivalent fractional spellings as ties.
+        fraction: (row.created_at.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, ""),
+      })).sort((a, b) => b.milliseconds - a.milliseconds || b.fraction.localeCompare(a.fraction));
+      const summaries: StoredReviewSummary[] = [];
+      for (const { row } of sorted) {
+        const revision = await tx.findOne<Pick<RevisionRow, "request_json">>({
+          model: "revisions", where: revisionWhere(row.review_id, row.revision), select: ["request_json"],
+        });
+        const { items } = JSON.parse(revision?.request_json ?? '{"items":[]}') as Pick<ReviewRequest, "items">;
+        summaries.push({
+          reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
+          createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: items.filter(isDecisionItem).length,
+        });
+      }
+      return summaries;
     });
-    return rows.map((row) => ({
-      row,
-      milliseconds: Date.parse(row.created_at),
-      // Keep precision beyond milliseconds and treat equivalent fractional spellings as ties.
-      fraction: (row.created_at.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, ""),
-    })).sort((a, b) => b.milliseconds - a.milliseconds || b.fraction.localeCompare(a.fraction))
-      .map(({ row }) => ({
-        reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
-        createdAt: row.created_at, submittedAt: row.submitted_at,
-      }));
   }
 
   getReview(reviewId: string, revision?: number): Promise<StoredDecisionReview | null> {

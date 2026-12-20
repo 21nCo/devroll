@@ -9,6 +9,8 @@ export interface ReviewSummary {
   state: "open" | "submitted";
   createdAt: string;
   submittedAt: string | null;
+  /** How many items ask for a decision. Absent from an older daemon. */
+  decisionItems?: number;
   url: string;
   apiUrl: string;
 }

@@ -8,6 +8,7 @@
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import { isReportItem, revealAnchor } from "../reports/model";
   import BackChip from "../reports/nav/BackChip.svelte";
+  import { standaloneReport } from "../reports/standalone/model";
   import type { ItemNavigation } from "../reports/nav/model";
   import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
@@ -40,6 +41,8 @@
   const locked = $derived(!client || reportLocked);
 
   const reports = $derived(review.request.items.filter(isReportItem));
+  /** A standalone report opens full width: no list, no report strip, nothing to submit. */
+  const standalone = $derived(!!standaloneReport(review.request));
   const receipts = $derived(new Map(review.decisions.reports?.map((receipt) => [receipt.itemId, receipt])));
 
   /** The first open item, otherwise the first item; a review without decision items opens on its first report. */
@@ -249,11 +252,13 @@
 {#if review.request.visuals?.length}
   <RoadmapBand {review} {selected} onpick={(itemId) => pick(itemId, true)} />
 {/if}
-{#if reports.length}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
-<div class="split">
-  <div class="listpane">
-    <ItemList {review} {reports} {receipts} {selected} bind:filter onpick={pick} onreportpick={pickReport} />
-  </div>
+{#if reports.length && !standalone}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
+<div class="split" class:standalone>
+  {#if !standalone}
+    <div class="listpane">
+      <ItemList {review} {reports} {receipts} {selected} bind:filter onpick={pick} onreportpick={pickReport} />
+    </div>
+  {/if}
   <div class="detailpane" bind:this={pane}>
     {#if missingDestination}
       <div class="missing-item">
@@ -308,6 +313,7 @@
   /* The layout follows the width the shell leaves beside its sidebar, not the window's. */
   .frame { container-type: inline-size; }
   .split { --pin-top: var(--dp-bar-height, 56px); display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; border-top: 1px solid var(--dp-border); }
+  .split.standalone { grid-template-columns: minmax(0, 1fr); }
   .listpane { position: sticky; top: var(--pin-top); height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; border-right: 1px solid var(--dp-border); }
   .listpane > :global(*) { flex: 1; min-height: 0; }
   .detailpane { min-width: 0; min-height: calc(100vh - var(--pin-top)); display: flex; flex-direction: column; padding: 18px 24px 0; }

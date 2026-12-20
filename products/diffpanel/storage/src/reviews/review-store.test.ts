@@ -260,6 +260,18 @@ describe("ReviewStore", () => {
     expect(await db.listReviews()).toMatchObject(chronological);
   });
 
+  it("counts the decision items of the current revision in the list", async () => {
+    const db = await reopen();
+    const report: ReviewRequestItem = { id: "week", type: "report", title: "The week", summary: "A synthetic report.", report: { source: "sample", icon: "pulse", blocks: [] } };
+    await db.publish({ ...request(1, [report]), reviewId: "report-only", groups: [] });
+    await db.publish({ ...request(1, [report, item("docs"), item("fixtures")]), reviewId: "mixed" });
+    await db.publish(request());
+    const counts = Object.fromEntries((await db.listReviews()).map(({ reviewId: id, decisionItems }) => [id, decisionItems]));
+    expect(counts).toEqual({ "report-only": 0, mixed: 2, [reviewId]: 3 });
+    await db.publish(request(2, [item("docs")]));
+    expect((await db.listReviews("open")).find(({ reviewId: id }) => id === reviewId)).toMatchObject({ revision: 2, decisionItems: 1 });
+  });
+
   it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {
     const db = await reopen();
     await expect(db.publish({ ...request(), revision: 0 })).rejects.toMatchObject({ code: "invalid-input" });
