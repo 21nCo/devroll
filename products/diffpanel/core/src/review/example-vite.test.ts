@@ -53,14 +53,23 @@ function trimUrlWhitespace(text: string): string {
 /** Schemes whose URLs read the text after the colon as an authority, even with no slashes or with backslashes. */
 const SPECIAL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
 
-/** A closing bracket ends a bare URL only when it wraps the URL: whitespace, closing punctuation or the end follows. */
-function wrapsUrl(text: string, after: number): boolean {
-  return after >= text.length || /[\s.,;:!?'"]/.test(text[after]!);
-}
-
-/** Where a bare URL ends: at whitespace, at a closing bracket that wraps it, or at a bracket that is not IPv6. */
+/**
+ * Where a bare URL ends: at whitespace, at a closing bracket that wraps it, or at a bracket that is not IPv6. A
+ * closing bracket wraps the URL when only closing punctuation and brackets separate it from whitespace or the end.
+ */
 function bareUrlEnd(text: string, from: number): number {
   const ipv6 = /\[[a-f\d:.]+\]/iy;
+  const closing = /[)\].,;:!?'"]*(?:\s|$)/y;
+  // A failed look-ahead covers every position before the character it stopped at, so each is read once.
+  let notWrappingBefore = 0;
+  const wraps = (after: number): boolean => {
+    if (after < notWrappingBefore) return false;
+    closing.lastIndex = after;
+    if (closing.test(text)) return true;
+    notWrappingBefore = after;
+    while (notWrappingBefore < text.length && /[)\].,;:!?'"]/.test(text[notWrappingBefore]!)) notWrappingBefore += 1;
+    return false;
+  };
   let depth = 0;
   let index = from;
   while (index < text.length) {
@@ -68,7 +77,7 @@ function bareUrlEnd(text: string, from: number): number {
     if (/\s/.test(char)) break;
     if (char === "(") depth += 1;
     else if (char === ")") {
-      if (depth === 0 && wrapsUrl(text, index + 1)) break;
+      if (depth === 0 && wraps(index + 1)) break;
       depth = Math.max(0, depth - 1);
     } else if (char === "[") {
       ipv6.lastIndex = index;
@@ -76,7 +85,7 @@ function bareUrlEnd(text: string, from: number): number {
         index = ipv6.lastIndex;
         continue;
       }
-    } else if (char === "]" && wrapsUrl(text, index + 1)) break;
+    } else if (char === "]" && wraps(index + 1)) break;
     index += 1;
   }
   return index;
@@ -115,6 +124,13 @@ function bareUrls(text: string): string[] {
   return urls;
 }
 
+/** Whether the text before `end` finishes in a colon and any slashes: a scheme the next URL would complete. */
+function unfinishedScheme(text: string, end: number): boolean {
+  let index = end;
+  while (index > 0 && (text[index - 1] === "/" || text[index - 1] === "\\")) index -= 1;
+  return text[index - 1] === ":";
+}
+
 /** Prose split where a line break or tab starts a separate URL, in one pass over the whitespace runs. */
 function proseUrlSegments(text: string): string[] {
   const segments: string[] = [];
@@ -122,7 +138,7 @@ function proseUrlSegments(text: string): string[] {
   let start = 0;
   for (const { 0: whitespace, index } of text.matchAll(/\s+/g)) {
     // A colon before the whitespace leaves an unfinished scheme, which the next URL would complete.
-    if (!/[\t\r\n]/.test(whitespace) || text[index - 1] === ":") continue;
+    if (!/[\t\r\n]/.test(whitespace) || unfinishedScheme(text, index)) continue;
     scheme.lastIndex = index + whitespace.length;
     if (!scheme.test(text)) continue;
     segments.push(trimUrlWhitespace(text.slice(start, index)));
@@ -481,8 +497,23 @@ describe("vite-week URL check: closed set of forms", () => {
     }
   });
 
-  it("rejects an unfinished special scheme before a line-separated URL", () => {
-    const url = "https:\nhttps://example.com/help";
+  it.each([
+    "https://github.com/vitejs/vite).extra",
+    "https://github.com/vitejs/vite).json",
+    "https://github.com/vitejs/vite]:x",
+    `https://example.com).${AT}outside.example.org/y`,
+  ])("rejects a bare URL whose closing bracket is followed by more URL text: %s", (url) => {
+    for (const text of [`See ${url} for details`, `${url} and more`]) {
+      expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
+        .toContainEqual({ url, ...at('$["text"]') });
+    }
+  });
+
+  it.each([
+    "https:\nhttps://example.com/help",
+    "https:/\nhttps://example.com/help",
+    "https:\\\nhttps://example.com/help",
+  ])("rejects an unfinished special scheme before a line-separated URL: %j", (url) => {
     expect(URL.parse(url)?.hostname).toBe("https");
     for (const text of [url, `See ${url}`, `https://example.com/?u=${url}`]) {
       expect(reportUrls({ text }).filter(({ url: found }) => !isAllowedUrl(found)), text)
@@ -493,6 +524,7 @@ describe("vite-week URL check: closed set of forms", () => {
   it.each([
     "(see https://example.com/help).",
     "(see https://example.com/help), then",
+    "(see https://example.com/help).)",
     "[see https://example.com/help]!",
   ])("ends a bare URL at a closing bracket that wraps it: %s", (text) => {
     const urls = reportUrls({ text });
