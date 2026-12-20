@@ -40,12 +40,27 @@ function animatedPng(): Buffer {
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function ihdr(width: number, height: number, interlace = 0): Buffer {
+function ihdr(width: number, height: number, interlace = 0, bitDepth = 8): Buffer {
   const data = Buffer.alloc(13);
   data.writeUInt32BE(width, 0);
   data.writeUInt32BE(height, 4);
-  data.set([8, 0, 0, 0, interlace], 8);
+  data.set([bitDepth, 6, 0, 0, interlace], 8);
   return chunk("IHDR", data);
+}
+
+/** A lossless WebP image chunk that claims a size; only its header is real. */
+function vp8l(width: number, height: number): Buffer {
+  const data = Buffer.alloc(8);
+  data[0] = 0x2f;
+  data.writeUInt32LE((width - 1) | ((height - 1) << 14), 1);
+  return webpChunk("VP8L", data);
+}
+
+function vp8x(width: number, height: number): Buffer {
+  const data = Buffer.alloc(10);
+  data.writeUIntLE(width - 1, 4, 3);
+  data.writeUIntLE(height - 1, 7, 3);
+  return webpChunk("VP8X", data);
 }
 
 function riff(...chunks: Buffer[]): Buffer {
@@ -279,6 +294,18 @@ describe("assets store", () => {
         const still = png(2, 2);
         return Buffer.concat([still.subarray(0, 33), chunk("PLTE", Buffer.alloc(3000)), still.subarray(33)]);
       }, "corrupt-image"],
+      ["a PNG with an invalid bit depth", () => {
+        const still = png(2, 2);
+        return Buffer.concat([still.subarray(0, 8), ihdr(3000, 5000, 0, 255), still.subarray(33)]);
+      }, "corrupt-image"],
+      ["a PNG with two palette chunks", () => {
+        const still = png(2, 2);
+        return Buffer.concat([still.subarray(0, 33), chunk("PLTE", Buffer.alloc(3)), chunk("PLTE", Buffer.alloc(3)), still.subarray(33)]);
+      }, "corrupt-image"],
+      ["a WebP whose canvas and image sizes differ", () => riff(vp8x(1, 1), vp8l(16000, 16000)), "corrupt-image"],
+      ["a WebP with an empty image chunk after the canvas header", () => riff(
+        webpChunk("VP8X", Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), webpChunk("VP8L", Buffer.alloc(0)),
+      ), "corrupt-image"],
       ["a truncated PNG", () => png(4, 4).subarray(0, 40), "corrupt-image"],
       ["a PNG with a damaged chunk", () => { const bytes = png(4, 4); bytes.writeUInt8(bytes.readUInt8(20) ^ 0xff, 20); return bytes; }, "corrupt-image"],
       ["a truncated WebP", () => WEBP_1X1.subarray(0, 20), "corrupt-image"],
@@ -312,9 +339,8 @@ describe("assets store", () => {
       tall.writeUInt16BE(9000, tall.indexOf(Buffer.from([0xff, 0xc0])) + 5);
       expect((await rejection(store.addBytes(tall))).limit?.name).toBe("maxSide");
 
-      const canvas = Buffer.alloc(10);
-      canvas.writeUIntLE(8999, 4, 3);
-      expect((await rejection(store.addBytes(riff(webpChunk("VP8X", canvas), webpChunk("VP8L", WEBP_1X1.subarray(20)))))).code).toBe("dimensions");
+      expect((await rejection(store.addBytes(riff(vp8x(9000, 1), vp8l(9000, 1))))).code).toBe("dimensions");
+      expect((await rejection(store.addBytes(riff(vp8l(8001, 1))))).code).toBe("dimensions");
     });
   });
 

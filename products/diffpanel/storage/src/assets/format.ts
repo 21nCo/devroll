@@ -15,6 +15,9 @@ export interface ImageInfo {
   height: number;
 }
 
+/** The bit depths each PNG colour type allows. */
+const PNG_BIT_DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /**
@@ -94,6 +97,7 @@ export function readPngParts(view: Buffer): PngParts {
   let offset = PNG_MAGIC.length;
   let header: Omit<PngParts, "data" | "end"> | null = null;
   const data: Buffer[] = [];
+  let sawPalette = false;
   while (offset + 12 <= view.length) {
     const length = view.readUInt32BE(offset);
     const name = view.toString("latin1", offset + 4, offset + 8);
@@ -105,11 +109,16 @@ export function readPngParts(view: Buffer): PngParts {
     if (header === null) {
       if (name !== "IHDR" || length !== 13) throw corrupt("PNG", "the header chunk is missing");
       const { width, height } = requireSize("PNG", view.readUInt32BE(offset + 8), view.readUInt32BE(offset + 12));
-      header = { width, height, bitDepth: view[offset + 16]!, colorType: view[offset + 17]!, interlaced: view[offset + 20] === 1 };
+      const bitDepth = view[offset + 16]!;
+      const colorType = view[offset + 17]!;
+      if (!PNG_BIT_DEPTHS[colorType]?.includes(bitDepth)) throw corrupt("PNG", "the colour type and bit depth are not a valid pair");
+      header = { width, height, bitDepth, colorType, interlaced: view[offset + 20] === 1 };
     } else if (name === "IHDR") {
       throw corrupt("PNG", "it has a second header chunk");
-    } else if (name === "PLTE" && (length > 768 || length % 3 !== 0)) {
-      throw corrupt("PNG", "the palette is not 1 to 256 colours");
+    } else if (name === "PLTE") {
+      // The decoder adds the entries of every palette chunk, so only one is allowed.
+      if (sawPalette || length > 768 || length % 3 !== 0) throw corrupt("PNG", "the palette is not one chunk of 1 to 256 colours");
+      sawPalette = true;
     } else if (name === "acTL" && data.length === 0) {
       throw new AssetError("animated", "Animated images are not kept in the library; use a still PNG.");
     } else if (name === "IDAT") {
@@ -174,11 +183,23 @@ function skipScan(view: Buffer, from: number): number {
   return view.length;
 }
 
+/** The size a VP8 or VP8L bitstream gives for itself, or null when its header is not one. */
+function webpBitstreamSize(view: Buffer, name: string, data: number, length: number): { width: number; height: number } | null {
+  if (name === "VP8 " && length >= 10 && view[data + 3] === 0x9d && view[data + 4] === 0x01 && view[data + 5] === 0x2a) {
+    return requireSize("WebP", view.readUInt16LE(data + 6) & 0x3fff, view.readUInt16LE(data + 8) & 0x3fff);
+  }
+  if (name === "VP8L" && length >= 5 && view[data] === 0x2f) {
+    const bits = view.readUInt32LE(data + 1);
+    return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
+  }
+  return null;
+}
+
 function readWebp(view: Buffer): { width: number; height: number } {
   const limit = view.readUInt32LE(4) + 8;
   if (limit > view.length) throw corrupt("WebP", "the file is shorter than its header says");
-  let size: { width: number; height: number } | null = null;
-  let sawImage = false;
+  let canvas: { width: number; height: number } | null = null;
+  let image: { width: number; height: number } | null = null;
   let offset = 12;
   while (offset + 8 <= limit) {
     const name = view.toString("latin1", offset, offset + 4);
@@ -188,18 +209,20 @@ function readWebp(view: Buffer): { width: number; height: number } {
     if (name === "ANIM" || name === "ANMF" || (name === "VP8X" && length >= 1 && (view[data]! & 0x02) !== 0)) {
       throw new AssetError("animated", "Animated images are not kept in the library; use a still WebP.");
     }
-    if (name === "VP8 " || name === "VP8L") sawImage = true;
-    if (size === null) {
-      if (name === "VP8X" && length >= 10) size = requireSize("WebP", 1 + view.readUIntLE(data + 4, 3), 1 + view.readUIntLE(data + 7, 3));
-      else if (name === "VP8 " && length >= 10 && view[data + 3] === 0x9d && view[data + 4] === 0x01 && view[data + 5] === 0x2a) {
-        size = requireSize("WebP", view.readUInt16LE(data + 6) & 0x3fff, view.readUInt16LE(data + 8) & 0x3fff);
-      } else if (name === "VP8L" && length >= 5 && view[data] === 0x2f) {
-        const bits = view.readUInt32LE(data + 1);
-        size = { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
-      } else throw corrupt("WebP", "the first chunk is not an image header");
-    }
+    if (offset === 12 && name === "VP8X") {
+      if (length < 10) throw corrupt("WebP", "the extended header is short");
+      canvas = requireSize("WebP", 1 + view.readUIntLE(data + 4, 3), 1 + view.readUIntLE(data + 7, 3));
+    } else if (name === "VP8 " || name === "VP8L") {
+      const own = webpBitstreamSize(view, name, data, length);
+      if (own === null) throw corrupt("WebP", `the ${name.trim()} image header is not valid`);
+      if (image === null) image = own;
+    } else if (offset === 12) throw corrupt("WebP", "the first chunk is not an image header");
     offset = data + length + (length & 1);
   }
-  if (size === null || !sawImage) throw corrupt("WebP", "it has no image data");
-  return size;
+  if (image === null) throw corrupt("WebP", "it has no image data");
+  // The canvas and the bitstream must agree, so the size checked here is the size the decoder allocates.
+  if (canvas !== null && (canvas.width !== image.width || canvas.height !== image.height)) {
+    throw corrupt("WebP", "the canvas size and the image size differ");
+  }
+  return image;
 }

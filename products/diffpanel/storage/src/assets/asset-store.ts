@@ -135,8 +135,7 @@ export class AssetStore {
 
     if ((await fileSize(path)) !== bytes.length) await this.writeAtomically(path, bytes);
     // Also for a file another add just renamed into place: the row must not outlive its directory entry.
-    await syncDirectory(dirname(path));
-    await syncDirectory(dirname(dirname(path)));
+    await syncDirectories(path);
 
     const record: AssetRow = { ref, type: info.type, bytes: bytes.length, width: info.width, height: info.height, created_at: new Date().toISOString() };
     const inserted = this.database.prepare(
@@ -270,8 +269,7 @@ export class AssetStore {
         if ((await fileSize(path)) !== bytes.length) throw error;
       }
       // The renamed entry must be on disk before a row names it.
-      await syncDirectory(dirname(path));
-      await syncDirectory(dirname(dirname(path)));
+      await syncDirectories(path);
     } finally {
       await rm(temporaryPath, { force: true });
     }
@@ -284,6 +282,15 @@ export class AssetStore {
       const info = await stat(path).catch(() => null);
       if (info && Date.now() - info.mtimeMs > STALE_TEMP_MS) await rm(path, { force: true });
     }
+  }
+}
+
+/** Flushes the folders above a file up to the assets folder, so folders created for it are on disk too. */
+async function syncDirectories(path: string): Promise<void> {
+  let directory = dirname(path);
+  for (let level = 0; level < 3; level += 1) {
+    await syncDirectory(directory);
+    directory = dirname(directory);
   }
 }
 
