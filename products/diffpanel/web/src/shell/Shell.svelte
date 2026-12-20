@@ -102,6 +102,7 @@
     stop: (() => void) | null;
     snapshotRetry: Retry;
     streamRetry: Retry;
+    retryingOlderSnapshot?: boolean;
     checking?: { revision: number; promise: Promise<void> };
     pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
   }
@@ -119,6 +120,7 @@
 
   async function load(target: Active) {
     cancelRetry(target.snapshotRetry);
+    target.retryingOlderSnapshot = false;
     let failed = false;
     let triedCatchUp = false;
     try {
@@ -137,6 +139,7 @@
               continue;
             }
             target.again = false;
+            target.retryingOlderSnapshot = true;
             throw new Error("The review list shows a newer revision. Retrying…");
           }
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
@@ -197,7 +200,7 @@
     if (target.stop || target.closed || target.streamRetry.timer !== null || hidden()) return;
     target.stop = client.watch(target.reviewId, cursor, {
       onevent(event) {
-        if (target.snapshotRetry.timer === null) reload(target);
+        if (!target.retryingOlderSnapshot) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
       },
       onstatus(status) {
