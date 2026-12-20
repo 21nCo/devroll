@@ -111,6 +111,8 @@
   const reportWriting = $derived(writePhase === "report");
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const hidden = () => document.visibilityState === "hidden";
+  /** Basis details checked for one snapshot of a review, at one checkout generation. */
+  type CheckedBasis = { snapshot: ReviewDecisions; checked: ReviewBasisCheck; folderGeneration: number };
 
   function behindList({ request }: StoredReview): boolean {
     const listed = reviews.find((entry) => entry.reviewId === request.reviewId);
@@ -134,10 +136,35 @@
     snapshotRetry: Retry;
     streamRetry: Retry;
     retryingOlderSnapshot?: boolean;
-    checking?: { revision: number; folderGeneration: number; promise: Promise<void> };
-    pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
+    checking?: { revision: number; folderGeneration: number; promise: Promise<void>; token: object };
+    pendingBasis?: CheckedBasis;
   }
   let active: Active | null = null;
+  // A check whose evidence a matching guarded Submit has replaced still reloads the snapshot, but shows no details.
+  const supersededChecks = new WeakSet<object>();
+
+  /** Details describe one snapshot: its revision, state, submission time and ordered stale items. */
+  function matchesBasisSnapshot(shown: ReviewDecisions, checked: ReviewDecisions) {
+    return shown.revision === checked.revision && shown.state === checked.state &&
+      shown.submittedAt === checked.submittedAt && matchesStale(shown.stale, checked.stale);
+  }
+
+  /** Shows a snapshot, dropping details and unchecked reasons that belong to a different one. */
+  function showSnapshot(latest: StoredReview | null) {
+    if (!review || !latest || !matchesBasisSnapshot(latest.decisions, review.decisions)) {
+      basisCheck = undefined;
+      basisError = undefined;
+    }
+    review = latest;
+  }
+
+  /** Gives a guarded Submit's check precedence over an in-flight re-check of the same snapshot. */
+  function showSubmitBasis(target: Active, { checked, folderGeneration: generation }: CheckedBasis) {
+    if (target.checking) supersededChecks.add(target.checking.token);
+    basisCheck = checked;
+    basisError = undefined;
+    if (review) checkedGeneration.set(review.request.reviewId, Math.max(checkedGeneration.get(review.request.reviewId) ?? 0, generation));
+  }
 
   function reload(target: Active | null = active) {
     if (!target || target.closed) return;
@@ -160,6 +187,7 @@
         target.again = false;
         try {
           const write = untrack(() => writes.get(target.reviewId));
+          const pendingBasis = target.pendingBasis;
           const latest = await client.getReview(target.reviewId);
           if (target.closed) return false;
           if (latest && behindList(latest)) {
@@ -176,19 +204,13 @@
           if (write?.phase === "refresh-after-submit" && writes.get(target.reviewId) === write) writes.delete(target.reviewId);
           failed = false;
           target.snapshotRetry.delay = RETRY_MIN_MS;
-          const previous = review;
-          const sameRevision = latest?.request.revision === previous?.request.revision;
-          if (!sameRevision || (previous?.decisions.state === "submitted" && latest?.decisions.state === "open")) {
-            basisCheck = undefined;
-            basisError = undefined;
-          }
-          review = latest;
-          const pendingBasis = target.pendingSubmittedBasis;
-          target.pendingSubmittedBasis = undefined;
-          if (pendingBasis && latest?.request.revision === pendingBasis.revision && latest.decisions.state === "submitted" &&
-            latest.decisions.submittedAt === pendingBasis.submittedAt && matchesStale(latest.decisions.stale, pendingBasis.stale)) {
-            basisCheck = pendingBasis.checked;
-            basisError = undefined;
+          showSnapshot(latest);
+          if (pendingBasis && target.pendingBasis === pendingBasis) {
+            target.pendingBasis = undefined;
+            if (latest && (pendingBasis.snapshot.state !== "open" || pendingBasis.folderGeneration === folderGeneration) &&
+              matchesBasisSnapshot(latest.decisions, pendingBasis.snapshot)) {
+              showSubmitBasis(target, pendingBasis);
+            }
           }
           loadCount += 1;
           reviewState = latest ? "ready" : "missing";
@@ -298,28 +320,27 @@
     const target = started.target;
     const { basisCheck: checked, ...answer } = next;
     if (started.load === loadCount) {
-      if (review.decisions.state === "submitted" && answer.state === "open") {
-        basisCheck = undefined;
-        basisError = undefined;
-      }
-      review = { ...review, decisions: answer };
+      showSnapshot({ ...review, decisions: answer });
       loadCount += 1;
     }
+    // The checked details describe the checkout that was current when the answer was requested.
+    const pendingBasis = checked && (answer.state !== "open" || started.folderGeneration === folderGeneration)
+      ? { snapshot: answer, checked, folderGeneration: started.folderGeneration }
+      : undefined;
+    // The post-Submit GET can install matching details as it unlocks the sheet.
+    if (pendingBasis) target.pendingBasis = pendingBasis;
     const refreshed = reload(target);
-    if (!checked || !refreshed) return refreshed;
+    if (!pendingBasis || !refreshed) return refreshed;
     return refreshed.then(async (loaded) => {
       if (active !== target || review?.request.revision !== next.revision) return loaded;
-      // The checked details describe the checkout that was current when the answer was requested.
       if (answer.state === "open" && started.folderGeneration !== folderGeneration) return loaded;
       if (!loaded) {
-        if (answer.state === "submitted") {
-          target.pendingSubmittedBasis = { revision: next.revision, submittedAt: answer.submittedAt, stale: answer.stale, checked };
-        }
+        // A failed guarded Submit reload needs an explicit re-check. A submitted review can recover its details on retry.
+        if (answer.state === "open" && target.pendingBasis === pendingBasis) target.pendingBasis = undefined;
         return false;
       }
-      if (matchesStale(review.decisions.stale, answer.stale)) {
-        basisCheck = checked;
-        basisError = undefined;
+      if (matchesBasisSnapshot(review.decisions, answer)) {
+        showSubmitBasis(target, pendingBasis);
       } else if (answer.state === "open" && review.decisions.state === "open") {
         // An open guarded Submit is waiting for an updated sheet, so reconcile any newer basis results.
         try {
@@ -357,6 +378,8 @@
     if (prior?.revision === revision && prior.folderGeneration === generation) return prior.promise;
     const stillShowing = () => active === target && folderGeneration === generation &&
       review?.request.revision === revision && review.decisions.state === "open";
+    const token = {};
+    const isCurrentCheck = () => !supersededChecks.has(token);
     const promise = (async () => {
       // An older check can still persist its stale list. Let it settle before checking the new checkout.
       await prior?.promise.catch(() => {});
@@ -366,9 +389,9 @@
         const { decisions, basisCheck: checked } = await check(reviewId, revision);
         if (!stillShowing()) return;
         const loaded = await reload(target);
-        if (!stillShowing()) return;
+        if (!stillShowing() || !isCurrentCheck()) return;
         if (!loaded || !review) throw new Error("Could not load the review after checking its basis.");
-        if (matchesStale(review.decisions.stale, decisions.stale)) {
+        if (matchesBasisSnapshot(review.decisions, decisions)) {
           basisCheck = checked;
           basisError = undefined;
           checkedGeneration.set(reviewId, generation);
@@ -377,6 +400,7 @@
       }
       throw new Error("The stale items changed while checking their basis.");
     })().catch((failure: unknown) => {
+      if (!isCurrentCheck()) return;
       if (stillShowing()) {
         const conflict = isConflict(failure);
         basisCheck = undefined;
@@ -387,7 +411,7 @@
     }).finally(() => {
       if (target.checking?.promise === promise) target.checking = undefined;
     });
-    target.checking = { revision, folderGeneration: generation, promise };
+    target.checking = { revision, folderGeneration: generation, promise, token };
     return promise;
   }
 
@@ -399,7 +423,7 @@
   // Decisions wait for the result for the saved checkout, including while a save or a failed check is unresolved.
   const decisionsWaitForBasis = $derived(checkingBasis || folderCheckPending || Boolean(client.recheck && openWithBases && hostSession?.folderSaving));
   $effect(() => {
-    if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
+    if (basisRevision && checkingBasis && !submitting) void untrack(recheck)?.catch(() => {});
   });
 
   function showRoute(next: Route, restartSchema = false) {
