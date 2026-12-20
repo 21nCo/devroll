@@ -2,16 +2,18 @@
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews } from "../lib/sidebar";
+  import { groupReviews, normalizeFilter } from "../lib/sidebar";
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema, onsettings }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
+    /** The initial list request failed. */
+    unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
@@ -60,7 +62,7 @@
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
   // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
   let foldChoice = $state<Record<string, boolean>>({});
-  const choiceKey = (key: string) => `${filtering ? filter.trim().toLocaleLowerCase() : ""}\n${key}`;
+  const choiceKey = (key: string) => `${normalizeFilter(filter)}\n${key}`;
   const foldOpen = (key: string, members: readonly ReviewSummary[]) =>
     foldChoice[choiceKey(key)] ?? (filtering || members.some((review) => review.reviewId === activeId));
   function toggled(event: Event, key: string, members: readonly ReviewSummary[]) {
@@ -139,7 +141,7 @@
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{unavailable ? "Review list unavailable." : loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
         {/each}
       </section>
       <section aria-label="Submitted">
