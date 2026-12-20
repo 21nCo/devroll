@@ -180,6 +180,23 @@ describe("repository folders and settings", () => {
     expect(JSON.parse(await readFile(store.path, "utf8")).editor).toBe("cursor");
   });
 
+  it("keeps the auto-archive age: 30 days by default, Never only when saved as null, anything else refused or dropped", async () => {
+    const store = new SettingsStore(root);
+    expect((await store.read()).autoArchiveDays).toBe(30);
+    await store.patch({ autoArchiveDays: null });
+    expect((await store.read()).autoArchiveDays).toBeNull();
+    await store.patch({ autoArchiveDays: 90 });
+    await store.patch({ editor: null });
+    expect((await store.read()).autoArchiveDays).toBe(90);
+    for (const bad of [7, 0, "30", undefined]) {
+      if (bad !== undefined) expect(() => store.patch({ autoArchiveDays: bad as never })).toThrow(SettingsError);
+    }
+    await writeFile(store.path, JSON.stringify({ autoArchiveDays: 7 }));
+    expect((await store.read()).autoArchiveDays).toBe(30);
+    await writeFile(store.path, JSON.stringify({ autoArchiveDays: null }));
+    expect((await store.read()).autoArchiveDays).toBeNull();
+  });
+
   it("falls back to the first detected editor when the saved one disappears", () => {
     const detected = (...ids: string[]) => ({ editors: ids.map((id) => ({ id })) }) as never;
     const saved = { ...emptySettings(), editor: "zed" as const };

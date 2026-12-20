@@ -242,6 +242,165 @@ describe("Diffpanel review HTTP contract", () => {
     expect((await call("/api/series/nothing", {}, false)).status).toBe(401);
   });
 
+  describe("archive", () => {
+    const base = (id: string) => `${collection}/${encodeURIComponent(id)}`;
+    const ids = async (query = "") => ((await (await call(`${collection}${query}`)).json()) as { reviewId: string }[]).map((entry) => entry.reviewId).sort();
+    const submit = async (id: string) => {
+      expect((await post(`${base(id)}/submit`, { revision: 1 })).status).toBe(200);
+    };
+
+    it("archives and restores a review, hides it by default and lists it on request, both calls idempotent", async () => {
+      await seed();
+      await seed(1, "other", "/r/other", `${collection}/other`);
+      expect(await ids()).toEqual(["other", reviewId]);
+
+      for (let again = 0; again < 2; again += 1) expect((await post(`${review}/archive`, {})).status).toBe(204);
+      expect(await ids()).toEqual(["other"]);
+      expect(await ids("?includeArchived=false")).toEqual(["other"]);
+      expect(await ids("?includeArchived=true")).toEqual(["other", reviewId]);
+      const archived = (await (await call(`${collection}?includeArchived=true`)).json() as { reviewId: string; archivedAt?: string; archivedBy?: string }[])
+        .find((entry) => entry.reviewId === reviewId);
+      expect(archived).toMatchObject({ archivedBy: "owner", archivedAt: expect.any(String) });
+
+      // Reads, decisions and waits keep working on an archived review.
+      expect((await getReview()).decisions.state).toBe("open");
+      expect((await mutate("decide", { itemId: "east", actionId: "now" })).status).toBe(200);
+      await submit(reviewId);
+
+      for (let again = 0; again < 2; again += 1) expect((await post(`${review}/unarchive`, {})).status).toBe(204);
+      expect(await ids()).toEqual(["other", reviewId]);
+      const restored = (await (await call(collection)).json() as { reviewId: string; archivedAt?: string }[]).find((entry) => entry.reviewId === reviewId);
+      expect(restored?.archivedAt).toBeUndefined();
+    });
+
+    it("refuses an unknown review, a bad list flag and a call without the daemon token", async () => {
+      for (const action of ["archive", "unarchive"]) {
+        const missing = await post(`${base("missing")}/${action}`, {});
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toMatchObject({ error: { code: "review_not_found" } });
+      }
+      expect((await call(`${collection}?includeArchived=yes`)).status).toBe(400);
+      await seed();
+      expect((await call(`${review}/archive`, { method: "POST" }, false)).status).toBe(401);
+      expect((await call(`${review}/archive`)).status).toBe(405);
+      expect(await ids()).toEqual([reviewId]);
+    });
+
+    it("archives and restores every run of a series, and answers an unknown series with 404", async () => {
+      for (const [id, date] of [["monday", "2026-06-01"], ["tuesday", "2026-06-02"]] as const) {
+        expect((await post(collection, seriesReview(id, date))).status).toBe(200);
+      }
+      await seed();
+      const series = `/api/series/${encodeURIComponent("daily/status")}`;
+      for (let again = 0; again < 2; again += 1) {
+        const archived = await post(`${series}/archive`, {});
+        expect(archived.status).toBe(200);
+        expect(await archived.json()).toEqual({ seriesId: "daily/status", reviewIds: ["monday", "tuesday"] });
+      }
+      expect(await ids()).toEqual([reviewId]);
+      expect(await (await call(series)).json()).toMatchObject({ archivedBy: "owner", archivedAt: expect.any(String) });
+
+      expect((await post(`${series}/unarchive`, {})).status).toBe(200);
+      expect((await post(`${series}/unarchive`, {})).status).toBe(200);
+      expect(await ids()).toEqual(["monday", reviewId, "tuesday"]);
+      expect(await (await call(series)).json()).not.toHaveProperty("archivedAt");
+
+      for (const action of ["archive", "unarchive"]) {
+        const missing = await post(`/api/series/nothing/${action}`, {});
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toMatchObject({ error: { code: "series_not_found" } });
+      }
+    });
+
+    it("saves the auto-archive age, defaults to 30 days and refuses an unknown value", async () => {
+      const put = (body: unknown) => call("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const days = async () => ((await (await call("/api/settings")).json()) as { autoArchiveDays: number | null }).autoArchiveDays;
+      expect(await days()).toBe(30);
+      for (const value of [14, 90, null, 30]) {
+        const saved = await put({ autoArchiveDays: value });
+        expect(saved.status).toBe(200);
+        expect(await saved.json()).toMatchObject({ autoArchiveDays: value });
+        expect(await days()).toBe(value);
+      }
+      expect((await put({ autoArchiveDays: null })).status).toBe(200);
+      for (const value of [0, 7, 31, "30", "never", true, [], {}]) {
+        expect((await put({ autoArchiveDays: value })).status, JSON.stringify(value)).toBe(400);
+      }
+      expect(await days()).toBeNull();
+      // Other settings leave the age alone.
+      expect((await put({ editor: null })).status).toBe(200);
+      expect(await days()).toBeNull();
+      await daemon.close();
+      await startOnEphemeralPort();
+      expect(await days()).toBeNull();
+    });
+
+    describe("auto-archive pass", () => {
+      const DAY = 86_400_000;
+      const hour = 3_600_000;
+      const restart = async (now: () => Date) => {
+        await daemon.close();
+        daemon = await startReviewDaemon({ home, port: 0, now });
+      };
+
+      afterEach(() => { vi.useRealTimers(); });
+
+      it("runs at start and every hour with the saved age, and stops when the server closes", async () => {
+        await seed();
+        await seed(1, "newer", "/r/newer", `${collection}/newer`);
+        await submit(reviewId);
+        await daemon.close();
+
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        let clock = Date.now() + 31 * DAY;
+        daemon = await startReviewDaemon({ home, port: 0, now: () => new Date(clock) });
+        // The start-up pass archives the submitted review that is older than 30 days and leaves the open one.
+        await vi.waitFor(async () => expect(await ids()).toEqual(["newer"]));
+        expect(await ids("?includeArchived=true")).toEqual(["newer", reviewId]);
+        const archived = (await (await call(`${collection}?includeArchived=true`)).json() as { reviewId: string; archivedBy?: string }[])
+          .find((entry) => entry.reviewId === reviewId);
+        expect(archived?.archivedBy).toBe("auto");
+
+        // The pass at the next hour sees a review submitted since, and the age saved since.
+        await submit("newer");
+        expect((await call("/api/settings", {
+          method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoArchiveDays: 14 }),
+        })).status).toBe(200);
+        clock += 15 * DAY;
+        await vi.advanceTimersByTimeAsync(hour - 1);
+        expect(await ids()).toEqual(["newer"]);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(async () => expect(await ids()).toEqual([]));
+
+        expect(vi.getTimerCount()).toBe(1);
+        await daemon.close();
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it("never archives when the age is Never", async () => {
+        await seed();
+        await submit(reviewId);
+        expect((await call("/api/settings", {
+          method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoArchiveDays: null }),
+        })).status).toBe(200);
+        await restart(() => new Date(Date.now() + 400 * DAY));
+        await sleep(100);
+        expect(await ids()).toEqual([reviewId]);
+      });
+
+      it("keeps serving when a pass fails", async () => {
+        await seed();
+        await daemon.close();
+        const written = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        // A settings path that cannot be read as a file makes the pass fail.
+        await mkdir(join(home, "settings.json"));
+        await startOnEphemeralPort();
+        await vi.waitFor(() => expect(written).toHaveBeenCalledWith(expect.stringContaining("auto-archive failed")));
+        expect(await ids()).toEqual([reviewId]);
+      });
+    });
+  });
+
   it("serves the host editor report and rescans on demand", async () => {
     const first = await call("/api/host");
     expect(first.status).toBe(200);
