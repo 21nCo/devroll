@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { isDecisionItem, reduceReviewDecisions, reviewDecisionsSchema, type HostInfo, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionClient, ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+import { createReviewClient } from "../lib/api";
 import { parseRoute, reviewPath } from "../lib/route";
 import ReviewHeader from "./ReviewHeader.svelte";
 import ReviewSidebar from "./ReviewSidebar.svelte";
@@ -539,6 +540,239 @@ describe("shell", () => {
     render(Shell, { client: fake.client, now: NOW });
     await waitFor(() => expect(screen.getByText("Pick a review from the list.")).toBeTruthy());
     expect(fake.client.getReview).not.toHaveBeenCalled();
+  });
+});
+
+describe("review loading", () => {
+  function listedAt(revision: number) {
+    return SUMMARIES.map((review) => review.reviewId === "open-newer" ? { ...review, revision } : review);
+  }
+
+  /** The stored review one revision after the default one, as the daemon serves it after a publish. */
+  function revised(decided: string[] = [], options: { cursor?: number; title?: string } = {}) {
+    const next = stored(decided, options);
+    next.request = { ...next.request, ...(options.title ? { title: options.title } : {}), revision: 4 };
+    next.decisions.revision = 4;
+    return next;
+  }
+
+  type Fake = ReturnType<typeof fakeClient>;
+  /** Renders the routed review under fake timers, past its first load, and always restores real timers. */
+  async function underFakeTimers(first: StoredReview, run: (fake: Fake) => Promise<void>, options: { listed?: number; prepare?: (fake: Fake) => void } = {}) {
+    vi.useFakeTimers();
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const fake = fakeClient(first);
+    options.prepare?.(fake);
+    if (options.listed !== undefined) vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(options.listed));
+    const { unmount } = render(Shell, { client: fake.client, now: NOW });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await run(fake);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  }
+
+  it("keeps a filtered fold closed across equivalent dotted-I spellings", async () => {
+    const entry = summary("sample-office", "İstanbul office", "submitted", at(9, 5), at(9, 6));
+    render(ReviewSidebar, { reviews: [entry], now: NOW, onopen: vi.fn() });
+    const filter = screen.getByRole("textbox", { name: "Filter reviews" });
+    await fireEvent.input(filter, { target: { value: "İstanbul" } });
+    const fold = screen.getByText("October 2026").closest("details")!;
+    expect(fold.open).toBe(true);
+    fold.open = false;
+    await fireEvent(fold, new Event("toggle"));
+
+    for (const value of ["istanbul", "I\u0307stanbul"]) {
+      await fireEvent.input(filter, { target: { value } });
+      expect(fold.open).toBe(false);
+    }
+  });
+
+  it("catches up when the list gets ahead during the first load", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const older = stored();
+    const newer = stored([], { cursor: 8 });
+    newer.request = { ...newer.request, revision: 4, title: "Approve the revised sample plan" };
+    newer.decisions.revision = 4;
+    const fake = fakeClient(older);
+    let finishFirst!: (value: StoredReview) => void;
+    let finishCatchUp!: (value: StoredReview) => void;
+    let finishList!: (value: ReviewSummary[]) => void;
+    vi.mocked(fake.client.getReview)
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishCatchUp = resolve; }));
+    vi.mocked(fake.client.listReviews).mockReturnValueOnce(new Promise((resolve) => { finishList = resolve; }));
+
+    render(Shell, { client: fake.client, now: NOW });
+    await waitFor(() => expect(fake.client.getReview).toHaveBeenCalledTimes(1));
+    finishList(listedAt(4));
+    await screen.findByText("revision 4");
+    finishFirst(older);
+    await waitFor(() => expect(fake.client.getReview).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("heading", { name: older.request.title })).toBeNull();
+    expect(fake.streams).toHaveLength(0);
+
+    finishCatchUp(newer);
+    await screen.findByRole("heading", { name: newer.request.title });
+    expect(fake.streams).toMatchObject([{ cursor: 8 }]);
+  });
+
+  it("yields after one catch-up if the store keeps returning an older revision", async () => {
+    const older = stored();
+    let reads = 0;
+    await underFakeTimers(older, async (fake) => {
+      expect(screen.getByRole("heading", { name: older.request.title })).toBeTruthy();
+
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+      const staleHeading = screen.getByRole("heading", { name: older.request.title, hidden: true });
+      expect(staleHeading.closest<HTMLElement>(".behind")?.inert).toBe(true);
+      expect(screen.getByRole("alert").textContent).toContain("Could not load the newer revision");
+      const stream = fake.streams[0]!;
+      stream.onstatus("live");
+      for (const sequence of [5, 6]) {
+        stream.onevent({ kind: "cleared", itemId: "one", sequence, reviewId: "open-newer", revision: 3, createdAt: at(11, 17) });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.client.listReviews).toHaveBeenCalledTimes(3);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(9);
+    }, {
+      prepare: (fake) => vi.mocked(fake.client.getReview).mockImplementation(async () => {
+        if (++reads > 9) throw new Error("Unexpected extra review request");
+        return older;
+      }),
+    });
+  });
+
+  it("keeps the draft and dismisses the old Submit sheet while a newer revision loads", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const older = stored(["one"]);
+    const newer = revised(["one"], { title: "Approve the revised sample plan" });
+    const fake = fakeClient(older);
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+    render(Shell, { client: { ...fake.client, applyDecision: vi.fn(async () => older.decisions) }, now: NOW });
+    const comment = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment for the agent" });
+    await fireEvent.input(comment, { target: { value: "A draft about the sample." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    let finish!: (value: StoredReview) => void;
+    vi.mocked(fake.client.getReview).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("Loading the newer review revision…");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(comment.closest<HTMLElement>(".behind")?.inert).toBe(true);
+
+    finish(newer);
+    await screen.findByRole("heading", { name: newer.request.title });
+    expect(screen.getByRole("textbox", { name: "Comment for the agent" })).toBe(comment);
+    expect(comment.value).toBe("A draft about the sample.");
+  });
+
+  it("backs off to 30 seconds across successful snapshots until a stream goes live", async () => {
+    await underFakeTimers(stored(), async (fake) => {
+      for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+        fake.streams[index]!.onstatus("offline");
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(fake.client.getReview).toHaveBeenCalledTimes(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.client.getReview).toHaveBeenCalledTimes(index + 2);
+        expect(fake.streams).toHaveLength(index + 2);
+      }
+
+      fake.streams[6]!.onstatus("live");
+      fake.streams[6]!.onstatus("offline");
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(8);
+    }, { listed: 3 });
+  });
+
+  it("loads a newly listed revision without interrupting a pending stream reconnect", async () => {
+    await underFakeTimers(stored(), async (fake) => {
+      fake.streams[0]!.onstatus("offline");
+      const newer = revised([], { cursor: 9, title: "Approve the revised sample plan" });
+      fake.set(newer);
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(screen.getByRole("heading", { name: newer.request.title })).toBeTruthy();
+      expect(fake.streams).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
+    }, { listed: 3 });
+  });
+
+  it("resets snapshot retry after a successful read on a stream that stays live", async () => {
+    await underFakeTimers(stored(), async (fake) => {
+      const stream = fake.streams[0]!;
+      stream.onstatus("live");
+      for (const sequence of [5, 6]) {
+        vi.mocked(fake.client.getReview).mockRejectedValueOnce(new Error("Sample snapshot failure"));
+        stream.onevent({ kind: "cleared", itemId: "one", sequence, reviewId: "open-newer", revision: 3, createdAt: at(11, 17) });
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(screen.getByRole("alert").textContent).toContain("Sample snapshot failure");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+      expect(fake.streams).toHaveLength(1);
+    }, { listed: 3 });
+  });
+
+  it("waits for a pending snapshot retry when a stream reconnect is due first", async () => {
+    await underFakeTimers(stored(), async (fake) => {
+      fake.streams[0]!.onstatus("offline");
+      await vi.advanceTimersByTimeAsync(1_900);
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
+      expect(fake.streams).toHaveLength(1);
+
+      fake.set(revised([], { cursor: 9 }));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.client.getReview).toHaveBeenCalledTimes(4);
+      expect(fake.streams[1]).toMatchObject({ cursor: 9, closed: false });
+    }, { listed: 3 });
+  });
+
+  it("shows a list 404 as an error and treats an individual review 404 as missing", async () => {
+    let available = false;
+    const client = createReviewClient(async (path) => available && path === "/api/reviews"
+      ? Response.json([])
+      : Response.json({ error: { message: "Not found" } }, { status: 404 }));
+    render(Shell, { client, now: NOW });
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load the review list: Not found");
+    const sidebar = within(screen.getByRole("complementary", { name: "Reviews" }));
+    expect(sidebar.getByText("Review list unavailable.")).toBeTruthy();
+    expect(sidebar.queryByText("Loading…")).toBeNull();
+    expect(screen.queryByText(/Nothing is waiting for you/)).toBeNull();
+    expect(await client.getReview("gone")).toBeNull();
+
+    available = true;
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText(/Nothing is waiting for you/);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

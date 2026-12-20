@@ -1,5 +1,16 @@
 import type { EditorId, HostInfo } from "diffpanel";
+import { ApiError } from "../lib/api";
 import type { HostClient, RepositoryFolder } from "./api";
+
+/** Collapses repeated slashes and dot segments the way the daemon stores an absolute folder. */
+function normalizedFolder(folder: string) {
+  const parts: string[] = [];
+  for (const part of folder.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -10,6 +21,10 @@ export class HostSession {
   preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
   editorBusy = $state(false);
+  folderLoading = $state(false);
+  folderError = $state<string | null>(null);
+  /** True from the moment a folder save starts until it is resolved, including a reconciliation after a lost reply. */
+  folderSaving = $state(false);
 
   #editorActionError = $state<string | null>(null);
   #editorReadError = $state<string | null>(null);
@@ -18,8 +33,15 @@ export class HostSession {
   #refreshEditors = false;
   #refreshRepositories = false;
   #loadingRepositories = false;
+  // A list read that started before a save can finish after it. Only the newest folder state may show.
+  #folderVersion = 0;
 
-  constructor(private readonly client: HostClient) {}
+  /** `onFolderChanged` runs once the daemon may have committed a new checkout, so open reviews check their basis again. */
+  constructor(private readonly client: HostClient, private readonly onFolderChanged: () => void = () => undefined) {}
+
+  get canSetFolder() {
+    return this.client.setFolder !== undefined;
+  }
 
   get editorError() {
     // A background refresh must not erase the result of a Settings action.
@@ -107,16 +129,79 @@ export class HostSession {
       return;
     }
     this.#loadingRepositories = true;
+    this.folderLoading = true;
+    const version = this.#folderVersion;
     try {
-      this.repositories = (await this.client.getRepositories()).repositories;
-    } catch {
+      const { repositories } = await this.client.getRepositories();
+      if (version === this.#folderVersion) {
+        this.repositories = repositories;
+        this.folderError = null;
+      }
+    } catch (error) {
       // Keep the last known checkouts. Without a mapping, Open in offers the copy action.
+      if (version === this.#folderVersion) this.folderError = message(error);
     } finally {
       this.#loadingRepositories = false;
+      this.folderLoading = false;
       if (this.#refreshRepositories) {
         this.#refreshRepositories = false;
         void this.refreshFolders();
       }
     }
+  }
+
+  /**
+   * Saves the checkout for a repository. Returns true once the daemon has it, and throws when it refused the folder
+   * or when the answer was lost and the saved checkout could not be confirmed. Reviews check their basis again
+   * whenever the daemon may have committed, so a lost answer never leaves decisions on the old checkout.
+   */
+  async setFolder(repository: string, folder: string): Promise<boolean> {
+    const save = this.client.setFolder?.bind(this.client);
+    if (!save) throw new Error("This host cannot change repository folders.");
+    if (this.folderSaving) return false;
+    folder = folder.trim();
+    this.folderSaving = true;
+    this.#folderVersion += 1;
+    try {
+      let saved: RepositoryFolder[];
+      try {
+        saved = (await save(repository, folder)).repositories;
+      } catch (error) {
+        // An answer from the daemon that refuses the folder changed nothing. Anything else may have been committed.
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error;
+        this.onFolderChanged();
+        saved = await this.confirmFolder(repository, folder, error);
+        this.#folderVersion += 1;
+        this.repositories = saved;
+        this.folderError = null;
+        return true;
+      }
+      this.#folderVersion += 1;
+      this.repositories = saved;
+      this.folderError = null;
+      this.onFolderChanged();
+      return true;
+    } finally {
+      this.folderSaving = false;
+    }
+  }
+
+  private async confirmFolder(repository: string, folder: string, failure: unknown) {
+    const unconfirmed = new Error(`The reply was lost, so the saved folder could not be confirmed. ${message(failure)}`);
+    let current: RepositoryFolder[];
+    try {
+      current = (await this.client.getRepositories()).repositories;
+    } catch {
+      throw unconfirmed;
+    }
+    this.#folderVersion += 1;
+    this.repositories = current;
+    // The daemon rejects relative folders and dot-dot segments, so such an input can't have been the one it stored.
+    if (!folder.startsWith("/") || folder.split("/").includes("..")) throw new Error("The folder was not saved. Try again.");
+    const entry = current.find((candidate) => candidate.repository.toLowerCase() === repository.toLowerCase());
+    if (entry?.source !== "set" || entry.folder === null || normalizedFolder(entry.folder) !== normalizedFolder(folder)) {
+      throw new Error("The folder was not saved. Try again.");
+    }
+    return current;
   }
 }
