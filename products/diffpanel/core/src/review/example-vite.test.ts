@@ -44,15 +44,17 @@ function strings(value: unknown): string[] {
 function reportUrls(value: unknown): { url: string; path: string }[] {
   return reportStrings(value).flatMap(({ text, path, urlField }) => {
     const urls = new Set<string>();
-    // Recognize standalone URLs using the same tab and newline handling as the URL parser.
-    const withoutControls = text.replace(/[\t\r\n]/g, "");
-    if (urlField || /^[a-z][a-z\d+.-]*:\/\/\S*$/i.test(withoutControls)) urls.add(text);
+    const normalized = text.replace(/[\t\r\n]/g, "").trim();
+    const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
+    const checkWhole = urlField || (startsWithUrl && !/\s/.test(normalized));
+    if (checkWhole) urls.add(text);
     for (const link of inlineReportLinks(text)) {
       if (link.url !== undefined) urls.add(link.url);
     }
-    // Advance past the scheme only, so URLs inside another target are found too.
-    for (const { 0: scheme, index } of text.matchAll(/[a-z][a-z\d+.-]*:\/\/[\t\r\n]*/gi)) {
-      const target = text.slice(index + scheme.length).match(/^(?:\[[a-f\d:.]+\]|[^\s()[\]])+/i)?.[0];
+    // The full target covers the opening scheme. Keep scanning for any nested schemes.
+    const bareText = checkWhole && startsWithUrl ? text.slice(text.indexOf(":") + 1) : text;
+    for (const { 0: scheme, index } of bareText.matchAll(/[a-z][a-z\d+.-]*:\/\/[\t\r\n]*/gi)) {
+      const target = bareText.slice(index + scheme.length).match(/^(?:\[[a-f\d:.]+\]|[^\s()[\]])+/i)?.[0];
       if (target !== undefined) urls.add(scheme + target);
     }
     return [...urls].map((url) => ({ url, path }));
@@ -168,6 +170,11 @@ describe("vite-week URL check", () => {
       rejected: { url: " https://github.com/vitejs/vite(extra)", path: '$["rows"][0]["link"]["url"]' },
     },
     {
+      name: "a full standalone URL with trailing whitespace",
+      value: { text: "https://github.com/vitejs/vite(extra) " },
+      rejected: { url: "https://github.com/vitejs/vite(extra) ", path: '$["text"]' },
+    },
+    {
       name: "a standalone URL containing a JSON-escaped newline",
       value: JSON.parse('{"text":"https://\\noutside.example.org/y"}') as unknown,
       rejected: { url: "https://\noutside.example.org/y", path: '$["text"]' },
@@ -183,6 +190,11 @@ describe("vite-week URL check", () => {
       rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
     },
     {
+      name: "a URL embedded in a standalone target",
+      value: { text: "https://example.com/?source=https://outside.example.org/y" },
+      rejected: { url: "https://outside.example.org/y", path: '$["text"]' },
+    },
+    {
       name: "a bare IPv6 URL inside prose",
       value: { text: "See https://[2001:db8::1]/y for details" },
       rejected: { url: "https://[2001:db8::1]/y", path: '$["text"]' },
@@ -194,5 +206,12 @@ describe("vite-week URL check", () => {
     },
   ])("rejects $name", ({ value, rejected }) => {
     expect(reportUrls(value).filter(({ url }) => !isAllowedUrl(url))).toContainEqual(rejected);
+  });
+
+  it("accepts a standalone URL with a decoded newline inside the allowed hostname", () => {
+    const url = "https://exa\nmple.com/y";
+    const urls = reportUrls({ text: url });
+    expect(urls).toContainEqual({ url, path: '$["text"]' });
+    expect(urls.filter(({ url: target }) => !isAllowedUrl(target))).toEqual([]);
   });
 });
