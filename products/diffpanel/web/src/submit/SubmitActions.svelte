@@ -6,12 +6,13 @@
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, onrecheck, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
     checkingBasis?: boolean;
     onrecheck?: () => Promise<void> | undefined;
+    revisionPending?: boolean;
     /** The JSON drawer is open. */
     json: boolean;
     submitting?: boolean;
@@ -56,10 +57,10 @@
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
   // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
   });
   $effect(() => {
-    if (confirmSubmit && (submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
