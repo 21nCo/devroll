@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisionOperation, type ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReviewClient, type ReviewReply } from "../lib/api";
 import { formatDateTime } from "../lib/review";
 import { reviewPath } from "../lib/route";
@@ -61,7 +61,11 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
   let submitWait: Promise<void> | undefined;
   let failLoad = false;
   let staleOnLoad: string[] | undefined;
+  let beforeNextLoad: (() => void) | undefined;
+  let delayNextCheckAnswer: (() => Promise<void>) | undefined;
   let loadWait: Promise<void> | undefined;
+  let loads = 0;
+  const heldLoads = new Map<number, Promise<void>>();
   let loadStarted: (() => void) | undefined;
   const replies: ReviewReply[] = [];
   let notify: (reply: ReviewReply) => void = () => undefined;
@@ -88,9 +92,15 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
         staleOnLoad = undefined;
         recheck();
       }
+      const beforeLoad = beforeNextLoad;
+      beforeNextLoad = undefined;
+      beforeLoad?.();
       const snapshot = Response.json({ request, decisions, progress: [], replies, cursor: replies.length });
+      loads += 1;
+      const held = heldLoads.get(loads);
       loadStarted?.();
       await loadWait;
+      await held;
       return snapshot;
     }
     const action = String(input).slice(base.length + 1);
@@ -103,6 +113,13 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
         return Response.json({ error: { code: "review_submitted", message: "Review is submitted" } }, { status: 409 });
       }
       const basisCheck = recheck();
+      if (delayNextCheckAnswer) {
+        const delay = delayNextCheckAnswer;
+        delayNextCheckAnswer = undefined;
+        const answer = Response.json({ decisions, basisCheck });
+        await delay();
+        return answer;
+      }
       return Response.json({ decisions, basisCheck });
     }
     if (action === "refresh") return new Response(null, { status: 204 });
@@ -131,10 +148,33 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
         change: { files: [{ path: "src/new-sample.ts", additions: 1, deletions: 0 }], commits: [] },
       }];
     },
+    changeCodeEvidence(path: string) {
+      basisChecks.code = [{
+        status: "stale", repository: git.repo, ref: git.ref,
+        change: { files: [{ path, additions: 1, deletions: 0 }], commits: [] },
+      }];
+    },
     moveOnNextLoad: (...itemIds: string[]) => { staleOnLoad = itemIds; },
+    onNextLoad: (action: () => void) => { beforeNextLoad = action; },
+    resubmit(submittedAt: string) {
+      apply({ type: "reopen" });
+      apply({ type: "submit", submittedAt });
+    },
+    changeUncheckedReason(reason: string) {
+      basisChecks.blocked = [{ status: "not-rechecked", issue: "EXAMPLE-3", reason }];
+    },
     pauseCheck: (pending: Promise<void>) => { checkWait = pending; },
+    pauseNextCheckAnswer(pending: Promise<void>) {
+      return new Promise<void>((resolve) => {
+        delayNextCheckAnswer = () => {
+          resolve();
+          return pending;
+        };
+      });
+    },
     pauseSubmit: (pending: Promise<void>) => { submitWait = pending; },
     failNextLoad: () => { failLoad = true; },
+    holdLoadAfterThis(pending: Promise<void>) { heldLoads.set(loads + 2, pending); },
     pauseLoads(pending: Promise<void>) {
       loadWait = pending;
       return new Promise<void>((resolve) => { loadStarted = resolve; });
@@ -346,6 +386,185 @@ describe("stale review items", () => {
     get.release();
     expect((await sheet().findByTestId("submit-stale")).textContent).toContain("Code sample");
     await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("keeps evidence for the same submission and clears it after a hidden tab sees a resubmission", async () => {
+    const daemon = setup(["code"]);
+    await screen.findByText("src/sample.ts");
+    await decide();
+    await openSubmit();
+    await confirmSubmit();
+    await screen.findByTestId("submitted-view");
+    await screen.findByText("src/sample.ts");
+
+    daemon.reply();
+    await screen.findByText("Test reply arrived during the check.");
+    expect(screen.getByText("src/sample.ts")).toBeTruthy();
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      const submittedAgain = "2026-12-17T11:25:00Z";
+      daemon.resubmit(submittedAgain);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      await within(screen.getByTestId("submitted-view")).findByText(formatDateTime(submittedAgain));
+      expect(screen.getByRole("button", { name: "Stale 1" })).toBeTruthy();
+      expect(screen.getByText("This item’s basis has changed since it was written.")).toBeTruthy();
+      expect(screen.queryByText("src/sample.ts")).toBeNull();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("does not attach a late Submit's evidence to another submission with the same stale IDs", async () => {
+    const daemon = setup(["code"]);
+    await screen.findByText("src/sample.ts");
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+    daemon.moveCodeAgain();
+    const submittedAgain = "2026-12-17T11:25:00Z";
+    daemon.onNextLoad(() => daemon.resubmit(submittedAgain));
+    await confirmSubmit();
+
+    await within(await screen.findByTestId("submitted-view")).findByText(formatDateTime(submittedAgain));
+    expect(screen.getByRole("button", { name: "Stale 1" })).toBeTruthy();
+    expect(screen.queryByText("src/sample.ts")).toBeNull();
+    expect(screen.queryByText("src/new-sample.ts")).toBeNull();
+  });
+
+  it("clears open-snapshot details and unchecked reasons until the changed stale set is checked", async () => {
+    const daemon = setup(["code"]);
+    await screen.findByText("src/sample.ts");
+    await pick(/Blocked checks/);
+    expect(screen.getByText("EXAMPLE-3: No Linear key.")).toBeTruthy();
+    await pick(/Code sample/);
+    const check = pause();
+    daemon.pauseCheck(check.pending);
+    daemon.moveCodeAgain();
+    daemon.changeUncheckedReason("Linear is unavailable.");
+    daemon.moveOnNextLoad("code", "issue");
+    daemon.reply();
+
+    try {
+      await screen.findByRole("button", { name: "Stale 2" });
+      expect(screen.queryByText("src/sample.ts")).toBeNull();
+      await pick(/Blocked checks/);
+      expect(screen.queryByText("EXAMPLE-3: No Linear key.")).toBeNull();
+      expect(screen.getByText("Re-checking item bases…")).toBeTruthy();
+    } finally {
+      check.release();
+    }
+    await screen.findByText("EXAMPLE-3: Linear is unavailable.");
+    await pick(/Code sample/);
+    await screen.findByText("src/new-sample.ts");
+  });
+
+  it("re-checks the newer stale set after a guarded Submit and waits for confirmation", async () => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+
+    daemon.move("code");
+    daemon.moveOnNextLoad("issue");
+    await confirmSubmit();
+    await sheet().findByText("More items are stale. Review the updated list before submitting.");
+    expect(sheet().getByTestId("submit-open").textContent).toContain("Issue sample · stale");
+    expect(daemon.decisions().state).toBe("open");
+    expect(daemon.history.slice(-2)).toEqual([
+      { action: "submit", body: { revision: 2, seenStale: [] } },
+      { action: "recheck", body: { revision: 2 } },
+    ]);
+
+    await confirmSubmit();
+    await screen.findByTestId("submitted-view");
+    expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["issue"] } });
+  });
+
+  it.each([
+    { title: "keeps matching guarded Submit details when an older automatic check answers afterwards", changesAgain: false },
+    { title: "re-checks a stale set that changes while the superseded check settles", changesAgain: true },
+  ])("$title", async ({ changesAgain }) => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+
+    const check = pause();
+    const answer = pause();
+    try {
+      daemon.pauseCheck(check.pending);
+      const checked = daemon.pauseNextCheckAnswer(answer.pending);
+      daemon.moveOnNextLoad("code");
+      daemon.reply();
+      await screen.findByRole("button", { name: "Stale 1" });
+
+      daemon.move("code", "issue");
+      check.release();
+      await checked;
+      daemon.moveCodeAgain();
+      await confirmSubmit();
+      await sheet().findByText("More items are stale. Review the updated list before submitting.");
+      expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["code"] } });
+      await screen.findByText("src/new-sample.ts");
+
+      const reloaded = new Promise<void>((resolve) => daemon.onNextLoad(resolve));
+      // Another tab can persist a new stale list before the superseded check reloads the snapshot.
+      if (changesAgain) daemon.moveOnNextLoad("code");
+      await act(async () => {
+        answer.release();
+        await reloaded;
+        // Let the snapshot response finish parsing before checking which evidence stayed visible.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.queryByText("src/sample.ts")).toBeNull();
+      if (changesAgain) {
+        await waitFor(() => expect(daemon.history.at(-1)).toEqual({ action: "recheck", body: { revision: 2 } }));
+        await waitFor(() => expect(screen.queryByText("Re-checking item bases…")).toBeNull());
+        expect(screen.getByRole("button", { name: "Stale 1" })).toBeTruthy();
+      }
+      await screen.findByText("src/new-sample.ts");
+    } finally {
+      check.release();
+      answer.release();
+    }
+  });
+
+  it("shows a newer check's details when the Submit's snapshot read discarded the Submit's evidence", async () => {
+    const daemon = setup();
+    await waitFor(() => expect(decisionButton().getAttribute("aria-disabled")).toBeNull());
+    await decide();
+    await openSubmit();
+    await waitFor(() => expect(sheet().getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+
+    // The guarded Submit answers with one stale set, but its first snapshot read sees another and a newer check
+    // restores the first while a later queued read is still in flight.
+    const held = pause();
+    daemon.move("code", "issue");
+    daemon.moveCodeAgain();
+    daemon.moveOnNextLoad("code");
+    daemon.onNextLoad(() => {
+      daemon.move("code", "issue");
+      daemon.changeCodeEvidence("src/latest-sample.ts");
+      daemon.holdLoadAfterThis(held.pending);
+      daemon.reply();
+    });
+    try {
+      await confirmSubmit();
+      const checks = () => daemon.history.filter(({ action }) => action === "recheck").length;
+      const before = checks();
+      await waitFor(() => expect(checks()).toBeGreaterThan(before));
+      held.release();
+      await screen.findByText("src/latest-sample.ts");
+      expect(screen.queryByText("src/new-sample.ts")).toBeNull();
+    } finally {
+      held.release();
+    }
   });
 });
 
