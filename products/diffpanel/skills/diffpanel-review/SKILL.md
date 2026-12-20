@@ -73,6 +73,8 @@ For each remaining decided item whose `progress` status is not `applied`:
 2. If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`. Progress is also empty after a new revision or after the owner changed the decision. In a new session, and in both of those cases, unless your own record shows you never acted on the item, check where the effects of the item's actions live, not only the current one's, since the owner may have changed the decision. Then:
    - If the current action already succeeded, call `mark_applied` without repeating it, and go on to the next item.
    - If only part of it is done, call `mark_working`, do only what remains, call `mark_applied`, and go on to the next item.
+   - If the effects of an earlier action are present, handle the item as a `changed` one: reconcile them before anything else.
+   - If you find no trace of any action, continue with step 3.
    - If you cannot verify the result, or cannot rule out the effects of another action, report the uncertainty where the ask lives and go on to the next item without acting.
 3. Otherwise call `mark_working` with a short note, and do what that action's `outcome` says.
 4. Call `mark_applied` when it is done.
