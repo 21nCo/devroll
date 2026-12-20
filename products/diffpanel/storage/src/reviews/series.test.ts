@@ -137,4 +137,13 @@ describe("report series in the review library", () => {
     }
     expect(await store.listReviews()).toEqual([]);
   });
+
+  it("checks the series ID of an undated report too, and refuses one too long for its list URL", async () => {
+    const lone = String.fromCharCode(0xd800);
+    await expect(store.publish(request("undated", 1, [{ series: { id: `lone-${lone}`, title: "Fine" } }]))).rejects.toMatchObject({ code: "invalid-input" });
+    const long = { id: "\u754c".repeat(2000), title: "Long" };
+    await expect(store.publish(request("long", 1, [{ series: long, instanceDate: "2026-04-01" }]))).rejects.toMatchObject({ code: "invalid-input" });
+    await expect(store.publish(request("fine", 1, [{ series: { id: "界".repeat(40), title: "Fine" }, instanceDate: "2026-04-01" }]))).resolves.toBeTruthy();
+    expect(await store.listReviews()).toHaveLength(1);
+  });
 });

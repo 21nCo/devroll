@@ -21,13 +21,15 @@
 
   // A reload gives the report a new `series` object; only a different series ID, or a new revision, loads again.
   const seriesId = $derived(series.id);
+  const dated = $derived(date !== undefined);
 
   $effect(() => {
     void revision;
     void attempt;
     const id = seriesId;
     let current = true;
-    if (!load) {
+    // A report with no date has no earlier instances to list.
+    if (!load || !dated) {
       listing = { status: "none" };
       return;
     }

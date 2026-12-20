@@ -186,6 +186,9 @@ function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series
   return row ? { series: { id: row.series_id, title: row.series_title }, instanceDate: row.instance_date } : {};
 }
 
+/** The series ID rides in the URL of its list; the daemon's HTTP parser refuses a longer request line. */
+const MAX_ENCODED_SERIES_ID = 1024;
+
 /** The rows whose review is still at the revision they were written for; an older daemon's newer revision retires them. */
 function currentSeriesRows(rows: SeriesRow[], reviews: ReadonlyMap<string, number>): SeriesRow[] {
   return rows.filter((row) => reviews.get(row.review_id) === row.revision);
@@ -198,9 +201,14 @@ async function indexSeries(tx: TransactionAdapter, request: ReviewRequest): Prom
   for (const item of request.items) {
     if (item.type !== "report") continue;
     const { series, instanceDate } = item.report;
-    if (!series || instanceDate === undefined) continue;
+    if (!series) continue;
+    // Checked for an undated report too: the report page still asks for its series by this ID.
     requireWellFormedText(series.id, "Series ID");
     requireWellFormedText(series.title, "Series title");
+    if (encodeURIComponent(series.id).length > MAX_ENCODED_SERIES_ID) {
+      throw new ReviewStoreError("invalid-input", `Series ID must encode to at most ${MAX_ENCODED_SERIES_ID} characters in a URL`);
+    }
+    if (instanceDate === undefined) continue;
     const day = [eq("series_id", series.id), eq("instance_date", instanceDate)];
     const held = await tx.findOne<SeriesRow>({ model: "series", where: day });
     if (held) {

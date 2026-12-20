@@ -79,6 +79,10 @@ describe("earlier instances of a series", () => {
   it("formats a date without a time zone moving the day", () => {
     expect(formatInstanceDate("2026-01-05")).toBe("5 Jan 2026");
     expect(formatInstanceDate("not a date")).toBe("not a date");
+    expect(formatInstanceDate("2026-13-05")).toBe("2026-13-05");
+    // The accepted ISO dates keep their own year and day, however early.
+    expect(formatInstanceDate("0000-02-29")).toBe("29 Feb 0");
+    expect(formatInstanceDate("0099-12-31")).toBe("31 Dec 99");
   });
 
   it("shows the series title, the date and the earlier instances newest first", async () => {
@@ -139,6 +143,14 @@ describe("earlier instances of a series", () => {
     expect(listed()).toHaveLength(SERIES_PREVIEW);
     await fireEvent.click(screen.getByRole("button", { name: `Show all ${many.length} earlier reports` }));
     expect(listed()).toHaveLength(many.length);
+  });
+
+  it("does not ask for a list when the report in a series has no date", async () => {
+    const undated = statusReview(undefined, { reviewId: "undated" });
+    const client = open([...requests, undated], undated);
+    expect(await screen.findByTestId("series-title")).toHaveProperty("textContent", "Daily status");
+    expect(client.getSeries).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Earlier reports" })).toBeNull();
   });
 
   it("leaves a modified click to the browser, and names each link with its date", async () => {
