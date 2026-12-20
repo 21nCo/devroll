@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { isDecisionItem, type HostInfo, type ReviewRequest } from "diffpanel";
+import { isDecisionItem, reduceReviewDecisions, reviewDecisionsSchema, type HostInfo, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
+import type { DecisionClient, ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
 import { parseRoute, reviewPath } from "../lib/route";
 import ReviewHeader from "./ReviewHeader.svelte";
 import ReviewSidebar from "./ReviewSidebar.svelte";
@@ -373,6 +373,34 @@ describe("shell", () => {
       sequence: 8, reviewId: "open-newer", revision: 3, createdAt: at(11, 17),
     });
     await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("2 of 3 decided"));
+  });
+
+  it("keeps the response cursor out of the Decisions JSON while the follow-up load is pending", async () => {
+    history.replaceState(null, "", reviewPath("open-newer"));
+    const review = stored();
+    const fake = fakeClient(review);
+    let release: (value: StoredReview) => void = () => {};
+    const answer = reduceReviewDecisions(review.request, review.decisions, { type: "decide", itemId: "one", actionId: "accept", decidedAt: at(11, 16) });
+    if (!answer.ok) throw new Error(answer.reason);
+    const client: ReviewClient & DecisionClient = {
+      ...fake.client,
+      applyDecision: vi.fn(async () => {
+        // The follow-up GET stays open until the test releases it.
+        vi.mocked(fake.client.getReview).mockImplementation(() => new Promise<StoredReview>((resolve) => { release = resolve; }));
+        return { ...answer.decisions, cursor: 5 };
+      }),
+    };
+    render(Shell, { client, now: NOW });
+    await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("0 of 3 decided"));
+    await fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    await fireEvent.click(within(await screen.findByRole("group", { name: /^Decision for/ })).getByRole("button", { name: /^\S*\s*accept/ }));
+
+    await waitFor(() => expect(vi.mocked(fake.client.getReview)).toHaveBeenCalledTimes(2));
+    const shown = JSON.parse(screen.getByTestId("json").textContent!);
+    expect(shown).not.toHaveProperty("cursor");
+    expect(reviewDecisionsSchema.parse(shown).decisions.map((decision) => decision.itemId)).toEqual(["one"]);
+    release(stored(["one"], { cursor: 5 }));
+    await waitFor(() => expect(screen.getByTestId("progress").textContent).toBe("1 of 3 decided"));
   });
 
   it("navigates from the sidebar and closes the previous stream", async () => {

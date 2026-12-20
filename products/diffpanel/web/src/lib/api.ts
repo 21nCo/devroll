@@ -103,7 +103,8 @@ export type DecisionChange =
 /** A change to the whole review: decide the rest as recommended, submit, or reopen after a submit. */
 export type ReviewChange = { type: "accept-rest" } | { type: "submit"; seenStale?: string[] } | { type: "reopen" };
 
-export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck };
+/** The decisions plus response metadata the Shell removes before the document is shown or stored. */
+export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck; cursor?: number };
 
 export interface DecisionClient {
   /** Records the change and returns the review's decisions after it. */

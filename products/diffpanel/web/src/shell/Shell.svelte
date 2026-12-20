@@ -250,7 +250,8 @@
       return active?.reviewId === next.reviewId ? reload(active) : undefined;
     }
     const target = started.target;
-    const { basisCheck: checked, ...answer } = next;
+    // The cursor and the basis check describe the response, not the decisions document, which stays strict.
+    const { basisCheck: checked, cursor: _cursor, ...answer } = next;
     if (started.load === loadCount) {
       if (review.decisions.state === "submitted" && answer.state === "open") {
         basisCheck = undefined;
