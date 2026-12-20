@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostInfo } from "diffpanel";
 import type { ReviewClient, StoredReview } from "../lib/api";
 import { createHostClient } from "../settings/api";
+import { HostSession } from "../settings/session.svelte";
 import Shell from "../shell/Shell.svelte";
 import OpenIn from "./OpenIn.svelte";
 import { diffView, MAX_DIFF_LINES } from "../evidence/model";
@@ -92,6 +93,27 @@ describe("Open in", () => {
     expect(diffView(mnemonic, MAX_DIFF_LINES, "src/main.ts").openLine).toBe(7);
   });
 
+  it("uses the repository-relative rename destination in an unprefixed multi-file patch", () => {
+    const patch = [
+      "diff --git src/other.ts src/other.ts",
+      "--- src/other.ts",
+      "+++ src/other.ts",
+      "@@ -2 +100 @@",
+      "-old",
+      "+new",
+      "diff --git a/file.ts b/file.ts",
+      "rename from a/file.ts",
+      "rename to b/file.ts",
+      "--- a/file.ts",
+      "+++ b/file.ts",
+      "@@ -8 +8 @@",
+      "-before",
+      "+after",
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "b/file.ts").openLine).toBe(8);
+    expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(1);
+  });
+
   it("keeps a review path from resolving outside the host checkout", () => {
     render(OpenIn, { ...file, path: "../outside.ts", host, repositories, onsettings: vi.fn() });
     expect(screen.queryByRole("link", { name: /Open in/ })).toBeNull();
@@ -100,6 +122,30 @@ describe("Open in", () => {
 });
 
 describe("Settings from a review", () => {
+  it("keeps a failed save visible through a queued refresh until the user retries", async () => {
+    let rejectSave!: (error: Error) => void;
+    const failedSave = new Promise<{ editor: "vscode" }>((_, reject) => { rejectSave = reject; });
+    const session = new HostSession({
+      getHost: async () => host,
+      getSettings: async () => ({ editor: "cursor" }),
+      rescan: async () => host,
+      setEditor: vi.fn(async () => ({ editor: "vscode" as const })).mockReturnValueOnce(failedSave),
+      getRepositories: async () => ({ repositories }),
+    });
+    await session.refreshHost();
+    const save = session.setEditor("vscode");
+    void session.refreshHost();
+    rejectSave(new Error("Could not save the test preference."));
+    await save;
+    await waitFor(() => expect(session.editorBusy).toBe(false));
+    expect(session.preferredEditor).toBe("cursor");
+    expect(session.editorError).toContain("Could not save the test preference.");
+
+    await session.setEditor("vscode");
+    expect(session.preferredEditor).toBe("vscode");
+    expect(session.editorError).toBeNull();
+  });
+
   it("opens diff evidence and keeps editor preferences and host checkout links current", async () => {
     // jsdom provides the dialog element but does not implement the modal API.
     const prototype = HTMLDialogElement.prototype;

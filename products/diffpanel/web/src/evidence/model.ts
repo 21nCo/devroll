@@ -113,8 +113,7 @@ const GIT_PATH_ESCAPES: Record<string, number> = {
   '"': 34, "\\": 92, a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
 };
 
-function patchHeaderPath(header: string): string | null {
-  const path = header.slice(4).split("\t", 1)[0]!;
+function decodePatchPath(path: string): string | null {
   if (!path.startsWith('"')) return path;
   if (!path.endsWith('"')) return null;
   // Git quotes unusual bytes using C escapes, including the individual UTF-8 bytes of a Unicode filename.
@@ -139,8 +138,8 @@ function patchHeaderPath(header: string): string | null {
 }
 
 function patchPath(oldHeader: string, newHeader: string): string | null {
-  const oldPath = patchHeaderPath(oldHeader);
-  const newPath = patchHeaderPath(newHeader);
+  const oldPath = decodePatchPath(oldHeader.slice(4).split("\t", 1)[0]!);
+  const newPath = decodePatchPath(newHeader.slice(4).split("\t", 1)[0]!);
   if (oldPath === null || newPath === null) return null;
   const path = newPath === "/dev/null" ? oldPath : newPath;
   const prefixed = (oldPath.startsWith("a/") || oldPath === "/dev/null") &&
@@ -163,6 +162,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   let firstLine: number | null = null;
   let fileCount = 0;
   let awaitingHeader = false;
+  let movedTo: string | null = null;
   const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
   let inTargetFile = false;
   let additions = 0;
@@ -190,16 +190,21 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     if (text.startsWith("diff ")) {
       fileCount += 1;
       awaitingHeader = true;
+      movedTo = null;
       inTargetFile = false;
       oldLeft = newLeft = null;
       return { kind: "meta", text };
     }
     if (!inHunk()) {
+      // Git's rename and copy destinations are already relative to the repository.
+      const moved = awaitingHeader && /^(?:rename|copy) to /.exec(text);
+      if (moved) movedTo = decodePatchPath(text.slice(moved[0].length));
       const next = all[index + 1];
       if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
         if (!awaitingHeader) fileCount += 1;
         awaitingHeader = false;
-        inTargetFile = patchPath(text, next) === targetPath;
+        inTargetFile = (movedTo ?? patchPath(text, next)) === targetPath;
+        movedTo = null;
         afterOldHeader = true;
         return { kind: "meta", text };
       }

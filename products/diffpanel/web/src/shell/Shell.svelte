@@ -372,7 +372,7 @@
   $effect(() => {
     const session = hostSession;
     if (session && activeId !== null) untrack(() => {
-      if (!session.host) void session.refreshHost();
+      void session.refreshHost();
       void session.refreshFolders();
     });
   });

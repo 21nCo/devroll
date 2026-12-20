@@ -7,14 +7,20 @@ export class HostSession {
   host = $state<HostInfo | null>(null);
   preferredEditor = $state<EditorId | null>(null);
   repositories = $state<RepositoryFolder[] | null>(null);
-  editorError = $state<string | null>(null);
   editorBusy = $state(false);
 
+  #editorActionError = $state<string | null>(null);
+  #editorReadError = $state<string | null>(null);
   #refreshEditors = false;
   #refreshRepositories = false;
   #loadingRepositories = false;
 
   constructor(private readonly client: HostClient) {}
+
+  get editorError() {
+    // A background refresh must not erase the result of a Settings action.
+    return this.#editorActionError ?? this.#editorReadError;
+  }
 
   refreshHost() {
     if (this.editorBusy) {
@@ -25,12 +31,12 @@ export class HostSession {
   }
 
   rescan() {
-    return this.updateHost(() => this.readEditors(this.client.rescan()));
+    return this.updateHost(() => this.readEditors(this.client.rescan()), true);
   }
 
   setEditor(editor: EditorId) {
     const host = this.host;
-    if (host) return this.updateHost(async () => ({ host, editor: (await this.client.setEditor(editor)).editor }));
+    if (host) return this.updateHost(async () => ({ host, editor: (await this.client.setEditor(editor)).editor }), true);
   }
 
   private async readEditors(scan: Promise<HostInfo>) {
@@ -45,19 +51,25 @@ export class HostSession {
     return { host, ...preference };
   }
 
-  private async updateHost(load: () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>) {
+  private async updateHost(
+    load: () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>,
+    fromSettings = false,
+  ) {
     if (this.editorBusy) return;
     this.editorBusy = true;
-    this.editorError = null;
+    if (fromSettings) this.#editorActionError = null;
+    this.#editorReadError = null;
     try {
       const { host, editor, warning } = await load();
       // The daemon can rescan between requests. Use one editor list for both the picker and Open in.
       const saved = host.editors.find((entry) => entry.id === editor);
       this.preferredEditor = editor;
       this.host = { ...host, currentEditor: (saved ?? host.editors[0])?.id ?? null };
-      this.editorError = warning ?? null;
+      this.#editorReadError = warning ?? null;
     } catch (error) {
-      this.editorError = `Could not update editors. ${message(error)}`;
+      const failure = `Could not update editors. ${message(error)}`;
+      if (fromSettings) this.#editorActionError = failure;
+      else this.#editorReadError = failure;
     } finally {
       this.editorBusy = false;
       if (this.#refreshEditors) {
