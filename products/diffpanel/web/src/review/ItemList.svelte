@@ -24,14 +24,20 @@
   const selectedIsReport = $derived(reports.some((report) => report.id === selected));
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
 
+  // Whether the selected row is in the list at all: it leaves under a filter its status no longer matches and
+  // re-enters, off-screen, when its status matches again (clearing a decided item under Open).
+  const selectedShown = $derived(selected !== null && groups.some((group) => group.items.some((item) => item.id === selected && matchesFilter(filter, item.id, decided, stale))));
+
   let decisionScroller: HTMLElement | undefined = $state();
   let reportScroller: HTMLElement | undefined = $state();
   // Whenever the selection changes, its row scrolls into view inside the list. Only the list scrolls, never
   // the page around it, so opening a review leaves the owner at its header.
-  // A filter change counts too: the selected row may have been hidden when it was picked.
+  // A filter change counts too: the selected row may have been hidden when it was picked. So does the row
+  // mounting again with no change of selection or filter.
   $effect(() => {
     const id = selected;
     void filter;
+    void selectedShown;
     const scroller = selectedIsReport ? reportScroller : decisionScroller;
     if (!scroller || id === null) return;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-item]")].find((element) => element.dataset.item === id);
@@ -64,8 +70,8 @@
       {#if shown.length}
         <section class="group" aria-label={group.title}>
           <div class="ghead xs">
-            <span>{group.title}</span>
-            <span class="faint">{group.items.filter((item) => decided.has(item.id)).length}/{group.items.length}</span>
+            <span class="gtitle">{group.title}</span>
+            <span class="faint count">{group.items.filter((item) => decided.has(item.id)).length}/{group.items.length}</span>
           </div>
           {#each shown as item (item.id)}
             {@const decision = decided.get(item.id)}
@@ -119,7 +125,10 @@
   .scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px 16px; }
   .report-scroll { overflow: auto; padding: 4px 6px; }
   .report-scroll.with-decisions { max-height: 48%; border-bottom: 1px solid var(--dp-border); }
-  .ghead { display: flex; justify-content: space-between; padding: 10px 8px 4px; font-weight: 500; color: var(--dp-muted); }
+  .ghead { display: flex; justify-content: space-between; gap: 8px; padding: 10px 8px 4px; font-weight: 500; color: var(--dp-muted); }
+  /* A long unbroken title wraps inside the list, and the decided count stays at the end of the row. */
+  .gtitle { min-width: 0; overflow-wrap: anywhere; }
+  .count { flex: none; }
   .item { display: flex; gap: 9px; width: 100%; padding: 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; cursor: pointer; align-items: flex-start; }
   .item:hover { background: var(--dp-hover); }
   .item.sel { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }

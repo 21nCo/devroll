@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { ReviewDecisionItem } from "diffpanel";
   import Icon from "../shell/Icon.svelte";
-  import { actionLabel, type DecisionControls } from "./model";
+  import { actionLabel, sameComment, type DecisionControls } from "./model";
 
-  let { item, decision, stale = false, locked, busy, error, draft, ondraft, onchange }: DecisionControls & { item: ReviewDecisionItem } = $props();
+  let { item, decision, stale = false, locked, busy, error, draft, draftAction, ondraft, onchange }: DecisionControls & { item: ReviewDecisionItem } = $props();
 
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom" } as const;
 
@@ -22,12 +22,20 @@
       ? `Comment for the agent (needed for ${required.map((id) => actionLabel(item, id)).join(", ")})`
       : "Comment for the agent (optional)",
   );
-  const commentChanged = $derived(!!decision && comment.trim() !== stored.trim());
+  // Indentation counts: a nonblank comment that differs only in leading or trailing whitespace is an edit.
+  const commentChanged = $derived(!!decision && !sameComment(comment, stored));
+  // The draft began under another action than the decision now shows (another tab changed it): saving would
+  // attach words written for one action to a different one, so the owner confirms first.
+  const movedUnder = $derived(!!decision && draft !== null && draftAction !== undefined && draftAction !== decision.actionId ? decision : null);
+  let confirmingSave = $state(false);
   const commentMissing = $derived(!!decision && required.includes(decision.actionId) && !comment.trim());
 
   // Another bar for this item may update the shared draft or save its comment.
   $effect(() => {
     if (refused !== null && comment.trim()) refused = null;
+  });
+  $effect(() => {
+    if (!movedUnder || !commentChanged) confirmingSave = false;
   });
 
   function choose(actionId: string) {
@@ -40,11 +48,22 @@
     refused = null;
     const confirmsStale = stale && decision?.basis === "current";
     if (decision?.actionId === actionId && !commentChanged && !confirmsStale) return;
+    // Pressing the chosen action saves the comment too, so it asks the same question as Save comment.
+    if (decision?.actionId === actionId && commentChanged && movedUnder && !confirmingSave) {
+      confirmingSave = true;
+      return;
+    }
+    confirmingSave = false;
     onchange({ type: decision ? "change" : "decide", itemId: item.id, actionId, ...(text && { comment }) });
   }
 
   function saveComment() {
     if (!decision || locked || busy || commentMissing) return;
+    if (movedUnder && !confirmingSave) {
+      confirmingSave = true;
+      return;
+    }
+    confirmingSave = false;
     refocusText = true;
     const text = comment.trim();
     onchange({ type: "change", itemId: item.id, actionId: decision.actionId, ...(text && { comment }) });
@@ -79,6 +98,9 @@
 </script>
 
 <div class="decide">
+  <!-- The actions exclude each other, but this is a set of toggle buttons rather than a radio group on purpose: the
+       chosen action stays a button, so pressing it again still saves the comment or confirms a stale basis, and Clear
+       decision is its own control. The pressed state tells a screen reader which one is chosen. -->
   <div class="buttons" role="group" aria-label="Decision for {item.title}" bind:this={group}>
     {#each item.actions as action (action.id)}
       {@const chosen = decision?.actionId === action.id}
@@ -122,9 +144,15 @@
       ></textarea>
     </label>
     {#if commentChanged && !locked}
-      <button type="button" class="btn sm" disabled={commentMissing} aria-disabled={busy || undefined} onclick={saveComment}>Save comment</button>
+      <button type="button" class="btn sm" disabled={commentMissing} aria-disabled={busy || undefined} onclick={saveComment}>{confirmingSave && movedUnder ? `Save with ${actionLabel(item, movedUnder.actionId)}` : "Save comment"}</button>
+      {#if confirmingSave}
+        <button type="button" class="btn ghost sm" onclick={() => (confirmingSave = false)}>Keep editing</button>
+      {/if}
     {/if}
   </div>
+  {#if confirmingSave && movedUnder}
+    <p class="warn xs" role="alert"><Icon name="warning" size={12} /> This comment was started while the decision was {draftAction ? actionLabel(item, draftAction) : "not made"}. It is now {actionLabel(item, movedUnder.actionId)}. Save it with {actionLabel(item, movedUnder.actionId)}?</p>
+  {/if}
   {#if refused !== null}
     <p class="warn xs" role="alert"><Icon name="warning" size={12} /> Add a comment to choose {actionLabel(item, refused)}, so the agent knows what to change.</p>
   {:else if commentMissing}

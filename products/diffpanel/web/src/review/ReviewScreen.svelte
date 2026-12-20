@@ -13,7 +13,7 @@
   import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionsInListOrder, decisionsByItem, matchesFilter, type DecisionControls, type ItemFilter } from "./model";
+  import { decisionsInListOrder, decisionsByItem, matchesFilter, sameComment, type DecisionControls, type ItemFilter } from "./model";
 
   let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, loadSeries, onupdate, onreload, navigation, onexport, shownReport = $bindable() }: {
     review: StoredReview;
@@ -78,7 +78,15 @@
   let busy = $state(false);
   let reportWriteRevision = $state<number | null>(null);
   const reportBusy = $derived(reportWriting || reportWriteRevision === review.request.revision);
-  let error = $state<{ itemId: string; message: string; revision?: number } | null>(null);
+  /** The last failed write of each item. It stays with its item while the owner looks elsewhere, until that item is retried. */
+  type ItemError = { message: string; revision?: number };
+  let errors = $state(new Map<string, ItemError>());
+  function setError(itemId: string, failure: ItemError | null) {
+    const next = new Map(errors);
+    if (failure === null) next.delete(itemId);
+    else next.set(itemId, failure);
+    errors = next;
+  }
   let refreshed = $state<{ revision: number; items: Set<string> }>();
   type ReportFailure = { itemId: string; revision: number; message: string };
   let readFailure = $state<ReportFailure | null>(null);
@@ -94,8 +102,10 @@
     attemptedRead = { itemId, revision };
     untrack(() => void changeReport({ type: "read-report", itemId }));
   });
-  /** Unsaved comments by item, kept while the owner looks at other items. */
-  let drafts = $state(new Map<string, string>());
+  /** Unsaved comments by item, kept while the owner looks at other items, with the action each began under. */
+  let drafts = $state(new Map<string, { text: string; action: string | null }>());
+  /** Comments the daemon accepted whose draft stays until the shown snapshot carries the saved comment. */
+  let settling = $state(new Map<string, string>());
   let pane: HTMLElement | undefined = $state();
   let scrollRequest = 0;
   let focusNext = true;
@@ -114,17 +124,38 @@
   function setDraft(itemId: string, text: string | null) {
     const next = new Map(drafts);
     if (text === null) next.delete(itemId);
-    else next.set(itemId, text);
+    else next.set(itemId, { text, action: next.get(itemId)?.action ?? decided.get(itemId)?.actionId ?? null });
     drafts = next;
   }
+
+  // A saved comment stops being a draft only once the snapshot on screen shows it. An answer the shell dropped (a
+  // newer snapshot loaded meanwhile) leaves the draft in place until the reload that follows carries the comment.
+  $effect(() => {
+    for (const [itemId, sent] of settling) {
+      const decision = decided.get(itemId);
+      if (!decision || !sameComment(sent, decision.comment ?? "")) continue;
+      const draft = untrack(() => drafts.get(itemId));
+      // Text typed since the save is not what was saved: it stays a draft.
+      if (draft && sameComment(draft.text, sent)) untrack(() => setDraft(itemId, null));
+      const rest = new Map(untrack(() => settling));
+      rest.delete(itemId);
+      untrack(() => (settling = rest));
+    }
+  });
+
+  const itemError = (itemId: string) => {
+    const failure = errors.get(itemId);
+    return failure && (failure.revision === undefined || failure.revision === review.request.revision) ? failure.message : null;
+  };
 
   const decisionControls = (itemId: string): DecisionControls => ({
     decision: decided.get(itemId),
     stale: stale.has(itemId),
     locked,
     busy: busy || checkingBasis,
-    error: error?.itemId === itemId && (error.revision === undefined || error.revision === review.request.revision) ? error.message : null,
-    draft: submitted ? null : drafts.get(itemId) ?? null,
+    error: itemError(itemId),
+    draft: submitted ? null : drafts.get(itemId)?.text ?? null,
+    draftAction: submitted ? undefined : drafts.get(itemId)?.action,
     ondraft: (text) => setDraft(itemId, text),
     onchange: change,
   });
@@ -137,7 +168,6 @@
       readFailure = null;
       actionFailure = null;
     }
-    if (picked !== itemId || anchor === undefined) error = null;
     picked = itemId;
     await tick();
     if (request !== scrollRequest || !pane) return;
@@ -176,22 +206,21 @@
     if (!client || busy || locked || checkingBasis) return;
     const { reviewId, revision } = review.request;
     busy = true;
-    error = null;
-    // The comment this change saves: once it is stored, the box shows the stored comment again, unless the
-    // owner typed on while it was being sent.
+    setError(next.itemId, null);
+    // The comment this change saves: once the snapshot shows it stored, the box shows the stored comment again,
+    // unless the owner typed on while it was being sent.
     const sent = next.type === "clear" ? null : next.comment ?? "";
     try {
-      onupdate(await client.applyDecision(reviewId, revision, next));
-      const draft = drafts.get(next.itemId);
-      if (sent !== null && draft !== undefined && draft.trim() === sent.trim()) setDraft(next.itemId, null);
+      const answer = await client.applyDecision(reviewId, revision, next);
+      if (sent !== null) settling = new Map(settling).set(next.itemId, sent);
+      onupdate(answer);
     } catch (failure) {
       const conflict = isConflict(failure);
-      error = {
-        itemId: next.itemId,
+      setError(next.itemId, {
         message: conflict
           ? "The review changed before this was saved. It is loading again; check the item and decide again."
           : `Could not save: ${failure instanceof Error ? failure.message : String(failure)}`,
-      };
+      });
       if (conflict) onreload();
     } finally {
       busy = false;
@@ -202,14 +231,14 @@
     if (!onrefresh || busy || locked || checkingBasis) return;
     const { reviewId, revision } = review.request;
     busy = true;
-    error = null;
+    setError(itemId, null);
     try {
       await onrefresh(reviewId, revision, itemId);
       const sent = refreshed?.revision === revision ? refreshed.items : [];
       refreshed = { revision, items: new Set([...sent, itemId]) };
     } catch (failure) {
       if (review.request.revision === revision) {
-        error = { itemId, revision, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` };
+        setError(itemId, { revision, message: `Could not request a refresh: ${failure instanceof Error ? failure.message : String(failure)}` });
         if (isConflict(failure)) onreload();
       }
     } finally {
