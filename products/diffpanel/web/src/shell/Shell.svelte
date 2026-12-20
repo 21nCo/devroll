@@ -5,6 +5,10 @@
   import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
+  import { setHostTools, type EditorBridge } from "../open-in/model";
+  import type { HostClient } from "../settings/api";
+  import { HostSession } from "../settings/session.svelte";
+  import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
@@ -18,7 +22,19 @@
   const RETRY_MIN_MS = 2_000;
   const RETRY_MAX_MS = 30_000;
 
-  let { client, now }: { client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>; now?: Date } = $props();
+  let { client, now, hostClient, editorBridge }: {
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>;
+    now?: Date;
+    hostClient?: HostClient;
+    editorBridge?: EditorBridge;
+  } = $props();
+  const hostSession = $derived(hostClient && new HostSession(hostClient));
+  let settingsOpen = $state(false);
+  function openSettings() {
+    settingsOpen = true;
+    void hostSession?.refreshHost();
+  }
+  setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
@@ -367,7 +383,11 @@
       itemReturn = event.state?.diffpanelItemReturn ?? null;
       showRoute(currentRoute());
     };
-    const onfocus = () => void loadList();
+    const onfocus = () => {
+      void loadList();
+      if (activeId || settingsOpen) void hostSession?.refreshHost();
+      if (activeId) void hostSession?.refreshFolders();
+    };
     const onvisibility = () => {
       if (!active) return;
       if (hidden()) {
@@ -387,6 +407,14 @@
       removeEventListener("focus", onfocus);
       document.removeEventListener("visibilitychange", onvisibility);
     };
+  });
+
+  $effect(() => {
+    const session = hostSession;
+    if (session && activeId !== null) untrack(() => {
+      void session.refreshHost();
+      void session.refreshFolders();
+    });
   });
 
   $effect(() => {
@@ -421,7 +449,7 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} />
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
@@ -465,6 +493,12 @@
     {/if}
   </main>
 </div>
+
+{#if settingsOpen && hostSession}
+  <Settings session={hostSession}
+    hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
+    onclose={() => (settingsOpen = false)} />
+{/if}
 
 <style>
   .app { display: flex; height: 100vh; }
