@@ -3,6 +3,8 @@ import type { HostClient, RepositoryFolder } from "./api";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+type HostUpdate = () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>;
+
 export class HostSession {
   host = $state<HostInfo | null>(null);
   preferredEditor = $state<EditorId | null>(null);
@@ -11,6 +13,8 @@ export class HostSession {
 
   #editorActionError = $state<string | null>(null);
   #editorReadError = $state<string | null>(null);
+  #editorActionBusy = $state(false);
+  #pendingEditorAction: (() => void) | null = null;
   #refreshEditors = false;
   #refreshRepositories = false;
   #loadingRepositories = false;
@@ -20,6 +24,10 @@ export class HostSession {
   get editorError() {
     // A background refresh must not erase the result of a Settings action.
     return this.#editorActionError ?? this.#editorReadError;
+  }
+
+  get editorControlsBusy() {
+    return this.#editorActionBusy || (this.editorBusy && !this.host);
   }
 
   refreshHost() {
@@ -32,12 +40,15 @@ export class HostSession {
 
   rescan() {
     // Read the preference after the scan so it includes saves made while scanning.
-    return this.updateHost(async () => this.readEditors(await this.client.rescan()), true);
+    return this.startEditorAction(async () => this.readEditors(await this.client.rescan()));
   }
 
   setEditor(editor: EditorId) {
-    const host = this.host;
-    if (host) return this.updateHost(async () => ({ host, editor: (await this.client.setEditor(editor)).editor }), true);
+    return this.startEditorAction(async () => {
+      const host = this.host;
+      if (!host?.editors.some((entry) => entry.id === editor)) throw new Error("The selected editor is no longer detected.");
+      return { host, editor: (await this.client.setEditor(editor)).editor };
+    });
   }
 
   private async readEditors(scan: HostInfo | Promise<HostInfo>) {
@@ -52,13 +63,19 @@ export class HostSession {
     return { host, ...preference };
   }
 
-  private async updateHost(
-    load: () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>,
-    fromSettings = false,
-  ) {
-    if (this.editorBusy) return;
+  private startEditorAction(load: HostUpdate) {
+    if (this.editorControlsBusy) return;
+    this.#editorActionBusy = true;
+    this.#editorActionError = null;
+    if (!this.editorBusy) return this.updateHost(load, true);
+    // Focusing the window can start this refresh just before the Settings click arrives.
+    return new Promise<void>((resolve) => {
+      this.#pendingEditorAction = () => { void this.updateHost(load, true).then(resolve); };
+    });
+  }
+
+  private async updateHost(load: HostUpdate, fromSettings = false) {
     this.editorBusy = true;
-    if (fromSettings) this.#editorActionError = null;
     try {
       const { host, editor, warning } = await load();
       // The daemon can rescan between requests. Use one editor list for both the picker and Open in.
@@ -72,7 +89,12 @@ export class HostSession {
       else this.#editorReadError = failure;
     } finally {
       this.editorBusy = false;
-      if (this.#refreshEditors) {
+      if (fromSettings) this.#editorActionBusy = false;
+      const pending = this.#pendingEditorAction;
+      if (pending) {
+        this.#pendingEditorAction = null;
+        pending();
+      } else if (this.#refreshEditors) {
         this.#refreshEditors = false;
         void this.refreshHost();
       }

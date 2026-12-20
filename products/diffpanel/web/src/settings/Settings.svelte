@@ -16,7 +16,15 @@
   const picked = $derived(host?.editors.find((editor) => editor.id === session.preferredEditor)?.id);
   const automatic = $derived(host?.editors.find((editor) => editor.id === host.currentEditor)?.name);
   const scanTime = $derived(host && new Date(host.scannedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
-  onMount(() => dialog.showModal());
+  onMount(() => {
+    dialog.showModal();
+    // Focus can fall back to the page body while the native dialog is still open.
+    const containEscape = (event: KeyboardEvent) => {
+      if (dialog.open && event.key === "Escape") event.stopPropagation();
+    };
+    document.addEventListener("keydown", containEscape, true);
+    return () => document.removeEventListener("keydown", containEscape, true);
+  });
 
   function foundHow(editor: DetectedEditor) {
     return editor.found.via === "path" ? `${editor.command} on PATH · ${editor.found.path}` : `App · ${editor.found.path}`;
@@ -34,8 +42,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={titleId} onclose={onclose}
-  onkeydown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+<dialog bind:this={dialog} aria-labelledby={titleId} onclose={onclose}>
   <div class="sheet">
     <header class="row">
       <h2 class="grow" id={titleId}>Settings</h2>
@@ -45,7 +52,7 @@
     <section aria-label="Open files in">
       <div class="row">
         <h3 class="grow">Open files in</h3>
-        <button type="button" class="btn ghost sm" aria-disabled={session.editorBusy || undefined} onclick={() => session.rescan()}>
+        <button type="button" class="btn ghost sm" aria-disabled={session.editorControlsBusy || undefined} onclick={() => session.rescan()}>
           <Icon name="refresh" size={13} /> Rescan
         </button>
       </div>
@@ -60,7 +67,7 @@
             {#each host.editors as editor (editor.id)}
               <label class:selected={picked === editor.id}>
                 <input type="radio" name={titleId} value={editor.id} checked={picked === editor.id}
-                  aria-label={editor.name} aria-describedby={`${titleId}-${editor.id}-found`} aria-disabled={session.editorBusy || undefined} onchange={(event) => changeEditor(event, editor.id)} />
+                  aria-label={editor.name} aria-describedby={`${titleId}-${editor.id}-found`} aria-disabled={session.editorControlsBusy || undefined} onchange={(event) => changeEditor(event, editor.id)} />
                 <span>{editor.name}</span>
                 <span id={`${titleId}-${editor.id}-found`} class="xs muted mono">{foundHow(editor)}</span>
               </label>

@@ -159,6 +159,32 @@ describe("Open in", () => {
 });
 
 describe("Settings from a review", () => {
+  it("contains Escape when focus falls back to the page body", async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const native = Object.getOwnPropertyDescriptor(prototype, "showModal");
+    Object.defineProperty(prototype, "showModal", {
+      configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+    });
+    const view = render(Settings, { session: hostSession({}), onclose: vi.fn() });
+    const onWindowKey = vi.fn();
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      expect(document.activeElement).toBe(document.body);
+      const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await fireEvent(document.body, escape);
+      expect(onWindowKey).not.toHaveBeenCalled();
+      expect(escape.defaultPrevented).toBe(false);
+
+      view.unmount();
+      await fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onWindowKey).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+      if (native) Object.defineProperty(prototype, "showModal", native);
+      else Reflect.deleteProperty(prototype, "showModal");
+    }
+  });
+
   it("keeps Escape from reaching the review while allowing native dialog dismissal", async () => {
     const prototype = HTMLDialogElement.prototype;
     const native = Object.getOwnPropertyDescriptor(prototype, "showModal");
@@ -178,6 +204,39 @@ describe("Settings from a review", () => {
       if (native) Object.defineProperty(prototype, "showModal", native);
       else Reflect.deleteProperty(prototype, "showModal");
     }
+  });
+
+  it("saves a choice made during a focus refresh using the refreshed host snapshot", async () => {
+    const refresh = pendingHostRead();
+    const getHost = vi.fn<HostClient["getHost"]>().mockResolvedValueOnce(host).mockReturnValueOnce(refresh.response);
+    const setEditor = vi.fn<HostClient["setEditor"]>(async (editor) => ({ editor }));
+    const session = hostSession({ getHost, setEditor });
+    await session.refreshHost();
+    void session.refreshHost();
+    const save = session.setEditor("vscode");
+    expect(setEditor).not.toHaveBeenCalled();
+
+    const scannedAt = "2026-12-10T10:15:00Z";
+    refresh.finish({ ...host, scannedAt });
+    await save;
+    expect(setEditor).toHaveBeenCalledExactlyOnceWith("vscode");
+    expect(session.preferredEditor).toBe("vscode");
+    expect(session.host?.scannedAt).toBe(scannedAt);
+  });
+
+  it("queues Rescan when a focus refresh is already running", async () => {
+    const refresh = pendingHostRead();
+    const getHost = vi.fn<HostClient["getHost"]>().mockResolvedValueOnce(host).mockReturnValueOnce(refresh.response);
+    const rescan = vi.fn<HostClient["rescan"]>(async () => host);
+    const session = hostSession({ getHost, rescan });
+    await session.refreshHost();
+    void session.refreshHost();
+    const scan = session.rescan();
+    expect(rescan).not.toHaveBeenCalled();
+
+    refresh.finish(host);
+    await scan;
+    expect(rescan).toHaveBeenCalledOnce();
   });
 
   it("reads the saved editor preference after the rescan returns", async () => {
