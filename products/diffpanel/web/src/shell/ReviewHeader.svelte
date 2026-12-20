@@ -79,6 +79,9 @@
       <div class="row xs">
         <StandaloneStatus {review} />
         <span class="grow"></span>
+        {#if submitted}
+          <span class="chip ok"><Icon name="check" size={11} /> Submitted{#if review.decisions.submittedAt} {formatDateTime(review.decisions.submittedAt)}{/if}</span>
+        {/if}
         {@render connection()}
       </div>
     {:else}

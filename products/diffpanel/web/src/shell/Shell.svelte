@@ -462,7 +462,7 @@
         <ReviewHeader review={shown} {stream} bind:barHeight>
           {#snippet actions()}
             {#key shown.request.reviewId}
-              <SubmitActions review={shown} client={standaloneReport(shown.request) ? undefined : decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+              <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
                 {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
             {/key}
           {/snippet}

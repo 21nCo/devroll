@@ -1,4 +1,5 @@
 import type { Adapter, TableSchemaMap } from "@superfunctions/db";
+import type Database from "better-sqlite3";
 
 export const reviewTables = {
   reviews: "reviews",
@@ -30,7 +31,8 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
         title TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('open', 'submitted')),
         created_at TEXT NOT NULL,
-        submitted_at TEXT
+        submitted_at TEXT,
+        decision_items INTEGER
       )`,
       `CREATE TABLE IF NOT EXISTS revisions (
         review_id TEXT NOT NULL REFERENCES reviews (review_id),
@@ -79,4 +81,19 @@ export async function initializeReviewSchema(db: Adapter): Promise<void> {
       `CREATE INDEX IF NOT EXISTS events_review_item ON events (review_id, item_id, sequence)`,
     ]) await rawSql.execute(statement);
   });
+}
+
+/**
+ * Adds the decision item count to a library created before it existed, and fills it in for every review once.
+ * The list reads this column, so it never has to open the requests.
+ */
+export function migrateReviewSchema(database: Database.Database): void {
+  const columns = database.prepare("PRAGMA table_info(reviews)").all() as Array<{ name: string }>;
+  if (!columns.some(({ name }) => name === "decision_items")) database.exec("ALTER TABLE reviews ADD COLUMN decision_items INTEGER");
+  // Report items are the only read-only kind (isDecisionItem in the core package).
+  database.exec(`UPDATE reviews SET decision_items = (
+      SELECT COUNT(*) FROM revisions, json_each(revisions.request_json, '$.items') AS item
+      WHERE revisions.review_id = reviews.review_id AND revisions.revision = reviews.revision
+        AND json_extract(item.value, '$.type') IS NOT 'report'
+    ) WHERE decision_items IS NULL`);
 }

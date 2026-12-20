@@ -103,6 +103,26 @@ describe("the standalone report view", () => {
     expect(within(state).getByText("Acknowledged")).toBeTruthy();
   });
 
+  it("keeps Reopen for a standalone report that was already submitted, and still offers no Submit", async () => {
+    const review = stored(vite);
+    review.decisions = { ...review.decisions, state: "submitted", submittedAt: AT };
+    open(review);
+    await screen.findByRole("article");
+    expect(screen.getByRole("button", { name: /Reopen/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Submit|Accept the rest/ })).toBeNull();
+    expect(within(screen.getByTestId("receipt-state").closest(".progress") as HTMLElement).getByText(/Submitted/)).toBeTruthy();
+  });
+
+  it("shows the report when a saved item URL names an item a later revision removed", async () => {
+    const review = stored(vite);
+    open(review);
+    history.replaceState(null, "", reviewPath(review.request.reviewId, { itemId: "removed-item" }));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    const article = await screen.findByRole("article");
+    expect(within(article).getByRole("heading", { level: 2 }).textContent).toBe(vite.items[0]!.title);
+    expect(screen.queryByText("This item is no longer available in the review.")).toBeNull();
+  });
+
   it("opens a review with one report and one decision item as a review", async () => {
     const report = vite.items[0]!;
     const decision = (monday as unknown as ReviewRequest).items.find((item) => item.type !== "report")!;

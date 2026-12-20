@@ -51,7 +51,8 @@
   let picked = $state<string | null>(untrack(() => navigation?.destination?.itemId ?? firstOpen()));
   let filter = $state<ItemFilter>("all");
   const routedItem = $derived(navigation?.destination?.itemId);
-  const missingDestination = $derived(routedItem !== undefined && !review.request.items.some((item) => item.id === routedItem));
+  // A standalone report has nothing else to open, so a stale item URL shows the report instead of a dead end.
+  const missingDestination = $derived(!standalone && routedItem !== undefined && !review.request.items.some((item) => item.id === routedItem));
   // Keep a stale explicit URL visible as unavailable. The base page can still fall back to its first open item.
   const selected = $derived.by(() => {
     if (missingDestination) return null;

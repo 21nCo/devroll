@@ -272,6 +272,25 @@ describe("ReviewStore", () => {
     expect((await db.listReviews("open")).find(({ reviewId: id }) => id === reviewId)).toMatchObject({ revision: 2, decisionItems: 1 });
   });
 
+  it("fills in the decision count of a library created before the column existed", async () => {
+    const db = await reopen();
+    const report: ReviewRequestItem = { id: "week", type: "report", title: "The week", summary: "A synthetic report.", report: { source: "sample", icon: "pulse", blocks: [] } };
+    await db.publish({ ...request(1, [report]), reviewId: "report-only", groups: [] });
+    await db.publish(request());
+    await store?.close();
+    store = undefined;
+    // Make the library look like one written before the column existed.
+    const legacy = new Database(join(await realpath(home), "reviews.sqlite"));
+    try {
+      legacy.exec("ALTER TABLE reviews DROP COLUMN decision_items");
+    } finally {
+      legacy.close();
+    }
+    const reopened = await reopen();
+    const counts = Object.fromEntries((await reopened.listReviews()).map(({ reviewId: id, decisionItems }) => [id, decisionItems]));
+    expect(counts).toEqual({ "report-only": 0, [reviewId]: 3 });
+  });
+
   it("rejects malformed publications and writes scoped to unknown items or revisions", async () => {
     const db = await reopen();
     await expect(db.publish({ ...request(), revision: 0 })).rejects.toMatchObject({ code: "invalid-input" });
