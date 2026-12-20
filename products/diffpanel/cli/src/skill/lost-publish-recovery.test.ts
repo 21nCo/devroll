@@ -145,13 +145,36 @@ describe("recovering a publish whose response was lost", () => {
     expect(await errorCode("publish_review", { request: intended() })).toBe("revision_not_newer");
   });
 
-  it("delivers a refresh requested before confirmation from the cursor kept before the link was shared", async () => {
+  /** The agent's step 5: the owner's pair and a fresh get_decisions must equal the pair noted in step 1. */
+  async function confirmed(noted: Body): Promise<boolean> {
+    const shown = (await page()).decisions;
+    const fresh = (await ok("get_decisions", { reviewId })).decisions;
+    return [shown, fresh].every((read) => read.revision === noted.revision && read.snapshot === noted.snapshot);
+  }
+
+  it("delivers a refresh requested before confirmation from the kept cursor, once the pair is confirmed", async () => {
     await publishLosingResponse(intended());
+    const noted = (await ok("get_decisions", { reviewId })).decisions;
     const kept = await ok("wait_for_decisions", { reviewId });
     await owner("refresh", { itemId: null });
+    expect((await page()).request).toEqual(intended());
+    expect(await confirmed(noted)).toBe(true);
     const afterConfirmation = await ok("wait_for_decisions", { reviewId, cursor: kept.cursor, timeoutSeconds: 5 });
     expect(afterConfirmation.outcome).toBe("events");
     expect(afterConfirmation.events).toMatchObject([{ kind: "refresh_requested", itemId: null }]);
+  });
+
+  it("holds a queued refresh when a newer revision lands before confirmation", async () => {
+    await publishLosingResponse(intended());
+    const noted = (await ok("get_decisions", { reviewId })).decisions;
+    const kept = await ok("wait_for_decisions", { reviewId });
+    await owner("refresh", { itemId: null });
+    await ok("publish_review", { request: intended(2, "Move the job after the freeze.") });
+    expect(await confirmed(noted)).toBe(false);
+    // The refresh event is still queued behind the cursor; the agent does not read it until the pair matches again.
+    expect((await ok("get_decisions", { reviewId })).decisions.revision).toBe(2);
+    expect((await ok("wait_for_decisions", { reviewId, cursor: kept.cursor, timeoutSeconds: 5 })).events)
+      .toMatchObject([{ kind: "refresh_requested" }]);
   });
 
   it("returns a decision made before the cursor only in the fresh read, never as a later event", async () => {
@@ -172,11 +195,13 @@ describe("recovering a publish whose response was lost", () => {
     expect(skill).toMatch(/If that fails with `revision_not_newer`, the first publish landed meanwhile/);
     expect(skill).toMatch(/Share the link as unconfirmed, only through a channel the owner authorized/);
     expect(skill).toMatch(/JSON drawer's Request tab/);
-    expect(skill).toMatch(/gives the revision and snapshot they read, and a fresh `get_decisions` still returns both/);
+    expect(skill).toMatch(/gives the revision and snapshot they read, and a fresh `get_decisions` returns that same pair, all equal to the pair you noted in step 1/);
     expect(skill).toMatch(/hold every decision and refresh/);
     expect(skill).toMatch(/for a later revision keep the cursor you already hold/);
     expect(skill).toMatch(/post the link where the ask lives as in step 2/);
     expect(skill).toMatch(/including a `submitted` review, since the owner may have acted before your cursor/);
     expect(skill).toMatch(/delivers `refresh_requested` events that arrived on hold/);
+    expect(skill).toMatch(/use a neutral status line unless the request details are authorized for that place/);
+    expect(skill).toMatch(/restate in the private channel any item they asked to refresh before then/);
   });
 });
