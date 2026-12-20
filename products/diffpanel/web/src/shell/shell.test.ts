@@ -521,9 +521,9 @@ describe("review loading", () => {
   }
 
   /** The stored review one revision after the default one, as the daemon serves it after a publish. */
-  function revised(decided: string[] = [], options: { cursor?: number } = {}) {
+  function revised(decided: string[] = [], options: { cursor?: number; title?: string } = {}) {
     const next = stored(decided, options);
-    next.request = { ...next.request, title: "Approve the revised sample plan", revision: 4 };
+    next.request = { ...next.request, ...(options.title ? { title: options.title } : {}), revision: 4 };
     next.decisions.revision = 4;
     return next;
   }
@@ -632,7 +632,7 @@ describe("review loading", () => {
   it("keeps the draft and dismisses the old Submit sheet while a newer revision loads", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const older = stored(["one"]);
-    const newer = revised(["one"]);
+    const newer = revised(["one"], { title: "Approve the revised sample plan" });
     const fake = fakeClient(older);
     vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
     render(Shell, { client: { ...fake.client, applyDecision: vi.fn(async () => older.decisions) }, now: NOW });
@@ -678,7 +678,7 @@ describe("review loading", () => {
   it("loads a newly listed revision without interrupting a pending stream reconnect", async () => {
     await underFakeTimers(stored(), async (fake) => {
       fake.streams[0]!.onstatus("offline");
-      const newer = revised([], { cursor: 9 });
+      const newer = revised([], { cursor: 9, title: "Approve the revised sample plan" });
       fake.set(newer);
       vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
       window.dispatchEvent(new Event("focus"));
