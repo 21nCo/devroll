@@ -21,8 +21,8 @@ export default defineConfig({
         test: { name: "client", environment: "jsdom", include: ["src/**/*.test.ts"], exclude: ["src/export/**"] },
       },
       {
-        extends: true,
-        // Server-compiled components in Node.js, as the HTML export renders them.
+        // Server-compiled components in Node.js with their styles injected, as the HTML export renders them.
+        plugins: [svelte({ compilerOptions: { css: "injected" } })],
         test: { name: "server", environment: "node", include: ["src/export/**/*.test.ts"] },
       },
     ],

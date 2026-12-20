@@ -2,7 +2,7 @@
   import type { ReviewDecision, ReviewDecisionItem, ReviewRequestItem } from "diffpanel";
   import EvidenceList from "../evidence/EvidenceList.svelte";
   import ReportLink from "../reports/blocks/ReportLink.svelte";
-  import { anchorId, itemTitle } from "../reports/model";
+  import { anchorId, getRenderContext, itemTitle } from "../reports/model";
   import { actionLabel } from "../review/model";
   import Icon from "../shell/Icon.svelte";
 
@@ -17,6 +17,9 @@
     full?: boolean;
     stale?: boolean;
   } = $props();
+  const context = getRenderContext();
+  // The short form links to the decision's own entry, which a one-report file does not hold.
+  const linked = $derived(context.includes?.(item.id) !== false);
   const kind = $derived(decision?.kind ?? (stale ? "stale" : "open"));
 </script>
 
@@ -25,14 +28,14 @@
     <span class="eyebrow">Decision</span>
     {#if full && item.fromReport}<span class="muted">From <ReportLink link={{ to: item.fromReport }} {from}>{itemTitle(items, item.fromReport)}</ReportLink></span>{/if}
     <span class="grow"></span>
-    {#if !full}<ReportLink link={{ to: item.id }} {from} cls="evidence-link">Open with evidence <Icon name="arrowRight" size={11} /></ReportLink>{/if}
+    {#if !full && linked}<ReportLink link={{ to: item.id }} {from} cls="evidence-link">Open with evidence <Icon name="arrowRight" size={11} /></ReportLink>{/if}
   </div>
   <h3>{item.title}</h3>
   <p class="sm muted summary">{item.summary}</p>
   <p class="sm" data-status>
     {#if decision}
       <b>Decided: {decision.label}.</b> {decision.outcome}
-      {#if decision.basis === "stale"}<span class="chip warn">Decided on a stale basis</span>{/if}
+      {#if decision.basis === "stale"}<span class="chip warn">Decided on a stale basis</span>{:else if stale}<span class="chip warn">Evidence is stale now</span>{/if}
     {:else}
       <b>{stale ? "Open, and the evidence is stale." : "Open."} Recommended: {actionLabel(item, item.recommended)}.</b> {item.recommendationReason}
     {/if}

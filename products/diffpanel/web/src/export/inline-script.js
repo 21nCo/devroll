@@ -6,6 +6,12 @@
   const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
   // Case-insensitive match as the app folds it: upper-casing first folds "ß" to "ss", and final sigma counts as sigma.
   const fold = (text) => text.toUpperCase().toLowerCase().replace(/ς/g, "σ");
+  // A cell's text as the agent wrote it: without the label made up for a blank cell with a link.
+  const written = (cell) => {
+    const copy = cell.cloneNode(true);
+    for (const label of copy.querySelectorAll("[data-generated]")) label.remove();
+    return copy.textContent;
+  };
   const dataRows = (table) => [...table.tBodies[0].rows].filter((row) => row.querySelector("td[data-v]"));
 
   function sortTable(table, column, dir, kind, order) {
@@ -31,7 +37,7 @@
     const rows = dataRows(table);
     let shown = 0;
     for (const row of rows) {
-      row.hidden = needle !== "" && ![...row.cells].some((cell) => fold(cell.textContent).includes(needle));
+      row.hidden = needle !== "" && ![...row.cells].some((cell) => fold(written(cell)).includes(needle));
       if (!row.hidden) shown += 1;
     }
     const count = section.querySelector("[data-count]");

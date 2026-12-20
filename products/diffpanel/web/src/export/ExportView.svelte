@@ -2,10 +2,9 @@
   import type { ReviewDecisions, ReviewRequest } from "diffpanel";
   import { formatDateTime } from "../lib/review";
   import ReportDetail from "../reports/ReportDetail.svelte";
-  import { REPORTS_TITLE } from "../reports/list/model";
   import { reportTrail } from "../reports/nav/model";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
-  import { anchorId, setRenderContext } from "../reports/model";
+  import { anchorId, fragment, setRenderContext } from "../reports/model";
   import Icon from "../shell/Icon.svelte";
   import StaticDecision from "./StaticDecision.svelte";
   import { formatExportedAt, linkedElsewhere, type ExportFiles, type ExportScope } from "./model";
@@ -32,6 +31,7 @@
     get items() { return items; },
     get includes() { return scope.includes; },
     get decisions() { return decided; },
+    get stale() { return stale; },
   });
   const title = (id: string) => items.find((item) => item.id === id)?.title ?? id;
 </script>
@@ -42,12 +42,12 @@
     <nav aria-label="Contents">
       <div class="eyebrow">Reports</div>
       {#each scope.reports as report (report.id)}
-        <a href="#{anchorId(report.id)}" class="sm" style:padding-left="{8 + (bundle ? depth(report.id) : 0) * 14}px">{report.title}</a>
+        <a href={fragment(anchorId(report.id))} class="sm" style:padding-left="{8 + (bundle ? depth(report.id) : 0) * 14}px">{report.title}</a>
       {/each}
       {#if scope.decisions.length}
         <div class="eyebrow">Decisions</div>
         {#each scope.decisions as decision (decision.id)}
-          <a href="#{anchorId(decision.id)}" class="sm k-{decided.get(decision.id)?.kind ?? (stale.has(decision.id) ? 'stale' : 'open')}"><span class="dot"></span>{decision.title}</a>
+          <a href={fragment(anchorId(decision.id))} class="sm k-{decided.get(decision.id)?.kind ?? (stale.has(decision.id) ? 'stale' : 'open')}"><span class="dot"></span>{decision.title}</a>
         {/each}
       {/if}
     </nav>
@@ -63,14 +63,14 @@
     </header>
 
     {#if !single && scope.reports.length}
-      <ReportStrip reports={scope.reports} {receipts} href={(id) => `#${anchorId(id)}`} />
+      <ReportStrip reports={scope.reports} {receipts} href={(id) => fragment(anchorId(id))} />
     {/if}
 
     {#each scope.reports as report (report.id)}
       {@const receipt = receipts.get(report.id)}
       {@const elsewhere = linkedElsewhere(report, scope)}
       <section class="entry" data-entry={report.id}>
-        <ReportDetail item={report} {items} mode="export" {bundle} includes={scope.includes} decisions={decided} />
+        <ReportDetail item={report} {items} mode="export" {bundle} includes={scope.includes} decisions={decided} {stale} />
         {#if receipt?.readAt || receipt?.acknowledgedAt || receipt?.decisionAsked.length}
           <div class="xs muted receipt" data-receipt>
             {#if receipt.readAt}<span>Read <time datetime={receipt.readAt}>{formatDateTime(receipt.readAt)}</time>.</span>{/if}
@@ -80,7 +80,7 @@
         {/if}
         {#if elsewhere.length}
           <div class="xs muted elsewhere" data-elsewhere>
-            <span class="eyebrow">Linked reports, not included in this file</span>
+            <span class="eyebrow">Linked items, not included in this file</span>
             <ul>{#each elsewhere as id (id)}<li>{title(id)}</li>{/each}</ul>
           </div>
         {/if}

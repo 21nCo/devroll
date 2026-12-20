@@ -76,6 +76,8 @@ export interface RenderContext {
   readonly includes?: (itemId: string) => boolean;
   /** Export mode: the decisions at export time, shown by the decision blocks. */
   readonly decisions?: ReadonlyMap<string, ReviewDecision>;
+  /** Export mode: the items whose evidence was stale at export time. */
+  readonly stale?: ReadonlySet<string>;
 }
 
 const KEY = Symbol("diffpanel-report-render");
@@ -87,8 +89,15 @@ export function linkHref(link: ReportLink, reviewId?: string, includes?: (itemId
   if (link.url !== undefined) return safeHref(link.url);
   if (link.to === undefined || includes?.(link.to) === false) return undefined;
   if (reviewId !== undefined) return reviewPath(reviewId, { itemId: link.to, anchor: link.at });
-  return `#${anchorId(link.to, link.at)}`;
+  return fragment(anchorId(link.to, link.at));
 }
+
+/** An in-page link to a DOM id. The id is URL-encoded, so an ID with a space, a "#" or a "%" still reads back as itself. */
+export const fragment = (domId: string): string => `#${encodeURIComponent(domId)}`;
+
+/** Whether a link has an address in this context: not a link into an item an export leaves out, or to an unsafe URL. */
+export const opens = (context: RenderContext, link: ReportLink | undefined): boolean =>
+  link !== undefined && linkHref(link, context.reviewId, context.includes) !== undefined;
 
 /** Sent (bubbling) to an anchor just before it is revealed, so a block can first show what it hides, such as a filtered row. */
 export const REVEAL_EVENT = "diffpanel:reveal";

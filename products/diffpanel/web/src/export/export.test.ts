@@ -112,9 +112,11 @@ describe.each(EXAMPLES)("the export of %s", (_name, input) => {
     const source = JSON.parse(result.json) as Record<string, unknown>;
     expect(source.schema).toBe("diffpanel.export/1");
     expect(source.exportedAt).toBe(EXPORTED_AT);
-    expect(source.scope).toEqual(input.reportId === undefined ? { kind: "review" } : { kind: "report", itemId: input.reportId });
-    expect(source.request).toEqual(JSON.parse(JSON.stringify(input.request)));
-    expect(source.decisions).toEqual(JSON.parse(JSON.stringify(input.decisions)));
+    expect(source.scope).toMatchObject(input.reportId === undefined ? { kind: "review" } : { kind: "report", itemId: input.reportId });
+    if (input.reportId === undefined) {
+      expect(source.request).toEqual(JSON.parse(JSON.stringify(input.request)));
+      expect(source.decisions).toEqual(JSON.parse(JSON.stringify(input.decisions)));
+    }
     expect(result.json.endsWith("\n")).toBe(true);
     expect(document.body.textContent).toContain(result.files.json);
   });
@@ -169,7 +171,7 @@ describe("one report", () => {
   it("lists exactly the items its links name", () => {
     const scope = exportScope({ request: MONDAY, reportId: "build-health" });
     const item = scope.reports[0]!;
-    const named = new Set([...JSON.stringify(item.report).matchAll(/r:([a-z0-9-]+)|"to":"([a-z0-9-]+)"/g)].map((match) => match[1] ?? match[2]!));
+    const named = new Set([...JSON.stringify(item.report).matchAll(/r:([a-z0-9-]+)|"(?:to|item)":"([a-z0-9-]+)"/g)].map((match) => match[1] ?? match[2]!));
     named.delete("build-health");
     expect(new Set(linkedElsewhere(item, scope))).toEqual(named);
   });
@@ -313,5 +315,113 @@ describe("the inline script", () => {
     expect(row.hidden).toBe(false);
     expect(input.value).toBe("");
     expect(window.document.activeElement).toBe(row);
+  });
+});
+
+describe("one report's files", () => {
+  const input = { request: MONDAY, decisions: MONDAY_DECISIONS, reportId: "weekly-pulse", exportedAt: EXPORTED_AT };
+  const result = renderExport(input);
+  const { document } = open(result.html).window;
+
+  it("holds nothing of the rest of the review in the source file", () => {
+    const source = JSON.parse(result.json) as { request: ReviewRequest; decisions: ReviewDecisions; scope: { linked: { id: string; title: string }[] } };
+    expect(source.request.items.map((item) => item.id)).toEqual(["weekly-pulse"]);
+    expect(source.request.bundle).toBeUndefined();
+    expect(source.scope.linked.map((entry) => entry.id)).toEqual(expect.arrayContaining(["build-health", "retry-nightly"]));
+    const shown = new Set(source.scope.linked.map((entry) => entry.id));
+    expect(source.decisions.decisions.every((decision) => shown.has(decision.itemId))).toBe(true);
+    expect((source.decisions.reports ?? []).every((receipt) => receipt.itemId === "weekly-pulse")).toBe(true);
+    expect(source.decisions.open).toEqual([]);
+    expect(result.json).not.toContain("Run details");
+  });
+
+  it("lists the decisions its blocks show, and offers no link to them", () => {
+    const listed = [...document.querySelectorAll("[data-elsewhere] li")].map((entry) => entry.textContent);
+    expect(listed).toContain(MONDAY.items.find((item) => item.id === "retry-nightly")!.title);
+    expect(document.querySelectorAll('[data-block="decision"]').length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-block="decision"] .evidence-link')).toBeNull();
+    expect(document.querySelector('[data-block="decision"] .evidence-link, .more.xs:not(a)')).toBeNull();
+  });
+
+  it("shows no Open label or arrow where a link has no address", () => {
+    expect(document.querySelectorAll("span.more").length).toBe(0);
+    for (const cell of document.querySelectorAll("td.first")) if (!cell.querySelector("a")) expect(cell.querySelector(".go")).toBeNull();
+  });
+});
+
+describe("what the file says about links and decisions", () => {
+  const base = {
+    schema: "diffpanel.review/1", reviewId: "sample-links", revision: 1, title: "Links", ask: "Read.", requestedBy: { agent: "sample-agent" },
+    createdAt: "2026-12-16T09:30:00.000Z", groups: [{ id: "decide", title: "Decide" }],
+  };
+  const decision = {
+    id: "choose", group: "decide", title: "Choose", summary: "Pick one.",
+    actions: [{ id: "yes", kind: "accept", label: "Yes", outcome: "Done." }, { id: "no", kind: "reject", label: "No", outcome: "Nothing." }],
+    recommended: "yes", recommendationReason: "Cheaper.", comment: { requiredFor: [] }, basis: [],
+  };
+  const noDecisions = (id: string): ReviewDecisions => ({ ...VITE_DECISIONS, reviewId: id });
+
+  it("encodes an ID in a fragment so the script reads it back as itself", async () => {
+    const request = requestOf({
+      ...base,
+      items: [
+        { id: "main", type: "report", title: "Main", summary: "s", report: { source: "r", blocks: [{ type: "text", text: "Go to [raw](r:main#metrics%20raw)." }, { type: "section", id: "metrics%20raw", title: "Raw", collapsed: true, blocks: [{ type: "text", text: "Inside." }] }] } },
+      ],
+    });
+    const html = renderExport({ request, decisions: noDecisions("sample-links"), exportedAt: EXPORTED_AT }).html;
+    const window = open(html);
+    const link = window.document.querySelector<HTMLAnchorElement>('[data-block="text"] a')!;
+    expect(link.getAttribute("href")).toBe("#r-main--metrics%2520raw");
+    expect(window.document.getElementById("r-main--metrics%20raw")).not.toBeNull();
+    link.click();
+    expect(window.document.getElementById("r-main--metrics%20raw")!.hasAttribute("open")).toBe(true);
+  });
+
+  it("collects the links of a table with more rows than a call takes as arguments", () => {
+    const rows = Array.from({ length: 250_000 }, () => ({ cells: [""] }));
+    const item: ReviewReportItem = {
+      id: "big", type: "report", title: "Big", summary: "s",
+      report: { source: "r", blocks: [{ type: "table", title: "Rows", columns: [{ label: "A" }], rows }, { type: "text", text: "See [other](r:other)." }] },
+    };
+    const request = { ...requestOf({ ...base, items: [] }), items: [item] };
+    expect(linkedElsewhere(item, exportScope({ request: { ...request, items: [item] } }))).toEqual(["other"]);
+  });
+
+  it("marks a decision whose evidence is stale, decided or not", () => {
+    const request = requestOf({
+      ...base,
+      items: [
+        { id: "main", type: "report", title: "Main", summary: "s", report: { source: "r", blocks: [{ type: "decision", item: "choose" }] } },
+        decision,
+      ],
+    });
+    const open = renderExport({ request, decisions: { ...noDecisions("sample-links"), stale: ["choose"] }, exportedAt: EXPORTED_AT });
+    expect(JSON.parse(open.json).decisions.stale).toEqual(["choose"]);
+    const view = (html: string) => new JSDOM(html).window.document;
+    expect(view(open.html).querySelector('[data-block="decision"] [data-status]')!.textContent).toContain("evidence is stale");
+    expect(view(open.html).querySelector("section.decisions [data-status]")!.textContent).toContain("evidence is stale");
+    const decided: ReviewDecisions = {
+      ...noDecisions("sample-links"), stale: ["choose"], open: [], summary: "1 of 1",
+      decisions: [{ itemId: "choose", actionId: "yes", kind: "accept", label: "Yes", outcome: "Done.", comment: null, decidedAt: "2026-12-16T10:00:00Z", via: "item", basis: "current" }],
+    };
+    const html = renderExport({ request, decisions: decided, exportedAt: EXPORTED_AT }).html;
+    expect(view(html).querySelector('[data-block="decision"] [data-status]')!.textContent).toContain("Evidence is stale now");
+  });
+
+  it("filters a row with a link on what the agent wrote, not on the label made up for a blank cell", () => {
+    const request = requestOf({
+      ...base,
+      items: [
+        { id: "main", type: "report", title: "Main", summary: "s", report: { source: "r", blocks: [{ type: "table", id: "t", title: "T", filter: true, columns: [{ label: "A" }], rows: [{ id: "blank", cells: [""], link: { to: "main" } }, { id: "named", cells: ["open source"] }] }] } },
+      ],
+    });
+    const window = open(renderExport({ request, decisions: noDecisions("sample-links"), exportedAt: EXPORTED_AT }).html);
+    expect(window.document.querySelector("#r-main--blank [data-generated]")!.textContent).toBe("Open");
+    const input = window.document.querySelector<HTMLInputElement>("[data-filter]")!;
+    input.value = "open";
+    input.dispatchEvent(new window.Event("input"));
+    const hidden = (id: string) => (window.document.getElementById(id) as HTMLTableRowElement).hidden;
+    expect([hidden("r-main--blank"), hidden("r-main--named")]).toEqual([true, false]);
+    expect(matchesFilter({ cells: [""], link: { to: "main" } }, "open")).toBe(false);
   });
 });

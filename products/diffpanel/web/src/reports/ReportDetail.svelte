@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ReportLink, ReviewBundle, ReviewDecision, ReviewReportItem, ReviewRequestItem } from "diffpanel";
+  import type { ReportLink, ReviewBundle, ReviewReportItem, ReviewRequestItem } from "diffpanel";
   import { tick, type Snippet } from "svelte";
   import { formatDateTime } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
@@ -8,7 +8,7 @@
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, includes, decisions }: {
+  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, includes, decisions, stale }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -24,6 +24,8 @@
     includes?: RenderContext["includes"];
     /** Export mode: the decisions at export time. */
     decisions?: RenderContext["decisions"];
+    /** Export mode: the items whose evidence was stale at export time. */
+    stale?: RenderContext["stale"];
   } = $props();
 
   setRenderContext({
@@ -35,6 +37,7 @@
     get decisionControls() { return mode === "app" ? decisionControls : undefined; },
     get includes() { return mode === "export" ? includes : undefined; },
     get decisions() { return mode === "export" ? decisions : undefined; },
+    get stale() { return mode === "export" ? stale : undefined; },
   });
 
   const titleId = $props.id();

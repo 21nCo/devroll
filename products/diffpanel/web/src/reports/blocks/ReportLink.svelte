@@ -3,11 +3,13 @@
   import type { Snippet } from "svelte";
   import { getRenderContext, linkHref } from "../model";
 
-  let { link, from, cls = "", children }: {
+  let { link, from, cls = "", affordance = false, children }: {
     link: ReportLink | undefined;
     /** The report the link sits in. */
     from: string;
     cls?: string;
+    /** The content only invites a click, such as "Open": show nothing when the link has no address. */
+    affordance?: boolean;
     children: Snippet;
   } = $props();
   const context = getRenderContext();
@@ -31,6 +33,6 @@
     rel={external ? "noopener noreferrer" : undefined}
     onclick={follow}
   >{@render children()}</a>
-{:else}
+{:else if !affordance}
   <span class={cls}>{@render children()}</span>
 {/if}

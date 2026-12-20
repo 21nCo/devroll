@@ -1,7 +1,7 @@
 <script lang="ts">
   import { flushSync } from "svelte";
   import Icon from "../../../shell/Icon.svelte";
-  import { anchorId, getRenderContext, REVEAL_EVENT } from "../../model";
+  import { anchorId, getRenderContext, opens, REVEAL_EVENT } from "../../model";
   import ReportLink from "../ReportLink.svelte";
   import { activeSort, exportValue, matchesFilter, nextSort, sortRows, type TableBlock, type TableSort } from "./model";
 
@@ -86,7 +86,7 @@
         {#each rows as row (row.id ?? row)}
           <tr
             class="tone-{row.tone ?? 'none'}"
-            class:linked={row.link !== undefined}
+            class:linked={opens(context, row.link)}
             id={row.id === undefined ? undefined : anchorId(from, row.id)}
             hidden={!matchesFilter(row, active)}
             onclick={row.link ? followRow : undefined}
@@ -94,7 +94,8 @@
             {#each row.cells as cell, index (index)}
               <td class:right={block.columns[index]?.align === "right"} class:first={index === 0} data-v={exportValue(row, index, block.columns[index]?.sort)}>
                 {#if index === 0 && row.link}
-                  <ReportLink link={row.link} {from}>{cell.trim() === "" ? (row.link.url === undefined ? "Open" : "Link") : cell}</ReportLink>{#if row.link.url === undefined}<span class="go" aria-hidden="true"><Icon name="arrowRight" size={11} /></span>{/if}
+                  <!-- A label made up for a blank cell is marked, so an export's filter searches only what the agent wrote. -->
+                  <ReportLink link={row.link} {from}>{#if cell.trim() !== ""}{cell}{:else if opens(context, row.link)}<span data-generated>{row.link.url === undefined ? "Open" : "Link"}</span>{/if}</ReportLink>{#if row.link.url === undefined && opens(context, row.link)}<span class="go" aria-hidden="true"><Icon name="arrowRight" size={11} /></span>{/if}
                 {:else}{cell}{/if}
               </td>
             {/each}

@@ -35,7 +35,7 @@
     {/key}
   </section>
 {:else if item && isDecisionItem(item) && context.mode === "export"}
-  <StaticDecision {item} decision={context.decisions?.get(item.id)} items={context.items} {from} />
+  <StaticDecision {item} decision={context.decisions?.get(item.id)} items={context.items} {from} stale={context.stale?.has(item.id)} />
 {:else}
   <Placeholder {block} {from} />
 {/if}

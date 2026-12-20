@@ -37,34 +37,44 @@ export function exportScope({ request, reportId }: Pick<ExportInput, "request" |
 }
 
 function* links(blocks: readonly ReportBlock[]): Generator<ReportLink> {
-  const found = (...entries: (ReportLink | undefined)[]) => entries.filter((link): link is ReportLink => link !== undefined);
+  // One link at a time: a table can hold more rows than a function call takes as arguments.
+  function* some(entries: Iterable<ReportLink | undefined>) {
+    for (const link of entries) if (link !== undefined) yield link;
+  }
   for (const block of blocks) {
     switch (block.type) {
       case "text": yield* inlineReportLinks(block.text); break;
-      case "stats": yield* found(...block.items.map((item) => item.link)); break;
+      case "stats": yield* some(block.items.map((item) => item.link)); break;
       case "list":
       case "checklist":
-        for (const line of block.items) yield* found(line.link, ...inlineReportLinks(line.text));
+        for (const line of block.items) {
+          yield* some([line.link]);
+          yield* inlineReportLinks(line.text);
+        }
         break;
-      case "table": yield* found(...block.rows.map((row) => row.link)); break;
+      case "table": yield* some(block.rows.map((row) => row.link)); break;
       case "chart":
-        if (block.kind === "bar") yield* found(...block.series.map((entry) => entry.link));
-        else if (block.kind === "timeline") yield* found(...block.rows.map((row) => row.link));
-        else if (block.kind === "graph") yield* found(...block.nodes.map((node) => node.link));
+        if (block.kind === "bar") yield* some(block.series.map((entry) => entry.link));
+        else if (block.kind === "timeline") yield* some(block.rows.map((row) => row.link));
+        else if (block.kind === "graph") yield* some(block.nodes.map((node) => node.link));
         break;
       case "report": yield { to: block.to }; break;
+      // The block shows the decision's state, and its evidence is where the decision is.
+      case "decision": yield { to: block.item }; break;
       case "section":
       case "columns": yield* links(block.blocks); break;
     }
   }
 }
 
-/** The items a report links to that the file does not hold, in the order the report first links to them. */
+/** The items (reports and decisions) a report links to that the file does not hold, in the order the report first links to them. */
 export function linkedElsewhere(item: ReviewReportItem, scope: ExportScope): string[] {
   const ids = new Set<string>();
-  for (const link of [...(item.report.glance?.link ? [item.report.glance.link] : []), ...links(item.report.blocks)]) {
+  const note = (link: ReportLink) => {
     if (link.url === undefined && link.to !== undefined && !scope.includes(link.to)) ids.add(link.to);
-  }
+  };
+  if (item.report.glance?.link) note(item.report.glance.link);
+  for (const link of links(item.report.blocks)) note(link);
   return [...ids];
 }
 
@@ -80,10 +90,31 @@ export function exportFiles({ request, reportId }: Pick<ExportInput, "request" |
   return { html: `${stem}.html`, json: `${stem}.json` };
 }
 
-/** The source file: the request, the decisions and the report receipts (`decisions.reports`) at export time. */
+/**
+ * The source file: the request, the decisions and the report receipts (`decisions.reports`) at export time. One report's
+ * file holds only that report, the records of the decisions its blocks show and its own receipt, so sharing it shares
+ * nothing else of the review; the items it links to are named under `scope.linked`.
+ */
 export function exportJson({ request, decisions, exportedAt, reportId }: ExportInput): string {
-  const scope = reportId === undefined ? { kind: "review" } : { kind: "report", itemId: reportId };
-  return `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, scope, request, decisions }, null, 2)}\n`;
+  if (reportId === undefined) {
+    return `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, scope: { kind: "review" }, request, decisions }, null, 2)}\n`;
+  }
+  const item = request.items.find((entry) => entry.id === reportId) as ReviewReportItem;
+  const linked = linkedElsewhere(item, exportScope({ request, reportId })).map((id) => ({ id, title: request.items.find((entry) => entry.id === id)?.title ?? id }));
+  const shown = new Set(linked.map(({ id }) => id));
+  const receipts = (decisions.reports ?? []).filter((receipt) => receipt.itemId === reportId);
+  const own: ReviewDecisions = {
+    schema: decisions.schema, reviewId: decisions.reviewId, revision: decisions.revision, snapshot: decisions.snapshot,
+    state: decisions.state, submittedAt: decisions.submittedAt,
+    decisions: decisions.decisions.filter((entry) => shown.has(entry.itemId)), open: [], stale: [], summary: "",
+    ...(receipts.length ? { reports: receipts } : {}),
+  };
+  const narrowed: ReviewRequest = {
+    schema: request.schema, reviewId: request.reviewId, revision: request.revision, title: request.title, ask: request.ask,
+    requestedBy: request.requestedBy, createdAt: request.createdAt, ...(request.origin ? { origin: request.origin } : {}),
+    groups: request.groups.filter((group) => group.id === item.group), items: [item],
+  };
+  return `${JSON.stringify({ schema: "diffpanel.export/1", exportedAt, scope: { kind: "report", itemId: reportId, linked }, request: narrowed, decisions: own }, null, 2)}\n`;
 }
 
 /** "20 Dec 2026, 09:21 UTC": the same wording wherever the file is made or opened. */
