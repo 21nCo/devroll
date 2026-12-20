@@ -509,6 +509,13 @@ describe("review loading", () => {
       const staleHeading = screen.getByRole("heading", { name: older.request.title, hidden: true });
       expect(staleHeading.closest<HTMLElement>(".behind")?.inert).toBe(true);
       expect(screen.getByRole("alert").textContent).toContain("Could not load the newer revision");
+      const stream = fake.streams[0]!;
+      stream.onstatus("live");
+      for (const sequence of [5, 6]) {
+        stream.onevent({ kind: "cleared", itemId: "one", sequence, reviewId: "open-newer", revision: 3, createdAt: at(11, 17) });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(fake.client.getReview).toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(1_999);
       expect(fake.client.getReview).toHaveBeenCalledTimes(3);
 

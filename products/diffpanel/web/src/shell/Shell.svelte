@@ -197,7 +197,7 @@
     if (target.stop || target.closed || target.streamRetry.timer !== null || hidden()) return;
     target.stop = client.watch(target.reviewId, cursor, {
       onevent(event) {
-        reload(target);
+        if (target.snapshotRetry.timer === null) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
       },
       onstatus(status) {
