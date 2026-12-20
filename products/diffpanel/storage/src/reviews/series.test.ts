@@ -104,4 +104,16 @@ describe("report series in the review library", () => {
     store = await ReviewStore.open();
     expect((await store.listSeries(daily.id)).instances).toHaveLength(1);
   });
+
+  it("lists a review with the series and date of its first report instance, and no series for a review with none", async () => {
+    await store.publish(request("status-1", 1, [{ series: daily, instanceDate: "2026-04-01" }]));
+    await store.publish(request("two-series", 1, [{ series: weekly, instanceDate: "2026-04-02" }, { series: daily, instanceDate: "2026-04-02" }]));
+    await store.publish(request("one-off", 1, [{}]));
+    const listed = await store.listReviews();
+    const byId = Object.fromEntries(listed.map((review) => [review.reviewId, review]));
+    expect(byId["status-1"]).toMatchObject({ series: daily, instanceDate: "2026-04-01" });
+    expect(byId["two-series"]).toMatchObject({ series: weekly, instanceDate: "2026-04-02" });
+    expect(byId["one-off"]).not.toHaveProperty("series");
+    expect(byId["one-off"]).not.toHaveProperty("instanceDate");
+  });
 });

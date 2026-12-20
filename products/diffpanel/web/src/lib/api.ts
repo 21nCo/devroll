@@ -11,6 +11,9 @@ export interface ReviewSummary {
   submittedAt: string | null;
   /** How many items ask for a decision. Absent from an older daemon. */
   decisionItems?: number;
+  /** The series of the review's first report instance and that instance's date. Absent from an older daemon. */
+  series?: { id: string; title: string };
+  instanceDate?: string;
   url: string;
   apiUrl: string;
 }

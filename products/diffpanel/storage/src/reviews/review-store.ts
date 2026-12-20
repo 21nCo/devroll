@@ -75,6 +75,9 @@ export interface StoredReviewSummary {
   submittedAt: string | null;
   /** How many items of the current revision ask for a decision; a review with none is read, not decided. */
   decisionItems: number;
+  /** The series of the review's first report instance (by item ID), with that instance's date. Absent when it holds none. */
+  series?: { id: string; title: string };
+  instanceDate?: string;
 }
 
 /** One dated instance of a report series, in the review that holds it. */
@@ -175,6 +178,10 @@ function requireWellFormedText(value: string, field: string): void {
 
 function toReply(row: ReplyRow): ReviewReply {
   return { id: row.id, itemId: row.item_id, text: row.text, createdAt: row.created_at };
+}
+
+function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series" | "instanceDate"> {
+  return row ? { series: { id: row.series_id, title: row.series_title }, instanceDate: row.instance_date } : {};
 }
 
 /** Replaces the review's series instances with those of its new revision; another review's day is refused. */
@@ -347,6 +354,10 @@ export class ReviewStore {
       model: "reviews", where: state ? [eq("state", state)] : [],
       orderBy: [{ field: "review_id", direction: "asc" }],
     });
+    const instances = new Map<string, SeriesRow>();
+    for (const instance of await this.db.findMany<SeriesRow>({ model: "series", where: [], orderBy: [{ field: "item_id", direction: "desc" }] })) {
+      instances.set(instance.review_id, instance);
+    }
     return rows.map((row) => ({
       row,
       milliseconds: Date.parse(row.created_at),
@@ -356,6 +367,7 @@ export class ReviewStore {
       .map(({ row }) => ({
         reviewId: row.review_id, revision: row.revision, title: row.title, state: row.state,
         createdAt: row.created_at, submittedAt: row.submitted_at, decisionItems: row.decision_items ?? 0,
+        ...seriesOf(instances.get(row.review_id)),
       }));
   }
 

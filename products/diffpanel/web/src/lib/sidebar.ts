@@ -8,11 +8,23 @@ export interface MonthFold {
   reviews: ReviewSummary[];
 }
 
+/** One entry of the Reports section: a report on its own, or a series shown as its latest instance. */
+export interface ReportEntry {
+  /** The review the entry opens: the report itself, or the series' latest instance. */
+  review: ReviewSummary;
+  /** What the row and rail call the entry: the review's title, or the series title. */
+  title: string;
+  /** The editions of the series the library lists, or 0 for a report with no series. */
+  editions: number;
+  /** Every review the entry stands for, so the row is current while an earlier edition is open. */
+  reviewIds: string[];
+}
+
 export interface SidebarGroups {
   /** Open reviews, newest first. */
   open: ReviewSummary[];
-  /** Reviews with no decision items, standalone reports and report bundles, newest first. */
-  reports: ReviewSummary[];
+  /** Reviews with no decision items, standalone reports and report bundles, newest first. One entry per series. */
+  reports: ReportEntry[];
   /** Submitted reviews from the current month, most recently submitted first. */
   submitted: ReviewSummary[];
   /** Older submitted reviews, one fold per month, newest month first. */
@@ -37,9 +49,41 @@ export function matchesFilter(review: ReviewSummary, filter: string): boolean {
   return !query || normalizeFilter(`${review.title}\n${review.reviewId}`).includes(query);
 }
 
+/** The latest instance of a series is the one dated last; a review with no date sorts before every dated one. */
+const instanceOrder = (a: ReviewSummary, b: ReviewSummary) =>
+  (b.instanceDate ?? "").localeCompare(a.instanceDate ?? "") || newestFirst(time(a.createdAt), time(b.createdAt));
+
+/**
+ * Reports as sidebar entries: a report in a series is one entry for the whole series, opening its latest instance, and
+ * a report with no series is its own. A filter keeps an entry when any of its reports, or the series title, matches.
+ */
+function reportEntries(reports: readonly ReviewSummary[], filter: string): ReportEntry[] {
+  const bySeries = new Map<string, ReviewSummary[]>();
+  const entries: { entry: ReportEntry; members: ReviewSummary[] }[] = [];
+  for (const review of reports) {
+    const members = review.series ? bySeries.get(review.series.id) : undefined;
+    if (members) {
+      members.push(review);
+      continue;
+    }
+    const group = [review];
+    if (review.series) bySeries.set(review.series.id, group);
+    entries.push({ entry: { review, title: review.title, editions: 0, reviewIds: [] }, members: group });
+  }
+  const query = normalizeFilter(filter);
+  return entries.flatMap(({ entry, members }) => {
+    const [latest] = members.sort(instanceOrder);
+    if (latest?.series) entry.title = latest.series.title;
+    const title = latest?.series ? normalizeFilter(latest.series.title) : "";
+    if (query && !title.includes(query) && !members.some((review) => matchesFilter(review, filter))) return [];
+    return [{ ...entry, review: latest!, editions: latest?.series ? members.length : 0, reviewIds: members.map((review) => review.reviewId) }];
+  });
+}
+
 export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {
   const matching = reviews.filter((review) => matchesFilter(review, filter));
-  const reports = matching.filter(isReportSummary).sort((a, b) => newestFirst(time(a.createdAt), time(b.createdAt)));
+  const reports = reportEntries(reviews.filter(isReportSummary), filter)
+    .sort((a, b) => newestFirst(time(a.review.createdAt), time(b.review.createdAt)));
   const shown = matching.filter((review) => !isReportSummary(review));
   const open = shown.filter((review) => review.state === "open")
     .sort((a, b) => newestFirst(time(a.createdAt), time(b.createdAt)));

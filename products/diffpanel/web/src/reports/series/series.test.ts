@@ -3,6 +3,8 @@ import { createReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReviewClient, ReviewSummary, SeriesClient, SeriesList, StoredReview } from "../../lib/api";
 import { reviewPath } from "../../lib/route";
+import { groupReviews } from "../../lib/sidebar";
+import ReviewSidebar from "../../shell/ReviewSidebar.svelte";
 import Shell from "../../shell/Shell.svelte";
 import { earlierInstances, formatInstanceDate, SERIES_PREVIEW } from "./model";
 
@@ -28,7 +30,9 @@ function stored(request: ReviewRequest): StoredReview {
 }
 
 function summaryOf(request: ReviewRequest): ReviewSummary {
+  const report = request.items[0]?.type === "report" ? request.items[0].report : undefined;
   return {
+    ...(report?.series && { series: report.series, instanceDate: report.instanceDate }),
     reviewId: request.reviewId, title: request.title, revision: 1, createdAt: request.createdAt, state: "open",
     submittedAt: null, decisionItems: 0, url: reviewPath(request.reviewId), apiUrl: `/api/reviews/${request.reviewId}`,
   };
@@ -146,5 +150,82 @@ describe("earlier instances of a series", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByRole("list", { name: "Earlier reports" });
     expect(listed()).toHaveLength(1);
+  });
+});
+
+describe("series in the sidebar", () => {
+  const NOW = new Date(2026, 0, 12);
+  const weekly = { id: "weekly-pulse", title: "Weekly Pulse" };
+  const at = (review: ReviewSummary, createdAt: string): ReviewSummary => ({ ...review, createdAt });
+  // The Daily status series was last published on the 10th; the one-off came on the 9th and the Weekly Pulse on the 8th.
+  const daily = requests.map((request) => at(summaryOf(request), "2026-01-10T06:00:00Z"));
+  const oneOff = at(summaryOf(statusReview("2026-01-09", { inSeries: false, reviewId: "one-off" })), "2026-01-09T06:00:00Z");
+  const pulse = (date: string): ReviewSummary => ({
+    ...summaryOf(requests[0]!), reviewId: `pulse-${date}`, title: `Pulse ${date}`, createdAt: `${date}T07:00:00Z`, series: weekly, instanceDate: date,
+  });
+  const all = [...daily, oneOff, pulse("2026-01-01"), pulse("2026-01-08")];
+  const sidebar = (reviews: ReviewSummary[], activeId: string | null = null, onopen = vi.fn()) =>
+    render(ReviewSidebar, { reviews, activeId, now: NOW, onopen });
+  const rows = () => within(screen.getByRole("region", { name: "Reports" })).getAllByRole("link");
+  const text = (link: HTMLElement) => link.textContent?.replace(/\s+/g, " ").trim();
+
+  it("groups a series into one entry standing for its latest instance, and keeps a report with no series as its own", () => {
+    expect(groupReviews(all).reports.map(({ title, editions, review }) => [title, editions, review.reviewId])).toEqual([
+      ["Daily status", 4, "status-2026-01-08"],
+      ["Status 2026-01-09", 0, "one-off"],
+      ["Weekly Pulse", 2, "pulse-2026-01-08"],
+    ]);
+  });
+
+  it("lists one row per series with its latest date and edition count, and counts entries, not editions", () => {
+    sidebar(all);
+    expect(rows().map(text)).toEqual([
+      "Daily status Latest 8 Jan 2026 · Series · 4 editions",
+      "Status 2026-01-09 9 Jan · Report",
+      "Weekly Pulse Latest 8 Jan 2026 · Series · 2 editions",
+    ]);
+    expect(within(screen.getByRole("region", { name: "Reports" })).getByText("3")).toBeTruthy();
+  });
+
+  it("opens the latest instance from the series entry", async () => {
+    const onopen = vi.fn();
+    sidebar(all, null, onopen);
+    await fireEvent.click(rows()[0]!);
+    expect(onopen).toHaveBeenCalledWith("status-2026-01-08");
+  });
+
+  it("keeps the series entry current while an earlier edition is open", () => {
+    sidebar(all, "status-2026-01-05");
+    expect(rows().map((link) => link.getAttribute("aria-current"))).toEqual(["page", null, null]);
+  });
+
+  it("matches the filter on the series title or any edition, and still opens the latest", async () => {
+    const onopen = vi.fn();
+    sidebar(all, null, onopen);
+    const filter = screen.getByRole("textbox", { name: "Filter reviews" });
+    await fireEvent.input(filter, { target: { value: "daily" } });
+    expect(rows().map(text)).toEqual(["Daily status Latest 8 Jan 2026 · Series · 4 editions"]);
+    await fireEvent.input(filter, { target: { value: "pulse-2026-01-01" } });
+    expect(rows().map(text)).toEqual(["Weekly Pulse Latest 8 Jan 2026 · Series · 2 editions"]);
+    await fireEvent.click(rows()[0]!);
+    expect(onopen).toHaveBeenCalledWith("pulse-2026-01-08");
+  });
+
+  it("shows one rail item per series when the list is collapsed", async () => {
+    sidebar(all, "status-2026-01-06");
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the review list" }));
+    const items = within(screen.getByRole("navigation", { name: "Reviews" })).getAllByRole("link");
+    expect(items.map((link) => link.getAttribute("title"))).toEqual(["Daily status", "Status 2026-01-09", "Weekly Pulse"]);
+    expect(items.map((link) => link.getAttribute("aria-current"))).toEqual(["page", null, null]);
+  });
+
+  it("shows the Shell with one entry for the series and opens an earlier edition from its dated list", async () => {
+    open(requests, requests[0]!);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(within(screen.getByRole("region", { name: "Reports" })).getAllByRole("link")).toHaveLength(1);
+    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06" }));
+    await screen.findByRole("heading", { name: "Status of 2026-01-06" });
+    const [entry] = within(screen.getByRole("region", { name: "Reports" })).getAllByRole("link");
+    expect(entry!.getAttribute("aria-current")).toBe("page");
   });
 });
