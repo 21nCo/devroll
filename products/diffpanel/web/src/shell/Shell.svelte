@@ -7,6 +7,7 @@
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
   import type { HostClient } from "../settings/api";
+  import { citedRepositories } from "../settings/repositories";
   import { HostSession } from "../settings/session.svelte";
   import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
@@ -29,17 +30,25 @@
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
   } = $props();
-  const hostSession = $derived(hostClient && new HostSession(hostClient));
+  const hostSession = $derived(hostClient && new HostSession(hostClient, folderChanged));
   let settingsOpen = $state(false);
   function openSettings() {
     settingsOpen = true;
     void hostSession?.refreshHost();
+    // Settings lists the host's checkouts even from the review list, where no review has loaded them yet.
+    void hostSession?.refreshFolders();
   }
   setHostTools({ getSession: () => hostSession, getBridge: () => editorBridge, openSettings });
   // Each loaded snapshot bumps loadCount. A decision's answer applies only when no snapshot loaded while it was
   // in flight; otherwise that snapshot may be newer, and the reload after the answer settles it.
   let loadCount = 0;
-  const answeredAt = new WeakMap<object, { target: Active | null; load: number }>();
+  // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
+  let folderGeneration = $state(0);
+  const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
+  // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
+  // check at the new generation before a decision can be written. This outlives navigation and covers a save whose
+  // reply arrives after the review is no longer shown.
+  const checkedGeneration = new SvelteMap<string, number>();
   type WritePhase = "report" | "submit" | "refresh-after-submit";
   const writes = new SvelteMap<string, { revision: number; phase: WritePhase }>();
 
@@ -48,7 +57,7 @@
     phaseFor: (change: Change) => WritePhase | undefined,
   ) {
     return async (id: string, revision: number, change: Change) => {
-      const before = { target: active, load: loadCount };
+      const before = { target: active, load: loadCount, folderGeneration };
       const phase = phaseFor(change);
       const pending = phase && { revision, phase };
       if (pending) writes.set(id, pending);
@@ -125,7 +134,7 @@
     snapshotRetry: Retry;
     streamRetry: Retry;
     retryingOlderSnapshot?: boolean;
-    checking?: { revision: number; promise: Promise<void> };
+    checking?: { revision: number; folderGeneration: number; promise: Promise<void> };
     pendingSubmittedBasis?: { revision: number; submittedAt: string | null; stale: string[]; checked: ReviewBasisCheck };
   }
   let active: Active | null = null;
@@ -300,6 +309,8 @@
     if (!checked || !refreshed) return refreshed;
     return refreshed.then(async (loaded) => {
       if (active !== target || review?.request.revision !== next.revision) return loaded;
+      // The checked details describe the checkout that was current when the answer was requested.
+      if (answer.state === "open" && started.folderGeneration !== folderGeneration) return loaded;
       if (!loaded) {
         if (answer.state === "submitted") {
           target.pendingSubmittedBasis = { revision: next.revision, submittedAt: answer.submittedAt, stale: answer.stale, checked };
@@ -321,15 +332,35 @@
     });
   }
 
-  /** Share the page-open and Submit checks when they overlap on the same revision. */
+  /** A saved folder replaces the checkout every shown basis result was computed from. */
+  function folderChanged() {
+    folderGeneration += 1;
+    const target = active;
+    if (!client.recheck || !target || !review || !openWithBases) return;
+    basisCheck = undefined;
+    retryBasis();
+  }
+
+  function retryBasis() {
+    basisError = undefined;
+    void recheck()?.catch(() => {});
+  }
+
+  /** Share the page-open and Submit checks when they overlap on the same revision and checkout. */
   function recheck(): Promise<void> | undefined {
     const target = active;
     const check = client.recheck?.bind(client);
     if (!check || !target || !review || review.request.reviewId !== target.reviewId) return;
     const { reviewId, revision } = review.request;
-    if (target.checking?.revision === revision) return target.checking.promise;
-    const stillShowing = () => active === target && review?.request.revision === revision && review.decisions.state === "open";
+    const generation = folderGeneration;
+    const prior = target.checking;
+    if (prior?.revision === revision && prior.folderGeneration === generation) return prior.promise;
+    const stillShowing = () => active === target && folderGeneration === generation &&
+      review?.request.revision === revision && review.decisions.state === "open";
     const promise = (async () => {
+      // An older check can still persist its stale list. Let it settle before checking the new checkout.
+      await prior?.promise.catch(() => {});
+      if (!stillShowing()) return;
       // Another tab can persist a different stale list between the check and our snapshot GET.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const { decisions, basisCheck: checked } = await check(reviewId, revision);
@@ -340,6 +371,7 @@
         if (matchesStale(review.decisions.stale, decisions.stale)) {
           basisCheck = checked;
           basisError = undefined;
+          checkedGeneration.set(reviewId, generation);
           return;
         }
       }
@@ -355,7 +387,7 @@
     }).finally(() => {
       if (target.checking?.promise === promise) target.checking = undefined;
     });
-    target.checking = { revision, promise };
+    target.checking = { revision, folderGeneration: generation, promise };
     return promise;
   }
 
@@ -363,6 +395,9 @@
   const openWithBases = $derived(review?.decisions.state === "open" && review.request.items.some((item) =>
     isDecisionItem(item) && item.basis.some(({ kind }) => kind === "git" || kind === "linear")));
   const checkingBasis = $derived(Boolean(client.recheck && openWithBases && !basisCheck && !basisError));
+  const folderCheckPending = $derived(Boolean(client.recheck && openWithBases && review && (checkedGeneration.get(review.request.reviewId) ?? 0) < folderGeneration));
+  // Decisions wait for the result for the saved checkout, including while a save or a failed check is unresolved.
+  const decisionsWaitForBasis = $derived(checkingBasis || folderCheckPending || Boolean(client.recheck && openWithBases && hostSession?.folderSaving));
   $effect(() => {
     if (basisRevision && openWithBases) void untrack(recheck)?.catch(() => {});
   });
@@ -513,16 +548,22 @@
           <ReviewHeader review={shown} {stream} bind:barHeight>
             {#snippet actions()}
               {#key shown.request.reviewId}
-                <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} {checkingBasis} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+                <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
                   revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
               {/key}
             {/snippet}
           </ReviewHeader>
           {#if checkingBasis}<p class="notice xs" role="status">Re-checking item bases…</p>{/if}
+          {#if folderCheckPending && basisError}
+            <div class="notice xs" role="alert">
+              Could not re-check item bases for the saved folder: {basisError}
+              <button type="button" class="btn sm" onclick={retryBasis}>Retry basis check</button>
+            </div>
+          {/if}
           {#if reviewError && !reviewBehindList}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
           {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
           {#key shown.request.reviewId}
-            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} {checkingBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
+            <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
               navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
               onreload={() => reload()} onupdate={applied} />
           {/key}
@@ -549,7 +590,7 @@
 </div>
 
 {#if settingsOpen && hostSession}
-  <Settings session={hostSession}
+  <Settings session={hostSession} repositoryNames={citedRepositories(review?.request)}
     hostName={editorBridge?.currentEditor === "cursor" ? "the Cursor extension" : editorBridge ? "the VS Code extension" : undefined}
     onclose={() => (settingsOpen = false)} />
 {/if}

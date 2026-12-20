@@ -587,3 +587,86 @@ describe("Settings from a review", () => {
     }
   });
 });
+
+describe("Settings repository folders", () => {
+  it("lists a cited repository without a checkout, saves its folder and updates the evidence links", async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const native = Object.getOwnPropertyDescriptors(prototype);
+    Object.defineProperties(prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); } },
+    });
+    try {
+      history.replaceState(null, "", "/r/folder-review");
+      const review: StoredReview = {
+        request: {
+          schema: "diffpanel.review/1", reviewId: "folder-review", revision: 1, title: "Folder review", ask: "Decide",
+          requestedBy: { agent: "Test agent" }, createdAt: host.scannedAt, groups: [{ id: "g", title: "Group" }],
+          items: [{
+            id: "item", group: "g", title: "Test item", summary: "Change the file.",
+            evidence: [{ type: "diff", path: "src/main.ts", patch: "@@ -2 +7 @@\n-old\n+new", repo: repository }],
+            basis: [],
+            actions: [
+              { id: "yes", kind: "accept", label: "Accept", outcome: "Keep" },
+              { id: "no", kind: "reject", label: "Reject", outcome: "Drop" },
+            ],
+            recommended: "yes", recommendationReason: "Keep the change.", comment: { requiredFor: [] },
+          }],
+        },
+        decisions: {
+          schema: "diffpanel.decisions/1", reviewId: "folder-review", revision: 1, state: "open",
+          snapshot: "0".repeat(64), open: ["item"], decisions: [], stale: [], summary: "", submittedAt: null,
+        },
+        progress: [], replies: [], cursor: 0,
+      };
+      const client: ReviewClient = { listReviews: async () => [], getReview: async () => review, watch: () => () => {} };
+      let folders: { repository: string; folder: string | null; source: "set" | "found" | null }[] = [];
+      const writes: unknown[] = [];
+      const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+        if (url === "/api/host") return Response.json(host);
+        if (url === "/api/settings") return Response.json({ editor: "vscode" });
+        if (url === "/api/repositories") return Response.json({ repositories: folders });
+        if (url === "/api/repositories/folder") {
+          const body = JSON.parse(String(init?.body));
+          writes.push(body);
+          if (!String(body.folder).startsWith("/")) return Response.json({ error: { message: "Expected an absolute folder." } }, { status: 400 });
+          folders = [{ repository: body.repository, folder: body.folder, source: "set" }];
+          return Response.json({ repositories: folders });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      render(Shell, { client, hostClient: createHostClient(fetcher) });
+      expect(await screen.findByText("Local path unavailable.")).toBeTruthy();
+      await fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Settings" }));
+      const settings = within(screen.getByRole("dialog", { name: "Settings" }));
+      const row = settings.getByText(repository).closest("li")!;
+      expect(within(row).getByText("Not found")).toBeTruthy();
+      await fireEvent.click(within(row).getByRole("button", { name: `Set folder for ${repository}` }));
+
+      const input = settings.getByRole<HTMLInputElement>("textbox", { name: `Folder for ${repository}` });
+      await fireEvent.input(input, { target: { value: "relative/checkout" } });
+      await fireEvent.submit(input.closest("form")!);
+      expect((await settings.findByRole("alert")).textContent).toContain("Expected an absolute folder.");
+      expect(settings.queryByText("relative/checkout", { selector: "span" })).toBeNull();
+
+      await fireEvent.input(input, { target: { value: "/work/saved-checkout" } });
+      await fireEvent.submit(input.closest("form")!);
+      await waitFor(() => expect(within(row).getByText("/work/saved-checkout")).toBeTruthy());
+      expect(writes).toEqual([
+        { repository, folder: "relative/checkout" },
+        { repository, folder: "/work/saved-checkout" },
+      ]);
+      expect(settings.queryByRole("alert")).toBeNull();
+      expect(within(row).getByRole("button", { name: `Change folder for ${repository}` })).toBeTruthy();
+      await waitFor(() => expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/saved-checkout/src/main.ts:7"));
+    } finally {
+      for (const key of ["showModal", "close"]) {
+        if (native[key]) Object.defineProperty(prototype, key, native[key]);
+        else Reflect.deleteProperty(prototype, key);
+      }
+      history.replaceState(null, "", "/");
+    }
+  });
+});
