@@ -19,10 +19,13 @@
   let attempt = $state(0);
   let showAll = $state(false);
 
+  // A reload gives the report a new `series` object; only a different series ID, or a new revision, loads again.
+  const seriesId = $derived(series.id);
+
   $effect(() => {
     void revision;
     void attempt;
-    const id = series.id;
+    const id = seriesId;
     let current = true;
     if (!load) {
       listing = { status: "none" };
@@ -35,6 +38,13 @@
     );
     return () => { current = false; };
   });
+
+  /** Opens the instance in place; a modified click or a page with no handler keeps the link's own navigation. */
+  function follow(event: MouseEvent, instance: SeriesInstance) {
+    if (!onopen || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onopen(instance);
+  }
 
   const earlier = $derived(listing.status === "ready" ? earlierInstances(listing.list, date) : []);
   const shown = $derived(showAll ? earlier : earlier.slice(0, SERIES_PREVIEW));
@@ -59,10 +69,10 @@
     <p class="xs muted" data-testid="series-empty">No earlier reports in this series yet.</p>
   {:else}
     <ul aria-label="Earlier reports">
-      {#each shown as instance (`${instance.reviewId}/${instance.itemId}`)}
+      {#each shown as instance (instance.date)}
         <li>
           <time class="xs muted" datetime={instance.date}>{formatInstanceDate(instance.date)}</time>
-          <a href={reviewPath(instance.reviewId, { itemId: instance.itemId })} onclick={(event) => { event.preventDefault(); onopen?.(instance); }}>{instance.title}</a>
+          <a href={reviewPath(instance.reviewId, { itemId: instance.itemId })} aria-label="{instance.title}, {formatInstanceDate(instance.date)}" onclick={(event) => follow(event, instance)}>{instance.title}</a>
         </li>
       {/each}
     </ul>

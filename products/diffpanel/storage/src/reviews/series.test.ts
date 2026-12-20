@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
 import { ReviewStore, ReviewStoreError } from "./index.js";
 
 const daily = { id: "daily-status", title: "Daily status" };
@@ -115,5 +116,25 @@ describe("report series in the review library", () => {
     expect(byId["two-series"]).toMatchObject({ series: weekly, instanceDate: "2026-04-02" });
     expect(byId["one-off"]).not.toHaveProperty("series");
     expect(byId["one-off"]).not.toHaveProperty("instanceDate");
+  });
+
+  it("retires an instance whose review an older daemon moved to a newer revision, and frees its day", async () => {
+    await store.publish(request("status-1", 1, [{ series: daily, instanceDate: "2026-04-01" }]));
+    // An older daemon publishes revisions without indexing them: the review's revision moves, the series row stays.
+    const raw = new Database(store.databasePath);
+    raw.prepare("UPDATE reviews SET revision = 2 WHERE review_id = ?").run("status-1");
+    raw.close();
+    expect((await store.listSeries(daily.id)).instances).toEqual([]);
+    expect((await store.listReviews()).find(({ reviewId }) => reviewId === "status-1")).not.toHaveProperty("series");
+    await expect(store.publish(request("status-2", 1, [{ series: daily, instanceDate: "2026-04-01" }]))).resolves.toBeTruthy();
+    expect((await store.listSeries(daily.id)).instances.map(({ reviewId }) => reviewId)).toEqual(["status-2"]);
+  });
+
+  it("refuses a series ID or title that is not well-formed Unicode text", async () => {
+    const lone = String.fromCharCode(0xd800);
+    for (const bad of [{ id: `lone-${lone}`, title: "Fine" }, { id: "fine", title: `Lone ${lone}` }]) {
+      await expect(store.publish(request("bad", 1, [{ series: bad, instanceDate: "2026-04-01" }]))).rejects.toMatchObject({ code: "invalid-input" });
+    }
+    expect(await store.listReviews()).toEqual([]);
   });
 });

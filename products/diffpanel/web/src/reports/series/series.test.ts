@@ -109,7 +109,7 @@ describe("earlier instances of a series", () => {
   it("opens an earlier instance in place, with Back returning to the report it left", async () => {
     open(requests, requests[0]!);
     await screen.findByRole("list", { name: "Earlier reports" });
-    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06" }));
+    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06, 6 Jan 2026" }));
     await screen.findByRole("heading", { name: "Status of 2026-01-06" });
     expect(location.pathname).toBe(reviewPath("status-2026-01-06", { itemId: "status" }));
     // The opened instance lists only what is earlier than it.
@@ -139,6 +139,45 @@ describe("earlier instances of a series", () => {
     expect(listed()).toHaveLength(SERIES_PREVIEW);
     await fireEvent.click(screen.getByRole("button", { name: `Show all ${many.length} earlier reports` }));
     expect(listed()).toHaveLength(many.length);
+  });
+
+  it("leaves a modified click to the browser, and names each link with its date", async () => {
+    open(requests, requests[0]!);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    const link = within(listed()[0]!).getByRole("link", { name: "Status of 2026-01-07, 7 Jan 2026" });
+    expect(link.getAttribute("href")).toBe(reviewPath("status-2026-01-07", { itemId: "status" }));
+    // Runs after the page's own handler (Svelte delegates at the root): records whether the page took the click, then
+    // stops the browser's navigation, which jsdom does not implement.
+    const taken: boolean[] = [];
+    const record = (event: Event) => { taken.push(event.defaultPrevented); event.preventDefault(); };
+    document.addEventListener("click", record);
+    try {
+      for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) await fireEvent.click(link, modifier);
+      await fireEvent.click(link);
+    } finally {
+      document.removeEventListener("click", record);
+    }
+    expect(taken).toEqual([false, false, false, false, true]);
+  });
+
+  it("lists editions held by two different reviews whose IDs join to the same text", async () => {
+    const getSeries = vi.fn<SeriesClient["getSeries"]>().mockResolvedValue({ id: series.id, title: series.title, instances: [
+      { reviewId: "a/b", itemId: "c", title: "First", date: "2026-01-06" },
+      { reviewId: "a", itemId: "b/c", title: "Second", date: "2026-01-05" },
+    ] });
+    open(requests, requests[0]!, getSeries);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(listed().map((entry) => entry.textContent)).toEqual(["6 Jan 2026 First", "5 Jan 2026 Second"]);
+  });
+
+  it("does not load the list again when the same series is shown from a reloaded review", async () => {
+    const client = open(requests, requests[0]!);
+    await screen.findByRole("list", { name: "Earlier reports" });
+    expect(client.getSeries).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(client.getSeries).toHaveBeenCalledTimes(1);
   });
 
   it("says so when the list cannot load, and tries again on request", async () => {
@@ -219,11 +258,17 @@ describe("series in the sidebar", () => {
     expect(items.map((link) => link.getAttribute("aria-current"))).toEqual(["page", null, null]);
   });
 
+  it("shows a submitted report with no series on its submitted day, as before series", () => {
+    const submitted = { ...oneOff, state: "submitted" as const, submittedAt: "2026-01-11T09:00:00Z" };
+    sidebar([submitted]);
+    expect(rows().map(text)).toEqual(["Status 2026-01-09 11 Jan · Report"]);
+  });
+
   it("shows the Shell with one entry for the series and opens an earlier edition from its dated list", async () => {
     open(requests, requests[0]!);
     await screen.findByRole("list", { name: "Earlier reports" });
     expect(within(screen.getByRole("region", { name: "Reports" })).getAllByRole("link")).toHaveLength(1);
-    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06" }));
+    await fireEvent.click(within(listed()[1]!).getByRole("link", { name: "Status of 2026-01-06, 6 Jan 2026" }));
     await screen.findByRole("heading", { name: "Status of 2026-01-06" });
     const [entry] = within(screen.getByRole("region", { name: "Reports" })).getAllByRole("link");
     expect(entry!.getAttribute("aria-current")).toBe("page");

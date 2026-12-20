@@ -120,7 +120,7 @@
         <span class="faint">·</span>
         <span>Series · {editions} {editions === 1 ? "edition" : "editions"}</span>
       {:else}
-        <span>{formatDay(review.createdAt)}</span>
+        <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
         <span class="faint">·</span>
         <span>Report</span>
       {/if}

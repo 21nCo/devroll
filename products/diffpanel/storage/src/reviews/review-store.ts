@@ -126,6 +126,8 @@ interface SeriesRow {
   instance_date: string;
   series_title: string;
   review_id: string;
+  /** The review revision the row was written for. */
+  revision: number;
   item_id: string;
   item_title: string;
 }
@@ -184,21 +186,34 @@ function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series
   return row ? { series: { id: row.series_id, title: row.series_title }, instanceDate: row.instance_date } : {};
 }
 
+/** The rows whose review is still at the revision they were written for; an older daemon's newer revision retires them. */
+function currentSeriesRows(rows: SeriesRow[], reviews: ReadonlyMap<string, number>): SeriesRow[] {
+  return rows.filter((row) => reviews.get(row.review_id) === row.revision);
+}
+
 /** Replaces the review's series instances with those of its new revision; another review's day is refused. */
 async function indexSeries(tx: TransactionAdapter, request: ReviewRequest): Promise<void> {
-  const { reviewId } = request;
+  const { reviewId, revision } = request;
   await tx.delete({ model: "series", where: [eq("review_id", reviewId)] });
   for (const item of request.items) {
     if (item.type !== "report") continue;
     const { series, instanceDate } = item.report;
     if (!series || instanceDate === undefined) continue;
+    requireWellFormedText(series.id, "Series ID");
+    requireWellFormedText(series.title, "Series title");
     const day = [eq("series_id", series.id), eq("instance_date", instanceDate)];
-    if (await tx.findOne<SeriesRow>({ model: "series", where: day })) {
-      throw new ReviewStoreError("series-instance-conflict", `Series ${series.id} already has an instance on ${instanceDate}`);
+    const held = await tx.findOne<SeriesRow>({ model: "series", where: day });
+    if (held) {
+      const holder = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", held.review_id)] });
+      if (holder?.revision === held.revision) {
+        throw new ReviewStoreError("series-instance-conflict", `Series ${series.id} already has an instance on ${instanceDate}`);
+      }
+      // The holder moved on without indexing (an older daemon): its row is stale.
+      await tx.delete({ model: "series", where: day });
     }
     await tx.create({ model: "series", data: {
       series_id: series.id, instance_date: instanceDate, series_title: series.title,
-      review_id: reviewId, item_id: item.id, item_title: item.title,
+      review_id: reviewId, revision, item_id: item.id, item_title: item.title,
     } });
   }
 }
@@ -350,14 +365,19 @@ export class ReviewStore {
   }
 
   async listReviews(state?: ReviewDecisions["state"]): Promise<StoredReviewSummary[]> {
-    const rows = await this.db.findMany<ReviewRow>({
-      model: "reviews", where: state ? [eq("state", state)] : [],
-      orderBy: [{ field: "review_id", direction: "asc" }],
+    // One snapshot: a publish between the two reads must not pair a review with another revision's instance.
+    const { rows, instances } = await this.db.transaction(async (tx) => {
+      const reviews = await tx.findMany<ReviewRow>({
+        model: "reviews", where: state ? [eq("state", state)] : [],
+        orderBy: [{ field: "review_id", direction: "asc" }],
+      });
+      const held = await tx.findMany<SeriesRow>({ model: "series", where: [], orderBy: [{ field: "item_id", direction: "desc" }] });
+      const instances = new Map<string, SeriesRow>();
+      for (const instance of currentSeriesRows(held, new Map(reviews.map((review) => [review.review_id, review.revision])))) {
+        instances.set(instance.review_id, instance);
+      }
+      return { rows: reviews, instances };
     });
-    const instances = new Map<string, SeriesRow>();
-    for (const instance of await this.db.findMany<SeriesRow>({ model: "series", where: [], orderBy: [{ field: "item_id", direction: "desc" }] })) {
-      instances.set(instance.review_id, instance);
-    }
     return rows.map((row) => ({
       row,
       milliseconds: Date.parse(row.created_at),
@@ -374,8 +394,16 @@ export class ReviewStore {
   /** The instances of a report series that the library holds, newest first. */
   async listSeries(seriesId: string): Promise<SeriesInstances> {
     requireWellFormedText(seriesId, "Series ID");
-    const rows = await this.db.findMany<SeriesRow>({
-      model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
+    const rows = await this.db.transaction(async (tx) => {
+      const held = await tx.findMany<SeriesRow>({
+        model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
+      });
+      const reviews = new Map<string, number>();
+      for (const id of new Set(held.map((row) => row.review_id))) {
+        const review = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", id)] });
+        if (review) reviews.set(id, review.revision);
+      }
+      return currentSeriesRows(held, reviews);
     });
     return {
       id: seriesId,
