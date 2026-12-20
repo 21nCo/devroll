@@ -6,7 +6,7 @@
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, schemaOpen = false, onopen, onschema, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
@@ -16,6 +16,7 @@
     schemaOpen?: boolean;
     onopen: (reviewId: string | null) => void;
     onschema?: () => void;
+    onsettings?: (event: MouseEvent) => void;
   } = $props();
 
   // Narrow windows start with the rail, so the review keeps the width.
@@ -167,6 +168,11 @@
         <Icon name="report" size={15} />{#if !collapsed}<span>Report schema</span>{/if}
       </a>
     {/if}
+    {#if onsettings}
+      <button type="button" class="navitem settings" title="Settings" aria-label={collapsed ? "Settings" : undefined} onclick={onsettings}>
+        <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
+      </button>
+    {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
@@ -209,6 +215,7 @@
   .railitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .foot { display: grid; gap: 2px; padding: 8px 6px 10px; border-top: 1px solid var(--dp-border); }
   .navitem { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--dp-muted); font-size: var(--dp-text-sm); }
+  .settings { border: 0; background: transparent; cursor: pointer; }
   .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
   .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }

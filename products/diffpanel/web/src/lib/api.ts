@@ -70,6 +70,20 @@ export class ApiError extends Error {
   }
 }
 
+export async function apiFailure(response: Response): Promise<ApiError> {
+  let message = `Diffpanel answered ${response.status}`;
+  let code: string | null = null;
+  try {
+    const body = await response.json() as { error?: { message?: unknown; code?: unknown } };
+    if (typeof body.error?.message === "string") message = body.error.message;
+    if (typeof body.error?.code === "string") code = body.error.code;
+  } catch {
+    // Keep the status message when the body is not JSON.
+  }
+  return new ApiError(response.status, message, code);
+}
+
+
 export interface ReviewClient {
   listReviews(): Promise<ReviewSummary[]>;
   /** The review, or null when the daemon has no review with this ID. */
@@ -121,23 +135,10 @@ export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
 ): ReviewClient & DecisionClient & ReportClient & StaleClient {
-  async function failure(response: Response): Promise<ApiError> {
-    let message = `Diffpanel answered ${response.status}`;
-    let code: string | null = null;
-    try {
-      const body = await response.json() as { error?: { message?: unknown; code?: unknown } };
-      if (typeof body.error?.message === "string") message = body.error.message;
-      if (typeof body.error?.code === "string") code = body.error.code;
-    } catch {
-      // Keep the status message when the body is not JSON.
-    }
-    return new ApiError(response.status, message, code);
-  }
-
   async function getJson<T>(path: string): Promise<T | null> {
     const response = await fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
     if (response.status === 404) return null;
-    if (!response.ok) throw await failure(response);
+    if (!response.ok) throw await apiFailure(response);
     return await response.json() as T;
   }
 
@@ -148,7 +149,7 @@ export function createReviewClient(
       body: JSON.stringify(body),
       cache: "no-store",
     });
-    if (!response.ok) throw await failure(response);
+    if (!response.ok) throw await apiFailure(response);
     return response;
   }
 

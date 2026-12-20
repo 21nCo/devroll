@@ -54,8 +54,19 @@ const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 /** A Link is a choice between an item reference (`to`) and a web address (`url`). */
 function isLink(node: Node): boolean {
   const choices = alternatives(node);
-  if (!choices || choices.length < 2 || !choices.every((choice) => isNode(choice.properties))) return false;
-  return choices.some((choice) => requiredOf(choice).includes("to")) && choices.some((choice) => requiredOf(choice).includes("url"));
+  if (choices?.length !== 2) return false;
+  const hasShape = (choice: Node, required: string, names: string[]) => {
+    const properties = choice.properties;
+    const requiredKeys = requiredOf(choice);
+    return choice.type === "object" && choice.additionalProperties === false && isNode(properties) &&
+      requiredKeys.length === 1 && requiredKeys[0] === required && Object.keys(properties).length === names.length &&
+      names.every((name) => {
+        const property = properties[name];
+        return isNode(property) && property.type === "string" && (name !== "url" || property.format === "uri");
+      });
+  };
+  return choices.some((choice) => hasShape(choice, "to", ["to", "at"])) &&
+    choices.some((choice) => hasShape(choice, "url", ["url"]));
 }
 
 function findNode(root: unknown, test: (node: Node) => boolean): Node | null {
