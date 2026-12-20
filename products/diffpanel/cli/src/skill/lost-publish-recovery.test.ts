@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { hashReviewSnapshot, type ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDiffpanelMcpServer } from "../mcp/server.js";
 import { startReviewDaemon } from "../serve/index.js";
 
@@ -43,10 +43,22 @@ describe("recovering a publish whose response was lost", () => {
   let home: string;
   let daemon: Awaited<ReturnType<typeof startReviewDaemon>>;
   let client: Client;
+  let loseNextPublish: "after-store" | "before-store" | null = null;
+  const realFetch = globalThis.fetch;
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "diffpanel-lost-publish-test-"));
     daemon = await startReviewDaemon({ home, port: 0, assets: join(home, "web") });
+    // The agent's publish reaches the daemon, or not, and its answer never comes back: a reset connection.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const lose = loseNextPublish;
+      if (lose && init?.method === "POST" && String(input).endsWith("/api/reviews")) {
+        loseNextPublish = null;
+        if (lose === "after-store") await realFetch(input, init);
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+      }
+      return realFetch(input, init);
+    });
     const server = createDiffpanelMcpServer({ home, onError: (error) => { throw error; } });
     client = new Client({ name: "diffpanel-lost-publish-test", version: "1.0.0" });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -54,38 +66,49 @@ describe("recovering a publish whose response was lost", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await client.close();
     await daemon.close();
     await rm(home, { recursive: true, force: true });
   });
 
+  const call = async (name: string, args: Body = {}) => await client.callTool({ name, arguments: args }) as CallToolResult;
+
   async function ok(name: string, args: Body = {}): Promise<Body> {
-    const result = await client.callTool({ name, arguments: args }) as CallToolResult;
+    const result = await call(name, args);
     expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
     return result.structuredContent as Body;
   }
 
-  /** The daemon stores the publish and the agent never sees the answer. */
-  async function storeWithLostResponse(request: ReviewRequest): Promise<void> {
-    const response = await fetch(`${daemon.url}/api/reviews`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
-      body: JSON.stringify(request),
-    });
-    expect(response.status, await response.clone().text()).toBe(200);
+  async function errorCode(name: string, args: Body = {}): Promise<string> {
+    const result = await call(name, args);
+    expect(result.isError).toBe(true);
+    return (result.structuredContent as Body).error.code;
   }
 
-  async function ownerRequestsRefresh(revision: number): Promise<void> {
-    const response = await fetch(`${daemon.url}/api/reviews/${reviewId}/refresh`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ revision, itemId: null }),
-    });
-    expect(response.status, await response.clone().text()).toBe(204);
+  async function publishLosingResponse(request: ReviewRequest, lose: "after-store" | "before-store" = "after-store"): Promise<void> {
+    loseNextPublish = lose;
+    expect(await errorCode("publish_review", { request })).toBe("daemon_unavailable");
   }
 
-  it("finds the stored revision and its page without the request or URL in get_decisions", async () => {
-    await storeWithLostResponse(intended());
+  /** What the owner reads in the review page's JSON drawer. */
+  async function page(): Promise<Body> {
+    const response = await realFetch(`${daemon.url}/api/reviews/${reviewId}`, { headers: { authorization: `Bearer ${daemon.info.token}` } });
+    expect(response.status).toBe(200);
+    return await response.json() as Body;
+  }
+
+  async function owner(action: string, body: Body, revision = 1): Promise<void> {
+    const response = await realFetch(`${daemon.url}/api/reviews/${reviewId}/${action}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ revision, ...body }),
+    });
+    expect(response.status, await response.clone().text()).toBeLessThan(300);
+  }
+
+  it("finds the stored revision and its page, which get_decisions alone does not give", async () => {
+    await publishLosingResponse(intended());
     const read = await ok("get_decisions", { reviewId });
     expect(read.decisions).toMatchObject({ reviewId, revision: 1, state: "open" });
     expect(JSON.stringify(read)).not.toContain(daemon.url);
@@ -94,39 +117,66 @@ describe("recovering a publish whose response was lost", () => {
     expect(row).toMatchObject({ revision: 1, state: "open", url: `${daemon.url}/r/${reviewId}` });
   });
 
-  it("matches the stored snapshot to the intended request and refuses a different one", async () => {
-    await storeWithLostResponse(intended());
-    const { decisions } = await ok("get_decisions", { reviewId });
-    expect(decisions.snapshot).toBe(await hashReviewSnapshot(intended()));
-    expect(decisions.snapshot).not.toBe(await hashReviewSnapshot(intended(1, "Move the job to a third queue.")));
+  it("confirms a match: the page request equals the intended one and its snapshot equals get_decisions", async () => {
+    await publishLosingResponse(intended());
+    const stored = await page();
+    expect(stored.request).toEqual(intended());
+    expect(stored.decisions.snapshot).toBe((await ok("get_decisions", { reviewId })).decisions.snapshot);
   });
 
-  it("treats a missing review, or a lower stored revision, as not stored so the same request can be retried", async () => {
-    expect((await client.callTool({ name: "get_decisions", arguments: { reviewId } }) as CallToolResult).isError).toBe(true);
-    const first = await ok("publish_review", { request: intended() });
-    expect((await ok("get_decisions", { reviewId })).decisions.revision).toBeLessThan(2);
-    const retried = await ok("publish_review", { request: intended(2) });
-    expect(retried).toMatchObject({ revision: 2 });
-    expect(retried.snapshot).not.toBe(first.snapshot);
+  it("shows a mismatch when another request holds the revision, so confirmation fails and the review is held", async () => {
+    await ok("publish_review", { request: intended(1, "Move the job to a third queue.") });
+    const stored = await page();
+    expect(stored.request).not.toEqual(intended());
+    expect(stored.decisions.revision).toBe(1);
+    expect(await errorCode("publish_review", { request: intended() })).toBe("revision_not_newer");
+  });
+
+  it("retries the same request unchanged when nothing was stored", async () => {
+    expect(await errorCode("get_decisions", { reviewId })).toBe("review_not_found");
+    await ok("publish_review", { request: intended() });
+    await publishLosingResponse(intended(2), "before-store");
+    expect((await ok("get_decisions", { reviewId })).decisions.revision).toBe(1);
+    expect(await ok("publish_review", { request: intended(2) })).toMatchObject({ revision: 2, url: `${daemon.url}/r/${reviewId}` });
+  });
+
+  it("answers an unchanged retry with revision_not_newer once the first publish has landed", async () => {
+    await publishLosingResponse(intended());
+    expect(await errorCode("publish_review", { request: intended() })).toBe("revision_not_newer");
   });
 
   it("delivers a refresh requested before confirmation from the cursor kept before the link was shared", async () => {
-    await storeWithLostResponse(intended());
+    await publishLosingResponse(intended());
     const kept = await ok("wait_for_decisions", { reviewId });
-    await ownerRequestsRefresh(1);
+    await owner("refresh", { itemId: null });
     const afterConfirmation = await ok("wait_for_decisions", { reviewId, cursor: kept.cursor, timeoutSeconds: 5 });
     expect(afterConfirmation.outcome).toBe("events");
     expect(afterConfirmation.events).toMatchObject([{ kind: "refresh_requested", itemId: null }]);
   });
 
-  it("tells agents the recovery steps the transcript above follows", () => {
+  it("returns a decision made before the cursor only in the fresh read, never as a later event", async () => {
+    await publishLosingResponse(intended());
+    await owner("decide", { itemId: "nightly", actionId: "move" });
+    const kept = await ok("wait_for_decisions", { reviewId });
+    expect(kept.decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "move" }]);
+    const later = await ok("wait_for_decisions", { reviewId, cursor: kept.cursor, timeoutSeconds: 1 });
+    expect(later.outcome).toBe("timeout");
+    expect(later.events).toEqual([]);
+    expect((await ok("get_decisions", { reviewId })).decisions.decisions).toMatchObject([{ itemId: "nightly", actionId: "move" }]);
+  });
+
+  it("tells agents the recovery steps the transcripts above follow", () => {
     expect(skill).toMatch(/## Recover a lost publish response/);
     expect(skill).toMatch(/`get_decisions` returns neither the URL nor the request/);
     expect(skill).toMatch(/`list_reviews` and take the row whose `reviewId` and `revision` match/);
+    expect(skill).toMatch(/If that fails with `revision_not_newer`, the first publish landed meanwhile/);
     expect(skill).toMatch(/Share the link as unconfirmed, only through a channel the owner authorized/);
-    expect(skill).toMatch(/names that revision and snapshot and a fresh `get_decisions` still returns both/);
+    expect(skill).toMatch(/JSON drawer's Request tab/);
+    expect(skill).toMatch(/gives the revision and snapshot they read, and a fresh `get_decisions` still returns both/);
     expect(skill).toMatch(/hold every decision and refresh/);
     expect(skill).toMatch(/for a later revision keep the cursor you already hold/);
-    expect(skill).toMatch(/including `refresh_requested` events that arrived on hold/);
+    expect(skill).toMatch(/post the link where the ask lives as in step 2/);
+    expect(skill).toMatch(/including a `submitted` review, since the owner may have acted before your cursor/);
+    expect(skill).toMatch(/delivers `refresh_requested` events that arrived on hold/);
   });
 });
