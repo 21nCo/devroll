@@ -159,6 +159,29 @@ describe("assets store", () => {
       expect(asset.ref).toBe((await store.addBytes(png(4, 4))).asset.ref);
     });
 
+    it("reads a JPEG with fill bytes before a comment after its scan", async () => {
+      const bytes = jpegImage(2, 2);
+      const end = bytes.length - 2;
+      const comment = Buffer.concat([Buffer.from([0xff, 0xff, 0xfe, 0x00, 0x06]), Buffer.from([0xff, 0xd9, 0xff, 0xc0])]);
+      const padded = Buffer.concat([bytes.subarray(0, end), comment, bytes.subarray(end)]);
+      expect((await store.addBytes(padded)).asset).toMatchObject({ type: "image/jpeg", width: 2, height: 2 });
+    });
+
+    it("ignores an animation chunk outside the RIFF container of a still WebP", async () => {
+      const trailing = webpChunk("ANIM", Buffer.alloc(6));
+      expect((await store.addBytes(Buffer.concat([WEBP_1X1, trailing]))).asset.type).toBe("image/webp");
+    });
+
+    it("rejects a path that is not a regular file", async () => {
+      expect((await rejection(store.addFile(home))).code).toBe("unsupported-type");
+    });
+
+    it("names a truncated UTF-16BE SVG instead of failing on it", async () => {
+      const text = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>', "utf16le").swap16();
+      const error = await rejection(store.addBytes(Buffer.concat([Buffer.from([0xfe, 0xff]), text, Buffer.from([0x00])])));
+      expect(error.code).toBe("svg");
+    });
+
     it("rejects a file that grew past the limit after it was measured", async () => {
       const path = join(home, "grown.png");
       await writeFile(path, Buffer.concat([png(2, 2), Buffer.alloc(MAX_ASSET_BYTES + 100)]));
@@ -251,6 +274,11 @@ describe("assets store", () => {
         return Buffer.concat([bytes.subarray(0, at), frame, frame, bytes.subarray(at + frame.length)]);
       }, "corrupt-image"],
       ["a WebP with a canvas header and no image", () => riff(webpChunk("VP8X", Buffer.alloc(10))), "corrupt-image"],
+      ["a JPEG cut off before its end", () => jpegImage(2, 2).subarray(0, -2), "corrupt-image"],
+      ["a PNG with an oversized palette", () => {
+        const still = png(2, 2);
+        return Buffer.concat([still.subarray(0, 33), chunk("PLTE", Buffer.alloc(3000)), still.subarray(33)]);
+      }, "corrupt-image"],
       ["a truncated PNG", () => png(4, 4).subarray(0, 40), "corrupt-image"],
       ["a PNG with a damaged chunk", () => { const bytes = png(4, 4); bytes.writeUInt8(bytes.readUInt8(20) ^ 0xff, 20); return bytes; }, "corrupt-image"],
       ["a truncated WebP", () => WEBP_1X1.subarray(0, 20), "corrupt-image"],
@@ -366,6 +394,13 @@ describe("assets store", () => {
       expect(rows("asset_diffs")).toBe(1);
       expect(await files(join(store.assetsPath, "diffs"))).toHaveLength(1);
       expect(await readdir(join(store.assetsPath, "tmp"))).toEqual([]);
+    });
+
+    it("ignores the colour under pixels that are see-through in both images", async () => {
+      const [before, after] = await pair(png(3, 3, [255, 0, 0, 0]), png(3, 3, [0, 0, 255, 0]));
+      expect(await store.getDiff(before, after)).toMatchObject({ changedPixels: 0, score: 0 });
+      const [visibleBefore, visibleAfter] = await pair(png(3, 3, [255, 0, 0, 255]), png(3, 3, [0, 0, 255, 255]));
+      expect((await store.getDiff(visibleBefore, visibleAfter)).changedPixels).toBe(9);
     });
 
     it("diffs a PNG that has bytes after its end chunk", async () => {

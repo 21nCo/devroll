@@ -59,7 +59,10 @@ function startsWith(view: Buffer, magic: number[]): boolean {
 function looksLikeSvg(view: Buffer): boolean {
   let text: string;
   if (view[0] === 0xff && view[1] === 0xfe) text = view.toString("utf16le", 2, 4098);
-  else if (view[0] === 0xfe && view[1] === 0xff) text = Buffer.from(view.subarray(2, 4098)).swap16().toString("utf16le");
+  else if (view[0] === 0xfe && view[1] === 0xff) {
+    const window = view.subarray(2, 4098);
+    text = Buffer.from(window.subarray(0, window.length - (window.length % 2))).swap16().toString("utf16le");
+  }
   else text = view.toString("utf8", 0, 2048).replace(/^\uFEFF/, "");
   const head = text.trimStart().toLowerCase();
   return head.startsWith("<svg") || ((head.startsWith("<?xml") || head.startsWith("<!doctype svg") || head.startsWith("<!--")) && head.includes("<svg"));
@@ -105,6 +108,8 @@ export function readPngParts(view: Buffer): PngParts {
       header = { width, height, bitDepth: view[offset + 16]!, colorType: view[offset + 17]!, interlaced: view[offset + 20] === 1 };
     } else if (name === "IHDR") {
       throw corrupt("PNG", "it has a second header chunk");
+    } else if (name === "PLTE" && (length > 768 || length % 3 !== 0)) {
+      throw corrupt("PNG", "the palette is not 1 to 256 colours");
     } else if (name === "acTL" && data.length === 0) {
       throw new AssetError("animated", "Animated images are not kept in the library; use a still PNG.");
     } else if (name === "IDAT") {
@@ -126,12 +131,14 @@ function readPng(view: Buffer): { width: number; height: number } {
 function readJpeg(view: Buffer): { width: number; height: number } {
   let offset = 2;
   let size: { width: number; height: number } | null = null;
+  let sawScan = false;
+  let sawEnd = false;
   while (offset + 2 <= view.length) {
     if (view[offset] !== 0xff) throw corrupt("JPEG", "a marker is out of place");
     const marker = view[offset + 1]!;
     if (marker === 0xff) { offset += 1; continue; }
     if (marker === 0x00) throw corrupt("JPEG", "a marker is out of place");
-    if (marker === 0xd9) break;
+    if (marker === 0xd9) { sawEnd = true; break; }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { offset += 2; continue; }
     if (offset + 4 > view.length) break;
     const length = view.readUInt16BE(offset + 2);
@@ -143,9 +150,10 @@ function readJpeg(view: Buffer): { width: number; height: number } {
       size = requireSize("JPEG", view.readUInt16BE(offset + 7), view.readUInt16BE(offset + 5));
     }
     offset += 2 + length;
-    if (marker === 0xda) offset = skipScan(view, offset);
+    if (marker === 0xda) { sawScan = true; offset = skipScan(view, offset); }
   }
   if (size === null) throw corrupt("JPEG", "it has no frame header");
+  if (!sawScan || !sawEnd) throw corrupt("JPEG", "it ends before its image data does");
   return size;
 }
 
@@ -155,23 +163,28 @@ function skipScan(view: Buffer, from: number): number {
   while (offset + 1 < view.length) {
     const next = view.indexOf(0xff, offset);
     if (next === -1 || next + 1 >= view.length) return view.length;
-    const marker = view[next + 1]!;
-    if (marker === 0x00 || marker === 0xff || (marker >= 0xd0 && marker <= 0xd7)) offset = next + 2;
-    else return next;
+    let marker = view[next + 1]!;
+    let at = next;
+    // Fill bytes: the last 0xff before the marker byte is the marker's prefix.
+    while (marker === 0xff && at + 2 < view.length) { at += 1; marker = view[at + 1]!; }
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) offset = at + 2;
+    else if (marker === 0xff) return view.length;
+    else return at;
   }
   return view.length;
 }
 
 function readWebp(view: Buffer): { width: number; height: number } {
-  if (view.readUInt32LE(4) + 8 > view.length) throw corrupt("WebP", "the file is shorter than its header says");
+  const limit = view.readUInt32LE(4) + 8;
+  if (limit > view.length) throw corrupt("WebP", "the file is shorter than its header says");
   let size: { width: number; height: number } | null = null;
   let sawImage = false;
   let offset = 12;
-  while (offset + 8 <= view.length) {
+  while (offset + 8 <= limit) {
     const name = view.toString("latin1", offset, offset + 4);
     const length = view.readUInt32LE(offset + 4);
     const data = offset + 8;
-    if (data + length > view.length) throw corrupt("WebP", `the ${name} chunk runs past the end of the file`);
+    if (data + length > limit) throw corrupt("WebP", `the ${name} chunk runs past the end of the file`);
     if (name === "ANIM" || name === "ANMF" || (name === "VP8X" && length >= 1 && (view[data]! & 0x02) !== 0)) {
       throw new AssetError("animated", "Animated images are not kept in the library; use a still WebP.");
     }

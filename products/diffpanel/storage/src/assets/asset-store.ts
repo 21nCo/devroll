@@ -134,6 +134,9 @@ export class AssetStore {
     if (existing && (await fileSize(path)) === bytes.length) return { asset: existing, created: false };
 
     if ((await fileSize(path)) !== bytes.length) await this.writeAtomically(path, bytes);
+    // Also for a file another add just renamed into place: the row must not outlive its directory entry.
+    await syncDirectory(dirname(path));
+    await syncDirectory(dirname(dirname(path)));
 
     const record: AssetRow = { ref, type: info.type, bytes: bytes.length, width: info.width, height: info.height, created_at: new Date().toISOString() };
     const inserted = this.database.prepare(
@@ -145,15 +148,22 @@ export class AssetStore {
 
   /** Stores the image in a file. The size is read first so a file over the limit is never loaded. */
   async addFile(path: string): Promise<AddAssetResult> {
+    // Checked before opening, so a named pipe or device never blocks the open.
+    if (!(await stat(path)).isFile()) throw new AssetError("unsupported-type", "Only a regular image file can be added.");
     const handle = await open(path, "r");
     try {
       const size = (await handle.stat()).size;
       if (size > MAX_ASSET_BYTES) throw tooLarge(size);
-      // Read at most one byte past the limit, in case the file grew since it was measured.
+      // Read to the end, but never more than one byte past the limit, in case the file grew since it was measured.
       const buffer = Buffer.alloc(MAX_ASSET_BYTES + 1);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > MAX_ASSET_BYTES) throw tooLarge(bytesRead);
-      return await this.addBytes(buffer.subarray(0, bytesRead));
+      let total = 0;
+      while (total < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+      if (total > MAX_ASSET_BYTES) throw tooLarge(total);
+      return await this.addBytes(buffer.subarray(0, total));
     } finally {
       await handle.close();
     }
@@ -277,6 +287,8 @@ export class AssetStore {
   }
 }
 
+const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EINVAL", "EISDIR", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+
 async function syncDirectory(path: string): Promise<void> {
   try {
     const handle = await open(path, "r");
@@ -285,8 +297,9 @@ async function syncDirectory(path: string): Promise<void> {
     } finally {
       await handle.close();
     }
-  } catch {
-    // Some platforms cannot open or flush a directory; the file itself was flushed.
+  } catch (error) {
+    // Some platforms cannot open or flush a directory; any other failure means the entry may not be on disk.
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
 }
 

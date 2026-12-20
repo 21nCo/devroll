@@ -105,7 +105,9 @@ export function diffImages(before: DecodedImage, after: DecodedImage): DiffResul
       if (!changed && inBefore) {
         const a = (y * before.width + x) * 4;
         const b = (y * after.width + x) * 4;
-        for (let channel = 0; channel < 4; channel += 1) {
+        // The colour under a pixel that is see-through in both images is never seen, and encoders rewrite it.
+        const first = before.data[a + 3]! <= DIFF_TOLERANCE && after.data[b + 3]! <= DIFF_TOLERANCE ? 4 : 0;
+        for (let channel = first; channel < 4; channel += 1) {
           if (Math.abs(before.data[a + channel]! - after.data[b + channel]!) > DIFF_TOLERANCE) { changed = true; break; }
         }
       }
