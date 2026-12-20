@@ -13,27 +13,33 @@ import { startReviewDaemon } from "../serve/index.js";
 const skill = readFileSync(new URL("../../../skills/diffpanel-review/SKILL.md", import.meta.url), "utf8");
 const reviewId = "resume-plan";
 
+const action = (id: string, kind: "accept" | "later", label: string, outcome: string) => ({ id, kind, label, outcome });
+
 function request(revision = 1): ReviewRequest {
+  const item = {
+    id: "nightly",
+    group: "jobs",
+    title: "Nightly export",
+    summary: "Run the export on the new queue.",
+    actions: [
+      action("move", "accept", "Run now", "Run the export today."),
+      action("later", "later", "Postpone", "Run the export next week."),
+    ],
+    recommended: "move",
+    recommendationReason: "The new queue has no backlog.",
+    comment: { requiredFor: [] },
+    basis: [],
+  };
   return {
     schema: "diffpanel.review/1",
     reviewId,
     revision,
-    title: "Queue migration",
-    ask: "Choose how to migrate.",
-    requestedBy: { agent: "Test operator" },
-    createdAt: "2026-06-01T08:00:00Z",
-    groups: [{ id: "jobs", title: "Jobs" }],
-    items: [{
-      id: "nightly", group: "jobs", title: "Nightly job", summary: "Move the job to the new queue.",
-      actions: [
-        { id: "move", kind: "accept", label: "Move", outcome: "Move the job today." },
-        { id: "later", kind: "later", label: "Delay", outcome: "Move the job next week." },
-      ],
-      recommended: "move",
-      recommendationReason: "The new queue is healthy.",
-      comment: { requiredFor: [] },
-      basis: [],
-    }],
+    title: "Export schedule",
+    ask: "Choose when the export runs.",
+    requestedBy: { agent: "Resume test" },
+    createdAt: "2026-06-02T09:30:00Z",
+    groups: [{ id: "jobs", title: "Exports" }],
+    items: [item],
   };
 }
 
@@ -142,7 +148,7 @@ describe("resuming a review after an interruption", () => {
     await first("get_decisions", { reviewId });
     const saved = (await first("wait_for_decisions", { reviewId })).cursor;
     await first("mark_working", { reviewId, itemId: "nightly" });
-    ledger.push("moved the job today");
+    ledger.push("ran the export today");
     await first("mark_applied", { reviewId, itemId: "nightly" });
     await owner("change", { itemId: "nightly", actionId: "later" });
 
@@ -158,11 +164,11 @@ describe("resuming a review after an interruption", () => {
     expect(replay.events).toMatchObject([{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }]);
 
     // The agent reconciles A's side effect first, then starts B.
-    expect(ledger).toEqual(["moved the job today"]);
+    expect(ledger).toEqual(["ran the export today"]);
     await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciling the first move, then delaying." });
-    ledger.push("moved the job back", "moved the job next week");
+    ledger.push("undid the export", "scheduled the export next week");
     await applyAndCheck(second);
-    expect(ledger).toEqual(["moved the job today", "moved the job back", "moved the job next week"]);
+    expect(ledger).toEqual(["ran the export today", "undid the export", "scheduled the export next week"]);
   });
 
   it("keeps the saved cursor through a fresh read, so the read does not consume the events", async () => {
