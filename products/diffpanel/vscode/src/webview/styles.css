@@ -73,6 +73,7 @@ details { margin-top: 8px; min-width: 0; }
 .mapping > span, .mapping code { overflow-wrap: anywhere; min-width: 0; }
 .mapping small { display: block; color: var(--vscode-descriptionForeground); margin-top: 4px; }
 .diagram-canvas { max-width: 100%; overflow: auto; background: #fff; color: #222; border-radius: 4px; }
+.diagram-canvas-dark { background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-foreground, #ccc); }
 .diagram-canvas:empty { display: none; }
 .diagram-canvas svg { display: block; min-width: 280px; max-width: 100%; height: auto; margin: 0 auto; }
 .diagram-directory { padding: 8px 0 12px; border-bottom: 1px solid var(--vscode-panel-border); }

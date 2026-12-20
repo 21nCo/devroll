@@ -2,22 +2,30 @@ import React, { useEffect, useRef, useState } from "react";
 import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { diagramSourceError } from "@diffpanel/presentation";
+import { diagramThemeFor, watchDiagramTheme, type DiagramTheme } from "./diagram-theme.js";
 
-mermaid.initialize({
-  startOnLoad: false,
-  securityLevel: "strict",
-  suppressErrorRendering: true,
-  maxTextSize: 20_000,
-  maxEdges: 150,
-  htmlLabels: false,
-  flowchart: { htmlLabels: false },
-  theme: "neutral",
-});
+function configureMermaid(theme: DiagramTheme): void {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    suppressErrorRendering: true,
+    maxTextSize: 20_000,
+    maxEdges: 150,
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
+    theme,
+  });
+}
 let nextDiagram = 0;
 
 export function Diagram({ source }: { source?: string | null }): React.JSX.Element | null {
   const target = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<DiagramTheme>(() => diagramThemeFor(document.body.classList));
+  useEffect(() => {
+    setTheme(diagramThemeFor(document.body.classList));
+    return watchDiagramTheme(document.body, setTheme);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     const element = target.current;
@@ -26,6 +34,7 @@ export function Diagram({ source }: { source?: string | null }): React.JSX.Eleme
     setError(null);
     const invalid = diagramSourceError(source);
     if (invalid) { setError(invalid); return; }
+    configureMermaid(theme);
     void mermaid.render(`review-diagram-${nextDiagram++}`, source).then(({ svg }) => {
       if (!cancelled) {
         element.innerHTML = DOMPurify.sanitize(svg, {
@@ -37,13 +46,13 @@ export function Diagram({ source }: { source?: string | null }): React.JSX.Eleme
       }
     }).catch(() => { if (!cancelled) setError("Could not render this diagram. View its source below."); });
     return () => { cancelled = true; };
-  }, [source]);
+  }, [source, theme]);
   if (!source) return null;
   return <section className="diagram-section">
     <h3>Generated explanation</h3>
     <p>Author-provided diagram; verify its claims against the saved evidence.</p>
     {error && <p role="status">{error}</p>}
-    <div className="diagram-canvas" ref={target} role="img" aria-label="Generated explanation of the change; Mermaid source available below" />
+    <div className={theme === "dark" ? "diagram-canvas diagram-canvas-dark" : "diagram-canvas"} ref={target} role="img" aria-label="Generated explanation of the change; Mermaid source available below" />
     <details><summary>Diagram source</summary><pre className="patch">{source}</pre></details>
   </section>;
 }
