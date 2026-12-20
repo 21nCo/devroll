@@ -182,6 +182,81 @@ describe("sidebar in a narrow window", () => {
   }
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(["modern", "legacy"])("uses the %s media listener to switch the expanded list on resize", async (listener) => {
+    const events = new EventTarget();
+    const media = listener === "modern" ? Object.assign(events, { matches: false }) : {
+      matches: false,
+      addListener: (callback: EventListener) => events.addEventListener("change", callback),
+      removeListener: (callback: EventListener) => events.removeEventListener("change", callback),
+    };
+    vi.stubGlobal("matchMedia", () => media);
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen: vi.fn() });
+    const sidebar = screen.getByRole("complementary", { name: "Reviews" });
+    const setNarrow = (matches: boolean) => {
+      media.matches = matches;
+      events.dispatchEvent(Object.assign(new Event("change"), { matches }));
+    };
+
+    expect(sidebar.classList.contains("narrow")).toBe(false);
+    setNarrow(true);
+    await waitFor(() => expect(sidebar.classList.contains("narrow")).toBe(true));
+    expect(screen.getByRole("button", { name: "Hide the review list" }).getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the review list" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    expect(sidebar.classList.contains("narrow")).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+    setNarrow(false);
+    await waitFor(() => expect(sidebar.classList.contains("narrow")).toBe(false));
+    expect(screen.getByRole("textbox", { name: "Filter reviews" })).toBeTruthy();
+  });
+
+  it("keeps focus on the brand link when it closes the narrow list", async () => {
+    stubWidth(true);
+    const onopen = vi.fn();
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, onopen });
+    await fireEvent.click(screen.getByRole("button", { name: "Show the review list" }));
+    const brand = screen.getByRole("link", { name: "Diffpanel" });
+    brand.focus();
+    await fireEvent.click(brand);
+
+    expect(onopen).toHaveBeenCalledWith(null);
+    expect(screen.getByRole("button", { name: "Show the review list" })).toBeTruthy();
+    expect(document.activeElement).toBe(brand);
+  });
+
+  it("closes the narrow overlay on Escape or when focus or a pointer press moves into the review", async () => {
+    stubWidth(true);
+    history.replaceState(null, "", reviewPath("open-newer"));
+    render(Shell, { client: fakeClient(stored()).client, now: NOW });
+    const origin = await screen.findByRole("link", { name: /From Orca/ });
+    const toggle = screen.getByRole("button", { name: "Show the review list" });
+    const filter = () => screen.getByRole("textbox", { name: "Filter reviews" });
+    const expectClosed = () => expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    await fireEvent.click(toggle);
+    filter().focus();
+    await fireEvent.keyDown(filter(), { key: "Escape" });
+    expectClosed();
+    expect(document.activeElement).toBe(toggle);
+
+    await fireEvent.click(toggle);
+    filter().focus();
+    origin.focus();
+    await waitFor(expectClosed);
+    expect(document.activeElement).toBe(origin);
+
+    await fireEvent.click(toggle);
+    origin.blur();
+    expect(document.activeElement).toBe(document.body);
+    origin.focus();
+    await waitFor(expectClosed);
+    expect(document.activeElement).toBe(origin);
+
+    await fireEvent.click(toggle);
+    await fireEvent.pointerDown(origin);
+    expectClosed();
+  });
+
   it("hands the width back to the review picked from the expanded list", async () => {
     stubWidth(true);
     const onopen = vi.fn();

@@ -57,6 +57,9 @@ npx diffpanel doctor --verify
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
 
+Start `npx diffpanel serve` and open the localhost URL it prints. The review app lists review requests sent over MCP
+and lets you read reports, make decisions and submit them from your browser.
+
 ### Configuration
 
 The review library lives in `~/Library/Application Support/Diffpanel` on macOS. Set `DIFFPANEL_HOME` to use another
