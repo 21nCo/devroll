@@ -106,7 +106,7 @@
   let drafts = $state(new Map<string, { text: string; action: string | null; id: number }>());
   let draftCount = 0;
   /** Comments the daemon accepted whose draft stays until the shown snapshot carries the saved comment. */
-  let settling = $state(new Map<string, { text: string; action: string | null; draft: number | null }>());
+  let settling = $state(new Map<string, { text: string; action: string | null; draft: number | null; shown: string | null }>());
   let pane: HTMLElement | undefined = $state();
   let scrollRequest = 0;
   let focusNext = true;
@@ -136,15 +136,16 @@
   // A saved comment stops being a draft only once the snapshot on screen shows it. An answer the shell dropped (a
   // newer snapshot loaded meanwhile) leaves the draft in place until the reload that follows carries the comment.
   $effect(() => {
-    for (const [itemId, { text: sent, action, draft: sentDraft }] of settling) {
+    for (const [itemId, { text: sent, action, draft: sentDraft, shown }] of settling) {
       const decision = decided.get(itemId);
-      if (!decision || !sameComment(sent, decision.comment ?? "")) continue;
+      // Until the shown decision is the one this save set (its action and comment), the save has not landed on screen.
+      if (!decision || decision.actionId !== action || !sameComment(sent, decision.comment ?? "")) continue;
       const draft = untrack(() => drafts.get(itemId));
-      // Text typed since the save is not what was saved: it stays a draft. A draft that already existed when the save was
-      // sent, and that shows the decision the save set, is now written under that action; a draft begun after the send
-      // (under whatever decision was shown then) keeps its own.
+      // Text typed since the save is not what was saved: it stays a draft. A draft that existed when the save was sent,
+      // or one begun under the decision shown then (typed during this tab's own save), is now written under the action
+      // the save set; a draft begun under a decision that arrived after the send keeps its own.
       if (draft && sameComment(draft.text, sent)) untrack(() => setDraft(itemId, null));
-      else if (draft && draft.id === sentDraft && action !== null && decision.actionId === action) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
+      else if (draft && (draft.id === sentDraft || draft.action === shown)) untrack(() => (drafts = new Map(drafts).set(itemId, { ...draft, action })));
       const rest = new Map(untrack(() => settling));
       rest.delete(itemId);
       untrack(() => (settling = rest));
@@ -219,13 +220,14 @@
     // unless the owner typed on while it was being sent.
     const sent = next.type === "clear" ? null : next.comment ?? "";
     const sentDraft = drafts.get(next.itemId)?.id ?? null;
+    const shownAtSend = decided.get(next.itemId)?.actionId ?? null;
     // Clearing a decision empties the box that showed its stored comment. Seed the draft with that comment first, so
     // an action that needs a comment does not have to be retyped.
     const seeded = next.type === "clear" && !drafts.has(next.itemId) ? decided.get(next.itemId)?.comment ?? null : null;
     if (seeded) setDraft(next.itemId, seeded);
     try {
       const answer = await client.applyDecision(reviewId, revision, next);
-      if (sent !== null && next.type !== "clear") settling = new Map(settling).set(next.itemId, { text: sent, action: next.actionId, draft: sentDraft });
+      if (sent !== null && next.type !== "clear") settling = new Map(settling).set(next.itemId, { text: sent, action: next.actionId, draft: sentDraft, shown: shownAtSend });
       onupdate(answer);
     } catch (failure) {
       if (seeded && drafts.get(next.itemId)?.text === seeded) setDraft(next.itemId, null);

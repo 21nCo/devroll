@@ -978,4 +978,24 @@ describe("review round 3 fixes", () => {
     // The words were written for Rework: saving them under Drop asks first.
     expect(screen.getByRole("alert").textContent).toContain("started while the decision was Rework");
   });
+
+  it("does not ask about a change this tab made when the draft was begun while that save was in flight", async () => {
+    const base = decide(stored(), "one", "ship", 3);
+    const { client, calls } = fakeDaemon(base);
+    renderScreen(base, client);
+    await fireEvent.click(row("one"));
+    const apply = vi.mocked(client.applyDecision).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(client.applyDecision).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return apply(...args);
+    });
+    await fireEvent.click(action("Drop it"));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Comment for the agent" }), { target: { value: "Typed during the save." } });
+    release();
+    await waitFor(() => expect(within(row("one")).getByText("Drop it")).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(calls.at(-1)).toEqual({ type: "change", itemId: "one", actionId: "drop", comment: "Typed during the save." }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
