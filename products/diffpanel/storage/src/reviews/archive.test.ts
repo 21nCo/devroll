@@ -135,6 +135,13 @@ describe("archiving reviews, reports and series", () => {
     expect(await archivedIds()).toEqual([]);
   });
 
+  it("brings an archived review back to the list when a new revision is published", async () => {
+    await store.publish(decisionReview("alpha"));
+    await store.archiveReview("alpha");
+    await store.publish(decisionReview("alpha", 2));
+    expect((await store.listReviews()).map(({ reviewId, revision }) => ({ reviewId, revision }))).toEqual([{ reviewId: "alpha", revision: 2 }]);
+  });
+
   it("archives and restores a report set with its reports", async () => {
     await reports("monday", [created, null]);
     await store.archiveReview("monday");
@@ -186,6 +193,40 @@ describe("archiving reviews, reports and series", () => {
       await store.publish(reportReview("status-4", [{ series: daily, instanceDate: "2026-02-04" }]));
       expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
       expect((await store.listReviews()).map(({ reviewId }) => reviewId)).toEqual(["pulse-1", "status-4"]);
+    });
+
+    it("keeps the time a series was first archived when it is archived again", async () => {
+      await publishRuns();
+      await store.archiveSeries(daily.id);
+      const first = (await store.listSeries(daily.id)).archivedAt;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await store.archiveSeries(daily.id);
+      expect((await store.listSeries(daily.id)).archivedAt).toBe(first);
+    });
+
+    it("lists a review once when it holds several runs of the series", async () => {
+      await store.publish(reportReview("multi", [{ series: daily, instanceDate: "2026-02-01" }, { series: daily, instanceDate: "2026-02-02" }]));
+      expect(await store.archiveSeries(daily.id)).toEqual({ reviewIds: ["multi"] });
+      expect(await store.unarchiveSeries(daily.id)).toEqual({ reviewIds: ["multi"] });
+    });
+
+    it("keeps an archived series archived while a run is revised, and live once a run is live", async () => {
+      await publishRuns();
+      await store.archiveSeries(daily.id);
+      await store.publish(reportReview("status-1", [{ series: daily, instanceDate: "2026-02-01" }], 2));
+      // The revised run came back to the list, so the series is no longer archived through and through.
+      expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
+      await store.archiveReview("status-1");
+      expect(await store.listSeries(daily.id)).toMatchObject({ archivedBy: "owner" });
+    });
+
+    it("restores both series of a review that holds runs of two series", async () => {
+      await store.publish(reportReview("both", [{ series: daily, instanceDate: "2026-02-01" }, { series: weekly, instanceDate: "2026-02-01" }]));
+      await store.archiveSeries(daily.id);
+      await store.archiveSeries(weekly.id);
+      await store.unarchiveReview("both");
+      expect(await store.listSeries(daily.id)).not.toHaveProperty("archivedAt");
+      expect(await store.listSeries(weekly.id)).not.toHaveProperty("archivedAt");
     });
 
     it("refuses a series the library does not hold and changes nothing", async () => {
@@ -252,6 +293,28 @@ describe("archiving reviews, reports and series", () => {
         .not.toContain("submitted-old");
       expect((await store.autoArchive({ now: new Date(restored.getTime() + 31 * 86_400_000) })).archivedReviewIds)
         .toContain("submitted-old");
+    });
+
+    it("moves a submitted review that also holds reports only once every report is read", async () => {
+      const mixed = { ...decisionReview("mixed-submitted"), items: [
+        ...decisionReview("mixed-submitted").items, ...reportReview("x", [{}]).items.map((item) => ({ ...item, id: "mixed-report" })),
+      ] };
+      await store.publish(mixed);
+      await store.applyDecision("mixed-submitted", 1, { type: "decide", itemId: "one", actionId: accept.id, decidedAt: created });
+      await store.applyDecision("mixed-submitted", 1, { type: "submit", submittedAt: "2026-01-10T00:00:00Z" });
+      expect((await store.autoArchive({ now })).archivedReviewIds).toEqual([]);
+      // Read after the submit: the age counts from the later of the two.
+      await store.applyDecision("mixed-submitted", 1, { type: "read-report", itemId: "mixed-report", at: "2026-02-20T00:00:00Z" });
+      expect((await store.autoArchive({ now })).archivedReviewIds).toEqual([]);
+      expect((await store.autoArchive({ now: new Date("2026-03-25T00:00:00Z") })).archivedReviewIds).toEqual(["mixed-submitted"]);
+    });
+
+    it("classifies a review by its current request, not by the stored count", async () => {
+      await reports("read-old", ["2026-01-10T00:00:00Z"]);
+      await submitted("submitted-old", "2026-01-10T00:00:00Z");
+      rawDatabase((database) => database.exec(`UPDATE reviews SET decision_items = 1 WHERE review_id = 'read-old';
+        UPDATE reviews SET decision_items = 0 WHERE review_id = 'submitted-old'`));
+      expect((await store.autoArchive({ now })).archivedReviewIds).toEqual(["read-old", "submitted-old"]);
     });
 
     it("does not take a review that was reopened or published again after it was chosen", async () => {
