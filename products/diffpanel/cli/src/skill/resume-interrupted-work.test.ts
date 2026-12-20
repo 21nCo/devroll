@@ -169,7 +169,7 @@ describe("resuming a review after an interruption", () => {
   it("tells agents the resume steps the transcripts above follow", () => {
     expect(skill).toMatch(/When you resume in a new session, read the current state with `get_decisions` and act on nothing yet/);
     expect(skill).toMatch(/with the last cursor you processed and a short `timeoutSeconds`/);
-    expect(skill).toMatch(/`changed` and `cleared` events from while you were away replay before you act on any decision you read fresh/);
+    expect(skill).toMatch(/every `changed` and `cleared` event from while you were away replays before you act on any decision you read fresh/);
     expect(skill).toMatch(/Without a saved cursor, compare what you last acted on with the fresh decisions/);
     expect(skill).toMatch(/In a new session, treat every decided item whose progress is not `applied` as possibly acted on already/);
     expect(skill).toMatch(/If the progress is `working` and you did not set it in this session, an earlier session stopped before `mark_applied`/);
