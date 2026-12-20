@@ -103,7 +103,6 @@ export interface DiffView {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
-const PATCH_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b/;
 
 /** The initial dot segment is common in evidence paths from command output. */
 export function relativeEvidencePath(path: string): string {
@@ -146,9 +145,14 @@ function decodePatchPath(path: string): string | null {
   }
 }
 
-function patchPath(oldHeader: string, newHeader: string, gitPaths: string | undefined): string | null {
-  const [oldName = "", oldTimestamp = ""] = oldHeader.slice(4).split("\t", 2);
-  const [newName = "", newTimestamp = ""] = newHeader.slice(4).split("\t", 2);
+interface PatchPaths {
+  path: string;
+  literal?: string;
+}
+
+function patchPaths(oldHeader: string, newHeader: string, gitPaths: string | undefined): PatchPaths | null {
+  const [oldName = "", oldLabel] = oldHeader.slice(4).split("\t", 2);
+  const [newName = "", newLabel] = newHeader.slice(4).split("\t", 2);
   const oldPath = decodePatchPath(oldName);
   const newPath = decodePatchPath(newName);
   if (oldPath === null || newPath === null) return null;
@@ -157,24 +161,26 @@ function patchPath(oldHeader: string, newHeader: string, gitPaths: string | unde
   const path = deleted ? oldPath : newPath;
   const name = deleted ? oldName : newName;
   // Git repeats the surviving filename on both sides of the diff header.
-  if ((added || deleted) && gitPaths === `${name} ${name}`) return path;
+  if ((added || deleted) && gitPaths === `${name} ${name}`) return { path };
+  // Plain unified diffs can append labels to literal paths. Git uses a bare tab after paths with spaces.
+  const labeled = Boolean(oldLabel || newLabel);
   const standard = (added || oldPath.startsWith("a/")) && (deleted || newPath.startsWith("b/"));
-  if (standard) return path.slice(2);
-  // Plain unified diffs can append timestamps to literal paths. Git uses a bare tab after paths with spaces.
-  if (PATCH_TIMESTAMP.test(oldTimestamp) || PATCH_TIMESTAMP.test(newTimestamp)) return path;
+  // A labeled header can also name a literal a/ or b/ directory. Prefer a definite match elsewhere in the patch.
+  if (standard) return { path: path.slice(2), literal: labeled && gitPaths === undefined ? path : undefined };
+  if (labeled) return { path };
   if (added || deleted) {
     const quote = name.startsWith('"') ? '"' : "";
     const tail = name.slice(quote.length + 2);
     const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
       path.startsWith(deleted ? oldPrefix : newPrefix) &&
       gitPaths === `${quote}${oldPrefix}${tail} ${quote}${newPrefix}${tail}`);
-    return prefixed ? path.slice(2) : path;
+    return { path: prefixed ? path.slice(2) : path };
   }
   // Index, worktree and commit comparisons use the same filename unless rename or copy metadata names it.
   const pairs = oldPath.slice(2) === newPath.slice(2) ? GIT_PREFIX_PAIRS : GIT_CROSS_PATH_PREFIX_PAIRS;
   const prefixed = pairs.some(([oldPrefix, newPrefix]) =>
     oldPath.startsWith(oldPrefix) && newPath.startsWith(newPrefix));
-  return prefixed ? newPath.slice(2) : newPath;
+  return { path: prefixed ? newPath.slice(2) : newPath };
 }
 
 /**
@@ -189,6 +195,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
   const firstHunk = all.findIndex((text) => text.startsWith("@@"));
   let openLine: number | null = null;
+  let literalLine: number | null = null;
   let firstLine: number | null = null;
   let fileCount = 0;
   let hasFileHeader = false;
@@ -196,7 +203,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   let gitPaths: string | undefined;
   let movedTo: string | null = null;
   const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
-  let inTargetFile = false;
+  let fileMatch: "path" | "literal" | null = null;
   let additions = 0;
   let removals = 0;
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
@@ -213,7 +220,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
       newLeft = counts ? Number(counts[3] ?? 1) : Infinity;
       const start = Number(counts?.[2]);
       if (Number.isSafeInteger(start)) {
-        if (inTargetFile) openLine ??= Math.max(1, start);
+        if (fileMatch === "path") openLine ??= Math.max(1, start);
+        if (fileMatch === "literal") literalLine ??= Math.max(1, start);
         firstLine ??= Math.max(1, start);
         awaitingHeader = false;
       }
@@ -224,7 +232,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
       awaitingHeader = true;
       gitPaths = text.startsWith("diff --git ") ? text.slice("diff --git ".length) : undefined;
       movedTo = null;
-      inTargetFile = false;
+      fileMatch = null;
       oldLeft = newLeft = null;
       return { kind: "meta", text };
     }
@@ -237,8 +245,10 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
         if (!awaitingHeader) fileCount += 1;
         awaitingHeader = false;
         hasFileHeader = true;
-        const filePath = movedTo ?? patchPath(text, next, gitPaths);
-        inTargetFile = filePath !== null && relativeEvidencePath(filePath) === targetPath;
+        const paths: PatchPaths | null = movedTo === null ? patchPaths(text, next, gitPaths) : { path: movedTo };
+        if (paths && relativeEvidencePath(paths.path) === targetPath) fileMatch = "path";
+        else if (paths?.literal && relativeEvidencePath(paths.literal) === targetPath) fileMatch = "literal";
+        else fileMatch = null;
         gitPaths = undefined;
         movedTo = null;
         afterOldHeader = true;
@@ -266,7 +276,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     return { kind: "context", text };
   });
   const fallback = fileCount <= 1 && (!hasFileHeader || targetPath === undefined) ? firstLine : null;
-  return { lines: lines.slice(0, limit), openLine: openLine ?? fallback ?? 1, additions, removals, hidden: Math.max(0, lines.length - limit) };
+  return { lines: lines.slice(0, limit), openLine: openLine ?? literalLine ?? fallback ?? 1, additions, removals, hidden: Math.max(0, lines.length - limit) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";

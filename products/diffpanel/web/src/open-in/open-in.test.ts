@@ -179,6 +179,28 @@ describe("Open in", () => {
     expect(diffView(patch, MAX_DIFF_LINES, "src/second.ts").openLine).toBe(7);
   });
 
+  it.each([
+    ["a/file.ts", "b/file.ts", "b/file.ts", "@@ -7 +7 @@\n-old\n+new"],
+    ["/dev/null", "b/file.ts", "b/file.ts", "@@ -0,0 +7 @@\n+new"],
+    ["a/file.ts", "/dev/null", "a/file.ts", "@@ -8 +7,0 @@\n-old"],
+  ])("matches literal paths in timestamped headers %s and %s", (oldName, newName, path, hunk) => {
+    const patch = `--- ${oldName}\t2026-12-20 12:00:00\n+++ ${newName}\t2026-12-20 12:01:00\n${hunk}`;
+    expect(diffView(patch, MAX_DIFF_LINES, path).openLine).toBe(7);
+  });
+
+  it("uses the exact file hunk before an ambiguous header with timestamps", () => {
+    const patch = [
+      "--- a/file.ts\t2026-12-20 12:00:00\n+++ b/file.ts\t2026-12-20 12:01:00\n@@ -2 +100 @@\n-old\n+new",
+      patchFile("a/b/file.ts", "b/b/file.ts", 7),
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "b/file.ts").openLine).toBe(7);
+  });
+
+  it("keeps literal paths when unified diff headers carry revision labels", () => {
+    const patch = "--- i/file.ts\t(revision 3)\n+++ w/file.ts\t(working copy)\n@@ -7 +7 @@\n-old\n+new";
+    expect(diffView(patch, MAX_DIFF_LINES, "w/file.ts").openLine).toBe(7);
+  });
+
   it("strips mnemonic prefixes when Git terminates paths with spaces with a tab", () => {
     const patch = patchFile("i/src/with spaces.ts", "w/src/with spaces.ts", 7).replace(/^(--- |\+\+\+ ).+$/gm, "$&\t");
     expect(diffView(patch, MAX_DIFF_LINES, "src/with spaces.ts").openLine).toBe(7);
