@@ -94,12 +94,13 @@
   let json = $state(false);
   /** The report on screen, as the review screen reports it. */
   let shownReport = $state<string>();
-  let exporting = $state<{ initial: ExportChoice; opener: HTMLElement } | null>(null);
+  /** The open export sheet: the review and report it was opened on stay what it exports while the review refreshes behind it. */
+  let exporting = $state<{ initial: ExportChoice; opener: HTMLElement; review: StoredReview; reportId?: string } | null>(null);
   let barHeight = $state(56);
 
   /** Opens the export sheet, and brings focus back to what opened it when it closes. */
   function openExport(initial: ExportChoice, opener: HTMLElement) {
-    exporting = { initial, opener };
+    if (review) exporting = { initial, opener, review: $state.snapshot(review) as StoredReview, reportId: shownReport };
   }
   function closeExport() {
     const opener = exporting?.opener;
@@ -546,7 +547,7 @@
               onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}
           {#if exporting && client.writeExport}
-            <ExportSheet review={shown} client={{ writeExport: client.writeExport.bind(client) }} reportId={shownReport} initial={exporting.initial} onclose={closeExport} />
+            <ExportSheet review={exporting.review} client={{ writeExport: client.writeExport.bind(client) }} reportId={exporting.reportId} initial={exporting.initial} onclose={closeExport} />
           {/if}
           {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
         </div>

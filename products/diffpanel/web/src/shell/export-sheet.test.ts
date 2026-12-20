@@ -107,6 +107,29 @@ describe("the Export sheet from the review header", () => {
     await waitFor(() => expect(document.activeElement).toBe(footer));
   });
 
+  it("keeps exporting the revision and report it was opened on while the review refreshes behind it", async () => {
+    history.replaceState(null, "", reviewPath(ID, { itemId: "build-health" }));
+    let current = stored(bundle);
+    let notify: (() => void) | undefined;
+    const client: ReviewClient & ExportClient = {
+      listReviews: async () => [],
+      getReview: async () => current,
+      watch: (_id, _cursor, handlers) => { notify = () => handlers.onevent({ kind: "reopened", itemId: null, sequence: 2, reviewId: ID, revision: 2, createdAt: "2026-12-20T10:00:00.000Z" }); return () => {}; },
+      writeExport: vi.fn(async () => written()),
+    };
+    render(Shell, { client, now: new Date(2026, 11, 17, 12, 0) });
+    await fireEvent.click(await screen.findByRole("button", { name: /Export this report/ }));
+    const dialog = await sheet();
+    // A new revision arrives without that report.
+    const next: ReviewRequest = { ...bundle, revision: 2, items: bundle.items.filter((item) => item.id !== "build-health") };
+    current = stored(next);
+    notify!();
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, hidden: true }).textContent).toBe(next.title));
+    await waitFor(() => expect(document.body.textContent).toContain("revision 2"));
+    expect(within(dialog).getByTestId("html-name").textContent).toBe(`${ID}-r1-build-health.html`);
+    expect(link(dialog, /Download HTML/).getAttribute("href")).toBe(exportUrl(ID, 1, "html", "build-health"));
+  });
+
   it("is not offered by a page that cannot write exports", async () => {
     open(reviewPath(ID, { itemId: DECISION.id }), bundle, null);
     await screen.findByRole("button", { name: /JSON/ });
