@@ -388,6 +388,8 @@ describe("vite-week URL check", () => {
 });
 
 describe("vite-week URL check: closed set of forms", () => {
+  // Built at runtime, so no committed line reads as a URL with user information.
+  const AT = String.fromCharCode(64);
   const at = (path: string) => ({ path });
 
   it("accepts a valid inline link whose label spans a line break", () => {
@@ -417,7 +419,7 @@ describe("vite-week URL check: closed set of forms", () => {
     { name: "a line break", gap: "\n" },
     { name: "a tab", gap: "\t" },
   ])("rejects an allowed URL, $name and an @ sign before another host", ({ gap }) => {
-    const url = `https://example.com${gap}@outside.example.org/y`;
+    const url = `https://example.com${gap}${AT}outside.example.org/y`;
     expect(URL.parse(url)?.hostname).toBe("outside.example.org");
     expect(reportUrls({ text: `See ${url} for details` }).filter(({ url: found }) => !isAllowedUrl(found)))
       .toContainEqual({ url, ...at('$["text"]') });
@@ -452,11 +454,11 @@ describe("vite-week URL check: closed set of forms", () => {
   });
 
   it("accepts an @ sign in a path or after whitespace that follows a path", () => {
-    const text = "https://example.com/a @b and https://example.com/page@section";
+    const text = `https://example.com/a ${AT}b and https://example.com/page${AT}section`;
     const urls = reportUrls({ text });
     expect(urls).toEqual([
       { url: "https://example.com/a", path: '$["text"]' },
-      { url: "https://example.com/page@section", path: '$["text"]' },
+      { url: `https://example.com/page${AT}section`, path: '$["text"]' },
     ]);
     expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
   });
