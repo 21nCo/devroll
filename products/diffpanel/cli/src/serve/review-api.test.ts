@@ -355,7 +355,9 @@ describe("Diffpanel review HTTP contract", () => {
         let clock = Date.now() + 31 * DAY;
         daemon = await startReviewDaemon({ home, port: 0, now: () => new Date(clock) });
         // The start-up pass archives the submitted review that is older than 30 days and leaves the open one.
-        await vi.waitFor(async () => expect(await ids()).toEqual(["newer"]));
+        // Poll in real time: vi.waitFor would advance the fake clock towards the next hourly pass.
+        for (let tries = 0; (await ids()).length !== 1 && tries < 100; tries += 1) await sleep(50);
+        expect(await ids()).toEqual(["newer"]);
         expect(await ids("?includeArchived=true")).toEqual(["newer", reviewId]);
         const archived = (await (await call(`${collection}?includeArchived=true`)).json() as { reviewId: string; archivedBy?: string }[])
           .find((entry) => entry.reviewId === reviewId);
@@ -370,10 +372,20 @@ describe("Diffpanel review HTTP contract", () => {
         await vi.advanceTimersByTimeAsync(hour - 1);
         expect(await ids()).toEqual(["newer"]);
         await vi.advanceTimersByTimeAsync(1);
-        await vi.waitFor(async () => expect(await ids()).toEqual([]));
+        for (let tries = 0; (await ids()).length !== 0 && tries < 100; tries += 1) await sleep(50);
+        expect(await ids()).toEqual([]);
 
         expect(vi.getTimerCount()).toBe(1);
         await daemon.close();
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it("stops the hourly timer as soon as a shutdown request is accepted", async () => {
+        await daemon.close();
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        await startOnEphemeralPort();
+        expect(vi.getTimerCount()).toBe(1);
+        expect((await call("/shutdown", { method: "POST" })).status).toBe(204);
         expect(vi.getTimerCount()).toBe(0);
       });
 

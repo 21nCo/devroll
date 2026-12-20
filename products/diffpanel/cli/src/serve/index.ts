@@ -149,6 +149,7 @@ export async function startReviewDaemon({
             throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
           }
           sendEmpty(context.response, 204, { ...context.headers, connection: "close" });
+          autoArchive?.stop();
           streams.abort();
           context.shutdown();
           return;
@@ -174,12 +175,13 @@ export async function startReviewDaemon({
     if (streams.signal.aborted) throw new Error("Diffpanel daemon stopped during startup.");
     // Once now, then hourly. Another serve process may run the same pass; the store keeps that idempotent.
     autoArchive = startAutoArchive(async () => {
-      if (!store) return;
+      if (!store || streams.signal.aborted) return;
       await store.autoArchive({ olderThanDays: (await host.settings.read()).autoArchiveDays, now: now() });
     }, (error) => process.stderr.write(`diffpanel: auto-archive failed: ${String(error)}\n`));
     return {
       ...daemon,
       close() {
+        autoArchive?.stop();
         streams.abort();
         return daemon.close();
       },
