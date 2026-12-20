@@ -358,7 +358,7 @@ async function seriesReviewIds(tx: TransactionAdapter, seriesId: string): Promis
     select: ["review_id", "revision"],
   });
   return [...new Set(currentSeriesRows(held, new Map(reviews.map((review) => [review.review_id, review.revision])))
-    .map((row) => row.review_id))].sort();
+    .map((row) => row.review_id))].sort((a, b) => (a < b ? -1 : Number(a > b)));
 }
 
 /** Restores the archived reviews that match, and notes the restore so the auto pass does not take them straight back. */
