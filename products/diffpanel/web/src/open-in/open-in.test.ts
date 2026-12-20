@@ -165,6 +165,20 @@ describe("Open in", () => {
     expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(1);
   });
 
+  it.each([
+    ["a/src/second.ts", "b/src/second.ts", "@@ -7 +7 @@\n-old\n+new"],
+    ["/dev/null", "b/src/second.ts", "@@ -0,0 +7 @@\n+new"],
+    ["a/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],
+  ])("matches standard paths in timestamped headers %s and %s", (oldName, newName, hunk) => {
+    const patch = [
+      patchFile("a/src/first.ts", "b/src/first.ts", 100),
+      `--- ${oldName}\t2026-12-20 12:00:00.000000000 +0000`,
+      `+++ ${newName}\t2026-12-20 12:01:00.000000000 +0000`,
+      hunk,
+    ].join("\n");
+    expect(diffView(patch, MAX_DIFF_LINES, "src/second.ts").openLine).toBe(7);
+  });
+
   it("strips mnemonic prefixes when Git terminates paths with spaces with a tab", () => {
     const patch = patchFile("i/src/with spaces.ts", "w/src/with spaces.ts", 7).replace(/^(--- |\+\+\+ ).+$/gm, "$&\t");
     expect(diffView(patch, MAX_DIFF_LINES, "src/with spaces.ts").openLine).toBe(7);

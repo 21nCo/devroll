@@ -115,7 +115,7 @@ const GIT_PATH_ESCAPES: Record<string, number> = {
 };
 
 const GIT_CROSS_PATH_PREFIX_PAIRS = [
-  ["a/", "b/"], ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
+  ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
 ] as const;
 const GIT_PREFIX_PAIRS = [
   ...GIT_CROSS_PATH_PREFIX_PAIRS,
@@ -152,20 +152,23 @@ function patchPath(oldHeader: string, newHeader: string, gitPaths: string | unde
   const oldPath = decodePatchPath(oldName);
   const newPath = decodePatchPath(newName);
   if (oldPath === null || newPath === null) return null;
+  const added = oldPath === "/dev/null";
   const deleted = newPath === "/dev/null";
   const path = deleted ? oldPath : newPath;
+  const name = deleted ? oldName : newName;
+  // Git repeats the surviving filename on both sides of the diff header.
+  if ((added || deleted) && gitPaths === `${name} ${name}`) return path;
+  const standard = (added || oldPath.startsWith("a/")) && (deleted || newPath.startsWith("b/"));
+  if (standard) return path.slice(2);
   // Plain unified diffs can append timestamps to literal paths. Git uses a bare tab after paths with spaces.
   if (PATCH_TIMESTAMP.test(oldTimestamp) || PATCH_TIMESTAMP.test(newTimestamp)) return path;
-  if (oldPath === "/dev/null" || deleted) {
-    const name = deleted ? oldName : newName;
-    // Git repeats the surviving filename on both sides of the diff header.
-    if (gitPaths === `${name} ${name}`) return path;
+  if (added || deleted) {
     const quote = name.startsWith('"') ? '"' : "";
     const tail = name.slice(quote.length + 2);
     const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
       path.startsWith(deleted ? oldPrefix : newPrefix) &&
       gitPaths === `${quote}${oldPrefix}${tail} ${quote}${newPrefix}${tail}`);
-    return prefixed || path.startsWith(deleted ? "a/" : "b/") ? path.slice(2) : path;
+    return prefixed ? path.slice(2) : path;
   }
   // Index, worktree and commit comparisons use the same filename unless rename or copy metadata names it.
   const pairs = oldPath.slice(2) === newPath.slice(2) ? GIT_PREFIX_PAIRS : GIT_CROSS_PATH_PREFIX_PAIRS;
