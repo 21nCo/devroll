@@ -1,21 +1,36 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { DetectedEditor, EditorId } from "diffpanel";
   import Icon from "../shell/Icon.svelte";
+  import type { RepositoryFolder } from "./api";
   import type { HostSession } from "./session.svelte";
 
-  let { session, hostName = "Diffpanel CLI", onclose }: {
+  let { session, repositoryNames = [], hostName = "Diffpanel CLI", onclose }: {
     session: HostSession;
+    repositoryNames?: readonly string[];
     hostName?: string;
     onclose: () => void;
   } = $props();
 
   const titleId = $props.id();
   let dialog: HTMLDialogElement;
+  let editing = $state<string | null>(null);
+  let folder = $state("");
+  let saveError = $state<string | null>(null);
+  let folderInput: HTMLInputElement | undefined = $state();
   const host = $derived(session.host);
   const picked = $derived(host?.editors.find((editor) => editor.id === session.preferredEditor)?.id);
   const automatic = $derived(host?.editors.find((editor) => editor.id === host.currentEditor)?.name);
   const scanTime = $derived(host && new Date(host.scannedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
+  // Repositories the open review cites are listed before the host has found a checkout for them.
+  const repositories = $derived.by(() => {
+    const entries = new Map(session.repositories?.map((entry) => [entry.repository.toLowerCase(), entry]));
+    for (const repository of repositoryNames) {
+      const key = repository.toLowerCase();
+      if (!entries.has(key)) entries.set(key, { repository, folder: null, source: null });
+    }
+    return [...entries.values()].sort((a, b) => a.repository.localeCompare(b.repository));
+  });
   onMount(() => {
     dialog.showModal();
     // Focus can fall back to the page body while the native dialog is still open.
@@ -39,6 +54,38 @@
     );
     if (saved) saved.checked = true;
     void session.setEditor(id);
+  }
+
+  async function edit(entry: RepositoryFolder) {
+    if (session.folderSaving) return;
+    saveError = null;
+    editing = entry.repository;
+    folder = entry.folder ?? "";
+    await tick();
+    folderInput?.focus();
+  }
+
+  async function finishEdit(row: HTMLElement | null) {
+    saveError = null;
+    editing = null;
+    await tick();
+    row?.querySelector<HTMLButtonElement>(".edit-folder")?.focus();
+  }
+
+  function cancel(event: MouseEvent) {
+    if (!session.folderSaving) void finishEdit((event.currentTarget as HTMLElement).closest("li"));
+  }
+
+  async function save(event: SubmitEvent, repository: string) {
+    event.preventDefault();
+    const row = (event.currentTarget as HTMLElement).closest("li");
+    if (!folder.trim() || session.folderSaving) return;
+    saveError = null;
+    try {
+      if (await session.setFolder(repository, folder)) await finishEdit(row);
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : String(error);
+    }
   }
 </script>
 
@@ -80,6 +127,50 @@
         <p class="xs muted" role="status">Loading detected editors…</p>
       {/if}
     </section>
+
+    <section aria-label="Repository folders">
+      <h3>Repository folders</h3>
+      <p class="xs muted">Diffpanel finds checkouts from Git remotes. Set a folder when a checkout is missing or change it to use a different checkout.</p>
+      {#if session.repositories}
+        {#if session.folderError}<p role="alert" class="xs error">Could not refresh repository folders. {session.folderError}</p>{/if}
+        <ul>
+          {#each repositories as entry (entry.repository)}
+            <li>
+              <div class="row">
+                <div class="repo grow">
+                  <span class="mono">{entry.repository}</span>
+                  <span class="xs muted">{entry.folder ?? "Not found"}</span>
+                </div>
+                {#if session.canSetFolder && editing !== entry.repository}
+                  <button type="button" class="btn ghost sm edit-folder" aria-disabled={session.folderSaving || undefined} onclick={() => edit(entry)}>
+                    {entry.folder ? "Change" : "Set"}
+                  </button>
+                {/if}
+              </div>
+              {#if editing === entry.repository}
+                <form class="folder-form" onsubmit={(event) => save(event, entry.repository)}>
+                  <label class="repo xs">Folder for {entry.repository}
+                    <input type="text" class="mono" bind:this={folderInput} bind:value={folder} required readonly={session.folderSaving} placeholder="/path/to/checkout" />
+                  </label>
+                  {#if saveError}<p role="alert" class="xs error">Could not save the folder. {saveError}</p>{/if}
+                  <div class="row">
+                    <button type="submit" class="btn sm primary" aria-disabled={session.folderSaving || !folder.trim() || undefined}>Save folder</button>
+                    <button type="button" class="btn sm ghost" aria-disabled={session.folderSaving || undefined} onclick={cancel}>Cancel</button>
+                  </div>
+                </form>
+              {/if}
+            </li>
+          {:else}
+            <li class="xs muted">No repositories found.</li>
+          {/each}
+        </ul>
+      {:else if session.folderLoading}
+        <p class="xs muted" role="status">Loading repository folders…</p>
+      {:else if session.folderError}
+        <p role="alert" class="xs error">Could not load repository folders. {session.folderError}</p>
+        <button type="button" class="btn sm" onclick={() => session.refreshFolders()}>Retry folders</button>
+      {/if}
+    </section>
   </div>
 </dialog>
 
@@ -91,13 +182,17 @@
   dialog::backdrop { background: rgb(15 20 30 / .28); }
   h2 { font-size: 17px; }
   h3 { font-size: var(--dp-text-sm); }
-  .sheet, section, .editor-list { display: grid; gap: 8px; }
+  .sheet, section, .editor-list, ul, .folder-form { display: grid; gap: 8px; }
   .sheet { gap: 16px; }
   label.selected { border-color: var(--dp-accent); background: var(--dp-accent-soft); }
   .editor-list label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; cursor: pointer; }
   .editor-list label .mono { grid-column: 2; }
   .editor-list input { accent-color: var(--dp-accent); }
-  .empty, .editor-list label { padding: 7px 10px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); overflow-wrap: anywhere; }
+  .empty, .editor-list label, li { padding: 7px 10px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); overflow-wrap: anywhere; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  .repo { display: grid; gap: 2px; overflow-wrap: anywhere; }
+  .folder-form { margin-top: 8px; }
+  .folder-form input { width: 100%; padding: 5px; border: 1px solid var(--dp-border-strong); border-radius: 6px; }
   [aria-disabled="true"] { opacity: .5; cursor: default; }
   .error { color: var(--dp-danger-text); }
 </style>
