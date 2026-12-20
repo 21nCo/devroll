@@ -74,8 +74,19 @@ export function codeLink(code: CodeEvidence): CodeLink | undefined {
   if (own) return { href: own, label: new URL(own).hostname === "github.com" ? "GitHub" : "Source" };
   const repo = githubRepository(code.repo);
   if (!repo) return undefined;
+  const segments: string[] = [];
+  for (const segment of code.path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (!segments.length) return undefined;
+      segments.pop();
+    } else {
+      segments.push(segment);
+    }
+  }
+  if (!segments.length) return undefined;
   try {
-    const path = code.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    const path = segments.map(encodeURIComponent).join("/");
     const lines = code.startLine === code.endLine ? `L${code.startLine}` : `L${code.startLine}-L${code.endLine}`;
     return { href: `https://github.com/${repo}/blob/${encodeURIComponent(code.commit)}/${path}#${lines}`, label: "GitHub" };
   } catch {
@@ -103,6 +114,8 @@ export interface DiffView {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$/;
+const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
 export function relativeEvidencePath(path: string): string {
@@ -183,100 +196,156 @@ function patchPaths(oldHeader: string, newHeader: string, gitPaths: string | und
   return { path: prefixed ? newPath.slice(2) : newPath };
 }
 
-/**
- * Classifies each line of a unified patch and counts added and removed lines over the whole patch. A hunk ends once
- * its header's old and new line counts are used up, so the next file's `---` and `+++` lines read as headers even
- * without a `diff` line between files. A hunk header without counts keeps the hunk open until the next header. Lines
- * before the first hunk are preamble and never count; after it, a `+` or `-` line outside a hunk still counts, so a
- * hunk whose counts are too small loses nothing. Outside a hunk, `---` is a header only when a `+++` line follows it.
- */
-export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): DiffView {
-  // Patches split on line feeds only: a carriage return inside a line is content.
-  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
-  const firstHunk = all.findIndex((text) => text.startsWith("@@"));
-  let openLine: number | null = null;
-  let literalLine: number | null = null;
-  let firstLine: number | null = null;
-  let fileCount = 0;
-  let hasFileHeader = false;
-  let awaitingHeader = false;
-  let gitPaths: string | undefined;
-  let movedTo: string | null = null;
-  const targetPath = path === undefined ? undefined : relativeEvidencePath(path);
-  let fileMatch: "path" | "literal" | null = null;
-  let additions = 0;
-  let removals = 0;
+interface DiffNavigation {
+  targetPath: string | undefined;
+  openLine: number | null;
+  literalLine: number | null;
+  firstLine: number | null;
+  fileCount: number;
+  hasFileHeader: boolean;
+  awaitingHeader: boolean;
+  gitPaths: string | undefined;
+  movedTo: string | null;
+  fileMatch: "path" | "literal" | null;
+}
+
+function hasFileNames(lines: readonly string[], index: number, end: number): boolean {
+  return index + 1 < end && !!lines[index]?.startsWith("--- ") && !!lines[index + 1]?.startsWith("+++ ");
+}
+
+/** Finds the start of one mail message's patch, including mode changes with no hunk. */
+function mailBodyStart(lines: readonly string[], start: number, end: number, hasMailEnvelope: boolean): number {
+  let fileNames: number | undefined;
+  for (let index = start + 1; index < end; index += 1) {
+    const line = lines[index]!;
+    if (line.startsWith("diff --git ")) return index;
+    if (hasMailEnvelope && fileNames === undefined && hasFileNames(lines, index, end)) fileNames = index;
+  }
+  // Without an envelope or an explicit diff boundary, render the whole Subject-prefixed excerpt.
+  return hasMailEnvelope ? fileNames ?? end : start;
+}
+
+function readDiffBody(
+  all: readonly string[], start: number, end: number, hasMailEnvelope: boolean,
+  nav: DiffNavigation, emit: (kind: DiffLineKind, text: string) => void,
+): void {
+  const subjectExcerpt = all[start]?.startsWith("Subject:");
+  let firstHunk = start;
+  while (firstHunk < end && !all[firstHunk]!.startsWith("@@")) firstHunk += 1;
+  let last = end - 1;
+  while (last >= start && all[last] === "") last -= 1;
+  // Require a version footer for raw excerpts. A lone "--" can still be a deletion after a short hunk.
+  const signed = !subjectExcerpt && (hasMailEnvelope || firstHunk < end) && last > start
+    && /^-- ?$/.test(all[last - 1]!) && GIT_VERSION.test(all[last]!);
+  const bodyEnd = signed ? last - 1 : end;
+
+
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
   let oldLeft: number | null = null;
   let newLeft: number | null = null;
   let afterOldHeader = false;
   const inHunk = () => oldLeft !== null && newLeft !== null && (oldLeft > 0 || newLeft > 0);
-  const lines = all.map((text, index): DiffLine => {
+  const classify = (text: string, index: number): DiffLineKind => {
     const afterOld = afterOldHeader;
     afterOldHeader = false;
     if (text.startsWith("@@")) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
       newLeft = counts ? Number(counts[3] ?? 1) : Infinity;
-      const start = Number(counts?.[2]);
-      if (Number.isSafeInteger(start)) {
-        if (fileMatch === "path") openLine ??= Math.max(1, start);
-        if (fileMatch === "literal") literalLine ??= Math.max(1, start);
-        firstLine ??= Math.max(1, start);
-        awaitingHeader = false;
+      const hunkStart = Number(counts?.[2]);
+      if (Number.isSafeInteger(hunkStart)) {
+        if (nav.fileMatch === "path") nav.openLine ??= Math.max(1, hunkStart);
+        if (nav.fileMatch === "literal") nav.literalLine ??= Math.max(1, hunkStart);
+        nav.firstLine ??= Math.max(1, hunkStart);
+        nav.awaitingHeader = false;
       }
-      return { kind: "hunk", text };
+      return "hunk";
     }
     if (text.startsWith("diff ")) {
-      fileCount += 1;
-      awaitingHeader = true;
-      gitPaths = text.startsWith("diff --git ") ? text.slice("diff --git ".length) : undefined;
-      movedTo = null;
-      fileMatch = null;
+      nav.fileCount += 1;
+      nav.awaitingHeader = true;
+      nav.gitPaths = text.startsWith("diff --git ") ? text.slice("diff --git ".length) : undefined;
+      nav.movedTo = null;
+      nav.fileMatch = null;
       oldLeft = newLeft = null;
-      return { kind: "meta", text };
+      return "meta";
     }
     if (!inHunk()) {
       // Git's rename and copy destinations are already relative to the repository.
-      const moved = awaitingHeader && /^(?:rename|copy) to /.exec(text);
-      if (moved) movedTo = decodePatchPath(text.slice(moved[0].length));
-      const next = all[index + 1];
-      if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
-        if (!awaitingHeader) fileCount += 1;
-        awaitingHeader = false;
-        hasFileHeader = true;
-        const paths: PatchPaths | null = movedTo === null ? patchPaths(text, next, gitPaths) : { path: movedTo };
-        if (paths && relativeEvidencePath(paths.path) === targetPath) fileMatch = "path";
-        else if (paths?.literal && relativeEvidencePath(paths.literal) === targetPath) fileMatch = "literal";
-        else fileMatch = null;
-        gitPaths = undefined;
-        movedTo = null;
+      const moved = nav.awaitingHeader && /^(?:rename|copy) to /.exec(text);
+      if (moved) nav.movedTo = decodePatchPath(text.slice(moved[0].length));
+      if (hasFileNames(all, index, bodyEnd)) {
+        const next = all[index + 1]!;
+        if (!nav.awaitingHeader) nav.fileCount += 1;
+        nav.awaitingHeader = false;
+        nav.hasFileHeader = true;
+        const paths: PatchPaths | null = nav.movedTo === null ? patchPaths(text, next, nav.gitPaths) : { path: nav.movedTo };
+        if (paths && relativeEvidencePath(paths.path) === nav.targetPath) nav.fileMatch = "path";
+        else if (paths?.literal && relativeEvidencePath(paths.literal) === nav.targetPath) nav.fileMatch = "literal";
+        else nav.fileMatch = null;
+        nav.gitPaths = undefined;
+        nav.movedTo = null;
         afterOldHeader = true;
-        return { kind: "meta", text };
+        return "meta";
       }
-      if (text.startsWith("+++ ") && afterOld) return { kind: "meta", text };
-      // Before the first hunk of a patch that has one, everything is preamble (a commit message, a `---` separator).
-      if ((firstHunk >= 0 && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return { kind: "meta", text };
-      // The `-- ` line that opens a format-patch signature, after the last hunk.
-      if (firstHunk >= 0 && /^-- ?$/.test(text)) return { kind: "meta", text };
+      if (text.startsWith("+++ ") && afterOld) return "meta";
+      if ((firstHunk < end && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
+      if (subjectExcerpt && firstHunk < end && /^-- ?$/.test(text)) return "meta";
     }
     if (text.startsWith("+")) {
-      additions += 1;
       if (newLeft !== null) newLeft -= 1;
-      return { kind: "add", text };
+      return "add";
     }
     if (text.startsWith("-")) {
-      removals += 1;
       if (oldLeft !== null) oldLeft -= 1;
-      return { kind: "remove", text };
+      return "remove";
     }
-    if (text.startsWith("\\")) return { kind: "meta", text };
+    if (text.startsWith("\\")) return "meta";
     if (oldLeft !== null) oldLeft -= 1;
     if (newLeft !== null) newLeft -= 1;
-    return { kind: "context", text };
-  });
-  const fallback = fileCount <= 1 && (!hasFileHeader || targetPath === undefined) ? firstLine : null;
-  return { lines: lines.slice(0, limit), openLine: openLine ?? literalLine ?? fallback ?? 1, additions, removals, hidden: Math.max(0, lines.length - limit) };
+    return "context";
+  };
+  for (let index = start; index < bodyEnd; index += 1) {
+    const text = all[index]!;
+    // Git also emits this exact separator for a custom signature made solely of blank lines.
+    if (hasMailEnvelope && text === "-- " && !inHunk()) break;
+    emit(classify(text, index), text);
+  }
+}
+
+/**
+ * Counts every added and removed line, storing only the rows drawn. Hunk sizes distinguish file headers from edits,
+ * and signed format-patch mail contributes only the patch itself, including when it contains no hunks.
+ */
+export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): DiffView {
+  // Patches split on line feeds only: a carriage return inside a line is content.
+  const all = patch.replace(/\r?\n$/, "").split(/\r?\n/);
+  const mail = FORMAT_PATCH_FROM.test(all[0] ?? "") || !!all[0]?.startsWith("Subject:");
+  const lines: DiffLine[] = [];
+  const nav: DiffNavigation = {
+    targetPath: path === undefined ? undefined : relativeEvidencePath(path),
+    openLine: null, literalLine: null, firstLine: null, fileCount: 0, hasFileHeader: false,
+    awaitingHeader: false, gitPaths: undefined, movedTo: null, fileMatch: null,
+  };
+  let additions = 0;
+  let removals = 0;
+  let hidden = 0;
+  const emit = (kind: DiffLineKind, text: string) => {
+    if (kind === "add") additions += 1;
+    if (kind === "remove") removals += 1;
+    if (lines.length < limit) lines.push({ kind, text });
+    else hidden += 1;
+  };
+  let start = 0;
+  for (let end = 1; end <= all.length; end += 1) {
+    if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!))) continue;
+    const hasMailEnvelope = FORMAT_PATCH_FROM.test(all[start]!);
+    const body = mail ? mailBodyStart(all, start, end, hasMailEnvelope) : start;
+    readDiffBody(all, body, end, hasMailEnvelope, nav, emit);
+    start = end;
+  }
+  const fallback = nav.fileCount <= 1 && (!nav.hasFileHeader || nav.targetPath === undefined) ? nav.firstLine : null;
+  return { lines, openLine: nav.openLine ?? nav.literalLine ?? fallback ?? 1, additions, removals, hidden };
 }
 
 export type Tone = "neutral" | "muted" | "danger";
@@ -291,7 +360,7 @@ export interface SequenceParticipant {
 
 export type SequenceRow =
   | { kind: "message"; from: number; to: number; text: string; tone: Tone; dashed: boolean; head: ArrowHead }
-  | { kind: "note"; from: number; to: number; text: string }
+  | { kind: "note"; from: number; to: number; text: string; placement: "over" | "left of" | "right of" }
   /** The start of a block (`alt`, `else`, `loop`, …) with its label, or its `end`. */
   | { kind: "section"; text: string; end: boolean };
 
@@ -304,6 +373,8 @@ export interface SequenceDiagram {
   rows: SequenceRow[];
 }
 
+const MAX_DIAGRAM_LENGTH = 20_000;
+const MAX_STATEMENT_LENGTH = 1_000;
 const MAX_PARTICIPANTS = 12;
 const MAX_ROWS = 200;
 // Longest operators first, so `-->>` is not read as `-->` followed by `>`.
@@ -311,9 +382,9 @@ const ARROWS = ["<<-->>", "<<->>", "-->>", "->>", "--x", "-x", "--)", "-)", "-->
 const PARTICIPANT = /^(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/i;
 const NOTE = /^note\s+(left of|right of|over)\s+([^:]+?)\s*:\s*(.*)$/i;
 /** Blocks drawn as a labelled divider; `rect` and `box` only colour or group, so they draw nothing. */
-const SECTION = /^(loop|alt|else|opt|par|par_over|and|critical|option|break)\b\s*(.*)$/i;
-const SILENT_BLOCK = /^(?:rect|box)\b/i;
-const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)\b/i;
+const SECTION = /^(loop|alt|else|opt|par_over|par|and|critical|option|break)(?=\s|$)\s*(.*)$/i;
+const SILENT_BLOCK = /^(?:rect|box)(?=\s|$)/i;
+const IGNORED = /^(?:autonumber|activate|deactivate|links?|properties|details)(?=\s|$)/i;
 /** An id may hold hyphens but no arrow characters, colons, commas, central-connection parentheses or configuration. */
 const ID = /^[^<>:,;{}@()\s](?:[^<>:,;{}@()]*[^<>:,;{}@()\s])?$/;
 
@@ -329,22 +400,30 @@ interface Message {
  * whose sender and receiver are both valid ids wins. A non-cross operator is preferred over a `-x` that may be part
  * of an id such as `svc-xray`.
  */
-function readMessage(line: string): Message | null {
+function readMessage(line: string, participants: ReadonlyMap<string, number>): Message | null {
   const colon = line.indexOf(":");
   if (colon < 0) return null;
   const head = line.slice(0, colon);
   const text = line.slice(colon + 1).trim();
-  const readings: Message[] = [];
+  let best: Message | null = null;
+  let bestRank = -1;
   for (let at = 1; at < head.length; at += 1) {
     const arrow = ARROWS.find((candidate) => head.startsWith(candidate, at));
     if (!arrow) continue;
     const from = head.slice(0, at).trim();
     const to = head.slice(at + arrow.length).trim().replace(/^[+-]\s*/, "");
-    if (ID.test(from) && ID.test(to)) readings.push({ from, to, text, arrow });
+    if (!ID.test(from) || !ID.test(to)) continue;
+    // Prefer non-cross arrows, then known participants for a cross, then the longest and earliest operator.
+    const priority = !arrow.endsWith("x") ? 20 : participants.has(from) && participants.has(to) ? 10 : 0;
+    const rank = priority + arrow.length;
+    if (rank > bestRank) {
+      best = { from, to, text, arrow };
+      bestRank = rank;
+    }
+    // A dashed cross is one operator, even when the sender with an extra hyphen is a known id.
+    if (arrow === "--x") at += 1;
   }
-  // A non-cross operator first, then the longest operator, then the earliest: `A-->>B` is never `A-` `->>` `B`.
-  const rank = (reading: Message) => (reading.arrow.endsWith("x") ? 0 : 10) + reading.arrow.length;
-  return readings.reduce<Message | null>((best, reading) => (best && rank(best) >= rank(reading) ? best : reading), null);
+  return best;
 }
 
 function headOf(arrow: Message["arrow"]): ArrowHead {
@@ -363,6 +442,7 @@ function headOf(arrow: Message["arrow"]): ArrowHead {
  * reader can draw; the caller then shows the source as text.
  */
 export function parseSequence(source: string): SequenceDiagram | null {
+  if (source.length > MAX_DIAGRAM_LENGTH) return null;
   // A semicolon separates statements, like a line break, except in a `%%` comment line or ending an entity code
   // such as `#59;`.
   const lines = splitLines(source)
@@ -372,18 +452,23 @@ export function parseSequence(source: string): SequenceDiagram | null {
     .filter(Boolean);
   if (lines[0]?.toLowerCase() !== "sequencediagram") return null;
   const participants: SequenceParticipant[] = [];
+  const indexesById = new Map<string, number>();
   const rows: SequenceRow[] = [];
   const blocks: boolean[] = [];
   let title: string | undefined;
   let accessibleTitle: string | undefined;
   let description: string | undefined;
   const at = (id: string): number => {
-    const found = participants.findIndex((entry) => entry.id === id);
-    if (found >= 0) return found;
+    const found = indexesById.get(id);
+    if (found !== undefined) return found;
+    if (participants.length >= MAX_PARTICIPANTS) return -1;
+    const index = participants.length;
+    indexesById.set(id, index);
     participants.push({ id, label: id });
-    return participants.length - 1;
+    return index;
   };
   for (const line of lines.slice(1)) {
+    if (line.length > MAX_STATEMENT_LENGTH || rows.length > MAX_ROWS) return null;
     const titled = /^title\s*:?\s+(.+)$/i.exec(line);
     if (titled) {
       title = titled[1];
@@ -399,6 +484,7 @@ export function parseSequence(source: string): SequenceDiagram | null {
     if (participant) {
       if (!ID.test(participant[1]!)) return null;
       const index = at(participant[1]!);
+      if (index < 0) return null;
       if (participant[2]) participants[index]!.label = participant[2];
       continue;
     }
@@ -407,7 +493,10 @@ export function parseSequence(source: string): SequenceDiagram | null {
       const ids = note[2]!.split(",").map((id) => id.trim());
       if (ids.length === 0 || !ids.every((id) => ID.test(id))) return null;
       const indexes = ids.map(at);
-      rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]! });
+      if (indexes.includes(-1)) return null;
+      const side = note[1]!.toLowerCase();
+      const placement = side === "left of" || side === "right of" ? side : "over";
+      rows.push({ kind: "note", from: Math.min(...indexes), to: Math.max(...indexes), text: note[3]!, placement });
       continue;
     }
     const section = SECTION.exec(line);
@@ -418,18 +507,21 @@ export function parseSequence(source: string): SequenceDiagram | null {
       rows.push({ kind: "section", text: section[2] ? `${keyword}: ${section[2]}` : keyword, end: false });
       continue;
     }
-    const message = readMessage(line);
+    if (SILENT_BLOCK.test(line)) {
+      blocks.push(false);
+      continue;
+    }
+    const message = readMessage(line, indexesById);
     if (message) {
       const head = headOf(message.arrow);
       const dashed = message.arrow.includes("--");
+      const from = at(message.from);
+      const to = at(message.to);
+      if (from < 0 || to < 0) return null;
       rows.push({
-        kind: "message", from: at(message.from), to: at(message.to), text: message.text,
+        kind: "message", from, to, text: message.text,
         tone: head === "cross" ? "danger" : dashed ? "muted" : "neutral", dashed, head,
       });
-      continue;
-    }
-    if (SILENT_BLOCK.test(line)) {
-      blocks.push(false);
       continue;
     }
     if (/^end$/i.test(line)) {
@@ -439,7 +531,7 @@ export function parseSequence(source: string): SequenceDiagram | null {
     if (IGNORED.test(line)) continue;
     return null;
   }
-  if (participants.length === 0 || participants.length > MAX_PARTICIPANTS || rows.length > MAX_ROWS) return null;
+  if (participants.length === 0 || rows.length > MAX_ROWS) return null;
   return { title, accessibleTitle, description, participants, rows };
 }
 
@@ -448,7 +540,10 @@ export function sequenceTranscript(diagram: SequenceDiagram): string[] {
   const name = (index: number) => diagram.participants[index]!.label;
   const rows = diagram.rows.map((row) => {
     if (row.kind === "section") return row.end ? "End of block" : row.text;
-    if (row.kind === "note") return `Note over ${row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`}: ${row.text}`;
+    if (row.kind === "note") {
+      const target = row.from === row.to ? name(row.from) : `${name(row.from)} to ${name(row.to)}`;
+      return `Note ${row.placement} ${target}: ${row.text}`;
+    }
     if (row.head === "both") return `${name(row.from)} and ${name(row.to)} exchange: ${row.text}`;
     const to = row.from === row.to ? "itself" : name(row.to);
     const kind = row.head === "cross" ? " (failed)" : row.dashed ? " (reply)" : row.head === "open" ? " (async)" : "";
