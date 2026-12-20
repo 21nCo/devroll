@@ -156,8 +156,11 @@ export function describeSchema(schema: Record<string, unknown>): SchemaDocs {
     if (choices) {
       const shapes = choices.flatMap(flatten);
       if (shapes.every((shape) => named.has(key(shape)))) return join(shapes.map((shape) => [named.get(key(shape))!]), " | ");
-      if (shapes.every((shape) => isNode(shape.properties))) {
+      if (shapes.every((shape) => named.has(key(shape)) || isNode(shape.properties))) {
+        // Shapes with a section link to it; the others, such as screenshots on a decision item, are listed here.
         return join(shapes.map((shape, index) => {
+          const known = named.get(key(shape));
+          if (known) return [known];
           const tag = props(shape).find(([, sub]) => constOf(sub) !== undefined);
           const label = tag ? `${tag[0]}: ${JSON.stringify(constOf(tag[1]))}` : `shape ${index + 1}`;
           fields(shape, `${path}.`, out, label);

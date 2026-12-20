@@ -82,6 +82,11 @@ prologue and chapters). `validateGeneratedReview` checks both against the schema
   chapter, fails), and no other IDs appear.
 - **Diagram evidence:** `diagramItemRefs` don't count toward coverage. The prologue's diagram may cite any manifest
   item; a chapter's diagram may cite only items of that chapter or the chapters under it.
+- **Screenshots:** a chapter may carry `visuals`, blocks of before/after screenshots (`type: "screenshots"`) that cite
+  library images by `sha256:<64 lowercase hex>` ref only, at most 12 shots per block and 40 refs per review. Each shot
+  has a `before` or an `after` image (the other may be `null`), shot ids are unique in a block, and `for.items` may name
+  only the chapter's own `itemRefs`. A chapter without them may say why in `visualsOmissionReason`; the two exclude each
+  other. A decision item cites the same block in `evidence`.
 - **Diagram assessment:** when the manifest sets `requirements.diagramAssessment` (Diffpanel sets it for newly
   prepared runs) or the review includes one, the review must carry a `diagramAssessment` and either include the
   overview diagram or give `overviewOmissionReason` (and, for an `architectural` review, chapter diagrams or
