@@ -114,9 +114,9 @@ describe("releasing an item held for an unreconciled correction", () => {
   });
 
   it("tells agents how a hold is released and what supplies a confirmed copy", () => {
-    expect(skill).toMatch(/releases the hold by changing the decision again \(a `changed` event; a submitted review must be reopened first\) or by an answer where the ask lives/);
+    expect(skill).toMatch(/releases the hold by changing the decision again \(a `changed` event, or a `decided` event after a `cleared` one; a submitted review must be reopened first\) or by an answer where the ask lives/);
     expect(skill).toMatch(/Your own `reply` is never an answer, and the owner cannot post one/);
-    expect(skill).toMatch(/When every held item is released and handled, read `get_decisions` again and, if the review is still `submitted` and no item is held, post the summary/);
+    expect(skill).toMatch(/When every held item is released and handled, read `get_decisions` again and, if the review is still `submitted`, every current decision is handled and no item is held, post the summary/);
     expect(skill).toMatch(/the publish result carries identifiers and the `snapshot`, never the request, so it supplies the snapshot to compare/);
     expect(skill).not.toMatch(/from your own publish or from the publisher's receipt/);
   });
