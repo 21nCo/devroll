@@ -16,6 +16,12 @@ describe("Diffpanel colour contrast", () => {
     });
   }
 
+  it("refuses a colour or backdrop it cannot measure", () => {
+    expect(() => contrast({ "--a": "hsl(235 85% 7.7.7%)", "--b": "#fff" }, "--a", "--b")).toThrow("Cannot read the colour");
+    expect(() => contrast({ "--a": "#fff", "--b": "rgb(255 255 255 / 0)" }, "--a", "--b")).toThrow("must be opaque");
+    expect(() => contrast({ "--a": "#fff" }, "--a", "--missing")).toThrow("not defined");
+  });
+
   it("measures a known pair", () => {
     expect(contrast({ "--a": "hsl(0 0% 0%)", "--b": "hsl(0 0% 100%)" }, "--a", "--b")).toBeCloseTo(21, 1);
     expect(contrast({ "--a": "rgb(255 255 255 / 0)", "--b": "#fff" }, "--a", "--b")).toBeCloseTo(1, 5);

@@ -6,8 +6,10 @@ interface Colour {
   alpha: number;
 }
 
+const NUM = String.raw`(\d+(?:\.\d+)?|\.\d+)`;
+
 function parseColour(value: string): Colour {
-  const hsl = value.match(/^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%(?:\s*\/\s*([\d.]+))?\s*\)$/);
+  const hsl = value.match(new RegExp(String.raw`^hsl\(\s*${NUM}\s+${NUM}%\s+${NUM}%(?:\s*/\s*${NUM})?\s*\)$`));
   if (hsl) {
     const h = Number(hsl[1]) / 360;
     const s = Number(hsl[2]) / 100;
@@ -18,7 +20,7 @@ function parseColour(value: string): Colour {
     };
     return { rgb: [channel(0), channel(8), channel(4)], alpha: hsl[4] ? Number(hsl[4]) : 1 };
   }
-  const rgb = value.match(/^rgb\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/);
+  const rgb = value.match(new RegExp(String.raw`^rgb\(\s*${NUM}\s+${NUM}\s+${NUM}(?:\s*/\s*${NUM})?\s*\)$`));
   if (rgb) return { rgb: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] ? Number(rgb[4]) : 1 };
   if (value === "#fff") return { rgb: [255, 255, 255], alpha: 1 };
   throw new Error(`Cannot read the colour ${value}`);
@@ -32,10 +34,14 @@ function luminance([r, g, b]: [number, number, number]): number {
 /** Contrast ratio of `fg` over `bg`; a translucent `fg` is composited on `bg` first. */
 export function contrast(tokens: TokenMap, fg: string, bg: string): number {
   const back = parseColour(value(tokens, bg));
+  // The backdrop under a translucent background is not known here, so a pair may not use one.
+  if (back.alpha !== 1) throw new Error(`Background ${bg} must be opaque to measure contrast`);
   const front = parseColour(value(tokens, fg));
   const mixed = front.rgb.map((x, i) => x * front.alpha + back.rgb[i]! * (1 - front.alpha)) as [number, number, number];
   const [hi, lo] = [luminance(mixed), luminance(back.rgb)].sort((a, b) => b - a) as [number, number];
-  return (hi + 0.05) / (lo + 0.05);
+  const ratio = (hi + 0.05) / (lo + 0.05);
+  if (!Number.isFinite(ratio)) throw new Error(`Cannot measure ${fg} on ${bg}`);
+  return ratio;
 }
 
 function value(tokens: TokenMap, name: string): string {

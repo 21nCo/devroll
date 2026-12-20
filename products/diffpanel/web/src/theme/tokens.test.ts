@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dark, darkOnly, light, SCHEME_INDEPENDENT } from "./tokens";
+import { dark, darkOnly, light, SCHEME_INDEPENDENT, topLevelRules } from "./tokens";
 
 // The light tokens as they stood on main before the dark scheme: none may change.
 const BASE_LIGHT: Record<string, string> = {
@@ -82,5 +82,10 @@ describe("Diffpanel colour tokens", () => {
   it("draws the coloured diff bar only in dark", () => {
     expect(light["--dp-diff-bar"]).toBe("0px");
     expect(dark["--dp-diff-bar"]).toBe("3px");
+  });
+
+  it("counts only rules that apply unconditionally", () => {
+    const css = ':root { --dp-a: 1; } @media (prefers-color-scheme: dark) { :root[data-theme="dark"] { --dp-a: 2; } }';
+    expect(topLevelRules(css)).toEqual([{ selector: ":root", body: " --dp-a: 1; " }]);
   });
 });

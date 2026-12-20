@@ -14,15 +14,40 @@ export const SCHEME_INDEPENDENT = [
   "--dp-text",
 ] as const;
 
-// Read from disk, relative to the package (where vitest runs): vitest hands CSS imports back empty, even with `?raw`.
-const appCss = readFileSync("src/app.css", "utf8");
-const stripped = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
+// Read from disk: vitest hands CSS imports back empty, even with `?raw`.
+const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** The declarations of each top-level rule, by selector. A rule inside `@media` or any other block never counts: it would not apply unconditionally. */
+export function topLevelRules(css: string): Array<{ selector: string; body: string }> {
+  const rules: Array<{ selector: string; body: string }> = [];
+  let depth = 0;
+  let start = 0;
+  let open = 0;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === "{") {
+      if (depth === 0) open = i;
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        const selector = css.slice(start, open).trim();
+        const body = css.slice(open + 1, i);
+        if (!selector.startsWith("@") && !body.includes("{")) rules.push({ selector, body });
+        start = i + 1;
+      }
+    }
+  }
+  return rules;
+}
+
+const rules = topLevelRules(appCss);
 
 function declarations(selector: string): TokenMap {
   const tokens: TokenMap = {};
-  for (const [, sel, body] of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (sel?.trim() !== selector) continue;
-    for (const [, name, value] of body!.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+);/g)) tokens[name!] = value!.trim();
+  for (const rule of rules) {
+    if (rule.selector !== selector) continue;
+    for (const [, name, value] of rule.body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+);/g)) tokens[name!] = value!.trim();
   }
   return tokens;
 }
