@@ -60,3 +60,75 @@ export const evidenceSchema = z.discriminatedUnion("type", [
     })),
   }),
 ]);
+
+/** A library image: `sha256:` and 64 lowercase hex digits. Also in the exported schema. */
+export const imageRef = z.string().regex(/^sha256:[0-9a-f]{64}$/, "Expected an image ref: sha256: and 64 lowercase hex digits");
+
+export const MAX_SCREENSHOT_SHOTS = 12;
+export const MAX_SCREENSHOT_REFS = 40;
+
+export const shotSchema = z.strictObject({
+  id: text,
+  label: text,
+  viewport: z.strictObject({ width: z.number().int().positive(), height: z.number().int().positive() }),
+  theme: z.enum(["light", "dark"]).optional(),
+  state: text.optional(),
+  /** A side that is null shows a new screen (no before) or a removed one (no after). */
+  before: imageRef.nullable(),
+  after: imageRef.nullable(),
+}).superRefine((shot, ctx) => {
+  if (shot.before === null && shot.after === null) {
+    ctx.addIssue({ code: "custom", message: "A shot needs a before or an after image" });
+  }
+});
+
+/** Before/after screenshots by library ref. `for.items` names the hunks the shots show. */
+export const screenshotsSchema = z.strictObject({
+  type: z.literal("screenshots"),
+  id: text,
+  title: text,
+  caption: text.optional(),
+  for: z.strictObject({ items: z.array(text).min(1).meta({ uniqueItems: true }) }).superRefine((target, ctx) => {
+    const seen = new Set<string>();
+    target.items.forEach((id, index) => {
+      if (seen.has(id)) ctx.addIssue({ code: "custom", path: ["items", index], message: "Duplicate item id" });
+      seen.add(id);
+    });
+  }),
+  mode: z.enum(["side", "slider", "toggle", "onion", "diff"]).optional(),
+  /** Percent of pixels that must change before a pair counts as changed. */
+  threshold: z.number().min(0).max(100).optional(),
+  shots: z.array(shotSchema).min(1).max(MAX_SCREENSHOT_SHOTS),
+}).superRefine((block, ctx) => {
+  const seen = new Set<string>();
+  block.shots.forEach(({ id }, index) => {
+    if (seen.has(id)) ctx.addIssue({ code: "custom", path: ["shots", index, "id"], message: "Duplicate shot id in this block" });
+    seen.add(id);
+  });
+});
+
+export type ScreenshotsBlock = z.infer<typeof screenshotsSchema>;
+
+/** What a decision item may cite: the five evidence types and screenshots. */
+export const itemEvidenceSchema = z.discriminatedUnion("type", [...evidenceSchema.options, screenshotsSchema]);
+
+type Issue = (path: (string | number)[], message: string) => void;
+
+/** Report each shot ref past the request limit, counting before and after images in order. */
+export function checkScreenshotRefLimit(
+  blocks: readonly { block: ScreenshotsBlock; path: (string | number)[] }[],
+  issue: Issue,
+): void {
+  let count = 0;
+  for (const { block, path } of blocks) {
+    block.shots.forEach((shot, index) => {
+      for (const side of ["before", "after"] as const) {
+        if (shot[side] === null) continue;
+        count += 1;
+        if (count === MAX_SCREENSHOT_REFS + 1) {
+          issue([...path, "shots", index, side], `At most ${MAX_SCREENSHOT_REFS} screenshot refs are allowed in one request or review`);
+        }
+      }
+    });
+  }
+}

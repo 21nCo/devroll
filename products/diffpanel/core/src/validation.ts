@@ -1,4 +1,5 @@
 import type { GeneratedReview, ReviewManifest } from "./schemas.js";
+import { checkScreenshotRefLimit } from "./review/fields.js";
 import { generatedReviewSchema, reviewManifestSchema } from "./schemas.js";
 
 export interface ReviewValidationResult {
@@ -116,6 +117,21 @@ export function validateGeneratedReview(
       errors.push(`chapter ${chapter.id} diagram requires evidence item refs`);
     }
   }
+  for (const chapter of review.chapters) {
+    const own = new Set(chapter.itemRefs);
+    chapter.visuals?.forEach((block, index) => {
+      for (const id of block.for.items) {
+        if (!own.has(id)) errors.push(`chapter ${chapter.id} visuals[${index}] references item ${id} that is not one of the chapter's items`);
+      }
+    });
+    if (chapter.visuals !== undefined && chapter.visualsOmissionReason !== undefined) {
+      errors.push(`chapter ${chapter.id} visuals and visualsOmissionReason are mutually exclusive`);
+    }
+  }
+  checkScreenshotRefLimit(
+    review.chapters.flatMap((chapter, chapterIndex) => (chapter.visuals ?? []).map((block, index) => ({ block, path: ["review", "chapters", chapterIndex, "visuals", index] }))),
+    (path, message) => errors.push(`${path.join(".")}: ${message}`),
+  );
   const observed = new Map<string, number>();
   for (const itemRef of review.chapters.flatMap((chapter) => chapter.itemRefs)) {
     observed.set(itemRef, (observed.get(itemRef) ?? 0) + 1);

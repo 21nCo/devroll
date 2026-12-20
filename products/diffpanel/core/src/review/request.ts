@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { evidenceSchema, httpUrl, sourceSchema, text, timestamp } from "./fields.js";
+import { checkScreenshotRefLimit, httpUrl, itemEvidenceSchema, shotSchema, sourceSchema, text, timestamp } from "./fields.js";
 import {
   bundleSchema,
   checkReportReferences,
@@ -46,7 +46,7 @@ const decisionItemSchema = z.strictObject({
   proposal: text.optional(),
   badges: z.array(text).optional(),
   meta: z.array(z.strictObject({ label: text, value: text })).optional(),
-  evidence: z.array(evidenceSchema).optional(),
+  evidence: z.array(itemEvidenceSchema).optional(),
   related: z.array(sourceSchema).optional(),
   links: z.array(z.strictObject({ target: text, kind: text })).optional(),
   actions: z.array(actionSchema).min(2).max(5),
@@ -160,6 +160,10 @@ function checkReferences(request: ReviewRequest, report: ReportIssue): void {
 
   checkReportReferences(request.items, request.bundle, report);
 
+  checkScreenshotRefLimit(request.items.flatMap((item, itemIndex) => !isDecisionItem(item) ? [] :
+    (item.evidence ?? []).flatMap((entry, entryIndex) => entry.type !== "screenshots" ? [] :
+      [{ block: entry, path: ["items", itemIndex, "evidence", entryIndex] }])), report);
+
   request.visuals?.forEach((visual, index) => {
     const path = ["visuals", index];
     if (visual.type === "graph") {
@@ -231,6 +235,10 @@ function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknow
     delete shapes.$schema;
     for (const key of Object.keys(node)) delete node[key];
     Object.assign(node, shapes);
+  }
+  // A shot needs a before or an after image; the validator's refinement has no JSON Schema form of its own.
+  if (zodSchema === shotSchema) {
+    node.not = { type: "object", properties: { before: { type: "null" }, after: { type: "null" } }, required: ["before", "after"] };
   }
   // A report's instance date needs its series; the validator's refinement has no JSON Schema form of its own.
   if (zodSchema === reportSchema) node.dependentRequired = { instanceDate: ["series"] };
