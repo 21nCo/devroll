@@ -36,6 +36,79 @@
   --dp-text-xs: 12px;
   --dp-text-sm: 13px;
   --dp-text: 14px;
+  --dp-add-bg: hsl(140 60% 92%);
+  --dp-add-fg: hsl(140 50% 22%);
+  --dp-del-bg: hsl(0 80% 95%);
+  --dp-del-fg: hsl(0 55% 35%);
+  /* Width of the coloured bar at the start of added and removed diff lines; 0 draws no bar. */
+  --dp-diff-bar: 0px;
+  /* Text and icons on a filled status colour (decision buttons, ticks, list marks). */
+  --dp-on-fill: hsl(0 0% 100%);
+  --dp-ok-border: hsl(151 40% 80%);
+  --dp-warn-border: hsl(38 70% 75%);
+  --dp-warn-strong: hsl(30 70% 26%);
+  --dp-highlight: hsl(48 100% 88% / .7);
+  --dp-scrim: rgb(15 20 30 / .28);
+  --dp-toast-bg: hsl(0 0% 9%);
+  --dp-toast-fg: hsl(0 0% 99%);
+  --dp-stripe: rgb(0 0 0 / .022);
+  --dp-shadow-up: 0 -10px 16px -12px rgba(15, 20, 30, .12);
+  --dp-drop: 0 2px 4px rgb(15 20 30 / .12);
+}
+
+/*
+ * Dark: the Graphite palette, neutral near-black with the highest contrast; added and removed diff lines carry a
+ * 3px coloured bar at the line start. The same tokens as light, so every surface follows once `data-theme="dark"`
+ * is set on the root (nothing sets it yet). Values are named for the @21n/theme roles they stand in for, so they
+ * can point at UIfn's scheme variables if Diffpanel adopts them.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --dp-bg: hsl(240 5% 7%);
+  --dp-surface: hsl(240 5% 9.5%);
+  --dp-card: hsl(240 5% 11%);
+  --dp-sunken: hsl(240 5% 13%);
+  --dp-hover: hsl(240 5% 16%);
+  --dp-fg: hsl(0 0% 85%);
+  --dp-strong: hsl(0 0% 98%);
+  --dp-muted: hsl(0 0% 67%);
+  --dp-faint: hsl(0 0% 63%);
+  --dp-border: hsl(240 4% 18%);
+  --dp-border-strong: hsl(240 4% 27%);
+  --dp-accent: hsl(235 85% 77%);
+  --dp-accent-soft: hsl(238 30% 20%);
+  --dp-accent-fg: hsl(240 5% 7%);
+  --dp-ok: hsl(140 55% 50%);
+  --dp-ok-text: hsl(140 60% 64%);
+  --dp-ok-soft: hsl(140 40% 13%);
+  --dp-ok-border: hsl(140 40% 28%);
+  --dp-danger: hsl(0 85% 66%);
+  --dp-danger-text: hsl(0 90% 76%);
+  --dp-danger-soft: hsl(0 50% 15%);
+  --dp-warn: rgb(230 172 80);
+  --dp-warn-text: rgb(240 194 120);
+  --dp-warn-soft: hsl(36 50% 13%);
+  --dp-warn-border: hsl(36 50% 30%);
+  --dp-warn-strong: rgb(245 210 150);
+  --dp-info-soft: hsl(215 45% 16%);
+  --dp-info-text: hsl(215 85% 78%);
+  --dp-later: hsl(270 70% 78%);
+  --dp-later-soft: hsl(270 35% 17%);
+  --dp-add-bg: hsl(140 45% 12%);
+  --dp-add-fg: hsl(140 55% 72%);
+  --dp-del-bg: hsl(0 55% 14%);
+  --dp-del-fg: hsl(0 85% 80%);
+  --dp-diff-bar: 3px;
+  --dp-on-fill: hsl(240 5% 7%);
+  --dp-highlight: hsl(48 80% 28% / .6);
+  --dp-scrim: rgb(0 0 0 / .55);
+  --dp-toast-bg: hsl(0 0% 96%);
+  --dp-toast-fg: hsl(240 5% 7%);
+  --dp-stripe: rgb(255 255 255 / .025);
+  --dp-shadow: 0 10px 32px rgb(0 0 0 / .55), 0 1px 3px rgb(0 0 0 / .4);
+  --dp-shadow-sm: 0 1px 2px rgb(0 0 0 / .45);
+  --dp-shadow-up: 0 -10px 16px -12px rgb(0 0 0 / .6);
+  --dp-drop: 0 2px 6px rgb(0 0 0 / .5);
 }
 
 * { box-sizing: border-box; }
