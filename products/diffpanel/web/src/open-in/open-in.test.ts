@@ -159,6 +159,17 @@ describe("Open in", () => {
     expect(diffView(patch, MAX_DIFF_LINES, "after.ts").openLine).toBe(7);
   });
 
+  it("keeps literal paths in timestamped unified diff headers", () => {
+    const patch = "--- i/file.ts\t2026-12-20 12:00:00\n+++ w/file.ts\t2026-12-20 12:01:00\n@@ -7 +7 @@\n-old\n+new";
+    expect(diffView(patch, MAX_DIFF_LINES, "w/file.ts").openLine).toBe(7);
+    expect(diffView(patch, MAX_DIFF_LINES, "file.ts").openLine).toBe(1);
+  });
+
+  it("strips mnemonic prefixes when Git terminates paths with spaces with a tab", () => {
+    const patch = patchFile("i/src/with spaces.ts", "w/src/with spaces.ts", 7).replace(/^(--- |\+\+\+ ).+$/gm, "$&\t");
+    expect(diffView(patch, MAX_DIFF_LINES, "src/with spaces.ts").openLine).toBe(7);
+  });
+
   it.each([
     ["c/src/second.ts", "w/src/second.ts", "/dev/null", "w/src/second.ts", "@@ -0,0 +7 @@\n+new"],
     ["w/src/second.ts", "i/src/second.ts", "w/src/second.ts", "/dev/null", "@@ -8 +7,0 @@\n-old"],

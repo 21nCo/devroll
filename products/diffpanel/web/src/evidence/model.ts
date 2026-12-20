@@ -103,6 +103,7 @@ export interface DiffView {
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
+const PATCH_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b/;
 
 /** The initial dot segment is common in evidence paths from command output. */
 export function relativeEvidencePath(path: string): string {
@@ -146,14 +147,16 @@ function decodePatchPath(path: string): string | null {
 }
 
 function patchPath(oldHeader: string, newHeader: string, gitPaths: string | undefined): string | null {
-  const oldName = oldHeader.slice(4).split("\t", 1)[0]!;
-  const newName = newHeader.slice(4).split("\t", 1)[0]!;
+  const [oldName = "", oldTimestamp = ""] = oldHeader.slice(4).split("\t", 2);
+  const [newName = "", newTimestamp = ""] = newHeader.slice(4).split("\t", 2);
   const oldPath = decodePatchPath(oldName);
   const newPath = decodePatchPath(newName);
   if (oldPath === null || newPath === null) return null;
   const deleted = newPath === "/dev/null";
+  const path = deleted ? oldPath : newPath;
+  // Plain unified diffs can append timestamps to literal paths. Git uses a bare tab after paths with spaces.
+  if (PATCH_TIMESTAMP.test(oldTimestamp) || PATCH_TIMESTAMP.test(newTimestamp)) return path;
   if (oldPath === "/dev/null" || deleted) {
-    const path = deleted ? oldPath : newPath;
     const name = deleted ? oldName : newName;
     // Git repeats the surviving filename on both sides of the diff header.
     if (gitPaths === `${name} ${name}`) return path;
