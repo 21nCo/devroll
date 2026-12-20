@@ -303,14 +303,24 @@ async function dispatch(
         ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
+      const answer = { ...result.decisions, cursor: result.cursor };
       return sendJson(response, 200, checked
-        ? { ...result.decisions, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
-        : result.decisions, headers);
+        ? { ...answer, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+        : answer, headers);
     });
     default: {
       const result = await store.applyDecision(reviewId, revision, operation(route, body));
       if (!result.ok) throw reviewError(result.reason);
-      return sendJson(response, 200, result.decisions, headers);
+      switch (route) {
+        case "decide":
+        case "change":
+        case "clear":
+        case "accept-rest":
+        case "reopen":
+          return sendJson(response, 200, { ...result.decisions, cursor: result.cursor }, headers);
+        default:
+          return sendJson(response, 200, result.decisions, headers);
+      }
     }
   }
 }

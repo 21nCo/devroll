@@ -327,6 +327,38 @@ describe("Diffpanel review HTTP contract", () => {
     await resumed.close();
   }, 12_000);
 
+  it("returns the saved event cursor with successful decision POSTs", async () => {
+    await seed();
+    const steps = [
+      { action: "decide", fields: { itemId: "east", actionId: "now" } },
+      { action: "change", fields: { itemId: "east", actionId: "later", comment: "Wait for the load test." } },
+      { action: "clear", fields: { itemId: "east" } },
+      { action: "accept-rest" },
+      { action: "submit", basisCheck: { newlyStale: [], items: [] } },
+      { action: "reopen" },
+    ];
+
+    let cursor = (await getReview()).cursor;
+    for (const { action, fields, basisCheck } of steps) {
+      const response = await mutate(action, fields);
+      expect(response.status).toBe(200);
+      const snapshot = await getReview();
+      expect(snapshot.cursor).toBeGreaterThan(cursor);
+      cursor = snapshot.cursor;
+      expect(await response.json()).toEqual({
+        ...snapshot.decisions, cursor, ...(basisCheck && { basisCheck }),
+      });
+    }
+
+    const before = await getReview();
+    const refused = await mutate("decide", { itemId: "east", actionId: "now" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      schemaVersion: 1, error: { code: "already_decided", message: "already-decided" },
+    });
+    expect(await getReview()).toEqual(before);
+  });
+
   it("tracks refreshes, progress and replies while rejecting stale and malformed writes", async () => {
     await seed();
     expect((await mutate("decide", { itemId: "east", actionId: "later" })).status).toBe(400);
