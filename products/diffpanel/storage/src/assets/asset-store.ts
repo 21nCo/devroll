@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
-import { assertDiffable, decodeImage, diffImages } from "./diff.js";
+import { MAX_DIFF_PIXELS, assertDiffable, decodeImage, diffImages } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
@@ -128,6 +128,9 @@ export class AssetStore {
     // A private copy, so a caller that reuses its buffer cannot change what is hashed, checked and written.
     const bytes = new Uint8Array(input);
     const info = inspectImage(bytes);
+    // Decoding proves the pixel data is whole. It is skipped above the diff pixel limit, where the decoder's memory
+    // would be too large; those images are checked by their headers only.
+    if (info.width * info.height <= MAX_DIFF_PIXELS) decodeImage(info.type, bytes);
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
     const existing = this.get(ref);

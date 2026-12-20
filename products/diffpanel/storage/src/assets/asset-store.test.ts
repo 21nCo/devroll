@@ -434,12 +434,29 @@ describe("assets store", () => {
       expect(await store.getDiff(before, after)).toMatchObject({ changedPixels: 4, score: 1 });
     });
 
-    it("stops a PNG that inflates past the size its header gives before the decoder sees it", async () => {
+    it("rejects a PNG that inflates past the size its header gives, or short of it, before storing it", async () => {
       const bomb = Buffer.concat([PNG_SIGNATURE, ihdr(1, 1, 1), chunk("IDAT", deflateSync(Buffer.alloc(64 * 1024 * 1024))), chunk("IEND", Buffer.alloc(0))]);
-      const [before, after] = await pair(bomb, png(1, 1));
-      expect((await rejection(store.getDiff(before, after))).code).toBe("corrupt-image");
+      expect((await rejection(store.addBytes(bomb))).code).toBe("corrupt-image");
       const short = Buffer.concat([PNG_SIGNATURE, ihdr(4, 4), chunk("IDAT", deflateSync(Buffer.alloc(3))), chunk("IEND", Buffer.alloc(0))]);
-      expect((await rejection(store.getDiff((await store.addBytes(short)).asset.ref, after))).code).toBe("corrupt-image");
+      expect((await rejection(store.addBytes(short))).code).toBe("corrupt-image");
+      const empty = Buffer.concat([PNG_SIGNATURE, ihdr(4, 4), chunk("IDAT", Buffer.alloc(0)), chunk("IEND", Buffer.alloc(0))]);
+      expect((await rejection(store.addBytes(empty))).code).toBe("corrupt-image");
+      expect(await files(join(home, "assets", "sha256"))).toEqual([]);
+      expect(rows("assets")).toBe(0);
+    });
+
+    it("rejects a JPEG with an empty scan and a WebP with only a lossless header before storing them", async () => {
+      const bytes = jpegImage(2, 2);
+      const scan = bytes.indexOf(Buffer.from([0xff, 0xda]));
+      const emptyScan = Buffer.concat([bytes.subarray(0, scan), Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])]);
+      expect((await rejection(store.addBytes(emptyScan))).code).toBe("corrupt-image");
+      expect((await rejection(store.addBytes(riff(vp8l(2, 2))))).code).toBe("corrupt-image");
+      expect(rows("assets")).toBe(0);
+    });
+
+    it("keeps an image above the diff pixel limit on its headers alone", async () => {
+      const { asset } = await store.addBytes(png(5000, 5001));
+      expect(asset).toMatchObject({ width: 5000, height: 5001 });
     });
 
     it("computes a pair once when it is asked for together", async () => {
