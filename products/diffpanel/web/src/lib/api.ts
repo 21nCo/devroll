@@ -127,9 +127,29 @@ export interface ReportClient {
   applyReportChange(reviewId: string, revision: number, change: ReportChange): Promise<ReviewDecisions>;
 }
 
+/** What the daemon answers when it writes an export: where, under which names. */
+export interface ExportWritten {
+  revision: number;
+  /** The folder the two files are in. */
+  directory: string;
+  files: { html: string; json: string };
+  paths: { html: string; json: string };
+}
+
+export interface ExportClient {
+  /** Writes the review's HTML and JSON export, or one report's, to the exports folder of the Diffpanel data directory. */
+  writeExport(reviewId: string, revision: number, reportId?: string): Promise<ExportWritten>;
+}
+
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
 export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
+}
+
+/** The address a browser downloads an export file from: the review at this revision, or one of its reports. */
+export function exportUrl(reviewId: string, revision: number, format: "html" | "json", reportId?: string): string {
+  const query = new URLSearchParams({ format, revision: String(revision), ...(reportId === undefined ? {} : { report: reportId }) });
+  return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 
 type EventSourceFactory = (url: string) => EventSource;
@@ -137,7 +157,7 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & ReportClient & StaleClient {
+): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient {
   function get(path: string): Promise<Response> {
     return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
   }
@@ -194,6 +214,9 @@ export function createReviewClient(
     },
     async recheck(reviewId, revision) {
       return await (await postReview(reviewId, "recheck", { revision })).json() as Awaited<ReturnType<StaleClient["recheck"]>>;
+    },
+    async writeExport(reviewId, revision, reportId) {
+      return await (await postReview(reviewId, "export", { revision, ...(reportId === undefined ? {} : { reportId }) })).json() as ExportWritten;
     },
     async requestRefresh(reviewId, revision, itemId) {
       await postReview(reviewId, "refresh", { revision, itemId });

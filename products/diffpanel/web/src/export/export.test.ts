@@ -453,3 +453,50 @@ describe("what the file says about links and decisions", () => {
     expect(matchesFilter({ cells: [""], link: { to: "main" } }, "open")).toBe(false);
   });
 });
+
+describe("revisioned file names", () => {
+  const named = (reviewId: string, revision: number, reportId?: string) => exportFiles({ request: { ...MONDAY, reviewId, revision }, reportId, revisioned: true });
+
+  it("are <review>-r<revision> and <review>-r<revision>-<report>, so two revisions sit side by side", () => {
+    expect(named("example-monday", 1)).toEqual({ html: "example-monday-r1.html", json: "example-monday-r1.json" });
+    expect(named("example-monday", 12, "build-health")).toEqual({ html: "example-monday-r12-build-health.html", json: "example-monday-r12-build-health.json" });
+    expect(named("example-monday", 2).html).not.toBe(named("example-monday", 1).html);
+  });
+
+  it("keep the revision when the review ID is long, and tell apart IDs that clean up to the same text", () => {
+    const long = `${"a".repeat(100)}`;
+    expect(named(long, 7).html).toMatch(/^a{48}~[0-9a-f]{8}-r7\.html$/);
+    expect(named(`${long}b`, 7).html).not.toBe(named(`${long}c`, 7).html);
+    expect(named("a b", 1).html).not.toBe(named("a-b", 1).html);
+    expect(named("Weekly", 1).html).toMatch(/^Weekly~[0-9a-f]{8}-r1\.html$/);
+    expect(named("a-b", 1).html).toBe("a-b-r1.html");
+    expect(named("../Odd id/é.v1", 3).html).toMatch(/^Odd-id-\.v1~[0-9a-f]{8}-r3\.html$/);
+    expect(named("///", 1).html).toMatch(/^review~[0-9a-f]{8}-r1\.html$/);
+    expect(named("example-monday", 1, "a/b").html).toMatch(/^example-monday-r1-a-b~[0-9a-f]{8}\.html$/);
+  });
+
+  it("never give two different exports the same name, on a file system that ignores case too", () => {
+    // IDs that look like each other's parts: the revision separator, a capital, a cleaned character, a long run.
+    const ids = ["a", "A", "a-r1", "a-r1-r2", "r1", "r2", "x", "x-r1-build", "build", "build-r2", "Build", "a b", "a-b", "a~b", "a".repeat(60), `${"a".repeat(48)}b`, "///"];
+    const seen = new Map<string, string>();
+    for (const reviewId of ids) {
+      for (const revision of [1, 2, 12]) {
+        for (const reportId of [undefined, ...ids]) {
+          const name = named(reviewId, revision, reportId).html.toLowerCase();
+          const who = JSON.stringify([reviewId, revision, reportId]);
+          expect(seen.get(name), `${who} and ${seen.get(name)} share ${name}`).toBeUndefined();
+          seen.set(name, who);
+        }
+      }
+    }
+    expect(seen.size).toBe(ids.length * 3 * (ids.length + 1));
+  });
+
+  it("is what the page names as its source", () => {
+    const result = renderExport({ request: MONDAY, decisions: MONDAY_DECISIONS, reportId: "build-health", exportedAt: EXPORTED_AT, revisioned: true });
+    expect(result.files).toEqual({ html: "example-monday-2026-01-05-r1-build-health.html", json: "example-monday-2026-01-05-r1-build-health.json" });
+    expect(open(result.html).document.body.textContent).toContain(result.files.json);
+    // Without the flag, the names stay as they were.
+    expect(renderExport({ request: MONDAY, decisions: MONDAY_DECISIONS, exportedAt: EXPORTED_AT }).files.html).toBe("example-monday-2026-01-05.html");
+  });
+});

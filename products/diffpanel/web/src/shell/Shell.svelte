@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
-  import type { DecisionAnswer, DecisionClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
+  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
@@ -12,6 +12,8 @@
   import Settings from "../settings/Settings.svelte";
   import ReviewScreen from "../review/ReviewScreen.svelte";
   import { standaloneReport } from "../reports/standalone/model";
+  import ExportSheet from "../export/sheet/ExportSheet.svelte";
+  import type { ExportChoice } from "../export/sheet/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
@@ -25,7 +27,7 @@
   const RETRY_MAX_MS = 30_000;
 
   let { client, now, hostClient, editorBridge }: {
-    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient>;
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient>;
     now?: Date;
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
@@ -99,7 +101,23 @@
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
   let json = $state(false);
+  /** The report on screen, as the review screen reports it. */
+  let shownReport = $state<string>();
+  /** The open export sheet: the review and report it was opened on stay what it exports while the review refreshes behind it. */
+  let exporting = $state<{ initial: ExportChoice; opener: HTMLElement; review: StoredReview; reportId?: string } | null>(null);
   let barHeight = $state(56);
+
+  /** Opens the export sheet, and brings focus back to what opened it when it closes. */
+  function openExport(initial: ExportChoice, opener: HTMLElement) {
+    if (review) exporting = { initial, opener, review: $state.snapshot(review) as StoredReview, reportId: shownReport };
+  }
+  function closeExport() {
+    const opener = exporting?.opener;
+    exporting = null;
+    void tick().then(() => {
+      if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+    });
+  }
 
   const activeId = $derived(route.kind === "review" ? route.reviewId : null);
   const writePhase = $derived.by(() => {
@@ -513,6 +531,7 @@
       basisError = undefined;
       stream = "connecting";
       json = false;
+      exporting = null;
     });
     reload(target);
     return () => {
@@ -550,7 +569,7 @@
             {#snippet actions()}
               {#key shown.request.reviewId}
                 <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
-                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onupdate={applied} onreload={() => reload()} />
+                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()} />
               {/key}
             {/snippet}
           </ReviewHeader>
@@ -566,8 +585,12 @@
           {#key shown.request.reviewId}
             <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)}
               navigation={{ destination: route.item, backTo: itemReturn?.itemId, open: openItem, back: backToReport }}
-              onreload={() => reload()} onupdate={applied} />
+              onreload={() => reload()} onupdate={applied} bind:shownReport
+              onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}
+          {#if exporting && client.writeExport}
+            <ExportSheet review={exporting.review} client={{ writeExport: client.writeExport.bind(client) }} reportId={exporting.reportId} initial={exporting.initial} onclose={closeExport} />
+          {/if}
           {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
         </div>
       {:else if reviewState === "missing"}

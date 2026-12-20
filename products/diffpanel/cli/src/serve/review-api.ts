@@ -6,6 +6,7 @@ import {
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
+import { buildExport, ExportError, writeExport, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
@@ -22,7 +23,7 @@ const actions = [
 ] as const;
 
 type ReviewAction = typeof actions[number];
-type ApiRoute = "list" | "publish" | "get" | HostRoute | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "download-export" | "write-export" | HostRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -47,6 +48,8 @@ const router = createRouter({
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
+    endpoint("download-export", "GET", `${reviewEndpoint}/export`),
+    endpoint("write-export", "POST", `${reviewEndpoint}/export`),
     ...actions.flatMap((action) => {
       const path = `${reviewEndpoint}/${action}`;
       if (action === "events") return [endpoint(action, "GET", path)];
@@ -163,6 +166,7 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
   switch (reason) {
     case "review-not-found":
     case "unknown-item": return new DaemonHttpError(404, code, message);
+    case "renderer-missing": return new DaemonHttpError(500, code, message);
     case "invalid-revision":
     case "revision-conflict":
     case "review-submitted":
@@ -180,17 +184,22 @@ function isHostRoute(route: ApiRoute): route is HostRoute {
   return hostRouteNames.has(route);
 }
 
-export async function handleReviewRoute(route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
+export async function handleReviewRoute(
+  route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices, exports: ExportServices,
+) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
   try {
-    await dispatch(route, context, store, shutdown, host);
+    await dispatch(route, context, store, shutdown, host, exports);
   } catch (error) {
-    if (error instanceof ReviewStoreError) throw reviewError(error.code, error.message);
+    if (error instanceof ReviewStoreError || error instanceof ExportError) throw reviewError(error.code, error.message);
     throw error;
   }
 }
 
-async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices) {
+async function dispatch(
+  route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
+  host: HostServices, exports: ExportServices,
+) {
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
@@ -210,6 +219,36 @@ async function dispatch(route: Exclude<ApiRoute, HostRoute>, { request, response
     return sendJson(response, 200, { ...publication, ...links }, headers);
   }
   const reviewId = decodeReviewId(params.reviewId!);
+  if (route === "download-export") {
+    const format = url.searchParams.get("format");
+    if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
+    const rawRevision = url.searchParams.get("revision");
+    const built = await buildExport(store, exports.renderer, {
+      reviewId, reportId: url.searchParams.get("report") ?? undefined, revision: rawRevision === null ? undefined : searchInteger(rawRevision, "revision"),
+    }, exports.now);
+    const data = Buffer.from(format === "html" ? built.html : built.json);
+    response.writeHead(200, {
+      ...headers,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-type": format === "html" ? "text/html; charset=utf-8" : "application/json; charset=utf-8",
+      "content-length": data.byteLength,
+      // A download is data, never a page that runs in the daemon's origin.
+      "content-security-policy": "default-src 'none'; sandbox",
+      "content-disposition": `attachment; filename="${built.files[format]}"`,
+    });
+    response.end(data);
+    return;
+  }
+  if (route === "write-export") {
+    const body = await readJson(request);
+    const built = await buildExport(store, exports.renderer, {
+      reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
+      revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
+    }, exports.now);
+    const { directory, paths } = await writeExport(built, exports.directory);
+    return sendJson(response, 200, { revision: built.revision, directory, files: built.files, paths }, headers);
+  }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
     if (route === "events") {

@@ -8,7 +8,7 @@
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, includes, decisions, stale }: {
+  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, onexport, includes, decisions, stale }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -20,6 +20,8 @@
     navigate?: (link: ReportLink, from: string) => void;
     receiptControls?: ReceiptControls;
     decisionControls?: RenderContext["decisionControls"];
+    /** App mode: opens the export sheet for this report. */
+    onexport?: (opener: HTMLElement) => void;
     /** Export mode: whether the file holds an item; links to other items stay text. */
     includes?: RenderContext["includes"];
     /** Export mode: the decisions at export time. */
@@ -90,6 +92,10 @@
   {#if mode === "app"}
     <footer class="xs muted">
       <span class="row"><Icon name="info" size={13} /> No decision needed.{#if receiptControls?.receipt?.readAt} Marked read.{/if}</span>
+      <span class="actions">
+      {#if onexport}
+        <button type="button" class="btn sm ghost" title="Save this report as a self-contained HTML file and its JSON source" onclick={(event) => onexport(event.currentTarget)}><Icon name="send" size={13} /> Export this report</button>
+      {/if}
       {#if receiptControls}
         <button
           type="button"
@@ -101,6 +107,7 @@
           onclick={() => receiptControls?.onchange({ type: acknowledged ? "unacknowledge-report" : "acknowledge-report", itemId: item.id })}
         ><Icon name="check" size={13} /> {acknowledged ? "Undo acknowledgement" : "Acknowledge"}</button>
       {/if}
+      </span>
     </footer>
   {/if}
 </article>
@@ -117,5 +124,6 @@
   .source { overflow-wrap: anywhere; }
   .run-note { color: var(--dp-fg); overflow-wrap: anywhere; }
   footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .acknowledged { background: var(--dp-ok-soft); color: var(--dp-ok-text); }
 </style>
