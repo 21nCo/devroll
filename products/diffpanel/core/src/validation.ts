@@ -124,12 +124,12 @@ export function validateGeneratedReview(
         if (!own.has(id)) errors.push(`chapter ${chapter.id} visuals[${index}] references item ${id} that is not one of the chapter's items`);
       }
     });
-    if (chapter.visuals?.length && chapter.visualsOmissionReason) {
+    if (chapter.visuals !== undefined && chapter.visualsOmissionReason !== undefined) {
       errors.push(`chapter ${chapter.id} visuals and visualsOmissionReason are mutually exclusive`);
     }
   }
   checkScreenshotRefLimit(
-    review.chapters.flatMap((chapter) => (chapter.visuals ?? []).map((block, index) => ({ block, path: [chapter.id, "visuals", index] }))),
+    review.chapters.flatMap((chapter, chapterIndex) => (chapter.visuals ?? []).map((block, index) => ({ block, path: ["review", "chapters", chapterIndex, "visuals", index] }))),
     (path, message) => errors.push(`${path.join(".")}: ${message}`),
   );
   const observed = new Map<string, number>();

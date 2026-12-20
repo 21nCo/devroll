@@ -67,7 +67,7 @@ export const imageRef = z.string().regex(/^sha256:[0-9a-f]{64}$/, "Expected an i
 export const MAX_SCREENSHOT_SHOTS = 12;
 export const MAX_SCREENSHOT_REFS = 40;
 
-const shotSchema = z.strictObject({
+export const shotSchema = z.strictObject({
   id: text,
   label: text,
   viewport: z.strictObject({ width: z.number().int().positive(), height: z.number().int().positive() }),
@@ -126,7 +126,7 @@ export function checkScreenshotRefLimit(
         if (shot[side] === null) continue;
         count += 1;
         if (count === MAX_SCREENSHOT_REFS + 1) {
-          issue([...path, "shots", index, side], `A request holds at most ${MAX_SCREENSHOT_REFS} screenshot refs`);
+          issue([...path, "shots", index, side], `At most ${MAX_SCREENSHOT_REFS} screenshot refs are allowed in one request or review`);
         }
       }
     });

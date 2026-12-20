@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { checkScreenshotRefLimit, httpUrl, itemEvidenceSchema, sourceSchema, text, timestamp } from "./fields.js";
+import { checkScreenshotRefLimit, httpUrl, itemEvidenceSchema, shotSchema, sourceSchema, text, timestamp } from "./fields.js";
 import {
   bundleSchema,
   checkReportReferences,
@@ -235,6 +235,10 @@ function jsonSchemaOverride({ zodSchema, jsonSchema: node }: { zodSchema: unknow
     delete shapes.$schema;
     for (const key of Object.keys(node)) delete node[key];
     Object.assign(node, shapes);
+  }
+  // A shot needs a before or an after image; the validator's refinement has no JSON Schema form of its own.
+  if (zodSchema === shotSchema) {
+    node.not = { type: "object", properties: { before: { type: "null" }, after: { type: "null" } }, required: ["before", "after"] };
   }
   // A report's instance date needs its series; the validator's refinement has no JSON Schema form of its own.
   if (zodSchema === reportSchema) node.dependentRequired = { instanceDate: ["series"] };
