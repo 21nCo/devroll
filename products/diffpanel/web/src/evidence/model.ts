@@ -113,6 +113,11 @@ const GIT_PATH_ESCAPES: Record<string, number> = {
   '"': 34, "\\": 92, a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
 };
 
+const GIT_PREFIX_PAIRS = [
+  ["a/", "b/"], ["i/", "w/"], ["w/", "i/"], ["c/", "i/"], ["i/", "c/"],
+  ["c/", "w/"], ["w/", "c/"], ["o/", "w/"], ["w/", "o/"], ["1/", "2/"], ["2/", "1/"],
+] as const;
+
 function decodePatchPath(path: string): string | null {
   if (!path.startsWith('"')) return path;
   if (!path.endsWith('"')) return null;
@@ -143,15 +148,22 @@ function patchPath(oldHeader: string, newHeader: string, gitPaths: string | unde
   const oldPath = decodePatchPath(oldName);
   const newPath = decodePatchPath(newName);
   if (oldPath === null || newPath === null) return null;
-  const path = newPath === "/dev/null" ? oldPath : newPath;
-  if (oldPath === "/dev/null" || newPath === "/dev/null") {
-    // Git repeats the surviving path in the diff header even when a file header is /dev/null.
-    const name = newPath === "/dev/null" ? oldName : newName;
+  const deleted = newPath === "/dev/null";
+  if (oldPath === "/dev/null" || deleted) {
+    const path = deleted ? oldPath : newPath;
+    const name = deleted ? oldName : newName;
+    // Git repeats the surviving filename on both sides of the diff header.
     if (gitPaths === `${name} ${name}`) return path;
+    const quote = name.startsWith('"') ? '"' : "";
+    const tail = name.slice(quote.length + 2);
+    const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
+      path.startsWith(deleted ? oldPrefix : newPrefix) &&
+      gitPaths === `${quote}${oldPrefix}${tail} ${quote}${newPrefix}${tail}`);
+    return prefixed || path.startsWith(deleted ? "a/" : "b/") ? path.slice(2) : path;
   }
-  const prefixed = (oldPath.startsWith("a/") || oldPath === "/dev/null") &&
-    (newPath.startsWith("b/") || newPath === "/dev/null");
-  return prefixed ? path.slice(2) : path;
+  const prefixed = GIT_PREFIX_PAIRS.some(([oldPrefix, newPrefix]) =>
+    oldPath.startsWith(oldPrefix) && newPath.startsWith(newPrefix));
+  return prefixed ? newPath.slice(2) : newPath;
 }
 
 /**
@@ -168,6 +180,7 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   let openLine: number | null = null;
   let firstLine: number | null = null;
   let fileCount = 0;
+  let hasFileHeader = false;
   let awaitingHeader = false;
   let gitPaths: string | undefined;
   let movedTo: string | null = null;
@@ -212,7 +225,9 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
       if (text.startsWith("--- ") && next?.startsWith("+++ ")) {
         if (!awaitingHeader) fileCount += 1;
         awaitingHeader = false;
-        inTargetFile = (movedTo ?? patchPath(text, next, gitPaths)) === targetPath;
+        hasFileHeader = true;
+        const filePath = movedTo ?? patchPath(text, next, gitPaths);
+        inTargetFile = filePath !== null && relativeEvidencePath(filePath) === targetPath;
         gitPaths = undefined;
         movedTo = null;
         afterOldHeader = true;
@@ -239,7 +254,8 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
     if (newLeft !== null) newLeft -= 1;
     return { kind: "context", text };
   });
-  return { lines: lines.slice(0, limit), openLine: openLine ?? (fileCount <= 1 ? firstLine ?? 1 : 1), additions, removals, hidden: Math.max(0, lines.length - limit) };
+  const fallback = fileCount <= 1 && (!hasFileHeader || targetPath === undefined) ? firstLine : null;
+  return { lines: lines.slice(0, limit), openLine: openLine ?? fallback ?? 1, additions, removals, hidden: Math.max(0, lines.length - limit) };
 }
 
 export type Tone = "neutral" | "muted" | "danger";
