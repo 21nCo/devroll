@@ -186,7 +186,10 @@ function seriesOf(row: SeriesRow | undefined): Pick<StoredReviewSummary, "series
   return row ? { series: { id: row.series_id, title: row.series_title }, instanceDate: row.instance_date } : {};
 }
 
-/** The series ID rides in the URL of its list; the daemon's HTTP parser refuses a longer request line. */
+/**
+ * The series ID rides in the URL of its list (`/api/series/<id>`). A series ID is a short stable name, so this keeps it
+ * far inside the daemon's 8 KB budget for an encoded path segment: every series that publishes can be listed.
+ */
 const MAX_ENCODED_SERIES_ID = 1024;
 
 /** The rows whose review is still at the revision they were written for; an older daemon's newer revision retires them. */
@@ -406,10 +409,12 @@ export class ReviewStore {
       const held = await tx.findMany<SeriesRow>({
         model: "series", where: [eq("series_id", seriesId)], orderBy: [{ field: "instance_date", direction: "desc" }],
       });
+      // One read of every review's revision, not one lookup per edition: a daily series holds one review per day.
       const reviews = new Map<string, number>();
-      for (const id of new Set(held.map((row) => row.review_id))) {
-        const review = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", id)] });
-        if (review) reviews.set(id, review.revision);
+      if (held.length) {
+        for (const review of await tx.findMany<ReviewRow>({ model: "reviews", where: [], select: ["review_id", "revision"] })) {
+          reviews.set(review.review_id, review.revision);
+        }
       }
       return currentSeriesRows(held, reviews);
     });
