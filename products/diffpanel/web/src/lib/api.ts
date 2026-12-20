@@ -11,6 +11,9 @@ export interface ReviewSummary {
   submittedAt: string | null;
   /** How many items ask for a decision. Absent from an older daemon. */
   decisionItems?: number;
+  /** The series of the review's first report instance and that instance's date. Absent from an older daemon. */
+  series?: { id: string; title: string };
+  instanceDate?: string;
   url: string;
   apiUrl: string;
 }
@@ -53,6 +56,26 @@ export type ReviewEvent = {
   | ({ kind: "reply" } & ReviewReply)
   | ReportReceiptEvent
 );
+
+/** One dated instance of a report series, in the review that holds it. */
+export interface SeriesInstance {
+  reviewId: string;
+  itemId: string;
+  title: string;
+  /** YYYY-MM-DD. */
+  date: string;
+}
+
+/** GET /api/series/<seriesId>: the library's instances of the series, newest first. */
+export interface SeriesList {
+  id: string;
+  title: string | null;
+  instances: SeriesInstance[];
+}
+
+export interface SeriesClient {
+  getSeries(seriesId: string): Promise<SeriesList>;
+}
 
 export type StreamStatus = "connecting" | "live" | "offline";
 
@@ -157,7 +180,7 @@ type EventSourceFactory = (url: string) => EventSource;
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient {
+): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient {
   function get(path: string): Promise<Response> {
     return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
   }
@@ -185,6 +208,9 @@ export function createReviewClient(
     async getReview(reviewId) {
       const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
       return response.status === 404 ? null : readJson<StoredReview>(response);
+    },
+    async getSeries(seriesId) {
+      return readJson<SeriesList>(await get(`/api/series/${apiReviewSegment(seriesId)}`));
     },
     watch(reviewId, cursor, { onevent, onstatus }) {
       const source = openEvents(`/api/reviews/${apiReviewSegment(reviewId)}/events?cursor=${cursor}`);

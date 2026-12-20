@@ -2,7 +2,8 @@
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
   import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews, normalizeFilter } from "../lib/sidebar";
+  import { groupReviews, normalizeFilter, type ReportEntry } from "../lib/sidebar";
+  import { formatInstanceDate } from "../reports/series/model";
   import { isReportSummary } from "../reports/standalone/model";
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
@@ -56,7 +57,11 @@
   let filter = $state("");
   const groups = $derived(groupReviews(reviews, filter, now));
   const all = $derived(groupReviews(reviews, "", now));
-  const rail = $derived([...all.open, ...all.reports, ...all.submitted, ...all.older.flatMap((fold) => fold.reviews)]);
+  const rail = $derived([
+    ...all.open.map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
+    ...all.reports.map(({ review, title, reviewIds }) => ({ review, title, reviewIds })),
+    ...[...all.submitted, ...all.older.flatMap((fold) => fold.reviews)].map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
+  ]);
   const waiting = $derived(all.open.length);
   const filtering = $derived(!!filter.trim());
 
@@ -94,13 +99,31 @@
   }
 </script>
 
-{#snippet row(review: ReviewSummary, report = false)}
+{#snippet row(review: ReviewSummary)}
   <a class="row" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
     <span class="t">{review.title}</span>
     <span class="meta xs">
       <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
       <span class="faint">·</span>
-      <span>{report ? "Report" : `revision ${review.revision}`}</span>
+      <span>{`revision ${review.revision}`}</span>
+    </span>
+  </a>
+{/snippet}
+
+{#snippet reportRow({ review, title, editions, reviewIds }: ReportEntry)}
+  {@const on = activeId !== null && reviewIds.includes(activeId)}
+  <a class="row" class:on href={reviewPath(review.reviewId)} aria-current={on ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+    <span class="t">{title}</span>
+    <span class="meta xs">
+      {#if editions}
+        <span>{review.instanceDate ? `Latest ${formatInstanceDate(review.instanceDate)}` : formatDay(review.createdAt)}</span>
+        <span class="faint">·</span>
+        <span>Series · {editions} {editions === 1 ? "edition" : "editions"}</span>
+      {:else}
+        <span>{formatDay(review.state === "submitted" && review.submittedAt ? review.submittedAt : review.createdAt)}</span>
+        <span class="faint">·</span>
+        <span>Report</span>
+      {/if}
     </span>
   </a>
 {/snippet}
@@ -125,8 +148,9 @@
 
   {#if collapsed}
     <nav class="rail" aria-label="Reviews">
-      {#each rail as review (review.reviewId)}
-        <a class="railitem" class:on={review.reviewId === activeId} href={reviewPath(review.reviewId)} title={review.title} aria-label="{review.title}, {isReportSummary(review) ? 'report' : review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={review.reviewId === activeId ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
+      {#each rail as { review, title, reviewIds } (review.reviewId)}
+        {@const on = activeId !== null && reviewIds.includes(activeId)}
+        <a class="railitem" class:on href={reviewPath(review.reviewId)} {title} aria-label="{title}, {isReportSummary(review) ? 'report' : review.state === 'submitted' ? 'submitted' : 'needs you'}" aria-current={on ? "page" : undefined} onclick={(event) => open(event, review.reviewId)}>
           <Icon name={isReportSummary(review) ? "report" : review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
         </a>
       {/each}
@@ -149,8 +173,8 @@
       {#if groups.reports.length}
         <section aria-label="Reports">
           <h2 class="sechead xs"><span>Reports</span><span class="faint">{groups.reports.length}</span></h2>
-          {#each groups.reports as review (review.reviewId)}
-            {@render row(review, true)}
+          {#each groups.reports as entry (entry.review.reviewId)}
+            {@render reportRow(entry)}
           {/each}
         </section>
       {/if}

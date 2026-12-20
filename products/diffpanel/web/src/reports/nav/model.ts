@@ -1,10 +1,15 @@
 import type { ReviewReportItem, ReviewRequestItem } from "diffpanel";
+import type { SeriesInstance } from "../../lib/api";
 import type { ItemDestination } from "../../lib/route";
 import { isReportItem } from "../model";
 
 export interface ItemNavigation {
   destination?: ItemDestination;
   backTo?: string;
+  /** The title of the report in another review that this one was opened from, when there is no item to go back to here. */
+  backTitle?: string;
+  /** Opens a report of another review, as the earlier instance of a series. */
+  openInstance?: (instance: SeriesInstance, from: { itemId: string; title: string }) => void;
   open: (destination: ItemDestination, from: string | null, linked: boolean) => void;
   back: () => void;
 }

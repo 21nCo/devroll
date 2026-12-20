@@ -16,6 +16,7 @@ const MAX_BODY_BYTES = 2_100_000;
 const MAX_ENCODED_REVIEW_ID_BYTES = 8 * 1024;
 const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
+const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
@@ -23,7 +24,7 @@ const actions = [
 ] as const;
 
 type ReviewAction = typeof actions[number];
-type ApiRoute = "list" | "publish" | "get" | "download-export" | "write-export" | HostRoute | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "series" | "download-export" | "write-export" | HostRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -48,6 +49,7 @@ const router = createRouter({
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
+    endpoint("series", "GET", seriesEndpoint),
     endpoint("download-export", "GET", `${reviewEndpoint}/export`),
     endpoint("write-export", "POST", `${reviewEndpoint}/export`),
     ...actions.flatMap((action) => {
@@ -173,6 +175,7 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
     case "review-open":
     case "already-decided":
     case "not-decided":
+    case "series-instance-conflict":
     case "stale-decision": return new DaemonHttpError(409, code, message);
     default: return new DaemonHttpError(400, code, message);
   }
@@ -218,6 +221,7 @@ async function dispatch(
     const publication = await store.publish(body);
     return sendJson(response, 200, { ...publication, ...links }, headers);
   }
+  if (route === "series") return sendJson(response, 200, await store.listSeries(decodeReviewId(params.seriesId!)), headers);
   const reviewId = decodeReviewId(params.reviewId!);
   if (route === "download-export") {
     const format = url.searchParams.get("format");

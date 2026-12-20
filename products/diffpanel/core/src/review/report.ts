@@ -192,6 +192,8 @@ export const REPORT_BLOCK_TYPES = [
   "code", "diff", "link", "diagram", "issues",
 ] as const;
 
+const seriesSchema = z.strictObject({ id: text, title: text });
+
 export const reportSchema = z.strictObject({
   /** What produced it: a routine, a tool or an agent. */
   source: text,
@@ -201,7 +203,15 @@ export const reportSchema = z.strictObject({
   parent: text.optional(),
   /** The number shown on the report's card; defaults to its first stat. */
   glance: statSchema.optional(),
+  /** The series this report is an instance of, such as the daily status or the weekly Pulse. */
+  series: seriesSchema.optional(),
+  /** Which day of the series this instance belongs to, as YYYY-MM-DD. Only a report in a series has one. */
+  instanceDate: z.iso.date().optional(),
   blocks: z.array(reportBlockSchema),
+}).superRefine((report, ctx) => {
+  if (report.instanceDate !== undefined && report.series === undefined) {
+    ctx.addIssue({ code: "custom", path: ["instanceDate"], message: "An instance date needs a series" });
+  }
 });
 
 /** A review whose reports form one set, entered at `main`. */
@@ -425,6 +435,17 @@ export function checkReportReferences(
   });
 
   if (bundle && !reportOf(bundle.main)) issue(["bundle", "main"], "Bundle main must name a report item");
+
+  // One instance per series and day inside a review, as the library keeps one per series and day.
+  const instances = new Set<string>();
+  items.forEach(({ report }, index) => {
+    if (!report?.series || report.instanceDate === undefined) return;
+    const key = JSON.stringify([report.series.id, report.instanceDate]);
+    if (instances.has(key)) {
+      issue(["items", index, "report", "instanceDate"], `Series ${report.series.id} already has an instance on ${report.instanceDate} in this review`);
+    }
+    instances.add(key);
+  });
 
   items.forEach((item, index) => {
     const path: Path = ["items", index];
