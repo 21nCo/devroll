@@ -26,7 +26,7 @@
             <span class="mark dot" aria-hidden="true"></span>
           {/if}
           <div class="text">
-            <span id={`${lineLabel}-${index}`}><RichText text={line.text} {from} />{#if line.link} <ReportLink link={line.link} {from} cls="more xs">{line.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
+            <span id={`${lineLabel}-${index}`}><RichText text={line.text} {from} />{#if line.link} <ReportLink link={line.link} {from} cls="more xs" affordance>{line.link.url === undefined ? "Open" : "Link"} <Icon name="arrowRight" size={10} /></ReportLink>{/if}</span>
             {#if block.style === "attention" && line.id !== undefined && controls}
               {@const id = line.id}
               {@const asked = controls.receipt?.decisionAsked.some((ask) => ask.line === id)}

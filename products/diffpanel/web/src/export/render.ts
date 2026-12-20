@@ -1,0 +1,46 @@
+import { render } from "svelte/server";
+import { SCRIPT, STYLES } from "./assets";
+import ExportView from "./ExportView.svelte";
+import { exportFiles, exportJson, exportScope, type ExportFiles, type ExportInput } from "./model";
+
+// The server-side entry of an HTML export (built by vite.export.config.ts): the same report renderer as the app, in
+// export mode, rendered to one self-contained page, and the JSON file that holds its source.
+
+export type { ExportFiles, ExportInput };
+
+export interface ExportResult {
+  /** The page: styles, fonts and script inlined. */
+  html: string;
+  /** The source: the request, the decisions and the report receipts at export time. */
+  json: string;
+  /** The names to save them under. */
+  files: ExportFiles;
+}
+
+const escapeText = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+
+export function renderExport(input: ExportInput): ExportResult {
+  const scope = exportScope(input);
+  const files = exportFiles(input);
+  const { head, body } = render(ExportView, {
+    props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files },
+  });
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<meta name="generator" content="Diffpanel export" />
+<title>${escapeText(input.request.title)}</title>
+<style>${STYLES}</style>
+${head}
+</head>
+<body>
+${body}
+<script>${SCRIPT}</script>
+</body>
+</html>
+`;
+  return { html, json: exportJson(input), files };
+}
