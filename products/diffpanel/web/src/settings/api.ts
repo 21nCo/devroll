@@ -17,6 +17,8 @@ export interface HostClient {
   rescan(): Promise<HostInfo>;
   setEditor(editor: EditorId): Promise<EditorSettings>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
+  /** Absent when the host cannot change checkouts, in which case Settings only lists them. */
+  setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
 }
 
 export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(input, init)): HostClient {
@@ -34,5 +36,6 @@ export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(
     rescan: () => request("/api/host/rescan", "POST"),
     setEditor: (editor) => request("/api/settings", "PUT", { editor }),
     getRepositories: () => request("/api/repositories"),
+    setFolder: (repository, folder) => request("/api/repositories/folder", "PUT", { repository, folder }),
   };
 }
