@@ -586,6 +586,134 @@ describe("Settings from a review", () => {
       }
     }
   });
+
+  it("uses the host scan default on a cold-start preference failure without pinning Settings", async () => {
+    const nativeShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+    });
+    try {
+      history.replaceState(null, "", "/r/cold-start-review");
+      const [cursorEditor, vscodeEditor] = host.editors;
+      const codeEvidenceReview: StoredReview = {
+        request: {
+          schema: "diffpanel.review/1", reviewId: "cold-start-review", revision: 1, title: "Cold start", ask: "Check",
+          requestedBy: { agent: "Synthetic agent" }, createdAt: host.scannedAt, groups: [{ id: "g1", title: "Core" }],
+          items: [{
+            id: "i1", group: "g1", title: "Inspect entry", summary: "Verify line link.",
+            evidence: [{
+              type: "code", repo: repository, path: "src/main.ts", commit: "synthetic-sha",
+              startLine: 11, endLine: 13, excerpt: "const a = 1;\nconst b = 2;\nconst c = 3;", focusLines: [12],
+            }],
+            basis: [], actions: [{ id: "ok", kind: "accept", label: "Accept", outcome: "Done" }],
+            recommended: "ok", recommendationReason: "Looks right.", comment: { requiredFor: [] },
+          }],
+        },
+        decisions: {
+          schema: "diffpanel.decisions/1", reviewId: "cold-start-review", revision: 1, state: "open",
+          snapshot: "1".repeat(64), open: ["i1"], decisions: [], stale: [], summary: "", submittedAt: null,
+        },
+        progress: [], replies: [], cursor: 0,
+      };
+      const reviewClient: ReviewClient = {
+        listReviews: async () => [], getReview: async () => codeEvidenceReview, watch: () => () => {},
+      };
+      let scannedHost: HostInfo = { ...host, editors: [vscodeEditor!, cursorEditor!], currentEditor: "cursor" };
+      let settingsReply: () => Response = () => Response.json(
+        { error: { message: "Settings store unavailable." } }, { status: 503 },
+      );
+      const coldFetcher = vi.fn<typeof fetch>(async (url) => {
+        if (url === "/api/host") return Response.json(scannedHost);
+        if (url === "/api/settings") return settingsReply();
+        if (url === "/api/repositories") return Response.json({ repositories });
+        return new Response(null, { status: 404 });
+      });
+
+      render(Shell, { client: reviewClient, hostClient: createHostClient(coldFetcher) });
+      const initialLink = await screen.findByRole<HTMLAnchorElement>("link", { name: "Open in Cursor" });
+      expect(initialLink.getAttribute("href")).toBe("cursor://file/work/Synthetic%20repo/src/main.ts:12");
+      const menuTrigger = screen.getByRole("button", { name: "More ways to open src/main.ts:12" });
+      const menu = document.getElementById(menuTrigger.getAttribute("popovertarget")!)!;
+      expect(within(menu).getAllByRole("link", { hidden: true }).map((link) => link.getAttribute("href"))).toEqual([
+        "vscode://file/work/Synthetic%20repo/src/main.ts:12",
+        "cursor://file/work/Synthetic%20repo/src/main.ts:12",
+      ]);
+
+      await fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Settings" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+      expect(dialog.getByRole("alert").textContent).toContain("Could not read the saved editor preference.");
+      const vscodeRadio = dialog.getByRole<HTMLInputElement>("radio", { name: "VS Code" });
+      const cursorRadio = dialog.getByRole<HTMLInputElement>("radio", { name: "Cursor" });
+      expect(vscodeRadio.checked).toBe(false);
+      expect(cursorRadio.checked).toBe(false);
+
+      // An explicit automatic preference clears the error and switches to the first detected editor.
+      settingsReply = () => Response.json({ kind: "diffpanel.settings/1", editor: null, currentEditor: "vscode" });
+      await fireEvent.focus(window);
+      await waitFor(() => expect(dialog.queryByRole("alert")).toBeNull());
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/Synthetic%20repo/src/main.ts:12");
+      expect(vscodeRadio.checked).toBe(false);
+      expect(cursorRadio.checked).toBe(false);
+
+      // Once automatic default is known, a later transient read failure keeps the first detected editor.
+      settingsReply = () => Response.json({ error: { message: "Temporary outage." } }, { status: 503 });
+      await fireEvent.focus(window);
+      await waitFor(() => expect(dialog.getByRole("alert").textContent).toContain("Temporary outage."));
+      expect(screen.getByRole("link", { name: "Open in VS Code" }).getAttribute("href"))
+        .toBe("vscode://file/work/Synthetic%20repo/src/main.ts:12");
+
+      // A known saved preference is preserved across later failed reads while that editor remains detected.
+      settingsReply = () => Response.json({ kind: "diffpanel.settings/1", editor: "cursor", currentEditor: "cursor" });
+      await fireEvent.focus(window);
+      await waitFor(() => expect(cursorRadio.checked).toBe(true));
+      expect(dialog.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
+        .toBe("cursor://file/work/Synthetic%20repo/src/main.ts:12");
+
+      scannedHost = { ...scannedHost, currentEditor: "vscode" };
+      settingsReply = () => Response.json({ error: { message: "Still unavailable." } }, { status: 503 });
+      await fireEvent.focus(window);
+      await waitFor(() => expect(dialog.getByRole("alert").textContent).toContain("Still unavailable."));
+      expect(cursorRadio.checked).toBe(true);
+      expect(screen.getByRole("link", { name: "Open in Cursor" }).getAttribute("href"))
+        .toBe("cursor://file/work/Synthetic%20repo/src/main.ts:12");
+    } finally {
+      if (nativeShowModal) Object.defineProperty(HTMLDialogElement.prototype, "showModal", nativeShowModal);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+  });
+
+  it("ignores an undetected scan default and preserves the empty fallback on cold-start preference failure", async () => {
+    const [cursorEditor, vscodeEditor] = host.editors;
+    const failSettings = async () => { throw new Error("Preference read failed."); };
+
+    const missingDefault = hostSession({
+      getHost: async () => ({ ...host, editors: [vscodeEditor!, cursorEditor!], currentEditor: "zed" }),
+      getSettings: failSettings,
+    });
+    await missingDefault.refreshHost();
+    expect(missingDefault.host?.currentEditor).toBe("vscode");
+    expect(missingDefault.preferredEditor).toBeNull();
+    expect(missingDefault.editorError).toContain("Preference read failed.");
+
+    const noEditors = hostSession({
+      getHost: async () => ({ ...host, editors: [], currentEditor: "cursor" }),
+      getSettings: failSettings,
+    });
+    await noEditors.refreshHost();
+    expect(noEditors.host?.currentEditor).toBeNull();
+    expect(noEditors.preferredEditor).toBeNull();
+
+    const coldRescan = hostSession({
+      rescan: async () => ({ ...host, editors: [vscodeEditor!, cursorEditor!], currentEditor: "cursor" }),
+      getSettings: failSettings,
+    });
+    await coldRescan.rescan();
+    expect(coldRescan.host?.currentEditor).toBe("cursor");
+    expect(coldRescan.preferredEditor).toBeNull();
+    expect(coldRescan.editorError).toContain("Preference read failed.");
+  });
 });
 
 describe("Settings repository folders", () => {
