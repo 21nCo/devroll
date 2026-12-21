@@ -4,6 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
 import Database from "better-sqlite3";
+import type { Kysely } from "kysely";
 import {
   canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, httpUrl, reduceReviewDecisions,
   reportReceiptsForRequest, isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
@@ -36,6 +37,8 @@ export interface ReviewBackupStatus {
   url?: string;
   /** The stage that failed when `step === "failed"`, derived from the current attempt's last completed step. */
   failedStage?: BackupFailedStage;
+  /** Sequence of the originating `export_ready` event, when supplied by the agent. */
+  exportSequence?: number;
   updatedAt: string;
   /** Sequence of the event that recorded this status. */
   sequence: number;
@@ -46,6 +49,8 @@ export interface ReviewLastExport {
   paths: ExportReadyPaths;
   exportedAt: string;
   sequence: number;
+  /** Sequence of the `submitted` event that triggered this automatic export, when applicable. */
+  sourceSubmitSequence?: number;
 }
 export type ArchivedBy = "owner" | "auto";
 /** The ages, in days, that the auto-archive setting offers besides never. */
@@ -71,8 +76,8 @@ type ReviewEventDetail =
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
-  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths }
-  | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths; sourceSubmitSequence?: number }
+  | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string; exportSequence?: number }
   | ReportReceiptEvent
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply);
@@ -99,6 +104,8 @@ export interface StoredDecisionReview {
   backup: ReviewBackupStatus | null;
   /** Latest export recorded for this revision, or null before any export. */
   lastExport: ReviewLastExport | null;
+  /** Latest export recorded for each scope (`review` and exported reports) of this revision. */
+  exports: ReviewLastExport[];
   /** The last event observed for this review, or zero before its first event. */
   cursor: number;
 }
@@ -264,16 +271,19 @@ function validateBackupUrl(value: string): string {
 function latestBackupStatus(revision: number, rows: readonly EventRow[]): ReviewBackupStatus | null {
   let latest: ReviewBackupStatus | null = null;
   let attemptUrl: string | undefined;
+  let attemptExportSequence: number | undefined;
   let uploadedInAttempt = false;
   for (const row of rows) {
     if (row.detail_json.kind !== "backup_status") continue;
-    const { step, note, url } = row.detail_json;
-    // Starting a fresh upload drops any URL and stage progress from an earlier attempt unless this event carries one.
+    const { step, note, url, exportSequence } = row.detail_json;
+    // Starting a fresh upload drops any URL, export binding and stage progress from an earlier attempt unless carried here.
     if (step === "uploading") {
       attemptUrl = url;
+      attemptExportSequence = exportSequence;
       uploadedInAttempt = false;
     } else {
       if (url !== undefined) attemptUrl = url;
+      if (exportSequence !== undefined) attemptExportSequence = exportSequence;
       if (step === "uploaded" || step === "summary_written") uploadedInAttempt = true;
     }
     latest = {
@@ -282,6 +292,7 @@ function latestBackupStatus(revision: number, rows: readonly EventRow[]): Review
       ...(note !== undefined ? { note } : {}),
       ...(attemptUrl !== undefined ? { url: attemptUrl } : {}),
       ...(step === "failed" ? { failedStage: uploadedInAttempt ? "summary" : "upload" } : {}),
+      ...(attemptExportSequence !== undefined ? { exportSequence: attemptExportSequence } : {}),
       updatedAt: row.created_at,
       sequence: row.sequence,
     };
@@ -289,19 +300,35 @@ function latestBackupStatus(revision: number, rows: readonly EventRow[]): Review
   return latest;
 }
 
+function toLastExport(revision: number, row: EventRow): ReviewLastExport | null {
+  if (row.detail_json.kind !== "export_ready") return null;
+  return {
+    revision,
+    scope: row.detail_json.scope,
+    paths: row.detail_json.paths,
+    exportedAt: row.created_at,
+    sequence: row.sequence,
+    ...(row.detail_json.sourceSubmitSequence !== undefined ? { sourceSubmitSequence: row.detail_json.sourceSubmitSequence } : {}),
+  };
+}
+
 function latestExportReady(revision: number, rows: readonly EventRow[]): ReviewLastExport | null {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index]!;
-    if (row.detail_json.kind !== "export_ready") continue;
-    return {
-      revision,
-      scope: row.detail_json.scope,
-      paths: row.detail_json.paths,
-      exportedAt: row.created_at,
-      sequence: row.sequence,
-    };
+    const entry = toLastExport(revision, rows[index]!);
+    if (entry) return entry;
   }
   return null;
+}
+
+function latestExportsByScope(revision: number, rows: readonly EventRow[]): ReviewLastExport[] {
+  const byScope = new Map<string, ReviewLastExport>();
+  for (const row of rows) {
+    const entry = toLastExport(revision, row);
+    if (!entry) continue;
+    const key = entry.scope.kind === "review" ? "review" : `report:${entry.scope.itemId}`;
+    byScope.set(key, entry);
+  }
+  return [...byScope.values()];
 }
 
 function toReply(row: ReplyRow): ReviewReply {
@@ -477,7 +504,12 @@ function restoreReviews(tx: TransactionAdapter, where: WhereClause[]): Promise<n
 
 /** Local review library. The daemon owns writes and drains pending operations before closing it. */
 export class ReviewStore {
-  private constructor(readonly databasePath: string, private readonly db: Adapter, private readonly database: Database.Database) {}
+  private constructor(
+    readonly databasePath: string,
+    private readonly db: Adapter,
+    private readonly database: Database.Database,
+    private readonly kysely: Kysely<unknown>,
+  ) {}
 
   static async open(home = defaultDiffpanelHome()): Promise<ReviewStore> {
     await mkdir(home, { recursive: true, mode: 0o700 });
@@ -492,7 +524,7 @@ export class ReviewStore {
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
       initializeReviewSchema(database);
-      return new ReviewStore(databasePath, db, database);
+      return new ReviewStore(databasePath, db, database, kysely);
     } catch (error) {
       await db.close();
       // The adapter closes the handle only once it has used it.
@@ -757,6 +789,7 @@ export class ReviewStore {
         replies: replies.map(toReply),
         backup: latestBackupStatus(selected, backupAndExportEvents),
         lastExport: latestExportReady(selected, backupAndExportEvents),
+        exports: latestExportsByScope(selected, backupAndExportEvents),
         cursor: await eventCursor(tx, reviewWhere),
       };
     });
@@ -856,17 +889,25 @@ export class ReviewStore {
 
   /**
    * Records that an export was written to disk so a waiting agent can back it up.
-   * Runs as an immediate SQLite transaction so a CLI export writing concurrently with the daemon
-   * acquires the write lock before reading instead of failing a deferred lock upgrade in WAL mode.
+   * Acquires Kysely's serialized connection before starting an immediate SQLite transaction, so it neither nests
+   * inside an in-flight adapter transaction nor fails a deferred lock upgrade in WAL mode.
    */
-  async recordExportReady(
-    reviewId: string, revision: number, scope: ExportReadyScope, paths: ExportReadyPaths,
+  recordExportReady(
+    reviewId: string,
+    revision: number,
+    scope: ExportReadyScope,
+    paths: ExportReadyPaths,
+    options: { sourceSubmitSequence?: number } = {},
   ): Promise<number> {
-    return this.database.transaction(() => {
+    return this.kysely.connection().execute(async () => this.database.transaction(() => {
       requireWellFormedText(paths.html, "HTML export path");
       requireWellFormedText(paths.json, "JSON export path");
       if (!paths.html.trim() || !paths.json.trim()) {
         throw new ReviewStoreError("invalid-input", "Export paths cannot be blank");
+      }
+      if (options.sourceSubmitSequence !== undefined &&
+          (!Number.isSafeInteger(options.sourceSubmitSequence) || options.sourceSubmitSequence < 1)) {
+        throw new ReviewStoreError("invalid-input", "sourceSubmitSequence must be a positive integer");
       }
       const request = existingRevisionSync(this.database, reviewId, revision);
       let normalizedScope: ExportReadyScope;
@@ -886,16 +927,23 @@ export class ReviewStore {
         throw new ReviewStoreError("invalid-input", "Export scope must be review or report");
       }
       return appendEventSync(this.database, reviewId, revision, {
-        kind: "export_ready", itemId, scope: normalizedScope, paths: { html: paths.html, json: paths.json },
+        kind: "export_ready",
+        itemId,
+        scope: normalizedScope,
+        paths: { html: paths.html, json: paths.json },
+        ...(options.sourceSubmitSequence !== undefined ? { sourceSubmitSequence: options.sourceSubmitSequence } : {}),
       });
-    }).immediate();
+    }).immediate());
   }
 
   /** Appends an agent backup status step for a review revision and returns the latest status for that revision. */
-  async recordBackupStatus(
-    reviewId: string, revision: number, step: BackupStep, options: { note?: string; url?: string } = {},
+  recordBackupStatus(
+    reviewId: string,
+    revision: number,
+    step: BackupStep,
+    options: { note?: string; url?: string; exportSequence?: number } = {},
   ): Promise<ReviewBackupStatus> {
-    return this.database.transaction(() => {
+    return this.kysely.connection().execute(async () => this.database.transaction(() => {
       if (typeof step !== "string" || !backupSteps.has(step)) {
         throw new ReviewStoreError("invalid-input", `Unknown backup step "${String(step)}". Expected uploading, uploaded, summary_written or failed.`);
       }
@@ -905,6 +953,10 @@ export class ReviewStore {
         if (options.note.trim() !== "") note = options.note;
       }
       const url = options.url === undefined ? undefined : validateBackupUrl(options.url);
+      if (options.exportSequence !== undefined &&
+          (!Number.isSafeInteger(options.exportSequence) || options.exportSequence < 1)) {
+        throw new ReviewStoreError("invalid-input", "exportSequence must be a positive integer");
+      }
       existingRevisionSync(this.database, reviewId, revision);
       appendEventSync(this.database, reviewId, revision, {
         kind: "backup_status",
@@ -912,6 +964,7 @@ export class ReviewStore {
         step,
         ...(note !== undefined ? { note } : {}),
         ...(url !== undefined ? { url } : {}),
+        ...(options.exportSequence !== undefined ? { exportSequence: options.exportSequence } : {}),
       });
       const rawRows = this.database.prepare(
         "SELECT sequence, review_id, revision, detail_json, created_at FROM events WHERE review_id = ? AND revision = ? AND kind = 'backup_status' ORDER BY sequence ASC",
@@ -922,7 +975,7 @@ export class ReviewStore {
         ...row, detail_json: JSON.parse(row.detail_json) as ReviewEventDetail,
       }));
       return latestBackupStatus(revision, backupEvents)!;
-    }).immediate();
+    }).immediate());
   }
 
   async listEvents(reviewId: string, afterSequence = 0, limit = 100): Promise<ReviewEvent[]> {

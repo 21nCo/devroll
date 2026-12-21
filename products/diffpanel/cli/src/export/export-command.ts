@@ -38,11 +38,11 @@ export async function runExport(options: ExportCommandOptions, dependencies: Exp
   const { home = defaultDiffpanelHome(), renderer, now = () => new Date(), open = (folder) => openLibrary(folder, options.reviewId) } = dependencies;
   const store = await open(home);
   try {
-    const { paths } = await exportAndNotify(
+    const { paths } = (await exportAndNotify(
       store,
       { renderer, now, directory: options.out ?? join(home, "exports") },
       { reviewId: options.reviewId, reportId: options.report },
-    );
+    ))!;
     return `${paths.html}\n${paths.json}\n`;
   } finally {
     await store.close();

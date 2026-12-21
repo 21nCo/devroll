@@ -131,6 +131,32 @@ describe("ReviewStore backup and export_ready events", () => {
     }
   });
 
+  it("tracks per-scope exports and serializes immediate writes with Kysely transactions", async () => {
+    const revSeq = await store!.recordExportReady("weekly-backup", 1, { kind: "review" }, {
+      html: "/exports/r1.html", json: "/exports/r1.json",
+    }, { sourceSubmitSequence: 1 });
+    const repSeq = await store!.recordExportReady("weekly-backup", 1, { kind: "report", itemId: "summary" }, {
+      html: "/exports/r1-summary.html", json: "/exports/r1-summary.json",
+    });
+    const review = await store!.getReview("weekly-backup");
+    expect(review?.exports).toMatchObject([
+      { revision: 1, scope: { kind: "review" }, sequence: revSeq, sourceSubmitSequence: 1 },
+      { revision: 1, scope: { kind: "report", itemId: "summary" }, sequence: repSeq },
+    ]);
+
+    // A rolling-back Kysely transaction on the same store must never roll back a concurrent recordBackupStatus call.
+    const internal = store as unknown as { kysely: { transaction(): { execute<T>(fn: () => Promise<T>): Promise<T> } } };
+    const failingTx = internal.kysely.transaction().execute(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      throw new Error("rollback");
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const status = await store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: revSeq });
+    await failingTx;
+    expect(status).toMatchObject({ step: "uploading", exportSequence: revSeq });
+    expect((await store!.getReview("weekly-backup"))?.backup).toMatchObject({ step: "uploading", exportSequence: revSeq });
+  });
+
   it("rejects unknown backup steps, malformed URLs and non-http(s) URLs", async () => {
     await expect(store!.recordBackupStatus("weekly-backup", 1, "bogus" as never))
       .rejects.toMatchObject({ code: "invalid-input" });

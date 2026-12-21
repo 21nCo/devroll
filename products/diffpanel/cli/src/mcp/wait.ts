@@ -24,6 +24,10 @@ export interface WaitDeps {
     decisions: ReviewDecisions; reports: ReportReceipt[]; progress: unknown[]; replies: unknown[];
     backup: ReviewBackupStatus | null; lastExport: ReviewLastExport | null; cursor: number;
   }>;
+  /** Reads decisions and reports without updating the session's remembered reads. */
+  readonly peek: (reviewId: string, cancelled?: AbortSignal) => Promise<{
+    decisions: ReviewDecisions; reports: ReportReceipt[];
+  }>;
   readonly run: (body: () => Promise<Record<string, unknown>>) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>;
 }
 
@@ -56,10 +60,14 @@ function pendingSubmitExport(events: readonly DaemonEvent[]): boolean {
   }
   if (!submitted) return false;
   const rev = submitted.revision;
-  return !events.some((event) =>
-    (event.kind === "export_ready" || event.kind === "reopened") &&
-    event.revision === rev &&
-    event.sequence > submitted.sequence);
+  return !events.some((event) => {
+    if (event.revision !== rev || event.sequence <= submitted.sequence) return false;
+    if (event.kind === "reopened") return true;
+    if (event.kind !== "export_ready") return false;
+    // Match the originating Submit sequence when carried, or fall back to whole-review scope for older daemons.
+    if (typeof event.sourceSubmitSequence === "number") return event.sourceSubmitSequence === submitted.sequence;
+    return (event.scope as { kind?: unknown } | undefined)?.kind === "review";
+  });
 }
 
 export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
@@ -123,7 +131,7 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
             pending = null;
           } else {
             if (submitExportDeadline === null && pendingSubmitExport(events)) {
-              const snapshot = await deps.read(id, extra.signal);
+              const snapshot = await deps.peek(id, extra.signal);
               if (snapshot.reports.length > 0 && snapshot.decisions.state === "submitted") {
                 submitExportDeadline = Math.min(deadline, Date.now() + SUBMIT_EXPORT_WAIT_MS);
                 if (submitExportDeadline > Date.now()) continue;

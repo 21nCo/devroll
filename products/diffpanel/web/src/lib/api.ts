@@ -40,6 +40,7 @@ export interface BackupStatus {
   note?: string;
   url?: string;
   failedStage?: BackupFailedStage;
+  exportSequence?: number;
   updatedAt: string;
   sequence?: number;
 }
@@ -57,6 +58,7 @@ export interface LastExport {
   paths: ExportReadyPaths;
   exportedAt: string;
   sequence: number;
+  sourceSubmitSequence?: number;
 }
 
 /** GET /api/reviews/<reviewId>. */
@@ -69,6 +71,8 @@ export interface StoredReview {
   backup?: BackupStatus | null;
   /** Latest export recorded for this revision, or null before any export. Absent from an older daemon. */
   lastExport?: LastExport | null;
+  /** Latest export recorded per scope (`review` and exported reports) for this revision. Absent from an older daemon. */
+  exports?: LastExport[];
   /** The last event recorded for this review; the event stream resumes after it. */
   cursor: number;
 }
@@ -191,8 +195,6 @@ export interface ExportWritten {
   directory: string;
   files: { html: string; json: string };
   paths: { html: string; json: string };
-  /** Event cursor recorded for this export's `export_ready` event, when available. */
-  cursor?: number;
 }
 
 export interface ExportClient {

@@ -50,7 +50,7 @@ type JsonObject = Record<string, any>; // eslint-disable-line @typescript-eslint
 interface Harness {
   home: string;
   bundle: ReviewRequest;
-  invoke: (tool: string, args?: JsonObject) => Promise<CallToolResult>;
+  invoke: (tool: string, args?: JsonObject, signal?: AbortSignal) => Promise<CallToolResult>;
   tool: (tool: string, args?: JsonObject) => Promise<JsonObject>;
   toolError: (tool: string, args?: JsonObject) => Promise<JsonObject>;
   api: (reviewId: string, action: string, body?: JsonObject) => Promise<Response>;
@@ -73,8 +73,8 @@ async function withBackupHarness(
   const client = new Client({ name: "diffpanel-backup-harness", version: "1.0.0" });
   const [cSide, sSide] = InMemoryTransport.createLinkedPair();
   await Promise.all([mcp.server.connect(sSide), client.connect(cSide)]);
-  const invoke = (name: string, args: JsonObject = {}) =>
-    client.callTool({ name, arguments: args }) as Promise<CallToolResult>;
+  const invoke = (name: string, args: JsonObject = {}, signal?: AbortSignal) =>
+    client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined) as Promise<CallToolResult>;
   const tool = async (name: string, args: JsonObject = {}) => {
     const res = await invoke(name, args);
     expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
@@ -113,8 +113,7 @@ describe("Diffpanel backup events and MCP backup_status", () => {
       await sleep(250);
       const written = await api(bundle.reviewId, "export", { revision: 1 });
       expect(written.status).toBe(200);
-      const exportBody = await written.json() as { paths: { html: string; json: string }; cursor: number };
-      expect(exportBody.cursor).toBeGreaterThan(0);
+      const exportBody = await written.json() as { paths: { html: string; json: string } };
 
       const woken = await waiting;
       expect(woken.outcome).toBe("events");
@@ -217,6 +216,127 @@ describe("Diffpanel backup events and MCP backup_status", () => {
       };
       expect(exportedJson.decisions.state).toBe("submitted");
     }, { loadRenderer: gatedRenderer });
+  });
+
+  it("ignores a concurrent single-report export during Submit, keeps cancelled peeks side-effect-free, and drops superseded Submit exports", async () => {
+    const baseRenderer = await renderer();
+    let submitRenderCount = 0;
+    let releaseFirstSubmit!: () => void;
+    let firstSubmitStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => { firstSubmitStarted = resolve; });
+    const firstGate = new Promise<void>((resolve) => { releaseFirstSubmit = resolve; });
+    const controlledRenderer = async (): Promise<ExportRenderer> => {
+      submitRenderCount += 1;
+      if (submitRenderCount === 1) {
+        firstSubmitStarted();
+        await firstGate;
+      }
+      return baseRenderer;
+    };
+
+    // 1) A single-report export during Submit does not satisfy the Submit export_ready check prematurely.
+    await withBackupHarness(async ({ bundle, tool, api }) => {
+      await tool("publish_review", { request: bundle });
+      expect((await api(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
+      const { cursor } = await tool("wait_for_decisions", { reviewId: bundle.reviewId });
+
+      const waiting = tool("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 });
+      await sleep(200);
+      const submitReq = api(bundle.reviewId, "submit", { revision: 1 });
+      await firstStarted;
+      // Complete a single-report export while the Submit whole-review export is still blocked.
+      expect((await api(bundle.reviewId, "export", { revision: 1, reportId })).status).toBe(200);
+      await sleep(250);
+      releaseFirstSubmit();
+      expect((await submitReq).status).toBe(200);
+
+      const woken = await waiting;
+      expect(woken.events.map((event: JsonObject) => event.kind)).toEqual(["submitted", "export_ready", "export_ready"]);
+      expect(woken.events[1]).toMatchObject({ kind: "export_ready", scope: { kind: "report", itemId: reportId } });
+      expect(woken.events[2]).toMatchObject({
+        kind: "export_ready", scope: { kind: "review" }, sourceSubmitSequence: woken.events[0].sequence,
+      });
+    }, { loadRenderer: controlledRenderer });
+
+    // 2) Stalled first Submit followed by reopen + change + second Submit must never let Submit #1 overwrite Submit #2.
+    submitRenderCount = 0;
+    let firstStarted2!: () => void;
+    let releaseFirst2!: () => void;
+    const started2 = new Promise<void>((resolve) => { firstStarted2 = resolve; });
+    const gate2 = new Promise<void>((resolve) => { releaseFirst2 = resolve; });
+    const secondGatedRenderer = async (): Promise<ExportRenderer> => {
+      submitRenderCount += 1;
+      if (submitRenderCount === 1) {
+        firstStarted2();
+        await gate2;
+      }
+      return baseRenderer;
+    };
+    await withBackupHarness(async ({ home, bundle, tool, api }) => {
+      const decisionItem = bundle.items.find((item) => item.type !== "report")!;
+      await tool("publish_review", { request: bundle });
+      expect((await api(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
+
+      const submit1 = api(bundle.reviewId, "submit", { revision: 1 });
+      await started2;
+
+      expect((await api(bundle.reviewId, "reopen", { revision: 1 })).status).toBe(200);
+      const altAction = decisionItem.actions.find((action) => action.id !== decisionItem.recommended)!;
+      expect((await api(bundle.reviewId, "change", {
+        revision: 1, itemId: decisionItem.id, actionId: altAction.id, comment: "Changed before second submit",
+      })).status).toBe(200);
+      const submit2Resp = await api(bundle.reviewId, "submit", { revision: 1 });
+      expect(submit2Resp.status).toBe(200);
+      const submit2 = await submit2Resp.json() as { cursor: number };
+
+      // Release stalled Submit #1; it must not overwrite Submit #2's bundle or lastExport.
+      releaseFirst2();
+      expect((await submit1).status).toBe(200);
+
+      const exportedJson = JSON.parse(await readFile(join(home, "exports", `${bundle.reviewId}-r1.json`), "utf8")) as {
+        decisions: { decisions: Array<{ itemId: string; actionId: string }> };
+      };
+      expect(exportedJson.decisions.decisions.find((entry) => entry.itemId === decisionItem.id)?.actionId).toBe(altAction.id);
+      const latest = await tool("get_decisions", { reviewId: bundle.reviewId });
+      expect(latest.lastExport).toMatchObject({ sourceSubmitSequence: submit2.cursor });
+    }, { loadRenderer: secondGatedRenderer });
+
+    // 3) Read decision A, change to B and submit while export stalls, cancel wait during grace -> mark_applied still rejects with decision_changed.
+    let peekStarted!: () => void;
+    let releasePeek!: () => void;
+    const peekGateStarted = new Promise<void>((resolve) => { peekStarted = resolve; });
+    const peekGate = new Promise<void>((resolve) => { releasePeek = resolve; });
+    await withBackupHarness(async ({ bundle, invoke, tool, toolError, api }) => {
+      const decisionItem = bundle.items.find((item) => item.type !== "report")!;
+      await tool("publish_review", { request: bundle });
+      expect((await api(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
+      const { cursor } = await tool("wait_for_decisions", { reviewId: bundle.reviewId });
+
+      const altAction = decisionItem.actions.find((action) => action.id !== decisionItem.recommended)!;
+      expect((await api(bundle.reviewId, "change", {
+        revision: 1, itemId: decisionItem.id, actionId: altAction.id, comment: "Switch to B",
+      })).status).toBe(200);
+      const submitReq = api(bundle.reviewId, "submit", { revision: 1 });
+      await peekGateStarted;
+
+      const controller = new AbortController();
+      const waitDuringGrace = invoke("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 }, controller.signal)
+        .catch(() => undefined);
+      await sleep(450);
+      controller.abort();
+      await waitDuringGrace;
+
+      expect(await toolError("mark_applied", { reviewId: bundle.reviewId, itemId: decisionItem.id }))
+        .toMatchObject({ code: "decision_changed" });
+      releasePeek();
+      expect((await submitReq).status).toBe(200);
+    }, {
+      loadRenderer: async () => {
+        peekStarted();
+        await peekGate;
+        return baseRenderer;
+      },
+    });
   });
 
   it("swallows a store read failure inside exportOnSubmit so Submit never fails after commit", async () => {

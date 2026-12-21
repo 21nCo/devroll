@@ -267,11 +267,11 @@ async function dispatch(
   }
   if (route === "write-export") {
     const body = await readJson(request);
-    const { revision, directory, files, paths, cursor } = await exportAndNotify(store, exports, {
+    const { revision, directory, files, paths } = (await exportAndNotify(store, exports, {
       reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
       revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
-    });
-    return sendJson(response, 200, { revision, directory, files, paths, ...(cursor === undefined ? {} : { cursor }) }, headers);
+    }, { serializePublish: (task) => serializedExport(reviewId, task) }))!;
+    return sendJson(response, 200, { revision, directory, files, paths }, headers);
   }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
@@ -308,7 +308,8 @@ async function dispatch(
       const step = text(body.step, "step");
       const note = body.note == null ? undefined : text(body.note, "note");
       const backupUrl = body.url == null ? undefined : text(body.url, "url");
-      const status = await store.recordBackupStatus(reviewId, revision, step as BackupStep, { note, url: backupUrl });
+      const exportSequence = body.exportSequence == null ? undefined : integer(body.exportSequence, "exportSequence");
+      const status = await store.recordBackupStatus(reviewId, revision, step as BackupStep, { note, url: backupUrl, exportSequence });
       return sendJson(response, 200, { reviewId, ...status }, headers);
     }
     case "get":
@@ -338,7 +339,14 @@ async function dispatch(
         return { checked, unseenStale, result };
       });
       if (!committed.unseenStale && committed.result.decisions.state === "submitted") {
-        await exportOnSubmit(store, exports, reviewId, revision, committed.result.decisions);
+        const submitKey = `${reviewId}\0${revision}`;
+        const submitSequence = committed.result.cursor;
+        if (submitSequence > (latestSubmitExports.get(submitKey) ?? 0)) latestSubmitExports.set(submitKey, submitSequence);
+        await exportOnSubmit(store, exports, reviewId, revision, committed.result.decisions, {
+          sourceSubmitSequence: submitSequence,
+          serializePublish: (task) => serializedExport(reviewId, task),
+          isSuperseded: () => (latestSubmitExports.get(submitKey) ?? 0) > submitSequence,
+        });
       }
       // Return the committed Submit snapshot's cursor so a concurrent reopen cannot be masked by the later export_ready event.
       const answer = { ...committed.result.decisions, cursor: committed.result.cursor };
@@ -387,12 +395,23 @@ async function recheck(
 }
 
 const queues = new Map<string, Promise<unknown>>();
+const exportQueues = new Map<string, Promise<unknown>>();
+const latestSubmitExports = new Map<string, number>();
+
+function runQueued<T>(map: Map<string, Promise<unknown>>, key: string, task: () => Promise<T>): Promise<T> {
+  const run = (map.get(key) ?? Promise.resolve()).catch(() => undefined).then(task);
+  const tail = run.catch(() => undefined);
+  map.set(key, tail);
+  void tail.then(() => { if (map.get(key) === tail) map.delete(key); });
+  return run;
+}
 
 /** One freshness check at a time per review, from the first fetch to the stored result. */
 function serialized<T>(reviewId: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(reviewId) ?? Promise.resolve()).catch(() => undefined).then(task);
-  const tail = run.catch(() => undefined);
-  queues.set(reviewId, tail);
-  void tail.then(() => { if (queues.get(reviewId) === tail) queues.delete(reviewId); });
-  return run;
+  return runQueued(queues, reviewId, task);
+}
+
+/** Serializes export file publication per review so overlapping exports never interleave renames or publish out of order. */
+function serializedExport<T>(reviewId: string, task: () => Promise<T>): Promise<T> {
+  return runQueued(exportQueues, reviewId, task);
 }

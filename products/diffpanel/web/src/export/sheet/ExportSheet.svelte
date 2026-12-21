@@ -9,7 +9,7 @@
   import BackupStatus from "../backup/BackupStatus.svelte";
   import { exportPlan, type ExportChoice } from "./model";
 
-  let { review, client, reportId, initial = "review", backup, lastExport, onclose }: {
+  let { review, client, reportId, initial = "review", backup, lastExport, exports: reviewExports, onclose }: {
     review: StoredReview;
     client: ExportClient;
     /** The report on screen: the one "This report" exports. Absent when the review is on a decision. */
@@ -19,12 +19,17 @@
     backup?: ReviewBackupStatus | null;
     /** Live latest export for this revision; falls back to `review.lastExport` when omitted. */
     lastExport?: LastExport | null;
+    /** Live per-scope exports for this revision; falls back to `review.exports` when omitted. */
+    exports?: LastExport[];
     onclose: () => void;
   } = $props();
 
   const { reviewId, revision } = $derived(review.request);
   const currentBackup = $derived(backup !== undefined ? backup : (review.backup ?? null));
   const currentLastExport = $derived(lastExport !== undefined ? lastExport : (review.lastExport ?? null));
+  const currentExports = $derived(
+    reviewExports !== undefined ? reviewExports : (review.exports ?? (currentLastExport ? [currentLastExport] : [])),
+  );
   const report = $derived(review.request.items.find((item) => item.id === reportId));
   // Scope is a choice only when one report is a part of the review.
   const choosable = $derived(!!report && review.request.items.length > 1);
@@ -46,15 +51,26 @@
   let outcome = $state<{ target: string; written?: ExportWritten; error?: string; backupAtSave?: ReviewBackupStatus | null } | null>(null);
   const written = $derived(outcome?.target === target ? outcome.written : undefined);
   const error = $derived(outcome?.target === target ? outcome.error : undefined);
-  const exportSequence = $derived(Math.max(written?.cursor ?? -1, currentLastExport?.sequence ?? -1));
-  const exportedAfterBackup = $derived(
-    currentBackup !== null && (
-      (exportSequence >= 0 && currentBackup.sequence !== undefined && exportSequence > currentBackup.sequence) ||
-      (written !== undefined && currentBackup.sequence === undefined && currentBackup === outcome?.backupAtSave)
-    ),
+  const scopeExport = $derived(
+    currentExports.find((entry) =>
+      choice === "review"
+        ? entry.scope.kind === "review"
+        : entry.scope.kind === "report" && entry.scope.itemId === plan.reportId) ?? null,
   );
-  const effectiveBackup = $derived(exportedAfterBackup ? null : currentBackup);
-  const exported = $derived(Boolean(written) || Boolean(currentLastExport));
+  const anyPersistedExport = $derived(currentExports.length > 0 || currentLastExport !== null);
+  const backupMatchesScope = $derived.by(() => {
+    if (!currentBackup) return false;
+    if (written && currentBackup === outcome?.backupAtSave) return false;
+    if (scopeExport) {
+      if (currentBackup.exportSequence !== undefined) return currentBackup.exportSequence === scopeExport.sequence;
+      if (currentBackup.sequence !== undefined) return currentBackup.sequence > scopeExport.sequence;
+      return true;
+    }
+    if (anyPersistedExport) return false;
+    return true;
+  });
+  const effectiveBackup = $derived(backupMatchesScope ? currentBackup : null);
+  const exported = $derived(Boolean(written) || Boolean(scopeExport));
 
   $effect(() => {
     // Keep keyboard focus inside the modal if a live backup update removes the focused "Open backup" link.

@@ -136,6 +136,13 @@ export function registerTools(context: ToolContext): void {
     return { decisions, reports: decisions.reports ?? [], progress, replies, backup, lastExport, cursor };
   };
 
+  /** Reads review decisions and reports without updating this session's remembered reads. */
+  const peekReview = async (id: string, cancelled?: AbortSignal) => {
+    const { decisions } = await read(id);
+    if (cancelled?.aborted) throw new DiffpanelToolError("cancelled", "The call was cancelled.");
+    return { decisions, reports: decisions.reports ?? [] };
+  };
+
   server.registerTool("get_decisions", {
     title: "Get decisions",
     description: "Reads a review's current decisions (diffpanel.decisions/1), report receipts, progress, replies, latest backup status and latest export without waiting. " +
@@ -143,7 +150,7 @@ export function registerTools(context: ToolContext): void {
     inputSchema: { reviewId },
   }, ({ reviewId: id }) => run(context, () => readAndRemember(id)));
 
-  registerWaitTool(context, { read: readAndRemember, run: (body) => run(context, body) });
+  registerWaitTool(context, { read: readAndRemember, peek: peekReview, run: (body) => run(context, body) });
   registerBackupTool(context, { run: (body) => run(context, body) });
 
   server.registerTool("list_reviews", {

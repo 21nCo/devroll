@@ -29,8 +29,9 @@ export function registerBackupTool(context: ToolContext, deps: BackupDeps): void
       step: z.enum(BACKUP_STEPS).describe("The backup step: uploading, uploaded, summary_written or failed."),
       note: z.string().optional().describe("A short note or failure reason shown in the Export sheet."),
       url: z.string().optional().describe("The http(s) URL of the backup destination once created."),
+      exportSequence: z.number().int().min(1).optional().describe("Sequence number of the originating export_ready event, when known."),
     },
-  }, ({ reviewId, revision, step, note, url }) => deps.run(async () => {
+  }, ({ reviewId, revision, step, note, url, exportSequence }) => deps.run(async () => {
     const segment = apiReviewId(reviewId);
     if (note !== undefined && !note.isWellFormed()) {
       throw new DiffpanelToolError("invalid_request", "note must be well-formed Unicode text.");
@@ -48,6 +49,7 @@ export function registerBackupTool(context: ToolContext, deps: BackupDeps): void
         step,
         ...(note === undefined ? {} : { note }),
         ...(url === undefined ? {} : { url }),
+        ...(exportSequence === undefined ? {} : { exportSequence }),
       }) as ReviewBackupStatus & { reviewId: string };
       return { ...status };
     } catch (error) {
