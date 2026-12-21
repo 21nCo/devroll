@@ -60,6 +60,8 @@ export interface ExportServices {
   renderer: () => Promise<ExportRenderer>;
   now: () => Date;
   directory: string;
+  /** Receives non-fatal automatic export errors (for example, a disk failure after Submit). */
+  onError?: (error: unknown) => void;
 }
 
 export interface ExportRequest {

@@ -3,10 +3,13 @@ import {
   DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
-import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
+import {
+  ReviewStoreError, type BackupStep, type ReviewStore, type StoredDecisionOperation,
+} from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
-import { buildExport, ExportError, writeExport, type ExportServices } from "../export/export.js";
+import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
+import { buildExport, ExportError, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
@@ -20,7 +23,7 @@ const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
-  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask",
+  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask", "backup-status",
 ] as const;
 
 type ReviewAction = typeof actions[number];
@@ -140,7 +143,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -264,12 +267,11 @@ async function dispatch(
   }
   if (route === "write-export") {
     const body = await readJson(request);
-    const built = await buildExport(store, exports.renderer, {
+    const { revision, directory, files, paths } = (await exportAndNotify(store, exports, {
       reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
       revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
-    }, exports.now);
-    const { directory, paths } = await writeExport(built, exports.directory);
-    return sendJson(response, 200, { revision: built.revision, directory, files: built.files, paths }, headers);
+    }, { serializePublish: (task) => serializedExport(store, reviewId, task) }))!;
+    return sendJson(response, 200, { revision, directory, files, paths }, headers);
   }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
@@ -302,34 +304,65 @@ async function dispatch(
     case "replies":
       return sendJson(response, 201, await store.reply(reviewId, revision,
         text(body.itemId, "itemId"), text(body.text, "text")), headers);
+    case "backup-status": {
+      const step = text(body.step, "step");
+      const note = body.note == null ? undefined : text(body.note, "note");
+      const backupUrl = body.url == null ? undefined : text(body.url, "url");
+      const exportSequence = body.exportSequence == null ? undefined : integer(body.exportSequence, "exportSequence");
+      const status = await store.recordBackupStatus(reviewId, revision, step as BackupStep, { note, url: backupUrl, exportSequence });
+      return sendJson(response, 200, { reviewId, ...status }, headers);
+    }
     case "get":
     case "events":
       throw notFound();
-    case "recheck": return serialized(reviewId, async () => {
+    case "recheck": return serialized(store, reviewId, async () => {
       const { freshness, items } = await recheck(store, host, reviewId, revision, shutdown, true);
       const result = await store.applyDecision(reviewId, revision, { type: "recheck", freshness });
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
     });
-    case "submit": return serialized(reviewId, async () => {
-      const seen = body.seenStale;
-      if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
-        throw invalidRequest("Expected seenStale to be a list of item IDs");
-      }
-      // Older callers submit directly. The web sheet confirms every stale item before closing the review.
-      const checking = recheck(store, host, reviewId, revision, shutdown);
-      const checked = await (seen === undefined ? checking.catch(() => null) : checking);
-      const seenIds = new Set(seen);
-      const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
-      const result = await store.applyDecision(reviewId, revision, {
-        ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+    case "submit": {
+      const committed = await serialized(store, reviewId, async () => {
+        const seen = body.seenStale;
+        if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
+          throw invalidRequest("Expected seenStale to be a list of item IDs");
+        }
+        // Older callers submit directly. The web sheet confirms every stale item before closing the review.
+        const checking = recheck(store, host, reviewId, revision, shutdown);
+        const checked = await (seen === undefined ? checking.catch(() => null) : checking);
+        const seenIds = new Set(seen);
+        const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
+        const result = await store.applyDecision(reviewId, revision, {
+          ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+        });
+        if (!result.ok) throw reviewError(result.reason);
+        return { checked, unseenStale, result };
       });
-      if (!result.ok) throw reviewError(result.reason);
-      const answer = { ...result.decisions, cursor: result.cursor };
-      return sendJson(response, 200, checked
-        ? { ...answer, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+      if (!committed.unseenStale && committed.result.decisions.state === "submitted") {
+        const { latestSubmitExports } = storeQueues(store);
+        const submitKey = `${reviewId}\0${revision}`;
+        const submitSequence = committed.result.cursor;
+        const tracker = latestSubmitExports.get(submitKey) ?? { latest: 0, active: 0 };
+        if (submitSequence > tracker.latest) tracker.latest = submitSequence;
+        tracker.active += 1;
+        latestSubmitExports.set(submitKey, tracker);
+        try {
+          await exportOnSubmit(store, exports, reviewId, revision, committed.result.decisions, {
+            sourceSubmitSequence: submitSequence,
+            serializePublish: (task) => serializedExport(store, reviewId, task),
+            isSuperseded: () => tracker.latest > submitSequence,
+          });
+        } finally {
+          tracker.active -= 1;
+          if (tracker.active === 0 && latestSubmitExports.get(submitKey) === tracker) latestSubmitExports.delete(submitKey);
+        }
+      }
+      // Return the committed Submit snapshot's cursor so a concurrent reopen cannot be masked by the later export_ready event.
+      const answer = { ...committed.result.decisions, cursor: committed.result.cursor };
+      return sendJson(response, 200, committed.checked
+        ? { ...answer, basisCheck: { newlyStale: committed.checked.newlyStale, items: committed.checked.items } }
         : answer, headers);
-    });
+    }
     default: {
       const result = await store.applyDecision(reviewId, revision, operation(route, body));
       if (!result.ok) throw reviewError(result.reason);
@@ -370,13 +403,37 @@ async function recheck(
   return { freshness, newlyStale, stale, items };
 }
 
-const queues = new Map<string, Promise<unknown>>();
+interface StoreQueueState {
+  readonly queues: Map<string, Promise<unknown>>;
+  readonly exportQueues: Map<string, Promise<unknown>>;
+  readonly latestSubmitExports: Map<string, { latest: number; active: number }>;
+}
+
+const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
+
+function storeQueues(store: ReviewStore): StoreQueueState {
+  let state = queuesByStore.get(store);
+  if (!state) {
+    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map() };
+    queuesByStore.set(store, state);
+  }
+  return state;
+}
+
+function runQueued<T>(map: Map<string, Promise<unknown>>, key: string, task: () => Promise<T>): Promise<T> {
+  const run = (map.get(key) ?? Promise.resolve()).catch(() => undefined).then(task);
+  const tail = run.catch(() => undefined);
+  map.set(key, tail);
+  void tail.then(() => { if (map.get(key) === tail) map.delete(key); });
+  return run;
+}
 
 /** One freshness check at a time per review, from the first fetch to the stored result. */
-function serialized<T>(reviewId: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(reviewId) ?? Promise.resolve()).catch(() => undefined).then(task);
-  const tail = run.catch(() => undefined);
-  queues.set(reviewId, tail);
-  void tail.then(() => { if (queues.get(reviewId) === tail) queues.delete(reviewId); });
-  return run;
+function serialized<T>(store: ReviewStore, reviewId: string, task: () => Promise<T>): Promise<T> {
+  return runQueued(storeQueues(store).queues, reviewId, task);
+}
+
+/** Serializes export file publication per review so overlapping exports never interleave renames or publish out of order. */
+function serializedExport<T>(store: ReviewStore, reviewId: string, task: () => Promise<T>): Promise<T> {
+  return runQueued(storeQueues(store).exportQueues, reviewId, task);
 }

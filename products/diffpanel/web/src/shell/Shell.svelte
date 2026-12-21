@@ -178,13 +178,54 @@
       shown.submittedAt === checked.submittedAt && matchesStale(shown.stale, checked.stale);
   }
 
+  function refreshPinnedExport(target: Active, pinnedRevision: number) {
+    void client.getReview(target.reviewId, pinnedRevision).then((updated) => {
+      if (!target.closed && updated && exporting &&
+        updated.request.reviewId === target.reviewId &&
+        updated.request.revision === pinnedRevision &&
+        exporting.review.request.reviewId === target.reviewId &&
+        exporting.review.request.revision === pinnedRevision &&
+        updated.cursor >= exporting.review.cursor) {
+        exporting = {
+          ...exporting,
+          review: {
+            ...exporting.review,
+            backup: updated.backup,
+            lastExport: updated.lastExport,
+            exports: updated.exports,
+            cursor: updated.cursor,
+          },
+        };
+      }
+    }).catch(() => undefined);
+  }
+
   /** Shows a snapshot, dropping details and unchecked reasons that belong to a different one. */
   function showSnapshot(latest: StoredReview | null) {
     if (!review || !latest || !matchesBasisSnapshot(latest.decisions, review.decisions)) {
       basisCheck = undefined;
       basisError = undefined;
     }
+    const previous = review;
     review = latest;
+    if (latest && exporting && exporting.review.request.reviewId === latest.request.reviewId) {
+      if (latest.request.revision === exporting.review.request.revision) {
+        if (latest.cursor >= exporting.review.cursor) {
+          exporting = {
+            ...exporting,
+            review: {
+              ...exporting.review,
+              backup: latest.backup,
+              lastExport: latest.lastExport,
+              exports: latest.exports,
+              cursor: latest.cursor,
+            },
+          };
+        }
+      } else if (previous?.request.revision === exporting.review.request.revision && active) {
+        refreshPinnedExport(active, exporting.review.request.revision);
+      }
+    }
   }
 
   /** Gives a guarded Submit's check precedence over an in-flight re-check of the same snapshot. */
@@ -296,6 +337,13 @@
       onevent(event) {
         if (!target.retryingOlderSnapshot) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
+        const pinned = exporting;
+        if (pinned &&
+          (event.kind === "backup_status" || event.kind === "export_ready") &&
+          event.revision === pinned.review.request.revision &&
+          pinned.review.request.revision !== review?.request.revision) {
+          refreshPinnedExport(target, pinned.review.request.revision);
+        }
       },
       onstatus(status) {
         if (target.closed) return;
@@ -569,6 +617,10 @@
         stream = "connecting";
       } else {
         reload();
+        if (exporting && exporting.review.request.reviewId === active.reviewId &&
+          exporting.review.request.revision !== review?.request.revision) {
+          refreshPinnedExport(active, exporting.review.request.revision);
+        }
         void loadList();
       }
     };
@@ -673,7 +725,16 @@
               onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}
           {#if exporting && client.writeExport}
-            <ExportSheet review={exporting.review} client={{ writeExport: client.writeExport.bind(client) }} reportId={exporting.reportId} initial={exporting.initial} onclose={closeExport} />
+            <ExportSheet
+              review={exporting.review}
+              client={{ writeExport: client.writeExport.bind(client) }}
+              reportId={exporting.reportId}
+              initial={exporting.initial}
+              backup={shown.request.revision === exporting.review.request.revision ? (shown.backup ?? null) : (exporting.review.backup ?? null)}
+              lastExport={shown.request.revision === exporting.review.request.revision ? (shown.lastExport ?? null) : (exporting.review.lastExport ?? null)}
+              exports={shown.request.revision === exporting.review.request.revision ? shown.exports : exporting.review.exports}
+              onclose={closeExport}
+            />
           {/if}
           {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
         </div>
