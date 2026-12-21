@@ -12,6 +12,7 @@ import {
 } from "@iterbar/core";
 import { removeFile, syncDirectory, temporaryPath, writeNewFile } from "../store/files.js";
 import { openFeedbackStore } from "../store/index.js";
+import { UpdateAnnouncement } from "./announcement.js";
 import { ControlPages, ControlRunLog } from "./controls.js";
 import { EventHub } from "./events.js";
 import { toHttpError } from "./http.js";
@@ -76,6 +77,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     assertHeld: () => store.assertHeld(),
   });
   const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
+  const announcement = new UpdateAnnouncement({
+    ...(options.now ? { now: options.now } : {}),
+    onChange: (current) => events.publish({ schemaVersion: SCHEMA_VERSION, type: "update.announced", announcement: current }),
+  });
 
   return startOwnedLocalDaemon({
     name: "iterbar",
@@ -93,12 +98,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     onError: options.onError,
     // Run-log writes finish before the store lock is released.
     onClose: async () => {
+      announcement.close();
       await controlRuns.close();
       await store.close();
     },
     routes: {
       match: matchRoute,
-      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns }),
+      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns, announcement }),
     },
     upgrade: {
       readToken: (request) => tokenFromWebSocketProtocols(request.headers["sec-websocket-protocol"]),
