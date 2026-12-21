@@ -1,10 +1,12 @@
 import { access, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import Database from "better-sqlite3";
-import { hashReviewSnapshot, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
+import { hashReviewSnapshot, type ReviewDecisionItem, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReviewStore, type StoredDecisionOperation } from "./index.js";
+import { AssetStore } from "../assets/asset-store.js";
+import { ReviewStore, ReviewStoreError, type StoredDecisionOperation } from "./index.js";
 
 const reviewId = "release-checklist";
 const time = "2026-04-01T09:30:00Z";
@@ -396,5 +398,108 @@ describe("ReviewStore", () => {
     await expect(db.listEvents(reviewId, -1)).rejects.toMatchObject({ code: "invalid-input" });
     expect(await db.listEvents(reviewId)).toEqual([]);
     await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  function tinyPng(red: number): Buffer {
+    const chunk = (name: string, data: Buffer): Buffer => {
+      const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(data.length);
+      const tail = Buffer.alloc(4);
+      tail.writeUInt32BE(crc32(body));
+      return Buffer.concat([head, body, tail]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(1, 0);
+    header.writeUInt32BE(1, 4);
+    header.set([8, 2, 0, 0, 0], 8);
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
+    ]);
+  }
+
+  function requestWithScreenshots(shots: Array<{ id: string; before: string | null; after: string | null }>, revision = 1): ReviewRequest {
+    const decision = item("docs") as ReviewDecisionItem;
+    return request(revision, [{
+      ...decision,
+      evidence: [{
+        type: "screenshots",
+        id: "ui-diff",
+        title: "Before and after",
+        for: { items: ["hunk-1"] },
+        shots: shots.map(({ id, before, after }) => ({
+          id,
+          label: `Shot ${id}`,
+          viewport: { width: 1280, height: 800 },
+          before,
+          after,
+        })),
+      }],
+    }]);
+  }
+
+  it("refuses to publish when one or more screenshot refs are missing, naming every JSON path", async () => {
+    const db = await reopen();
+    const missingA = `sha256:${"a".repeat(64)}`;
+    const missingB = `sha256:${"b".repeat(64)}`;
+
+    const single = await db.publish(requestWithScreenshots([{ id: "one", before: missingA, after: null }])).catch((error: unknown) => error);
+    expect(single).toBeInstanceOf(ReviewStoreError);
+    expect(single).toMatchObject({
+      code: "asset_missing",
+      paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
+    expect(await db.getReview(reviewId)).toBeNull();
+    // Refusing a publish with no assets library leaves assets.sqlite uncreated.
+    await expect(access(join(home, "assets.sqlite"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const assets = await AssetStore.open(home);
+    let storedRef: string;
+    try {
+      storedRef = (await assets.addBytes(tinyPng(10))).asset.ref;
+    } finally {
+      assets.close();
+    }
+
+    const both = await db.publish(requestWithScreenshots([
+      { id: "first", before: storedRef, after: missingA },
+      { id: "second", before: missingB, after: storedRef },
+    ])).catch((error: unknown) => error);
+    expect(both).toBeInstanceOf(ReviewStoreError);
+    expect(both).toMatchObject({
+      code: "asset_missing",
+      paths: [
+        "$.items[0].evidence[0].shots[0].after",
+        "$.items[0].evidence[0].shots[1].before",
+      ],
+    });
+    expect(await db.getReview(reviewId)).toBeNull();
+  });
+
+  it("publishes when every screenshot ref is in the library, and never rechecks on reads", async () => {
+    const db = await reopen();
+    const assets = await AssetStore.open(home);
+    let beforeRef: string;
+    let afterRef: string;
+    try {
+      beforeRef = (await assets.addBytes(tinyPng(20))).asset.ref;
+      afterRef = (await assets.addBytes(tinyPng(30))).asset.ref;
+    } finally {
+      assets.close();
+    }
+
+    const published = await db.publish(requestWithScreenshots([{ id: "desktop", before: beforeRef, after: afterRef }]));
+    expect(published).toMatchObject({ reviewId, revision: 1 });
+
+    // Even if an image is later removed from the asset store, reads still succeed.
+    const cleanup = await AssetStore.open(home);
+    try {
+      await cleanup.remove(beforeRef);
+    } finally {
+      cleanup.close();
+    }
+    expect((await db.getReview(reviewId))?.request.reviewId).toBe(reviewId);
+    expect(await db.listReviews()).toHaveLength(1);
   });
 });

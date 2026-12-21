@@ -290,14 +290,17 @@ export class DaemonClient {
         response = await this.#send(await this.#start(), method, path, json);
         if (!response) throw new DiffpanelToolError("daemon_unavailable", "The Diffpanel daemon stopped answering. Run `diffpanel serve` and call the tool again.");
       }
-      const { code, message } = (response.body as { error?: { code?: unknown; message?: unknown } } | null)?.error ?? {};
+      const errorBody = (response.body as { error?: { code?: unknown; message?: unknown; paths?: unknown } } | null)?.error;
+      const { code, message, paths } = errorBody ?? {};
       // A daemon that is opening its store has not seen the request; wait for it.
       if (response.status === 503 && code === "starting" && Date.now() < deadline) {
         await sleep(POLL_MS);
         continue;
       }
       if (response.status >= 400) {
-        throw new DiffpanelToolError(code as string, typeof message === "string" ? message : `The daemon answered HTTP ${response.status}.`, { status: response.status });
+        const details: Record<string, unknown> = { status: response.status };
+        if (Array.isArray(paths) && paths.every((entry) => typeof entry === "string")) details.paths = paths;
+        throw new DiffpanelToolError(code as string, typeof message === "string" ? message : `The daemon answered HTTP ${response.status}.`, details);
       }
       return response.body;
     }

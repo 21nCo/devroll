@@ -1,9 +1,12 @@
 import { access, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { CapturedReview } from "@diffpanel/git";
+import { AssetStore } from "./assets/asset-store.js";
+import { MissingAssetError } from "./missing-assets.js";
 import { DiffpanelStore } from "./store.js";
 
 const temporaryDirectories: string[] = [];
@@ -622,5 +625,69 @@ describe("DiffpanelStore", () => {
       expect(maintainer.lastRecoveryReport?.removedOrphanRunIds).toContain("active-external-writer");
       await expect(access(orphan)).rejects.toThrow();
     } finally { maintainer.close(); }
+  });
+
+  it("refuses chapter visuals with missing refs and publishes once they are stored", async () => {
+    const chunk = (name: string, data: Buffer): Buffer => {
+      const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(data.length);
+      const tail = Buffer.alloc(4);
+      tail.writeUInt32BE(crc32(body));
+      return Buffer.concat([head, body, tail]);
+    };
+    const tinyPng = (red: number): Buffer => {
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(1, 0);
+      header.writeUInt32BE(1, 4);
+      header.set([8, 2, 0, 0, 0], 8);
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
+      ]);
+    };
+
+    const home = await mkdtemp(join(tmpdir(), "diffpanel-chapter-assets-"));
+    temporaryDirectories.push(home);
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      const missingBefore = `sha256:${"c".repeat(64)}`;
+      const missingAfter = `sha256:${"d".repeat(64)}`;
+      const withVisuals = (before: string | null, after: string | null) => ({
+        ...generatedReview(receipt.runId),
+        chapters: [{
+          ...generatedReview(receipt.runId).chapters[0]!,
+          visuals: [{
+            type: "screenshots" as const,
+            id: "chapter-ui",
+            title: "Chapter screenshots",
+            for: { items: ["item-1"] },
+            shots: [{ id: "main", label: "Main", viewport: { width: 800, height: 600 }, before, after }],
+          }],
+        }],
+      });
+
+      const err = await store.publish(receipt.runId, withVisuals(missingBefore, missingAfter)).catch((error: unknown) => error);
+      expect(err).toBeInstanceOf(MissingAssetError);
+      expect(err).toMatchObject({
+        code: "asset_missing",
+        paths: ["$.chapters[0].visuals[0].shots[0].before", "$.chapters[0].visuals[0].shots[0].after"],
+      });
+      expect(store.listRuns(undefined, true).find((run) => run.runId === receipt.runId)?.status).toBe("prepared");
+
+      const assets = await AssetStore.open(home);
+      let beforeRef: string;
+      let afterRef: string;
+      try {
+        beforeRef = (await assets.addBytes(tinyPng(40))).asset.ref;
+        afterRef = (await assets.addBytes(tinyPng(50))).asset.ref;
+      } finally {
+        assets.close();
+      }
+
+      const published = await store.publish(receipt.runId, withVisuals(beforeRef, afterRef));
+      expect(published.chapters[0]?.visuals?.[0]?.shots[0]).toMatchObject({ before: beforeRef, after: afterRef });
+    } finally { store.close(); }
   });
 });

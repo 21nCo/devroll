@@ -1,14 +1,17 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { crc32, deflateSync } from "node:zlib";
+import { MAX_ASSET_BYTES } from "@diffpanel/storage";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runAssetsAdd } from "../assets/assets-command.js";
 import { startReviewDaemon } from "../serve/index.js";
 import { createDiffpanelMcpServer } from "./server.js";
 
@@ -95,10 +98,10 @@ describe("Diffpanel MCP tools", () => {
 
   const publish = (revision = 1, summary?: string) => ok("publish_review", { request: fixture(revision, summary) });
 
-  it("lists its seven tools", async () => {
+  it("lists its eight tools", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
-      ["get_decisions", "list_reviews", "mark_applied", "mark_working", "publish_review", "reply", "wait_for_decisions"]);
+      ["add_assets", "get_decisions", "list_reviews", "mark_applied", "mark_working", "publish_review", "reply", "wait_for_decisions"]);
   });
 
   it("publishes a review, lists it and reads its open decisions", async () => {
@@ -269,6 +272,189 @@ describe("Diffpanel MCP tools", () => {
     await publish();
     expect(await errorOf("reply", { reviewId, itemId: "north", text: "Hi" })).toMatchObject({ code: "unknown_item" });
     expect(await errorOf("mark_applied", { reviewId, itemId: "north" })).toMatchObject({ code: "unknown_item" });
+  });
+
+  describe("add_assets and asset_missing publish check", () => {
+    function tinyPng(red: number): Buffer {
+      const chunk = (name: string, data: Buffer): Buffer => {
+        const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(data.length);
+        const tail = Buffer.alloc(4);
+        tail.writeUInt32BE(crc32(body));
+        return Buffer.concat([head, body, tail]);
+      };
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(1, 0);
+      header.writeUInt32BE(1, 4);
+      header.set([8, 2, 0, 0, 0], 8);
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
+      ]);
+    }
+
+    function requestWithShots(shots: Array<{ id: string; before: string | null; after: string | null }>, revision = 1): ReviewRequest {
+      const req = fixture(revision);
+      const first = req.items[0]!;
+      return {
+        ...req,
+        items: [{
+          ...first,
+          evidence: [{
+            type: "screenshots",
+            id: "ui-shots",
+            title: "Panel before and after",
+            for: { items: ["hunk-1"] },
+            shots: shots.map(({ id, before, after }) => ({
+              id, label: `Shot ${id}`, viewport: { width: 1280, height: 800 }, before, after,
+            })),
+          }],
+        }, ...req.items.slice(1)],
+      };
+    }
+
+    it("adds images by path and base64 in the same record shape as the CLI, and dedupes across both", async () => {
+      const bytesA = tinyPng(1);
+      const bytesB = tinyPng(2);
+      const filePath = join(home, "before.png");
+      await writeFile(filePath, bytesA);
+      const resolvedPath = await realpath(filePath);
+
+      const cliHome = await mkdtemp(join(tmpdir(), "diffpanel-cli-compare-"));
+      try {
+        const cliResult = JSON.parse((await runAssetsAdd([filePath], { json: true }, { home: cliHome })).stdout) as Body;
+        const mcpByPath = await ok("add_assets", { files: [{ path: filePath }] });
+        expect(mcpByPath).toEqual({
+          added: [{
+            path: resolvedPath,
+            created: true,
+            asset: {
+              ...cliResult.added[0].asset,
+              createdAt: expect.any(String),
+            },
+          }],
+          failed: [],
+        });
+
+        // Re-adding the same bytes over base64 dedupes and returns the identical stored AssetRecord.
+        const mcpByBase64 = await ok("add_assets", {
+          files: [
+            { name: "before-copy.png", base64: bytesA.toString("base64") },
+            { name: "after.png", base64: `${bytesB.toString("base64").slice(0, 12)}\r\n${bytesB.toString("base64").slice(12)}` },
+          ],
+        });
+        expect(mcpByBase64).toEqual({
+          added: [
+            { name: "before-copy.png", created: false, asset: mcpByPath.added[0].asset },
+            {
+              name: "after.png",
+              created: true,
+              asset: {
+                ref: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+                type: "image/png",
+                bytes: bytesB.length,
+                width: 1,
+                height: 1,
+                createdAt: expect.any(String),
+              },
+            },
+          ],
+          failed: [],
+        });
+      } finally {
+        await rm(cliHome, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects an oversize base64 call (single image or combined) without storing anything", async () => {
+      const oversizeSingle = Buffer.alloc(MAX_ASSET_BYTES + 1).toString("base64");
+      const singleError = await errorOf("add_assets", { files: [{ name: "huge.png", base64: oversizeSingle }] });
+      expect(singleError).toMatchObject({
+        code: "too_large",
+        limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: MAX_ASSET_BYTES + 1 },
+      });
+
+      const sixMb = Buffer.alloc(6 * 1024 * 1024).toString("base64");
+      const combinedError = await errorOf("add_assets", {
+        files: [{ name: "part-1.png", base64: sixMb }, { name: "part-2.png", base64: sixMb }],
+      });
+      expect(combinedError).toMatchObject({
+        code: "too_large",
+        limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: 12 * 1024 * 1024 },
+      });
+    });
+
+    it("checks a large base64 payload under the limit as an image, not as an internal error", async () => {
+      const nineMb = Buffer.alloc(9 * 1024 * 1024).toString("base64");
+      const error = await errorOf("add_assets", { files: [{ name: "blank.bin", base64: nineMb }] });
+      expect(error.code).not.toBe("internal");
+      expect(error).toMatchObject({ added: [], failed: [{ name: "blank.bin" }] });
+      expect(unexpected).toEqual([]);
+    });
+
+    it("rejects invalid base64, SVG and missing paths with structured errors", async () => {
+      const badBase64 = await errorOf("add_assets", { files: [{ name: "bad.png", base64: "not-valid!base64" }] });
+      expect(badBase64).toMatchObject({
+        code: "invalid_base64",
+        added: [],
+        failed: [{ name: "bad.png", error: { code: "invalid_base64" } }],
+      });
+
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString("base64");
+      const svgError = await errorOf("add_assets", { files: [{ name: "logo.svg", base64: svg }] });
+      expect(svgError).toMatchObject({
+        code: "svg",
+        added: [],
+        failed: [{ name: "logo.svg", error: { code: "svg" } }],
+      });
+
+      const missing = await errorOf("add_assets", { files: [{ path: join(home, "absent.png") }] });
+      expect(missing).toMatchObject({
+        code: "ENOENT",
+        added: [],
+        failed: [{ path: join(home, "absent.png"), error: { code: "ENOENT" } }],
+      });
+    });
+
+    it("refuses publish_review with asset_missing and missing JSON paths, then succeeds once added", async () => {
+      const missingA = `sha256:${"1".repeat(64)}`;
+      const missingB = `sha256:${"2".repeat(64)}`;
+
+      const single = await errorOf("publish_review", {
+        request: requestWithShots([{ id: "one", before: missingA, after: null }]),
+      });
+      expect(single).toMatchObject({
+        code: "asset_missing",
+        paths: ["$.items[0].evidence[0].shots[0].before"],
+      });
+
+      const both = await errorOf("publish_review", {
+        request: requestWithShots([{ id: "pair", before: missingA, after: missingB }]),
+      });
+      expect(both).toMatchObject({
+        code: "asset_missing",
+        paths: [
+          "$.items[0].evidence[0].shots[0].before",
+          "$.items[0].evidence[0].shots[0].after",
+        ],
+      });
+
+      const added = await ok("add_assets", {
+        files: [
+          { name: "before.png", base64: tinyPng(10).toString("base64") },
+          { name: "after.png", base64: tinyPng(20).toString("base64") },
+        ],
+      });
+      const published = await ok("publish_review", {
+        request: requestWithShots([{
+          id: "pair",
+          before: added.added[0].asset.ref,
+          after: added.added[1].asset.ref,
+        }]),
+      });
+      expect(published).toMatchObject({ reviewId, revision: 1 });
+    });
   });
 
   describe("without a running daemon", () => {

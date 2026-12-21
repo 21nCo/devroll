@@ -11,6 +11,7 @@ import {
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
 import { defaultDiffpanelHome } from "../paths.js";
+import { findMissingAssetPaths, screenshotRefsInRequest } from "../missing-assets.js";
 import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
 export type StoredDecisionOperation = Exclude<ReviewDecisionOperation, { type: "carry-over" }>;
@@ -130,12 +131,20 @@ export interface AutoArchiveResult {
 }
 
 type ReviewStoreErrorCode = "invalid-input" | "review-not-found" | "invalid-revision" | "revision-conflict" |
-  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict" | "series-not-found";
+  "review-submitted" | "unknown-item" | "stale-decision" | "series-instance-conflict" | "series-not-found" |
+  "asset_missing";
+
+export interface ReviewStoreErrorDetails {
+  readonly paths?: readonly string[];
+}
 
 export class ReviewStoreError extends Error {
-  constructor(readonly code: ReviewStoreErrorCode, message: string = code) {
+  readonly paths?: readonly string[];
+
+  constructor(readonly code: ReviewStoreErrorCode, message: string = code, details?: ReviewStoreErrorDetails) {
     super(message);
     this.name = "ReviewStoreError";
+    if (details?.paths) this.paths = details.paths;
   }
 }
 
@@ -371,11 +380,17 @@ function restoreReviews(tx: TransactionAdapter, where: WhereClause[]): Promise<n
 
 /** Local review library. The daemon owns writes and drains pending operations before closing it. */
 export class ReviewStore {
-  private constructor(readonly databasePath: string, private readonly db: Adapter, private readonly database: Database.Database) {}
+  private constructor(
+    readonly home: string,
+    readonly databasePath: string,
+    private readonly db: Adapter,
+    private readonly database: Database.Database,
+  ) {}
 
   static async open(home = defaultDiffpanelHome()): Promise<ReviewStore> {
     await mkdir(home, { recursive: true, mode: 0o700 });
-    const databasePath = join(await realpath(home), "reviews.sqlite");
+    const resolvedHome = await realpath(home);
+    const databasePath = join(resolvedHome, "reviews.sqlite");
     const [{ kyselyAdapter }, { wrapWithSchema }, { Kysely, SqliteDialect }] = await Promise.all([
       import("@superfunctions/db/adapters"), import("@superfunctions/db/schema"), import("kysely"),
     ]);
@@ -384,7 +399,7 @@ export class ReviewStore {
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
       initializeReviewSchema(database);
-      return new ReviewStore(databasePath, db, database);
+      return new ReviewStore(resolvedHome, databasePath, db, database);
     } catch (error) {
       await db.close();
       // The adapter closes the handle only once it has used it.
@@ -409,6 +424,10 @@ export class ReviewStore {
     requireWellFormedText(reviewId, "Review ID");
     requireWellFormedText(request.title, "Review title");
     for (const item of request.items) requireWellFormedText(item.id, "Item ID");
+    const missing = await findMissingAssetPaths(this.home, screenshotRefsInRequest(request));
+    if (missing.length > 0) {
+      throw new ReviewStoreError("asset_missing", `Missing library assets: ${missing.join(", ")}`, { paths: missing });
+    }
     const snapshot = await hashReviewSnapshot(request);
     const receipt = { reviewId, revision, snapshot };
     return this.db.transaction(async (tx) => {
