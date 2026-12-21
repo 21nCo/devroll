@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diffpanel Report"
+  short_description: "Publish a routine's report to Diffpanel in its series and Monday bundle"
+  default_prompt: "Use $diffpanel-report to publish this routine's report as a Diffpanel report item in its series."
