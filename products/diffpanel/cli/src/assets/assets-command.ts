@@ -1,4 +1,4 @@
-import { access } from "node:fs/promises";
+import { access, readFile, readdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AssetError, AssetStore, defaultDiffpanelHome, type AddAssetResult, type AssetRecord, type AssetStoreHooks } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
@@ -52,7 +52,8 @@ export async function runAssetsAdd(files: string[], options: { json?: boolean },
   const failed: FailedFile[] = [];
   await withStore(dependencies, async (store) => {
     for (const file of files) {
-      const path = resolve(file);
+      // Through the filesystem, so `link/../shot.png` names the file the system opens, not one next to the link's folder.
+      const path = await realpath(file).catch(() => resolve(file));
       try {
         const result: AddAssetResult = await store.addFile(path);
         added.push({ path, created: result.created, asset: result.asset });
@@ -92,22 +93,21 @@ export async function runAssetsShow(ref: string, options: { json?: boolean }, de
  * record, and the next `gc` removes those once they are as old.
  */
 export async function runAssetsGc(options: { json?: boolean }, dependencies: AssetsDependencies = {}): Promise<AssetsOutput> {
-  const home = dependencies.home ?? defaultDiffpanelHome();
   const now = (dependencies.now ?? (() => new Date()))();
   const cutoff = new Date(now.getTime() - GC_MIN_AGE_DAYS * DAY_MS);
-  // Read first: if the reviews cannot be read, nothing is removed.
-  const referenced = await (dependencies.referencedRefs ?? readReferencedRefs)(home);
   const result = await withStore(dependencies, async (store): Promise<GcResult> => {
+    // Read first, from the folder the image store resolved: if the reviews cannot be read, nothing is removed.
+    const referenced = await (dependencies.referencedRefs ?? readReferencedRefs)(store.home);
     const removed: AssetRecord[] = [];
     let kept = 0;
     for (const asset of store.list()) {
-      if (referenced.has(asset.ref) || !(Date.parse(asset.createdAt) < cutoff.getTime())) {
+      if (referenced.has(asset.ref) || !((await store.lastAddedAt(asset.ref)).getTime() < cutoff.getTime())) {
         kept += 1;
       } else if (await store.remove(asset.ref)) {
         removed.push(asset);
       }
     }
-    return { removed, removedFiles: await store.removeUnrecordedFiles(cutoff), kept };
+    return { removed, removedFiles: await store.removeUnrecordedFiles(cutoff, referenced), kept };
   });
   const text = `Removed ${result.removed.length} images and ${result.removedFiles.length} leftover files; kept ${result.kept}.\n`;
   return { stdout: options.json ? json(result) : text, stderr: "", failed: false };
@@ -122,20 +122,49 @@ async function withStore<T>(dependencies: AssetsDependencies, use: (store: Asset
   }
 }
 
-/** The refs the review library names; none when there is no review library (it is not made here). */
+/**
+ * The refs that reviews name: those in the review library (every revision of every review) and those in the review
+ * files that `diffpanel publish` writes for prepared runs. None when there are none (nothing is made here). A file
+ * that cannot be read is an error, so nothing is removed on a guess.
+ */
 async function readReferencedRefs(home: string): Promise<Set<string>> {
+  const refs = new Set<string>();
+  if (await exists(join(home, "reviews.sqlite"))) {
+    const library = await ReviewStore.open(home);
+    try {
+      for (const ref of library.referencedImageRefs()) refs.add(ref);
+    } finally {
+      await library.close();
+    }
+  }
+  const runs = join(home, "runs");
+  for (const run of await listFolder(runs)) {
+    const text = await readFile(join(runs, run, "review.json"), "utf8").catch(ignoreMissing);
+    for (const match of text?.matchAll(/sha256:[0-9a-f]{64}/g) ?? []) refs.add(match[0]);
+  }
+  return refs;
+}
+
+async function exists(path: string): Promise<boolean> {
   try {
-    await access(join(home, "reviews.sqlite"));
+    await access(path);
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  const reviews = await ReviewStore.open(home);
-  try {
-    return reviews.referencedImageRefs();
-  } finally {
-    await reviews.close();
-  }
+}
+
+async function listFolder(path: string): Promise<string[]> {
+  return readdir(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw error;
+  });
+}
+
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+  throw error;
 }
 
 function describeFailure(error: unknown): FailedFile["error"] {

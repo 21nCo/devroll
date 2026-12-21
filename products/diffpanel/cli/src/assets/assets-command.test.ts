@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, realpath, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -55,7 +56,7 @@ const storedFiles = async () => {
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "diffpanel-assets-home-"));
-  folder = await mkdtemp(join(tmpdir(), "diffpanel-assets-files-"));
+  folder = await realpath(await mkdtemp(join(tmpdir(), "diffpanel-assets-files-")));
 });
 
 afterEach(async () => {
@@ -101,6 +102,21 @@ describe("diffpanel assets add", () => {
       path: oversize,
       error: { code: "too-large", message: expect.stringContaining("the limit is"), limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: MAX_ASSET_BYTES + 1 } },
     }]);
+  });
+
+  it("reads the file the system opens for a path through a link and ..", async () => {
+    const real = await mkdtemp(join(tmpdir(), "diffpanel-assets-real-"));
+    try {
+      await mkdir(join(real, "inner"));
+      await writeFile(join(real, "shot.png"), png(1));
+      await writeFile(join(folder, "shot.png"), png(2));
+      await symlink(join(real, "inner"), join(folder, "link"));
+      const { stdout } = await runAssetsAdd([`${folder}/link/../shot.png`], { json: true }, dependencies());
+      expect(JSON.parse(stdout).added[0].asset.ref).toBe(`sha256:${createHash("sha256").update(png(1)).digest("hex")}`);
+      expect(JSON.parse(stdout).added[0].path).toBe(await realpath(join(real, "shot.png")));
+    } finally {
+      await rm(real, { recursive: true, force: true });
+    }
   });
 
   it("fails for a file that is not there", async () => {
@@ -176,6 +192,30 @@ describe("diffpanel assets gc", () => {
     }
     const result = JSON.parse((await runAssetsGc({ json: true }, dependencies(later(8)))).stdout);
     expect(result).toMatchObject({ removed: [unnamed], kept: 1 });
+  });
+
+  it("keeps an image that only a review file written by diffpanel publish names", async () => {
+    const named = await addOne(1);
+    const unnamed = await addOne(2);
+    await mkdir(join(home, "runs", "run-1"), { recursive: true });
+    await writeFile(join(home, "runs", "run-1", "review.json"), JSON.stringify({ chapters: [{ visuals: [{ shots: [{ before: named.ref }] }] }] }));
+    await mkdir(join(home, "runs", "run-2"));
+    const result = JSON.parse((await runAssetsGc({ json: true }, dependencies(later(8)))).stdout);
+    expect(result).toMatchObject({ removed: [unnamed], kept: 1 });
+  });
+
+  it("keeps the file of a referenced image whose record is missing", async () => {
+    const named = await addOne(1);
+    const store = await AssetStore.open(home);
+    try {
+      await store.remove(named.ref);
+      await writeFile(join(store.assetsPath, "sha256", named.ref.slice(7, 9), `${named.ref.slice(7)}.png`), png(1));
+    } finally {
+      store.close();
+    }
+    const result = JSON.parse((await runAssetsGc({ json: true }, dependencies({ ...later(8), referencedRefs: async () => new Set([named.ref]) }))).stdout);
+    expect(result.removedFiles).toEqual([]);
+    expect(await storedFiles()).toHaveLength(1);
   });
 
   it("removes nothing when the reviews cannot be read", async () => {

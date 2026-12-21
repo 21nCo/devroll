@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -458,6 +458,81 @@ describe("assets store", () => {
       const error = await rejection(store.getDiff(before, after));
       expect(error).toMatchObject({ code: "diff-too-large", limit: { name: "maxDiffPixels", max: MAX_DIFF_PIXELS, actual: 25_005_000 } });
       expect(rows("asset_diffs")).toBe(0);
+    });
+  });
+
+  describe("removing", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const fileOf = (ref: string, extension = "png") => join(home, "assets", "sha256", ref.slice(7, 9), `${ref.slice(7)}.${extension}`);
+
+    async function backdate(ref: string, days: number): Promise<void> {
+      const database = new Database(join(home, "assets.sqlite"));
+      try {
+        database.prepare("UPDATE assets SET created_at = ? WHERE ref = ?").run(new Date(Date.now() - days * DAY).toISOString(), ref);
+      } finally {
+        database.close();
+      }
+      const then = new Date(Date.now() - days * DAY);
+      await utimes(fileOf(ref), then, then);
+    }
+
+    it("starts the age of an image again when the same bytes are added again", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      await backdate(asset.ref, 10);
+      expect(Date.now() - (await store.lastAddedAt(asset.ref)).getTime()).toBeGreaterThan(9 * DAY);
+      expect((await store.addBytes(png(2, 2))).created).toBe(false);
+      expect(Date.now() - (await store.lastAddedAt(asset.ref)).getTime()).toBeLessThan(DAY);
+      // The record keeps the date of the first add.
+      expect(Date.now() - Date.parse(store.get(asset.ref)!.createdAt)).toBeGreaterThan(9 * DAY);
+    });
+
+    it("lists images, removes one with its record, diffs and files, and says when there was none", async () => {
+      const one = (await store.addBytes(png(2, 2, [1, 1, 1, 255]))).asset;
+      const two = (await store.addBytes(png(2, 2, [200, 1, 1, 255]))).asset;
+      await store.getDiff(one.ref, two.ref);
+      expect(store.list().map(({ ref }) => ref).sort()).toEqual([one.ref, two.ref].sort());
+      expect(await store.remove(one.ref)).toBe(true);
+      expect(await store.remove(one.ref)).toBe(false);
+      expect(store.list()).toEqual([two]);
+      expect(rows("asset_diffs")).toBe(0);
+      expect(await readdir(join(home, "assets", "sha256", one.ref.slice(7, 9))).catch(() => [])).not.toContain(`${one.ref.slice(7)}.png`);
+    });
+
+    it("sweeps only old regular files that have no record, are not protected and sit where the store puts them", async () => {
+      const { asset } = await store.addBytes(png(2, 2));
+      const hex = (digit: string) => digit.repeat(64);
+      const old = new Date(Date.now() - 10 * DAY);
+      const place = async (path: string, mtime = old) => {
+        await mkdir(join(path, ".."), { recursive: true });
+        await writeFile(path, "x");
+        await utimes(path, mtime, mtime);
+      };
+      const root = join(home, "assets", "sha256");
+      await place(join(root, "aa", `${hex("a")}.png`));                 // unrecorded and old: removed
+      await place(join(root, "bb", `${hex("b")}.png`));                 // protected: kept
+      await place(join(root, "cc", `${hex("c")}.png`), new Date());     // unrecorded but new: kept
+      await place(join(root, "dd", `${hex("e")}.png`));                 // in the wrong folder: kept
+      await place(join(root, "ee", "notes.txt"));                       // not a name of ours: kept
+      const outside = await mkdtemp(join(tmpdir(), "diffpanel-assets-outside-"));
+      try {
+        await writeFile(join(outside, `${hex("f")}.png`), "x");
+        await utimes(join(outside, `${hex("f")}.png`), old, old);
+        await symlink(outside, join(root, "ff"));                       // a linked folder: not followed
+        await place(join(home, "assets", "diffs", "aa", `${hex("a")}-${hex("b")}.png`)); // a mask naming a protected ref: kept
+        await place(join(home, "assets", "diffs", "aa", `${hex("a")}-${hex("c")}.png`)); // a mask with no record: removed
+        expect((await store.removeUnrecordedFiles(new Date(Date.now() - DAY), new Set([`sha256:${hex("b")}`]))).sort()).toEqual([
+          `diffs/aa/${hex("a")}-${hex("c")}.png`, `sha256/aa/${hex("a")}.png`,
+        ]);
+        expect(await readdir(outside)).toEqual([`${hex("f")}.png`]);
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+      expect(store.get(asset.ref)).not.toBeNull();
+      expect(await readdir(join(root, "bb"))).toEqual([`${hex("b")}.png`]);
+      expect(await readdir(join(root, "cc"))).toEqual([`${hex("c")}.png`]);
+      expect(await readdir(join(root, "dd"))).toEqual([`${hex("e")}.png`]);
+      expect(await readdir(join(root, "ee"))).toEqual(["notes.txt"]);
+      expect(await readdir(join(home, "assets", "diffs", "aa"))).toEqual([`${hex("a")}-${hex("b")}.png`]);
     });
   });
 });

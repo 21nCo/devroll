@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, utimes } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
 import { assertDiffable, decodeImage, diffImages } from "./diff.js";
@@ -133,7 +134,10 @@ export class AssetStore {
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
     const existing = this.get(ref);
-    if (existing && (await fileSize(path)) === bytes.length) return { asset: existing, created: false };
+    if (existing && (await fileSize(path)) === bytes.length) {
+      await markAdded(path);
+      return { asset: existing, created: false };
+    }
 
     if ((await fileSize(path)) !== bytes.length) await this.writeAtomically(path, bytes);
     // Also for a file another add just renamed into place: the row must not outlive its directory entry.
@@ -144,6 +148,7 @@ export class AssetStore {
       "INSERT OR IGNORE INTO assets (ref, type, bytes, width, height, created_at) VALUES (@ref, @type, @bytes, @width, @height, @created_at)",
     ).run(record);
     const created = inserted.changes > 0;
+    if (!created) await markAdded(path);
     return { asset: toRecord(this.requireRow(ref)), created };
   }
 
@@ -201,35 +206,43 @@ export class AssetStore {
   }
 
   /**
-   * Deletes image and diff files that have no record and were last written before `before`. A file written since is
-   * left alone: an add or a diff may be about to record it. Returns the names of the files removed.
+   * When the image was last added: the later of its record's date and its file's modification time. An add of bytes the
+   * library already holds sets the file's time, so adding an image again starts its grace period again.
    */
-  async removeUnrecordedFiles(before: Date): Promise<string[]> {
+  async lastAddedAt(ref: string): Promise<Date> {
+    const asset = this.requireAsset(ref);
+    const info = await stat(this.pathFor(ref, asset.type)).catch(() => null);
+    return new Date(Math.max(Date.parse(asset.createdAt) || 0, info?.mtimeMs ?? 0));
+  }
+
+  /**
+   * Deletes image and diff files that have no record and were last written before `before`, except those naming a ref in
+   * `protectedRefs`. A file written since is left alone: an add or a diff may be about to record it. Only regular files
+   * under the folder this store would put them in are considered; a link, or a name this store never gives a file, is
+   * left alone. Returns the names of the files removed.
+   */
+  async removeUnrecordedFiles(before: Date, protectedRefs: ReadonlySet<string> = new Set()): Promise<string[]> {
     const removed: string[] = [];
     for (const kind of ["sha256", "diffs"] as const) {
       const root = join(this.assetsPath, kind);
-      for (const folder of await readDirectory(root)) {
-        for (const name of await readDirectory(join(root, folder))) {
-          const path = join(root, folder, name);
-          if (this.isKept(kind, name)) continue;
+      for (const bucket of await readEntries(root)) {
+        if (!bucket.isDirectory()) continue;
+        for (const entry of await readEntries(join(root, bucket.name))) {
+          const refs = entry.isFile() ? namedRefs(kind, bucket.name, entry.name) : null;
+          if (!refs || refs.some((ref) => protectedRefs.has(ref)) || this.hasRecord(kind, refs)) continue;
+          const path = join(root, bucket.name, entry.name);
           const info = await stat(path).catch(() => null);
           if (!info || info.mtimeMs >= before.getTime()) continue;
           await rm(path, { force: true });
-          removed.push(`${kind}/${folder}/${name}`);
+          removed.push(`${kind}/${bucket.name}/${entry.name}`);
         }
       }
     }
     return removed;
   }
 
-  /** True for a file that has a record, and for a name this store never gives a file (left alone). */
-  private isKept(kind: "sha256" | "diffs", fileName: string): boolean {
-    if (kind === "sha256") {
-      const hex = /^([0-9a-f]{64})\.(?:png|jpg|webp)$/.exec(fileName)?.[1];
-      return hex ? this.get(`sha256:${hex}`) !== null : true;
-    }
-    const match = /^([0-9a-f]{64})-([0-9a-f]{64})\.png$/.exec(fileName);
-    return match ? this.findDiff(`sha256:${match[1]}`, `sha256:${match[2]}`) !== null : true;
+  private hasRecord(kind: "sha256" | "diffs", refs: string[]): boolean {
+    return kind === "sha256" ? this.get(refs[0]!) !== null : this.findDiff(refs[0]!, refs[1]!) !== null;
   }
 
   /** The path of a stored image. */
@@ -374,9 +387,27 @@ function parseRef(ref: string): string {
   return match[1]!;
 }
 
-async function readDirectory(path: string): Promise<string[]> {
+/** Marks an image the library holds as added now. */
+async function markAdded(path: string): Promise<void> {
+  const now = new Date();
+  await utimes(path, now, now).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
+/** The refs a file name stands for, when this store would give a file that name in that folder; otherwise null. */
+function namedRefs(kind: "sha256" | "diffs", bucket: string, fileName: string): string[] | null {
+  if (kind === "sha256") {
+    const hex = /^([0-9a-f]{64})\.(?:png|jpg|webp)$/.exec(fileName)?.[1];
+    return hex && hex.slice(0, 2) === bucket ? [`sha256:${hex}`] : null;
+  }
+  const match = /^([0-9a-f]{64})-([0-9a-f]{64})\.png$/.exec(fileName);
+  return match && match[1]!.slice(0, 2) === bucket ? [`sha256:${match[1]}`, `sha256:${match[2]}`] : null;
+}
+
+async function readEntries(path: string): Promise<Dirent[]> {
   try {
-    return await readdir(path);
+    return await readdir(path, { withFileTypes: true });
   } catch (error) {
     if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
     throw error;
