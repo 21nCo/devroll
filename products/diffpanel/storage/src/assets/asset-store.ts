@@ -45,6 +45,8 @@ export interface AssetDiff {
 export interface AssetStoreHooks {
   /** Test seam: called with the temporary file after it is written and before it is renamed into place. */
   beforeRename?(temporaryPath: string): void | Promise<void>;
+  /** Test seam: called in `remove` after the record is deleted and before its files are. */
+  afterRecordRemoved?(ref: string): void | Promise<void>;
 }
 
 interface AssetRow {
@@ -172,6 +174,62 @@ export class AssetStore {
     parseRef(ref);
     const row = this.database.prepare("SELECT * FROM assets WHERE ref = ?").get(ref) as AssetRow | undefined;
     return row ? toRecord(row) : null;
+  }
+
+  /** Every stored image, oldest first. */
+  list(): AssetRecord[] {
+    return (this.database.prepare("SELECT * FROM assets ORDER BY created_at, ref").all() as AssetRow[]).map(toRecord);
+  }
+
+  /**
+   * Removes an image: its record and its stored diffs first, then the files. A removal stopped between the two leaves
+   * files with no record, which `removeUnrecordedFiles` deletes. Returns false when there was no such record.
+   */
+  async remove(ref: string): Promise<boolean> {
+    const asset = this.get(ref);
+    if (!asset) return false;
+    const pairs = this.database.prepare("SELECT before_ref, after_ref FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").all({ ref }) as
+      Array<{ before_ref: string; after_ref: string }>;
+    this.database.transaction(() => {
+      this.database.prepare("DELETE FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").run({ ref });
+      this.database.prepare("DELETE FROM assets WHERE ref = @ref").run({ ref });
+    }).immediate();
+    await this.hooks.afterRecordRemoved?.(ref);
+    for (const pair of pairs) await rm(this.maskPathFor(pair.before_ref, pair.after_ref), { force: true });
+    await rm(this.pathFor(ref, asset.type), { force: true });
+    return true;
+  }
+
+  /**
+   * Deletes image and diff files that have no record and were last written before `before`. A file written since is
+   * left alone: an add or a diff may be about to record it. Returns the names of the files removed.
+   */
+  async removeUnrecordedFiles(before: Date): Promise<string[]> {
+    const removed: string[] = [];
+    for (const kind of ["sha256", "diffs"] as const) {
+      const root = join(this.assetsPath, kind);
+      for (const folder of await readDirectory(root)) {
+        for (const name of await readDirectory(join(root, folder))) {
+          const path = join(root, folder, name);
+          if (this.isKept(kind, name)) continue;
+          const info = await stat(path).catch(() => null);
+          if (!info || info.mtimeMs >= before.getTime()) continue;
+          await rm(path, { force: true });
+          removed.push(`${kind}/${folder}/${name}`);
+        }
+      }
+    }
+    return removed;
+  }
+
+  /** True for a file that has a record, and for a name this store never gives a file (left alone). */
+  private isKept(kind: "sha256" | "diffs", fileName: string): boolean {
+    if (kind === "sha256") {
+      const hex = /^([0-9a-f]{64})\.(?:png|jpg|webp)$/.exec(fileName)?.[1];
+      return hex ? this.get(`sha256:${hex}`) !== null : true;
+    }
+    const match = /^([0-9a-f]{64})-([0-9a-f]{64})\.png$/.exec(fileName);
+    return match ? this.findDiff(`sha256:${match[1]}`, `sha256:${match[2]}`) !== null : true;
   }
 
   /** The path of a stored image. */
@@ -314,6 +372,15 @@ function parseRef(ref: string): string {
   const match = REF_PATTERN.exec(ref);
   if (!match) throw new AssetError("invalid-ref", "Expected an image ref: sha256: and 64 lowercase hex digits.");
   return match[1]!;
+}
+
+async function readDirectory(path: string): Promise<string[]> {
+  try {
+    return await readdir(path);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+    throw error;
+  }
 }
 
 async function fileSize(path: string): Promise<number | null> {

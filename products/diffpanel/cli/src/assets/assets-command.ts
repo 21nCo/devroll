@@ -1,0 +1,153 @@
+import { access } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { AssetError, AssetStore, defaultDiffpanelHome, type AddAssetResult, type AssetRecord, type AssetStoreHooks } from "@diffpanel/storage";
+import { ReviewStore } from "@diffpanel/storage/reviews";
+
+/** An image that no review names is removed once it is this old. */
+export const GC_MIN_AGE_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface AssetsDependencies {
+  home?: string;
+  now?: () => Date;
+  /** Test seam: passed to the image store. */
+  hooks?: AssetStoreHooks;
+  /** The refs any review names. Reads the review library by default. */
+  referencedRefs?: (home: string) => Promise<Set<string>>;
+}
+
+/** What a command prints, and whether it should exit non-zero. */
+export interface AssetsOutput {
+  stdout: string;
+  stderr: string;
+  failed: boolean;
+}
+
+export interface AddedFile {
+  path: string;
+  created: boolean;
+  asset: AssetRecord;
+}
+
+export interface FailedFile {
+  path: string;
+  error: { code: string; message: string; limit?: { name: string; max: number; actual: number } };
+}
+
+/** What `gc` did, as `--json` prints it. */
+export interface GcResult {
+  /** The images removed, in the record shape `ls` prints. */
+  removed: AssetRecord[];
+  /** Files left by an earlier `gc` that stopped part way, removed now. */
+  removedFiles: string[];
+  kept: number;
+}
+
+/**
+ * `diffpanel assets add <file...>`. Every file is tried; the ones that fail are named with the reason and the command
+ * exits non-zero. Text output is each distinct ref once, in order. `--json` gives one entry per file, in the shape the store returns.
+ */
+export async function runAssetsAdd(files: string[], options: { json?: boolean }, dependencies: AssetsDependencies = {}): Promise<AssetsOutput> {
+  const added: AddedFile[] = [];
+  const failed: FailedFile[] = [];
+  await withStore(dependencies, async (store) => {
+    for (const file of files) {
+      const path = resolve(file);
+      try {
+        const result: AddAssetResult = await store.addFile(path);
+        added.push({ path, created: result.created, asset: result.asset });
+      } catch (error) {
+        failed.push({ path, error: describeFailure(error) });
+      }
+    }
+  });
+  const problems = failed.map(({ path, error }) => `diffpanel: ${path}: ${error.message}\n`).join("");
+  if (options.json) {
+    return { stdout: json({ added, failed }), stderr: "", failed: failed.length > 0 };
+  }
+  const refs = [...new Set(added.map(({ asset }) => asset.ref))];
+  return { stdout: refs.map((ref) => `${ref}\n`).join(""), stderr: problems, failed: failed.length > 0 };
+}
+
+/** `diffpanel assets ls`: every stored image, oldest first. */
+export async function runAssetsList(options: { json?: boolean }, dependencies: AssetsDependencies = {}): Promise<AssetsOutput> {
+  const assets = await withStore(dependencies, async (store) => store.list());
+  return { stdout: options.json ? json(assets) : assets.map((asset) => `${line(asset)}\n`).join(""), stderr: "", failed: false };
+}
+
+/** `diffpanel assets show <ref>`: one image's record. An unknown ref is an error. */
+export async function runAssetsShow(ref: string, options: { json?: boolean }, dependencies: AssetsDependencies = {}): Promise<AssetsOutput> {
+  const { asset, path } = await withStore(dependencies, async (store) => {
+    const found = store.get(ref);
+    if (!found) throw new AssetError("not-found", `No stored image has the ref ${ref}.`);
+    return { asset: found, path: store.pathOf(ref) };
+  });
+  const text = [`ref: ${asset.ref}`, `type: ${asset.type}`, `bytes: ${asset.bytes}`, `size: ${asset.width}x${asset.height}`, `createdAt: ${asset.createdAt}`, `path: ${path}`];
+  return { stdout: options.json ? json(asset) : `${text.join("\n")}\n`, stderr: "", failed: false };
+}
+
+/**
+ * `diffpanel assets gc`: removes the images that no review names and that are more than 7 days old, and keeps every
+ * other image. An image's record is removed before its files, so a `gc` that stops in between leaves files with no
+ * record, and the next `gc` removes those once they are as old.
+ */
+export async function runAssetsGc(options: { json?: boolean }, dependencies: AssetsDependencies = {}): Promise<AssetsOutput> {
+  const home = dependencies.home ?? defaultDiffpanelHome();
+  const now = (dependencies.now ?? (() => new Date()))();
+  const cutoff = new Date(now.getTime() - GC_MIN_AGE_DAYS * DAY_MS);
+  // Read first: if the reviews cannot be read, nothing is removed.
+  const referenced = await (dependencies.referencedRefs ?? readReferencedRefs)(home);
+  const result = await withStore(dependencies, async (store): Promise<GcResult> => {
+    const removed: AssetRecord[] = [];
+    let kept = 0;
+    for (const asset of store.list()) {
+      if (referenced.has(asset.ref) || !(Date.parse(asset.createdAt) < cutoff.getTime())) {
+        kept += 1;
+      } else if (await store.remove(asset.ref)) {
+        removed.push(asset);
+      }
+    }
+    return { removed, removedFiles: await store.removeUnrecordedFiles(cutoff), kept };
+  });
+  const text = `Removed ${result.removed.length} images and ${result.removedFiles.length} leftover files; kept ${result.kept}.\n`;
+  return { stdout: options.json ? json(result) : text, stderr: "", failed: false };
+}
+
+async function withStore<T>(dependencies: AssetsDependencies, use: (store: AssetStore) => Promise<T>): Promise<T> {
+  const store = await AssetStore.open(dependencies.home ?? defaultDiffpanelHome(), dependencies.hooks);
+  try {
+    return await use(store);
+  } finally {
+    store.close();
+  }
+}
+
+/** The refs the review library names; none when there is no review library (it is not made here). */
+async function readReferencedRefs(home: string): Promise<Set<string>> {
+  try {
+    await access(join(home, "reviews.sqlite"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
+  }
+  const reviews = await ReviewStore.open(home);
+  try {
+    return reviews.referencedImageRefs();
+  } finally {
+    await reviews.close();
+  }
+}
+
+function describeFailure(error: unknown): FailedFile["error"] {
+  if (error instanceof AssetError) return { code: error.code, message: error.message, ...(error.limit && { limit: error.limit }) };
+  const code = (error as NodeJS.ErrnoException).code;
+  return { code: typeof code === "string" ? code : "error", message: error instanceof Error ? error.message : String(error) };
+}
+
+function line(asset: AssetRecord): string {
+  return [asset.ref, asset.type, `${asset.width}x${asset.height}`, `${asset.bytes} bytes`, asset.createdAt].join("\t");
+}
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
