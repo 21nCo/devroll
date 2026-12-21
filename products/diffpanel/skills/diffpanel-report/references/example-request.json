@@ -1,0 +1,122 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "example-ci-health-2026-01-05",
+  "revision": 1,
+  "title": "CI health, 29 December to 5 January",
+  "ask": "Weekly CI health report and one decision on retrying the nightly suite. The report is read-only; decide the one ask below.",
+  "requestedBy": { "agent": "Example CI health routine" },
+  "createdAt": "2026-01-05T08:30:00Z",
+  "origin": {
+    "kind": "url",
+    "label": "CI health · 5 Jan",
+    "title": "CI health weekly · 2026-01-05",
+    "url": "https://example.test/reports/ci-health/2026-01-05"
+  },
+  "context": [
+    { "label": "Window", "url": "https://example.test/reports/ci-health/window/2026-01-05", "note": "Mon 29 Dec to Mon 5 Jan, compared with the prior 7 days." },
+    { "label": "Fixture", "url": "https://example.test/reports/about", "note": "Synthetic routine data for the diffpanel-report skill example." }
+  ],
+  "groups": [
+    { "id": "reports", "title": "Report" },
+    { "id": "decisions", "title": "Needs your decision" }
+  ],
+  "items": [
+    {
+      "id": "ci-health",
+      "type": "report",
+      "group": "reports",
+      "title": "CI health",
+      "summary": "38 of 40 workflow runs passed (95%). The nightly suite timed out twice on the upload check.",
+      "report": {
+        "source": "Example CI health routine",
+        "icon": "ci",
+        "series": { "id": "example-ci-health", "title": "CI health" },
+        "instanceDate": "2026-01-05",
+        "run": { "at": "2026-01-05T08:30:00Z", "status": "success", "previous": "2025-12-29T08:30:00Z" },
+        "glance": { "label": "Pass rate", "value": "95%", "delta": { "text": "-3 pts", "dir": "down", "good": false }, "tone": "warn" },
+        "blocks": [
+          {
+            "type": "text",
+            "id": "overview",
+            "text": "38 of 40 scheduled and branch workflows finished green. Both failures hit [the nightly suite](r:ci-health#suite-nightly) on Tuesday and Thursday; one decision waits below."
+          },
+          {
+            "type": "stats",
+            "id": "headline",
+            "items": [
+              { "label": "Pass rate", "value": "95%", "delta": { "text": "-3 pts", "dir": "down", "good": false }, "tone": "warn" },
+              { "label": "Runs passed", "value": "38 of 40", "note": "3 repos" },
+              { "label": "Median duration", "value": "9 min", "delta": { "text": "-1 min", "dir": "down", "good": true }, "tone": "ok" }
+            ]
+          },
+          {
+            "type": "columns",
+            "blocks": [
+              {
+                "type": "list",
+                "id": "changes",
+                "title": "Since last week",
+                "style": "changes",
+                "items": [
+                  { "id": "change-duration", "text": "Median duration fell from 10 min to 9 min", "dir": "down", "good": true },
+                  { "id": "change-failures", "text": "Nightly timeouts rose from 0 to 2", "dir": "up", "good": false, "link": { "to": "ci-health", "at": "suite-nightly" } }
+                ]
+              },
+              {
+                "type": "list",
+                "id": "attention",
+                "title": "Needs attention",
+                "style": "attention",
+                "items": [
+                  { "id": "nightly-upload-timeout", "text": "Nightly upload check timed out on Tue and Thu", "tone": "danger", "link": { "to": "ci-health", "at": "suite-nightly" } },
+                  { "id": "macos-queue", "text": "macOS runner wait peaked at 6 min on Wed", "tone": "info" }
+                ],
+                "empty": "Nothing needs attention this week."
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "id": "suites",
+            "title": "Workflows by suite",
+            "filter": true,
+            "columns": [
+              { "label": "Suite", "sort": "text" },
+              { "label": "Passed", "align": "right", "sort": "number" },
+              { "label": "Median min", "align": "right", "sort": "number" }
+            ],
+            "rows": [
+              { "id": "suite-verify", "cells": ["Verify workspace", "26 / 26", "8"], "sort": [null, 26, 8], "link": { "url": "https://example.test/ci/verify" } },
+              { "id": "suite-browser", "cells": ["Browser smoke", "7 / 7", "11"], "sort": [null, 7, 11], "link": { "url": "https://example.test/ci/browser" } },
+              { "id": "suite-nightly", "cells": ["Nightly integration", "5 / 7", "14"], "sort": [null, 5, 14], "tone": "warn", "link": { "url": "https://example.test/ci/nightly" } }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "decide",
+            "title": "Needs your decision",
+            "blocks": [
+              { "type": "decision", "item": "retry-nightly-upload" }
+            ]
+          },
+          { "type": "link", "label": "Full CI health archive row", "url": "https://example.test/reports/ci-health/2026-01-05" }
+        ]
+      }
+    },
+    {
+      "id": "retry-nightly-upload",
+      "group": "decisions",
+      "fromReport": "ci-health",
+      "title": "Allow one retry on the nightly upload check",
+      "summary": "Both nightly failures timed out waiting on the synthetic upload fixture and passed on manual rerun.",
+      "actions": [
+        { "id": "retry", "kind": "accept", "label": "Allow one retry", "outcome": "Retry the nightly upload check once before failing the run." },
+        { "id": "keep", "kind": "reject", "label": "Keep no retries", "outcome": "Leave the nightly suite failing on the first timeout." }
+      ],
+      "recommended": "retry",
+      "recommendationReason": "A single retry adds under two minutes and removes false nightly failures while the timeout is investigated.",
+      "comment": { "requiredFor": [] },
+      "basis": []
+    }
+  ]
+}
