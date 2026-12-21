@@ -42,7 +42,7 @@ function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & 
 const router = createRouter({
   routes: [
     endpoint("stop", "POST", "/shutdown"),
-    ...["/", "/r/:reviewId", "/r/:reviewId/r/:itemId", "/r/:reviewId/r/:itemId/a/:anchor", "/schema"]
+    ...["/", "/r/:reviewId", "/r/:reviewId/r/:itemId", "/r/:reviewId/r/:itemId/a/:anchor", "/schema", "/archive"]
       .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
     endpoint("asset", "HEAD", assetEndpoint),
