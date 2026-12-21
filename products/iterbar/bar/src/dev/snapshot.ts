@@ -47,16 +47,16 @@ function clock(controls: readonly DevControlView[]): DevStateClock | undefined {
 /**
  * The input that replays `run`: a time run given a time (which may name a time of day) replays the absolute time it
  * passed the clock, in the input's own shape, so replay makes the same clock call (a bare time stays a `setTime`) and a
- * clock override sees the same argument. A freeze or unfreeze alone that moved the clock replays the setting it
- * applied. Any other run, and a run from an older registry, replays its input.
+ * clock override sees the same argument. A reset, freeze or unfreeze alone replays its own input, so replay calls
+ * `reset` or `update({ frozen })` as the source run did, while the clock setting it applied stays on the run log
+ * (`appliedTime`). Any other run, and a run from an older registry, replays its input.
  */
 function replayInput(run: DevControlRunView): unknown {
-  const { input, resolvedTime, appliedTime } = run;
+  const { input, resolvedTime } = run;
   if (typeof resolvedTime === "number" && Number.isFinite(resolvedTime)) {
     if (typeof input === "string" || typeof input === "number") return resolvedTime;
     if (typeof input === "object" && input !== null && !Array.isArray(input)) return { ...input, time: resolvedTime };
   }
-  if (typeof appliedTime?.time === "number" && Number.isFinite(appliedTime.time)) return appliedTime;
   return input;
 }
 
