@@ -713,6 +713,30 @@ describe("Settings from a review", () => {
     expect(coldRescan.host?.currentEditor).toBe("cursor");
     expect(coldRescan.preferredEditor).toBeNull();
     expect(coldRescan.editorError).toContain("Preference read failed.");
+
+    // A successful preference read is retained even if the parallel host scan fails, and settles before queuing ends.
+    let resolveSettings!: (value: { editor: HostInfo["currentEditor"] }) => void;
+    const delayedSettings = new Promise<{ editor: HostInfo["currentEditor"] }>((resolve) => { resolveSettings = resolve; });
+    const getHost = vi.fn<HostClient["getHost"]>()
+      .mockRejectedValueOnce(new Error("Host scan failed."))
+      .mockResolvedValueOnce({ ...host, editors: [vscodeEditor!, cursorEditor!], currentEditor: "cursor" });
+    const getSettings = vi.fn<HostClient["getSettings"]>()
+      .mockReturnValueOnce(delayedSettings)
+      .mockRejectedValueOnce(new Error("Preference read failed."));
+    const partialColdStart = hostSession({ getHost, getSettings });
+    const firstRefresh = partialColdStart.refreshHost();
+    await Promise.resolve();
+    expect(partialColdStart.editorBusy).toBe(true);
+    resolveSettings({ editor: null });
+    await firstRefresh;
+    expect(partialColdStart.editorBusy).toBe(false);
+    expect(partialColdStart.host).toBeNull();
+    expect(partialColdStart.editorError).toContain("Host scan failed.");
+
+    await partialColdStart.refreshHost();
+    expect(partialColdStart.host?.currentEditor).toBe("vscode");
+    expect(partialColdStart.preferredEditor).toBeNull();
+    expect(partialColdStart.editorError).toContain("Preference read failed.");
   });
 });
 

@@ -81,8 +81,29 @@ export class HostSession {
         warning: `Could not read the saved editor preference. ${message(error)}`,
       }),
     );
-    const [host, preference] = await Promise.all([scan, settings]);
-    return { host, ...preference };
+    const [hostResult, preference] = await Promise.all([
+      Promise.resolve(scan).then(
+        (host) => ({ ok: true as const, host }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+      settings,
+    ]);
+    if (!hostResult.ok) {
+      if ("editor" in preference) {
+        this.preferredEditor = preference.editor;
+        this.#preferenceKnown = true;
+        if (this.host) this.host = this.resolveHost(this.host);
+      }
+      throw hostResult.error;
+    }
+    return { host: hostResult.host, ...preference };
+  }
+
+  private resolveHost(host: HostInfo): HostInfo {
+    // Before the first preference read succeeds, honor the scan's daemon-resolved default when it is in that scan.
+    const effective = this.#preferenceKnown ? this.preferredEditor : host.currentEditor;
+    const chosen = host.editors.find((entry) => entry.id === effective);
+    return { ...host, currentEditor: (chosen ?? host.editors[0])?.id ?? null };
   }
 
   private startEditorAction(load: HostUpdate) {
@@ -105,10 +126,7 @@ export class HostSession {
         this.preferredEditor = editor;
         this.#preferenceKnown = true;
       }
-      // Before the first preference read succeeds, honor the scan's daemon-resolved default when it is in that scan.
-      const effective = this.#preferenceKnown ? this.preferredEditor : host.currentEditor;
-      const chosen = host.editors.find((entry) => entry.id === effective);
-      this.host = { ...host, currentEditor: (chosen ?? host.editors[0])?.id ?? null };
+      this.host = this.resolveHost(host);
       this.#editorReadError = warning ?? null;
     } catch (error) {
       const failure = `Could not update editors. ${message(error)}`;
