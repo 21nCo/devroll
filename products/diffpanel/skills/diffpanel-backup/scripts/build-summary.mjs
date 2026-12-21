@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 
-function text(value) {
+function text(value, empty = "—") {
   if (typeof value !== "string" || !value.trim()) throw new Error("Expected non-empty summary text.");
-  return value.replace(/[\s\p{Cc}]+/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim();
+  return value.replace(/[\s\p{Cc}]+/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim() || empty;
 }
 
 function list(value) {
@@ -56,7 +56,7 @@ function summarize(source, origin) {
   const receipts = single ? (source.receipt == null ? [] : [source.receipt]) : list(decisions.reports ?? []);
   const asks = receipts.reduce((total, receipt) => total + list(receipt.decisionAsked).length, 0);
 
-  const title = text(single ? source.item.title : review.title);
+  const title = single ? text(source.item.title, "Untitled report") : text(review.title, "Untitled review");
   const report = reports.length === 1 ? reports[0].report : undefined;
   const period = review.bundle?.period ?? report?.instanceDate;
   const lines = [title];
@@ -67,7 +67,7 @@ function summarize(source, origin) {
   for (const { id, title: reportTitle, report } of reports) {
     const stats = firstStats(report.blocks) ?? (report.glance ? [report.glance] : []);
     const numbers = stats.slice(0, 3).map(({ label, value }) => `${text(label)}: ${text(value)}`);
-    lines.push("", text(reportTitle), `Report link: ${reportLink(origin, review.reviewId, id)}`, ...numbers);
+    lines.push("", text(reportTitle, "Untitled report"), `Report link: ${reportLink(origin, review.reviewId, id)}`, ...numbers);
   }
   return `${lines.join("\n")}\n`;
 }

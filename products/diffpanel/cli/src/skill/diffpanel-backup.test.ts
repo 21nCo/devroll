@@ -152,6 +152,17 @@ describe("diffpanel-backup skill", () => {
     });
   });
 
+  it("keeps visible titles for an export with direction marks as titles", async () => {
+    const { request } = await buildExample("vite");
+    request.title = "\u200e";
+    request.items[0]!.title = "\u200e";
+    const decisions = createReviewDecisions(request, await hashReviewSnapshot(request));
+    const { json } = (await renderer()).renderExport({ request, decisions, exportedAt: EXPORT_TIME, revisioned: true });
+    const { stdout } = await runSummary(json);
+    expect(stdout).toMatch(/^Untitled review\n/);
+    expect(stdout).toContain(`\nUntitled report\nReport link: ${origin}/r/vite-week-example/r/vite-week\n`);
+  });
+
   it("documents the live MCP contract and ships valid input for the Monday example", async () => {
     const skillText = await readFile(new URL("SKILL.md", skillRoot), "utf8");
     for (const term of ["export_ready", "backup_status", ...BACKUP_STEPS]) expect(skillText).toContain(`\`${term}\``);
