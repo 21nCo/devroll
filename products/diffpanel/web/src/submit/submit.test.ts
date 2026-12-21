@@ -919,11 +919,12 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
   it("closes a successful Accept-the-rest confirmation without a refusal when a newer plan arrives first", async () => {
     const daemon = fakeDaemon();
     const review = daemon.current;
-    const delayed = Promise.withResolvers<void>();
+    let deliver!: () => void;
+    const delayed = new Promise<void>((resolve) => { deliver = resolve; });
     const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
     vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
       const answer = await apply(...args);
-      await delayed.promise;
+      await delayed;
       return answer;
     });
     const { rerender } = render(SubmitActions, {
@@ -940,7 +941,7 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     if (!cleared.ok) throw new Error(cleared.reason);
     await rerender({ review: { ...accepted, decisions: cleared.decisions } });
     expect(popover()).toBeTruthy();
-    delayed.resolve();
+    deliver();
 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
     expect(screen.getByTestId("rest-count").textContent).toBe("1");
