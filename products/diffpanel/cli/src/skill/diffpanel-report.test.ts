@@ -79,17 +79,22 @@ describe("diffpanel-report skill", () => {
     return await client!.callTool({ name, arguments: args }) as CallToolResult;
   }
 
-  async function fetchSeries(seriesId: string) {
-    const response = await fetch(`${daemon!.url}/api/series/${encodeURIComponent(seriesId)}`, {
+  async function daemonRequest(path: string, body?: unknown) {
+    const response = await fetch(`${daemon!.url}${path}`, {
       signal: AbortSignal.timeout(5_000),
-      headers: { authorization: `Bearer ${daemon!.info.token}` },
+      headers: { authorization: `Bearer ${daemon!.info.token}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
     });
     expect(response.status).toBe(200);
-    return response.json() as Promise<{
+    return response.json();
+  }
+
+  async function fetchSeries(seriesId: string) {
+    return await daemonRequest(`/api/series/${encodeURIComponent(seriesId)}`) as {
       id: string;
       title: string | null;
       instances: { reviewId: string; itemId: string; title: string; date: string }[];
-    }>;
+    };
   }
 
   it("has a valid diffpanel.review/1 routine report example with series metadata, blocks and a decision ask", async () => {
@@ -197,6 +202,42 @@ describe("diffpanel-report skill", () => {
     ]);
   }, 15_000);
 
+  it("preserves report receipts when answering an attention-line ask without modifying the report item", async () => {
+    await startMcp();
+    const request = parseExample();
+    expect((await callTool("publish_review", { request })).isError).toBeFalsy();
+
+    const askPath = `/api/reviews/${encodeURIComponent(request.reviewId)}/ask-decision`;
+    await daemonRequest(askPath, { revision: 1, itemId: "ci-health", line: "nightly-upload-timeout", comment: "Increase timeout too?" });
+    await daemonRequest(askPath, { revision: 1, itemId: "ci-health", line: "macos-queue", comment: "Add another runner?" });
+
+    const next = structuredClone(request);
+    next.revision = 2;
+    next.items.push({
+      id: "ci-health:ask-nightly-upload-timeout",
+      group: "decisions",
+      fromReport: "ci-health",
+      title: "Raise nightly upload timeout to 3 minutes",
+      summary: "Follow-up decision raised from the nightly-upload-timeout attention line.",
+      actions: [
+        { id: "raise", kind: "accept", label: "Raise timeout", outcome: "Increase timeout to 3 minutes." },
+        { id: "keep", kind: "reject", label: "Keep current", outcome: "Keep the existing timeout." },
+      ],
+      recommended: "raise",
+      recommendationReason: "Gives slow uploads margin without hiding hangs.",
+      comment: { requiredFor: [] },
+      basis: [],
+    });
+    const updated = await callTool("publish_review", { request: next });
+    expect(updated.isError, JSON.stringify(updated.content)).toBeFalsy();
+
+    const decisions = await callTool("get_decisions", { reviewId: request.reviewId });
+    expect(decisions.isError, JSON.stringify(decisions.content)).toBeFalsy();
+    const reports = (decisions.structuredContent as { reports: { itemId: string; decisionAsked: { line: string }[] }[] }).reports;
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.decisionAsked.map((entry) => entry.line)).toEqual(["nightly-upload-timeout", "macos-queue"]);
+  }, 15_000);
+
   it("names publish_review, the series rule, Monday bundle guidance, attention asks, existing delivery, secrets and diffpanel-review", async () => {
     await startMcp();
     const { tools } = await client!.listTools();
@@ -211,12 +252,17 @@ describe("diffpanel-report skill", () => {
     expect(skillText).toContain("<series-id>-<instanceDate>");
     expect(skillText).toContain("series_instance_conflict");
     expect(skillText).toContain("/api/series/<seriesId>");
+    expect(skillText).toContain("Never retry your standalone draft under the holding review's `reviewId`");
     expect(skillText).toContain("monday-review-<YYYY-MM-DD>");
+    expect(skillText).toContain("review_not_found");
     expect(skillText).toContain("report.parent");
     expect(skillText).toContain("required `text` and `dir`");
+    expect(skillText).toContain("bar entries, timeline rows and graph nodes");
     expect(skillText).toContain("decision_asked");
     expect(skillText).toContain("decision_ask_withdrawn");
     expect(skillText).toContain("reports[].decisionAsked");
+    expect(skillText).toContain("omit `id` on `attention` lines");
+    expect(skillText).toContain("canonically unchanged");
     expect(skillText).toContain("diffpanel-review");
     expect(skillText).toContain("products/diffpanel/skills/diffpanel-review/SKILL.md");
     expect(skillText).toContain("Recover a lost publish response");
