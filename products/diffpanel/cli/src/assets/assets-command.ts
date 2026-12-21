@@ -144,10 +144,12 @@ async function readReferencedRefs(home: string): Promise<Set<string>> {
   const runs = join(home, "runs");
   for (const run of await listFolder(runs)) {
     const path = join(runs, run, "review.json");
-    const text = await readFile(path, "utf8").catch(ignoreMissing);
-    if (text === undefined) continue;
+    const bytes = await readFile(path).catch(ignoreMissing);
+    if (bytes === undefined) continue;
     // A damaged file may hide the refs it held: stop rather than remove images on a guess.
+    let text: string;
     try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       JSON.parse(text);
     } catch {
       throw new Error(`${path} is not valid JSON, so the images it names are unknown. No image was removed.`);
