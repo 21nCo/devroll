@@ -216,6 +216,14 @@ describe("diffpanel assets gc", () => {
     expect(result).toMatchObject({ removed: [unnamed], kept: 1 });
   });
 
+  it("removes nothing when a review file written by diffpanel publish is damaged", async () => {
+    await addOne(1);
+    await mkdir(join(home, "runs", "run-1"), { recursive: true });
+    await writeFile(join(home, "runs", "run-1", "review.json"), '{"chapters": [{"visuals": ');
+    await expect(runAssetsGc({}, dependencies(later(8)))).rejects.toThrow("is not valid JSON");
+    expect(await storedFiles()).toHaveLength(1);
+  });
+
   it("keeps the file of a referenced image whose record is missing", async () => {
     const named = await addOne(1);
     const store = await AssetStore.open(home);
