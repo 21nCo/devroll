@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { editorIds, type EditorId, type HostInfo } from "diffpanel";
+import { AUTO_ARCHIVE_DAYS, type AutoArchiveDays } from "@diffpanel/storage/reviews";
 
 export const SETTINGS_KIND = "diffpanel.settings/1";
 
@@ -15,6 +16,15 @@ export interface HostSettings {
   folders: Record<string, string>;
   /** Repositories the host has found or been given a folder for, so a missing one shows as "Not found". */
   known: string[];
+  /** Archive finished reviews and reports after this many days; null is Never. */
+  autoArchiveDays: AutoArchiveDays | null;
+}
+
+export const DEFAULT_AUTO_ARCHIVE_DAYS: AutoArchiveDays = 30;
+
+/** One of Never (null), 14, 30 or 90 days. */
+export function isAutoArchiveDays(value: unknown): value is AutoArchiveDays | null {
+  return value === null || (AUTO_ARCHIVE_DAYS as readonly unknown[]).includes(value);
 }
 
 export class SettingsError extends Error {
@@ -27,7 +37,7 @@ export class SettingsError extends Error {
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export function emptySettings(): HostSettings {
-  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {}, known: [] };
+  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {}, known: [], autoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS };
 }
 
 export function isRepositoryName(value: unknown): value is string {
@@ -51,6 +61,8 @@ function sanitize(value: unknown): HostSettings {
   if (typeof stored.editor === "string" && (editorIds as readonly string[]).includes(stored.editor)) {
     settings.editor = stored.editor as EditorId;
   }
+  // A missing or unknown value keeps the default; only an explicit null means Never.
+  if (isAutoArchiveDays(stored.autoArchiveDays)) settings.autoArchiveDays = stored.autoArchiveDays;
   if (Array.isArray(stored.roots)) {
     for (const root of stored.roots) {
       try {
@@ -87,6 +99,7 @@ export function resolveEditor(settings: HostSettings, host: Pick<HostInfo, "edit
 export interface SettingsPatch {
   editor?: EditorId | null;
   roots?: string[];
+  autoArchiveDays?: AutoArchiveDays | null;
 }
 
 /** `settings.json` in the Diffpanel data directory. Reads the file on every call, so a restart changes nothing. */
@@ -132,10 +145,13 @@ export class SettingsStore {
     if (editor !== undefined && editor !== null && !(editorIds as readonly string[]).includes(editor)) {
       throw new SettingsError("Unknown editor");
     }
+    const days = patch.autoArchiveDays;
+    if (days !== undefined && !isAutoArchiveDays(days)) throw new SettingsError("Auto-archive must be 14, 30 or 90 days, or never");
     const roots = patch.roots?.map((root) => absoluteFolder(root, "root"));
     return this.update((settings) => {
       if (editor !== undefined) settings.editor = editor;
       if (roots) settings.roots = [...new Set(roots)];
+      if (days !== undefined) settings.autoArchiveDays = days;
     });
   }
 

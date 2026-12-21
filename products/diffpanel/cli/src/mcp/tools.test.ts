@@ -113,6 +113,30 @@ describe("Diffpanel MCP tools", () => {
     expect(read.decisions).toMatchObject({ reviewId, revision: 1, state: "open", decisions: [], open: ["east", "west"] });
   });
 
+  it("lists archived reviews only on request and still reads their decisions", async () => {
+    await publish();
+    const archive = async (action: string) => {
+      const response = await fetch(`${daemon.url}/api/reviews/${reviewId}/${action}`, {
+        method: "POST", headers: { authorization: `Bearer ${daemon.info.token}` },
+      });
+      expect(response.status).toBe(204);
+    };
+    await archive("archive");
+    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+    expect(await ok("list_reviews", { includeArchived: false })).toEqual({ reviews: [] });
+    expect((await ok("list_reviews", { includeArchived: true })).reviews).toMatchObject([{ reviewId, archivedBy: "owner" }]);
+    expect(await ok("list_reviews", { includeArchived: true, state: "submitted" })).toEqual({ reviews: [] });
+    expect((await ok("list_reviews", { includeArchived: true, state: "open" })).reviews).toHaveLength(1);
+
+    await owner("decide", { itemId: "east", actionId: "now" });
+    const read = await ok("get_decisions", { reviewId });
+    expect(read.decisions).toMatchObject({ reviewId, state: "open", decisions: [{ itemId: "east", actionId: "now" }] });
+    expect(await ok("mark_working", { reviewId, itemId: "east" })).toMatchObject({ status: "working" });
+
+    await archive("unarchive");
+    expect((await ok("list_reviews")).reviews).toMatchObject([{ reviewId }]);
+  });
+
   it("reports each validation error with its JSON path and rule", async () => {
     const request = fixture();
     (request.items[0] as { actions: unknown[] }).actions.length = 1;

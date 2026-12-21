@@ -144,11 +144,18 @@ export function registerTools(context: ToolContext): void {
 
   server.registerTool("list_reviews", {
     title: "List reviews",
-    description: "Lists the reviews in the local library, newest first, with their local URLs.",
-    inputSchema: { state: z.enum(["open", "submitted"]).optional().describe("Only reviews in this state.") },
-  }, ({ state }) => run(context, async () => ({
-    reviews: await client.request("GET", `/api/reviews${state ? `?state=${state}` : ""}`),
-  })));
+    description: "Lists the reviews in the local library, newest first, with their local URLs. " +
+      "Archived reviews are left out unless includeArchived is true; get_decisions still reads an archived review.",
+    inputSchema: {
+      state: z.enum(["open", "submitted"]).optional().describe("Only reviews in this state."),
+      includeArchived: z.boolean().optional().describe("Also list archived reviews. Default false."),
+    },
+  }, ({ state, includeArchived }) => run(context, async () => {
+    const query = new URLSearchParams();
+    if (state) query.set("state", state);
+    if (includeArchived) query.set("includeArchived", "true");
+    return { reviews: await client.request("GET", `/api/reviews${query.size ? `?${query}` : ""}`) };
+  }));
 
   for (const [name, status, verb] of [["mark_working", "working", "is working on"], ["mark_applied", "applied", "has applied"]] as const) {
     server.registerTool(name, {

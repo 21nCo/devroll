@@ -727,6 +727,18 @@ export class ReviewStore {
     });
   }
 
+  /**
+   * Every image ref that any stored revision of any review names, archived reviews included. A ref counts wherever it
+   * appears in a request, so a new place for images in the request is covered without a change here.
+   */
+  referencedImageRefs(): Set<string> {
+    const refs = new Set<string>();
+    for (const row of this.database.prepare("SELECT request_json FROM revisions").iterate() as Iterable<{ request_json: string }>) {
+      for (const match of row.request_json.matchAll(/sha256:[0-9a-f]{64}/g)) refs.add(match[0]);
+    }
+    return refs;
+  }
+
   async listEvents(reviewId: string, afterSequence = 0, limit = 100): Promise<ReviewEvent[]> {
     if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || !Number.isSafeInteger(limit) || limit < 1) {
       throw new ReviewStoreError("invalid-input", "Invalid event cursor or limit");

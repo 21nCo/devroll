@@ -21,6 +21,7 @@ import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
+import { startAutoArchive, type AutoArchiveSchedule } from "./auto-archive.js";
 
 const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
@@ -88,7 +89,7 @@ export async function startReviewDaemon({
   home?: string; port?: number; assets?: string;
   /** Loads the export renderer; the one in the review app folder (`assets`) when left out. */
   renderer?: () => Promise<ExportRenderer>;
-  /** The clock an export is stamped with. */
+  /** The clock an export is stamped with and the auto-archive pass counts ages from. */
   now?: () => Date;
 } = {}) {
   assertUsablePort(port);
@@ -112,6 +113,7 @@ export async function startReviewDaemon({
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;
+  let autoArchive: AutoArchiveSchedule | undefined;
   const daemon = await startLocalDaemon<ReviewRoute, ReviewDaemonInfo>({
     name: "Diffpanel",
     dataDirectory: home,
@@ -132,6 +134,8 @@ export async function startReviewDaemon({
     readToken: (request) => readToken(request, info),
     async onClose() {
       streams.abort();
+      autoArchive?.stop();
+      await autoArchive?.idle();
       await Promise.allSettled(pending);
       await openingStore?.catch(() => undefined);
       await store?.close();
@@ -145,6 +149,7 @@ export async function startReviewDaemon({
             throw new DaemonHttpError(401, "unauthorized", "A daemon token is required");
           }
           sendEmpty(context.response, 204, { ...context.headers, connection: "close" });
+          autoArchive?.stop();
           streams.abort();
           context.shutdown();
           return;
@@ -168,9 +173,15 @@ export async function startReviewDaemon({
   try {
     await openingStore;
     if (streams.signal.aborted) throw new Error("Diffpanel daemon stopped during startup.");
+    // Once now, then hourly. Another serve process may run the same pass; the store keeps that idempotent.
+    autoArchive = startAutoArchive(async () => {
+      if (!store || streams.signal.aborted) return;
+      await store.autoArchive({ olderThanDays: (await host.settings.read()).autoArchiveDays, now: now() });
+    }, (error) => process.stderr.write(`diffpanel: auto-archive failed: ${String(error)}\n`));
     return {
       ...daemon,
       close() {
+        autoArchive?.stop();
         streams.abort();
         return daemon.close();
       },
