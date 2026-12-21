@@ -31,12 +31,49 @@ export interface ReviewReply {
   createdAt: string;
 }
 
+export type BackupStep = "uploading" | "uploaded" | "summary_written" | "failed";
+export type BackupFailedStage = "upload" | "summary";
+
+export interface BackupStatus {
+  revision: number;
+  step: BackupStep;
+  note?: string;
+  url?: string;
+  failedStage?: BackupFailedStage;
+  exportSequence?: number;
+  updatedAt: string;
+  sequence?: number;
+}
+
+export type ExportReadyScope = { kind: "review" } | { kind: "report"; itemId: string };
+
+export interface ExportReadyPaths {
+  html: string;
+  json: string;
+}
+
+export interface LastExport {
+  revision: number;
+  scope: ExportReadyScope;
+  paths: ExportReadyPaths;
+  exportedAt: string;
+  sequence: number;
+  sourceSubmitSequence?: number | null;
+  backup?: BackupStatus | null;
+}
+
 /** GET /api/reviews/<reviewId>. */
 export interface StoredReview {
   request: ReviewRequest;
   decisions: ReviewDecisions;
   progress: ReviewProgress[];
   replies: ReviewReply[];
+  /** Latest backup status recorded for this revision, or null before any backup step. Absent from an older daemon. */
+  backup?: BackupStatus | null;
+  /** Latest export recorded for this revision, or null before any export. Absent from an older daemon. */
+  lastExport?: LastExport | null;
+  /** Latest export recorded per scope (`review` and exported reports) for this revision. Absent from an older daemon. */
+  exports?: LastExport[];
   /** The last event recorded for this review; the event stream resumes after it. */
   cursor: number;
 }
@@ -52,6 +89,8 @@ export type ReviewEvent = {
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths }
+  | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string }
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply)
   | ReportReceiptEvent
@@ -112,8 +151,8 @@ export async function apiFailure(response: Response): Promise<ApiError> {
 
 export interface ReviewClient {
   listReviews(): Promise<ReviewSummary[]>;
-  /** The review, or null when the daemon has no review with this ID. */
-  getReview(reviewId: string): Promise<StoredReview | null>;
+  /** The review (or a specific revision of it), or null when the daemon has no matching review. */
+  getReview(reviewId: string, revision?: number): Promise<StoredReview | null>;
   /** Streams the review's events after `cursor`. Returns a function that closes the stream. */
   watch(reviewId: string, cursor: number, handlers: {
     onevent: (event: ReviewEvent) => void;
@@ -209,8 +248,9 @@ export function createReviewClient(
     async listReviews() {
       return readJson<ReviewSummary[]>(await get("/api/reviews"));
     },
-    async getReview(reviewId) {
-      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
+    async getReview(reviewId, revision) {
+      const query = revision === undefined ? "" : `?revision=${revision}`;
+      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}${query}`);
       return response.status === 404 ? null : readJson<StoredReview>(response);
     },
     async getSeries(seriesId) {
