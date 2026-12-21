@@ -1,6 +1,9 @@
 import type { ArchivedBy, ReviewSummary, StoredReview } from "../lib/api";
+import { formatDay } from "../lib/review";
 import { normalizeFilter } from "../lib/sidebar";
 import { standaloneReport } from "../reports/standalone/model";
+
+const DAY_MS = 86_400_000;
 
 export type ArchivedKind = "review" | "report" | "bundle" | "chapters";
 export type KindFilter = ArchivedKind | "all";
@@ -52,7 +55,8 @@ function kindOf(summary: ReviewSummary, detail: StoredReview | undefined): Archi
   if (!detail) return summary.decisionItems === 0 ? "report" : "review";
   if (detail.request.bundle) return "bundle";
   if (standaloneReport(detail.request)) return "report";
-  return summary.decisionItems === 0 ? "bundle" : "review";
+  const hasReport = detail.request.items.some((item) => item.type === "report");
+  return summary.decisionItems === 0 && hasReport ? "bundle" : "review";
 }
 
 /** A report or set is done when every report in it has been read; it is done at the last read. */
@@ -68,7 +72,8 @@ function readAt(detail: StoredReview | undefined): string | null {
 /** The archived reviews of a listing that includes archived ones, newest archived first. */
 export function archivedRows(summaries: readonly ReviewSummary[], details: ReadonlyMap<string, StoredReview> = new Map()): ArchivedRow[] {
   return summaries.filter(isArchived).map((summary): ArchivedRow => {
-    const detail = details.get(summary.reviewId);
+    const raw = details.get(summary.reviewId);
+    const detail = raw && raw.request.revision === summary.revision ? raw : undefined;
     return {
       reviewId: summary.reviewId,
       title: summary.title,
@@ -89,14 +94,31 @@ export function filterRows(rows: readonly ArchivedRow[], { query = "", kind = "a
     (!needle || normalizeFilter(`${row.title}\n${row.series?.title ?? ""}`).includes(needle)));
 }
 
+/** Every indexed series a review belongs to, deduplicated so each review counts once per series. */
+function reviewSeries(summary: ReviewSummary, detail: StoredReview | undefined): { id: string; title: string }[] {
+  const found = new Map<string, { id: string; title: string }>();
+  if (summary.series) found.set(summary.series.id, summary.series);
+  if (detail && detail.request.revision === summary.revision) {
+    for (const item of detail.request.items) {
+      if (item.type !== "report") continue;
+      const report = item.report;
+      if (report?.series && report.instanceDate !== undefined && !found.has(report.series.id)) {
+        found.set(report.series.id, report.series);
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 /** Every series the listing names, with its archived run count, by title. */
-export function seriesCards(summaries: readonly ReviewSummary[]): SeriesCard[] {
+export function seriesCards(summaries: readonly ReviewSummary[], details: ReadonlyMap<string, StoredReview> = new Map()): SeriesCard[] {
   const cards = new Map<string, SeriesCard>();
   for (const summary of summaries) {
-    if (!summary.series) continue;
-    const card = cards.get(summary.series.id) ?? { id: summary.series.id, title: summary.series.title, archived: 0 };
-    if (isArchived(summary)) card.archived += 1;
-    cards.set(card.id, card);
+    for (const series of reviewSeries(summary, details.get(summary.reviewId))) {
+      const card = cards.get(series.id) ?? { id: series.id, title: series.title, archived: 0 };
+      if (isArchived(summary)) card.archived += 1;
+      cards.set(card.id, card);
+    }
   }
   return [...cards.values()].sort((a, b) => a.title.localeCompare(b.title));
 }
@@ -109,11 +131,15 @@ export function autoArchiveLine(days: number | null | undefined): string {
 }
 
 /** What the banner on an archived screen says. */
-export function bannerLine(archivedAt: string, by: ArchivedBy, autoArchiveDays?: number | null): string {
-  const how = by === "auto"
-    ? typeof autoArchiveDays === "number" ? ` automatically, ${autoArchiveDays} days after it was done` : " automatically"
-    : " by you";
-  return `Archived ${dayMonth(archivedAt)}${how}. It stays readable and exportable, and agents can still read its decisions.`;
+export function bannerLine(archivedAt: string, by: ArchivedBy, doneAt?: string | null): string {
+  let how = " by you";
+  if (by === "auto") {
+    const archivedMs = Date.parse(archivedAt);
+    const doneMs = doneAt ? Date.parse(doneAt) : Number.NaN;
+    const days = Number.isFinite(archivedMs) && Number.isFinite(doneMs) && archivedMs >= doneMs
+      ? Math.floor((archivedMs - doneMs) / DAY_MS)
+      : null;
+    how = days !== null && days >= 1 ? ` automatically, ${days} ${days === 1 ? "day" : "days"} after it was done` : " automatically";
+  }
+  return `Archived ${formatDay(archivedAt)}${how}. It stays readable and exportable, and agents can still read its decisions.`;
 }
-
-export const dayMonth = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });

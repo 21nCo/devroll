@@ -4,9 +4,10 @@
   import { onMount } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { ArchiveClient, ReviewClient, ReviewSummary, StoredReview } from "../lib/api";
+  import { formatDay } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import {
-    archivedRows, autoArchiveLine, BY_FILTERS, dayMonth, filterRows, KIND_FILTERS, KIND_LABEL, needsDetail, seriesCards,
+    archivedRows, autoArchiveLine, BY_FILTERS, filterRows, KIND_FILTERS, KIND_LABEL, needsDetail, seriesCards,
     type ByFilter, type KindFilter,
   } from "./model";
 
@@ -38,17 +39,43 @@
 
   const rows = $derived(archivedRows(summaries, details));
   const shown = $derived(filterRows(rows, { query, kind, by }));
-  const series = $derived(seriesCards(summaries));
+  const series = $derived(seriesCards(summaries, details));
   const autoCount = $derived(rows.filter((row) => row.by === "auto").length);
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-  async function loadDetails(list: readonly ReviewSummary[]) {
-    const queue = list.filter((summary) => needsDetail(summary) && details.get(summary.reviewId)?.request.revision !== summary.revision).map((summary) => summary.reviewId);
+  let alive = true;
+  let loadGeneration = 0;
+  let loading: Promise<void> | null = null;
+  let loadAgain = false;
+
+  function syncDetails(list: readonly ReviewSummary[], generation: number) {
+    const archived = new Map<string, ReviewSummary>();
+    for (const summary of list) {
+      if (needsDetail(summary)) archived.set(summary.reviewId, summary);
+    }
+    for (const [id, detail] of [...details]) {
+      const current = archived.get(id);
+      if (!current || detail.request.revision !== current.revision) details.delete(id);
+    }
+    void loadDetails([...archived.values()], generation);
+  }
+
+  async function loadDetails(list: readonly ReviewSummary[], generation: number) {
+    const queue = list.filter((summary) => {
+      const cached = details.get(summary.reviewId);
+      // Reports and report sets can be read in another tab without bumping revision.
+      return !cached || cached.request.revision !== summary.revision || summary.decisionItems === 0;
+    });
     const worker = async () => {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      for (let summary = queue.shift(); summary !== undefined; summary = queue.shift()) {
+        if (!alive || generation !== loadGeneration) return;
         try {
-          const detail = await client.getReview(id);
-          if (detail) details.set(id, detail);
+          const detail = await client.getReview(summary.reviewId);
+          if (!alive || generation !== loadGeneration) return;
+          if (detail && detail.request.revision === summary.revision &&
+            summaries.some((entry) => entry.reviewId === summary.reviewId && needsDetail(entry) && entry.revision === summary.revision)) {
+            details.set(summary.reviewId, detail);
+          }
         } catch {
           // The row keeps its summary kind and no done date.
         }
@@ -57,34 +84,62 @@
     await Promise.all(Array.from({ length: Math.min(DETAIL_LOADS, queue.length) }, worker));
   }
 
-  async function load() {
-    try {
-      summaries = await client.listReviews({ includeArchived: true });
-      loadError = null;
-      loaded = true;
-      void loadDetails(summaries);
-    } catch (error) {
-      loadError = message(error);
+  function load(): Promise<void> {
+    if (loading) {
+      loadAgain = true;
+      return loading;
     }
+    loading = (async () => {
+      do {
+        loadAgain = false;
+        try {
+          const next = await client.listReviews({ includeArchived: true });
+          if (!alive) return;
+          if (loadAgain) continue;
+          summaries = next;
+          loadError = null;
+          loaded = true;
+          const generation = ++loadGeneration;
+          syncDetails(next, generation);
+        } catch (error) {
+          if (!alive) return;
+          if (loadAgain) continue;
+          loadError = message(error);
+        }
+      } while (loadAgain && alive);
+    })().finally(() => (loading = null));
+    return loading;
   }
 
-  async function restore(id: string, run: () => Promise<unknown>) {
-    restoring = [...restoring, id];
+  async function restore(key: string, run: () => Promise<readonly string[]>) {
+    restoring = [...restoring, key];
     actionError = null;
     try {
-      await run();
+      const reviewIds = new Set(await run());
+      if (!alive) return;
+      if (reviewIds.size) {
+        summaries = summaries.map((entry) =>
+          reviewIds.has(entry.reviewId) ? { ...entry, archivedAt: undefined, archivedBy: undefined } : entry,
+        );
+        for (const reviewId of reviewIds) details.delete(reviewId);
+      }
       onchange?.();
       await load();
     } catch (error) {
-      actionError = `Could not restore it: ${message(error)}`;
+      if (alive) actionError = `Could not restore it: ${message(error)}`;
     } finally {
-      restoring = restoring.filter((entry) => entry !== id);
+      if (alive) restoring = restoring.filter((entry) => entry !== key);
     }
   }
 
   onMount(() => {
     void load();
-    loadSettings?.().then((settings) => (autoArchiveDays = settings.autoArchiveDays), () => {});
+    loadSettings?.().then((settings) => {
+      if (alive) autoArchiveDays = settings.autoArchiveDays;
+    }, () => {});
+    return () => {
+      alive = false;
+    };
   });
 </script>
 
@@ -94,7 +149,12 @@
     <h1>Archived reviews and reports</h1>
     <p class="sm muted">Archived items leave the working lists but stay readable, searchable and exportable. Agents still read their decisions over MCP. Restore puts one back.</p>
   </header>
-  {#if loadError}<p class="notice xs" role="alert">Could not load the archive: {loadError}</p>{/if}
+  {#if loadError}
+    <div class="notice xs" role="alert">
+      <span>Could not load the archive: {loadError}</span>
+      <button type="button" class="btn ghost sm" onclick={() => void load()}>Retry</button>
+    </div>
+  {/if}
   {#if actionError}<p class="notice xs" role="alert">{actionError}</p>{/if}
   <div class="cols">
     <section class="main">
@@ -125,12 +185,12 @@
               {#if row.series}<span class="xs muted">{row.series.title} series</span>{/if}
             </span>
             <span role="cell" class="xs"><span class="chip">{KIND_LABEL[row.kind]}</span></span>
-            <span role="cell" class="xs muted">{row.doneAt ? dayMonth(row.doneAt) : "—"}</span>
-            <span role="cell" class="xs muted">{dayMonth(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
+            <span role="cell" class="xs muted">{row.doneAt ? formatDay(row.doneAt) : "—"}</span>
+            <span role="cell" class="xs muted">{formatDay(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
             <span role="cell" class="act">
               {#if client.unarchiveReview}
-                <button type="button" class="btn sm" aria-label="Restore {row.title}" disabled={restoring.includes(row.reviewId)}
-                  onclick={() => restore(row.reviewId, () => client.unarchiveReview!(row.reviewId))}><Icon name="restore" size={12} /> Restore</button>
+                <button type="button" class="btn sm" aria-label="Restore {row.title}" disabled={restoring.includes(`review:${row.reviewId}`)}
+                  onclick={() => restore(`review:${row.reviewId}`, async () => { await client.unarchiveReview!(row.reviewId); return [row.reviewId]; })}><Icon name="restore" size={12} /> Restore</button>
               {/if}
             </span>
           </div>
@@ -157,8 +217,8 @@
           <div class="srow xs">
             <span class="grow">{card.title}</span><span class="faint">{card.archived} archived</span>
             {#if card.archived && client.unarchiveSeries}
-              <button type="button" class="btn ghost sm" aria-label="Restore all of {card.title}" disabled={restoring.includes(card.id)}
-                onclick={() => restore(card.id, () => client.unarchiveSeries!(card.id))}>Restore all</button>
+              <button type="button" class="btn ghost sm" aria-label="Restore all of {card.title}" disabled={restoring.includes(`series:${card.id}`)}
+                onclick={() => restore(`series:${card.id}`, async () => (await client.unarchiveSeries!(card.id)).reviewIds)}>Restore all</button>
             {/if}
           </div>
         {:else}
@@ -173,11 +233,12 @@
   .page { padding: 18px 24px 40px; display: grid; gap: 16px; max-width: 1180px; container-type: inline-size; }
   header { display: grid; gap: 4px; }
   h1 { font-size: 19px; }
-  .notice { margin: 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
+  .notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; align-items: start; }
   .main { display: grid; gap: 10px; min-width: 0; }
   .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .search { display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 30px; border: 1px solid var(--dp-border); border-radius: 7px; background: var(--dp-card); color: var(--dp-faint); flex: 1 1 220px; }
+  .search:focus-within { outline: 2px solid var(--dp-accent); outline-offset: 1px; }
   .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: var(--dp-text-sm); color: var(--dp-fg); }
   .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-sunken); }
   .seg button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }

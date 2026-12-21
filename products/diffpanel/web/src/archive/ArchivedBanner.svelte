@@ -1,19 +1,25 @@
 <!-- Shown on an archived screen: it stays readable, and Restore puts it back in its list. -->
 <script lang="ts">
+  import { onMount } from "svelte";
   import type { ArchivedBy } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { bannerLine } from "./model";
 
-  let { archivedAt, archivedBy, autoArchiveDays, onrestore }: {
+  let { archivedAt, archivedBy, doneAt, onrestore }: {
     archivedAt: string;
     archivedBy: ArchivedBy;
-    /** The auto-archive setting, when known, to say how long after it was done an auto-archived item moved. */
-    autoArchiveDays?: number | null;
+    /** When the item was done, when known, to say how long after it was done an auto-archived item moved. */
+    doneAt?: string | null;
     onrestore: () => Promise<void>;
   } = $props();
 
   let restoring = $state(false);
   let failure = $state<string | null>(null);
+  let alive = true;
+
+  onMount(() => () => {
+    alive = false;
+  });
 
   async function restore() {
     restoring = true;
@@ -21,16 +27,16 @@
     try {
       await onrestore();
     } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
+      if (alive) failure = error instanceof Error ? error.message : String(error);
     } finally {
-      restoring = false;
+      if (alive) restoring = false;
     }
   }
 </script>
 
 <div class="banner sm" role="status">
   <Icon name="archive" size={15} />
-  <span class="grow">{bannerLine(archivedAt, archivedBy, autoArchiveDays)}</span>
+  <span class="grow">{bannerLine(archivedAt, archivedBy, doneAt)}</span>
   <button type="button" class="btn sm" disabled={restoring} onclick={restore}><Icon name="restore" size={13} /> {restoring ? "Restoring…" : "Restore"}</button>
 </div>
 {#if failure}<p class="failure xs" role="alert">Could not restore it: {failure}</p>{/if}

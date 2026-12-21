@@ -107,8 +107,36 @@ describe("archive model", () => {
     expect(filterRows(rows, { kind: "chapters" })).toEqual([]);
   });
 
-  it("counts the archived runs of each series", () => {
+  it("counts the archived runs of each series, including secondary dated series from loaded details", () => {
     expect(seriesCards(library())).toEqual([{ id: sample.id, title: sample.title, archived: 1 }]);
+    const second = { id: "sample-digest", title: "Sample digest" };
+    const multi: ReviewRequest = {
+      schema: "diffpanel.review/1", reviewId: "set-one", revision: 1, title: "Sample report set", createdAt: "2026-11-01T09:00:00Z",
+      ask: "Read the sample.", requestedBy: { agent: "example-agent" }, groups: [],
+      items: [
+        { type: "report", id: "a", title: "First", report: { format: "markdown", body: "a", series: sample, instanceDate: "2026-11-01" } },
+        { type: "report", id: "b", title: "Second", report: { format: "markdown", body: "b", series: sample, instanceDate: "2026-11-02" } },
+        { type: "report", id: "c", title: "Third", report: { format: "markdown", body: "c", series: second, instanceDate: "2026-11-01" } },
+        { type: "report", id: "d", title: "Undated", report: { format: "markdown", body: "d", series: { id: "undated", title: "Undated" } } },
+      ] as unknown as ReviewRequest["items"],
+    };
+    expect(seriesCards(library(), new Map([["set-one", stored(multi)]]))).toEqual([
+      { id: second.id, title: second.title, archived: 1 },
+      { id: sample.id, title: sample.title, archived: 2 },
+    ]);
+  });
+
+  it("keeps a zero-item review as a review and ignores details from another revision", () => {
+    const emptyReview = summary("empty-one", "Sample empty", { decisionItems: 0, archivedAt: "2026-12-10T09:00:00Z", archivedBy: "owner" });
+    const emptyRequest: ReviewRequest = {
+      schema: "diffpanel.review/1", reviewId: "empty-one", revision: 1, title: "Sample empty",
+      createdAt: "2026-11-01T09:00:00Z", ask: "Check.", requestedBy: { agent: "example-agent" }, groups: [], items: [],
+    };
+    expect(archivedRows([emptyReview], new Map([["empty-one", stored(emptyRequest)]]))[0]?.kind).toBe("review");
+    const staleDetail = stored({ ...reportRequest("set-one", "Sample report set", ["main", "part"]), revision: 2 }, "2026-11-06T09:00:00Z");
+    expect(archivedRows(library(), new Map([["set-one", staleDetail]])).find((row) => row.reviewId === "set-one")).toMatchObject({
+      kind: "report", doneAt: null,
+    });
   });
 });
 
@@ -195,6 +223,79 @@ describe("Archive page", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Could not restore it: Sample failure");
     expect(titles()).toContain("Sample review one");
   });
+
+  it("coalesces overlapping restore reloads so an earlier snapshot cannot put a restored row back", async () => {
+    const list = library();
+    let resolveFirstReload!: (rows: ReviewSummary[]) => void;
+    let calls = 0;
+    const restored = new Set<string>();
+    const current = () => list.map((row) => (restored.has(row.reviewId) ? { ...row, archivedAt: undefined, archivedBy: undefined } : row));
+    const client = {
+      listReviews: vi.fn(() => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(current());
+        if (calls === 2) return new Promise<ReviewSummary[]>((resolve) => { resolveFirstReload = resolve; });
+        return Promise.resolve(current());
+      }),
+      getReview: vi.fn(async (reviewId: string) => details[reviewId] ?? null),
+      unarchiveReview: vi.fn(async (reviewId: string) => { restored.add(reviewId); }),
+      unarchiveSeries: vi.fn(async () => ({ reviewIds: [] })),
+    };
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(titles()).toHaveLength(3));
+    const staleSnapshot = list.map((row) => (row.reviewId === "review-one" ? { ...row, archivedAt: undefined, archivedBy: undefined } : row));
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
+    await waitFor(() => expect(calls).toBe(2));
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample report set" }));
+    resolveFirstReload(staleSnapshot);
+    await waitFor(() => expect(calls).toBe(3));
+    expect(titles()).toEqual(["Sample report one"]);
+  });
+
+  it("applies a restore locally when the refresh after it fails, and lets the user retry", async () => {
+    const client = fakeClient();
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(titles()).toHaveLength(3));
+    client.listReviews.mockRejectedValueOnce(new Error("Daemon busy"));
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load the archive: Daemon busy");
+    expect(titles()).toEqual(["Sample report one", "Sample report set"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(titles()).toEqual(["Sample report one", "Sample report set"]);
+  });
+
+  it("stops starting detail loads once the Archive page unmounts", async () => {
+    const many = Array.from({ length: 8 }, (_, index) =>
+      summary(`r-${index}`, `Sample item ${index}`, { archivedAt: `2026-12-1${index % 9}T09:00:00Z`, archivedBy: "owner" }),
+    );
+    const resolvers: Array<() => void> = [];
+    const client = {
+      listReviews: vi.fn(async () => many),
+      getReview: vi.fn(() => new Promise<StoredReview | null>((resolve) => { resolvers.push(() => resolve(null)); })),
+    };
+    const { unmount } = render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(client.getReview).toHaveBeenCalledTimes(4));
+    unmount();
+    for (const resolve of resolvers) resolve();
+    await Promise.resolve();
+    expect(client.getReview).toHaveBeenCalledTimes(4);
+  });
+
+  it("refreshes report read receipts on reload even when the revision stays the same", async () => {
+    const unread = stored(reportRequest("set-one", "Sample report set", ["main", "part"]));
+    const read = stored(reportRequest("set-one", "Sample report set", ["main", "part"]), "2026-11-08T09:00:00Z");
+    const client = fakeClient();
+    let currentDetail = unread;
+    client.getReview.mockImplementation(async (id: string) => (id === "set-one" ? currentDetail : details[id] ?? null));
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(within(table()).getAllByText("Report set")).toHaveLength(1));
+    const setRow = () => within(table()).getByRole("button", { name: "Sample report set" }).closest("[role=row]") as HTMLElement;
+    expect(within(setRow()).getByText("—")).toBeTruthy();
+    currentDetail = read;
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
+    await waitFor(() => expect(within(setRow()).getByText("8 Nov")).toBeTruthy());
+  });
 });
 
 describe("Archive side cards", () => {
@@ -236,9 +337,11 @@ describe("ArchivedBanner", () => {
     expect(onrestore).toHaveBeenCalledOnce();
   });
 
-  it("names the auto-archive age when it is known", () => {
-    render(ArchivedBanner, { archivedAt: "2026-12-10T09:00:00Z", archivedBy: "auto", autoArchiveDays: 30, onrestore: async () => {} });
-    expect(screen.getByRole("status").textContent).toContain("Archived 10 Dec automatically, 30 days after it was done.");
+  it("names the elapsed days from timestamps when doneAt is known", () => {
+    render(ArchivedBanner, {
+      archivedAt: "2026-12-10T09:00:00Z", archivedBy: "auto", doneAt: "2026-10-26T09:00:00Z", onrestore: async () => {},
+    });
+    expect(screen.getByRole("status").textContent).toContain("Archived 10 Dec automatically, 45 days after it was done.");
   });
 
   it("keeps the banner and says why when the restore fails", async () => {
