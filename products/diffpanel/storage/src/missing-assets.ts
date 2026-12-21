@@ -79,7 +79,7 @@ export async function findMissingAssetPaths(home: string, refs: readonly Screens
         continue;
       }
       const info = await stat(store.pathOf(ref)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
         throw error;
       });
       present.set(ref, info !== null && info.isFile() && info.size === asset.bytes);

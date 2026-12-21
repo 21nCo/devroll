@@ -1,11 +1,11 @@
-import { access, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { hashReviewSnapshot, type ReviewDecisionItem, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssetStore } from "../assets/asset-store.js";
-import { tinyPng } from "../testing/tiny-png.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { ReviewStore, ReviewStoreError, type StoredDecisionOperation } from "./index.js";
 
 const reviewId = "release-checklist";
@@ -438,7 +438,7 @@ describe("ReviewStore", () => {
     const assets = await AssetStore.open(home);
     let storedRef: string;
     try {
-      storedRef = (await assets.addBytes(tinyPng(10))).asset.ref;
+      storedRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
     } finally {
       assets.close();
     }
@@ -464,8 +464,8 @@ describe("ReviewStore", () => {
     let beforeRef: string;
     let afterRef: string;
     try {
-      beforeRef = (await assets.addBytes(tinyPng(20))).asset.ref;
-      afterRef = (await assets.addBytes(tinyPng(30))).asset.ref;
+      beforeRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
+      afterRef = (await assets.addBytes(TINY_PNGS[2]!)).asset.ref;
     } finally {
       assets.close();
     }
@@ -487,6 +487,33 @@ describe("ReviewStore", () => {
     const shots = [{ id: "desktop", before: beforeRef, after: afterRef }];
     await expect(db.publish(requestWithScreenshots(shots))).resolves.toEqual(published);
     await expect(db.publish(requestWithScreenshots(shots, 2))).rejects.toMatchObject({
+      code: "asset_missing", paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
+  });
+
+  it("answers a revision that is not newer, or a submitted review, with its own error before checking the library", async () => {
+    const db = await reopen();
+    await db.publish(request(2));
+    const missing = [{ id: "one", before: `sha256:${"d".repeat(64)}`, after: null }];
+    await expect(db.publish(requestWithScreenshots(missing, 1))).rejects.toMatchObject({ code: "invalid-revision" });
+    await db.applyDecision(reviewId, 2, { type: "accept-rest", decidedAt: time });
+    await db.applyDecision(reviewId, 2, { type: "submit", submittedAt: time });
+    await expect(db.publish(requestWithScreenshots(missing, 3))).rejects.toMatchObject({ code: "review-submitted" });
+  });
+
+  it("names a ref as missing when its image folder has been replaced by a file", async () => {
+    const db = await reopen();
+    const assets = await AssetStore.open(home);
+    let ref: string;
+    try {
+      ref = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+      const folder = dirname(assets.pathOf(ref));
+      await rm(folder, { recursive: true });
+      await writeFile(folder, "");
+    } finally {
+      assets.close();
+    }
+    await expect(db.publish(requestWithScreenshots([{ id: "one", before: ref, after: null }]))).rejects.toMatchObject({
       code: "asset_missing", paths: ["$.items[0].evidence[0].shots[0].before"],
     });
   });

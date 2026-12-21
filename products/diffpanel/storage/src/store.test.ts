@@ -7,7 +7,7 @@ import type { CapturedReview } from "@diffpanel/git";
 import { AssetStore } from "./assets/asset-store.js";
 import { MissingAssetError } from "./missing-assets.js";
 import { DiffpanelStore } from "./store.js";
-import { tinyPng } from "./testing/tiny-png.js";
+import { TINY_PNGS } from "./testing/tiny-pngs.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -661,8 +661,8 @@ describe("DiffpanelStore", () => {
       let beforeRef: string;
       let afterRef: string;
       try {
-        beforeRef = (await assets.addBytes(tinyPng(40))).asset.ref;
-        afterRef = (await assets.addBytes(tinyPng(50))).asset.ref;
+        beforeRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+        afterRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
       } finally {
         assets.close();
       }
