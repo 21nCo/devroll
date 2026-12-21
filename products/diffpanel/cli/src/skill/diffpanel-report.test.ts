@@ -202,9 +202,14 @@ describe("diffpanel-report skill", () => {
     ]);
   }, 15_000);
 
-  it("preserves report receipts when answering an attention-line ask without modifying the report item", async () => {
+  it("preserves report receipts when answering an attention-line ask on a zero-decision report without modifying the report item", async () => {
     await startMcp();
     const request = parseExample();
+    const report = firstReportItem(request);
+    delete report.group;
+    report.report.blocks = report.report.blocks.filter((block) => block.type !== "section");
+    request.groups = [];
+    request.items = [report];
     expect((await callTool("publish_review", { request })).isError).toBeFalsy();
 
     const askPath = `/api/reviews/${encodeURIComponent(request.reviewId)}/ask-decision`;
@@ -213,6 +218,7 @@ describe("diffpanel-report skill", () => {
 
     const next = structuredClone(request);
     next.revision = 2;
+    next.groups.push({ id: "decisions", title: "Needs your decision" });
     next.items.push({
       id: "ci-health:ask-nightly-upload-timeout",
       group: "decisions",
@@ -263,6 +269,9 @@ describe("diffpanel-report skill", () => {
     expect(skillText).toContain("reports[].decisionAsked");
     expect(skillText).toContain("omit `id` on `attention` lines");
     expect(skillText).toContain("canonically unchanged");
+    expect(skillText).toContain("do not automatically remove it in a new revision");
+    expect(skillText).toContain("fresh `get_decisions` (`reports[].decisionAsked`)");
+    expect(skillText).toContain('ensure `{ "id": "decisions", "title": "Needs your decision" }` exists in `groups`');
     expect(skillText).toContain("diffpanel-review");
     expect(skillText).toContain("products/diffpanel/skills/diffpanel-review/SKILL.md");
     expect(skillText).toContain("Recover a lost publish response");
