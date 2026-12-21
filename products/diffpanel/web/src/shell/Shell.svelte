@@ -47,6 +47,8 @@
   let loadCount = 0;
   // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
   let folderGeneration = $state(0);
+  // Bumped whenever an Archive page completes a restore, so a remounted Archive page reloads even if the caller unmounted.
+  let archiveRevision = $state(0);
   const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
   // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
   // check at the new generation before a decision can be written. This outlives navigation and covers a save whose
@@ -685,7 +687,7 @@
     {:else if route.kind === "schema"}
       <SchemaDocs />
     {:else if route.kind === "archive"}
-      <ArchivePage {client} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={navigate} onchange={() => void loadList()} />
+      <ArchivePage {client} refresh={archiveRevision} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={navigate} onchange={() => { archiveRevision += 1; void loadList(); }} />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>

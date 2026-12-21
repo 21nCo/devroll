@@ -1,9 +1,9 @@
 <!-- The Archive page: every archived review, report and report set in one searchable table, with the auto-archive
      rule and the series beside it. Archived items stay readable; Restore puts one back in its list. -->
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { SvelteMap } from "svelte/reactivity";
-  import type { ArchiveClient, ReviewClient, ReviewSummary, StoredReview } from "../lib/api";
+  import { onMount, tick } from "svelte";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import type { ArchiveClient, ReviewClient, ReviewSummary, SeriesClient, StoredReview } from "../lib/api";
   import { formatDay } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
   import {
@@ -14,8 +14,11 @@
   /** How many review details load at once to tell reviews, reports and report sets apart. */
   const DETAIL_LOADS = 4;
 
-  let { client, loadSettings, onopen, onchange }: {
-    client: Pick<ReviewClient, "listReviews" | "getReview"> & Partial<Pick<ArchiveClient, "unarchiveReview" | "unarchiveSeries">>;
+  let { client, refresh = 0, loadSettings, onopen, onchange }: {
+    client: Pick<ReviewClient, "listReviews" | "getReview">
+      & Partial<Pick<ArchiveClient, "unarchiveReview" | "unarchiveSeries"> & Pick<SeriesClient, "getSeries">>;
+    /** Incremented by the host shell when another Archive instance completes a restore. */
+    refresh?: number;
     /** The host settings, for the auto-archive rule. Without them the card describes the rule in general. */
     loadSettings?: () => Promise<{ autoArchiveDays?: number | null }>;
     onopen: (reviewId: string) => void;
@@ -32,14 +35,31 @@
   /** Review or series IDs with a restore in flight. */
   let restoring = $state<string[]>([]);
   const details = new SvelteMap<string, StoredReview>();
+  const pendingDetails = new SvelteSet<string>();
+  const failedDetails = new SvelteSet<string>();
+  const seriesMembers = new SvelteMap<string, Set<string>>();
+  const pendingSeries = new SvelteSet<string>();
+  const failedSeries = new SvelteSet<string>();
 
   let query = $state("");
   let kind = $state<KindFilter>("all");
   let by = $state<ByFilter>("all");
 
-  const rows = $derived(archivedRows(summaries, details));
+  let searchInput: HTMLInputElement | undefined;
+  let tableEl: HTMLDivElement | undefined;
+  let seriesEl: HTMLElement | undefined;
+
+  const unresolvedIds = $derived(new Set([...pendingDetails, ...failedDetails]));
+  const rows = $derived(archivedRows(summaries, details, unresolvedIds));
   const shown = $derived(filterRows(rows, { query, kind, by }));
-  const series = $derived(seriesCards(summaries, details));
+  const series = $derived(seriesCards(summaries, details).map((card) => {
+    const resolved = client.getSeries ? seriesMembers.get(card.id) : undefined;
+    const archived = resolved ? resolved.size : card.archived;
+    const ready = client.getSeries
+      ? resolved !== undefined && !pendingSeries.has(card.id) && !failedSeries.has(card.id)
+      : pendingDetails.size === 0 && failedDetails.size === 0;
+    return { ...card, archived, ready };
+  }));
   const autoCount = $derived(rows.filter((row) => row.by === "auto").length);
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -47,6 +67,57 @@
   let loadGeneration = 0;
   let loading: Promise<void> | null = null;
   let loadAgain = false;
+  let seenRefresh: number | undefined;
+  let ownChanges = 0;
+
+  $effect(() => {
+    const current = refresh;
+    if (seenRefresh === undefined) {
+      seenRefresh = current;
+      return;
+    }
+    if (current === seenRefresh) return;
+    const delta = current - seenRefresh;
+    seenRefresh = current;
+    if (ownChanges > 0 && delta > 0) {
+      const consume = Math.min(ownChanges, delta);
+      ownChanges -= consume;
+      if (delta === consume) return;
+    }
+    void load();
+  });
+
+  async function loadSeries(ids: readonly string[], generation: number, retry = false) {
+    const getSeries = client.getSeries;
+    if (!getSeries) return;
+    const queue = ids.filter((id) => !seriesMembers.has(id) && !pendingSeries.has(id) && (retry || !failedSeries.has(id)));
+    if (!queue.length) return;
+    for (const id of queue) {
+      pendingSeries.add(id);
+      failedSeries.delete(id);
+    }
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        if (!alive || generation !== loadGeneration) return;
+        try {
+          const list = await getSeries(id);
+          if (!alive || generation !== loadGeneration) return;
+          const archivedIds = new Set(summaries.filter(needsDetail).map((entry) => entry.reviewId));
+          const members = new Set(
+            list.instances
+              .filter((instance) => typeof instance.archivedAt === "string" || archivedIds.has(instance.reviewId))
+              .map((instance) => instance.reviewId),
+          );
+          seriesMembers.set(id, members);
+        } catch {
+          if (alive && generation === loadGeneration) failedSeries.add(id);
+        } finally {
+          if (alive && generation === loadGeneration) pendingSeries.delete(id);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(DETAIL_LOADS, queue.length) }, worker));
+  }
 
   function syncDetails(list: readonly ReviewSummary[], generation: number) {
     const archived = new Map<string, ReviewSummary>();
@@ -57,6 +128,12 @@
       const current = archived.get(id);
       if (!current || detail.request.revision !== current.revision) details.delete(id);
     }
+    pendingDetails.clear();
+    failedDetails.clear();
+    seriesMembers.clear();
+    pendingSeries.clear();
+    failedSeries.clear();
+    void loadSeries(seriesCards(list, details).map((card) => card.id), generation);
     void loadDetails([...archived.values()], generation);
   }
 
@@ -66,6 +143,10 @@
       // Reports and report sets can be read in another tab without bumping revision.
       return !cached || cached.request.revision !== summary.revision || summary.decisionItems === 0;
     });
+    for (const summary of queue) {
+      pendingDetails.add(summary.reviewId);
+      failedDetails.delete(summary.reviewId);
+    }
     const worker = async () => {
       for (let summary = queue.shift(); summary !== undefined; summary = queue.shift()) {
         if (!alive || generation !== loadGeneration) return;
@@ -75,13 +156,29 @@
           if (detail && detail.request.revision === summary.revision &&
             summaries.some((entry) => entry.reviewId === summary.reviewId && needsDetail(entry) && entry.revision === summary.revision)) {
             details.set(summary.reviewId, detail);
+            void loadSeries(seriesCards(summaries, details).map((card) => card.id), generation);
           }
         } catch {
-          // The row keeps its summary kind and no done date.
+          if (alive && generation === loadGeneration) failedDetails.add(summary.reviewId);
+        } finally {
+          if (alive && generation === loadGeneration) pendingDetails.delete(summary.reviewId);
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(DETAIL_LOADS, queue.length) }, worker));
+  }
+
+  function retryDetails() {
+    const retryIds = new Set(failedDetails);
+    if (!retryIds.size) return;
+    const toRetry = summaries.filter((summary) => needsDetail(summary) && retryIds.has(summary.reviewId));
+    void loadDetails(toRetry, loadGeneration);
+  }
+
+  function retrySeries() {
+    const retryIds = [...failedSeries];
+    if (!retryIds.length) return;
+    void loadSeries(retryIds, loadGeneration, true);
   }
 
   function load(): Promise<void> {
@@ -111,19 +208,55 @@
     return loading;
   }
 
-  async function restore(key: string, run: () => Promise<readonly string[]>) {
+  async function restoreFocus(target: { scope: "row" | "series"; index: number }, trigger: HTMLElement) {
+    await tick();
+    if (!alive) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== trigger) return;
+    const container = target.scope === "row" ? tableEl : seriesEl;
+    const selector = target.scope === "row" ? "button[data-restore-row]:not(:disabled)" : "button[data-restore-series]:not(:disabled)";
+    const buttons = container ? [...container.querySelectorAll<HTMLButtonElement>(selector)] : [];
+    const next = buttons[Math.min(target.index, buttons.length - 1)] ?? searchInput;
+    next?.focus();
+  }
+
+  async function restore(
+    key: string,
+    run: () => Promise<readonly string[]>,
+    focusTarget: { scope: "row" | "series"; index: number },
+    trigger: EventTarget | null,
+  ) {
+    const triggerEl = trigger instanceof HTMLElement ? trigger : null;
+    const hadFocus = triggerEl !== null && document.activeElement === triggerEl;
     restoring = [...restoring, key];
     actionError = null;
     try {
       const reviewIds = new Set(await run());
-      if (!alive) return;
-      if (reviewIds.size) {
+      if (alive && reviewIds.size) {
         summaries = summaries.map((entry) =>
           reviewIds.has(entry.reviewId) ? { ...entry, archivedAt: undefined, archivedBy: undefined } : entry,
         );
-        for (const reviewId of reviewIds) details.delete(reviewId);
+        for (const reviewId of reviewIds) {
+          details.delete(reviewId);
+          pendingDetails.delete(reviewId);
+          failedDetails.delete(reviewId);
+        }
+        for (const [seriesId, members] of [...seriesMembers]) {
+          let changed = false;
+          for (const reviewId of reviewIds) {
+            if (members.has(reviewId)) changed = true;
+          }
+          if (changed) {
+            seriesMembers.set(seriesId, new Set([...members].filter((entry) => !reviewIds.has(entry))));
+          }
+        }
       }
+      if (alive && hadFocus && triggerEl) {
+        await restoreFocus(focusTarget, triggerEl);
+      }
+      if (alive) ownChanges += 1;
       onchange?.();
+      if (!alive) return;
       await load();
     } catch (error) {
       if (alive) actionError = `Could not restore it: ${message(error)}`;
@@ -156,12 +289,24 @@
     </div>
   {/if}
   {#if actionError}<p class="notice xs" role="alert">{actionError}</p>{/if}
+  {#if failedDetails.size > 0}
+    <div class="notice xs" role="alert">
+      <span>Could not load details for {failedDetails.size} archived {failedDetails.size === 1 ? "item" : "items"}.</span>
+      <button type="button" class="btn ghost sm" onclick={retryDetails}>Retry details</button>
+    </div>
+  {/if}
+  {#if failedSeries.size > 0}
+    <div class="notice xs" role="alert">
+      <span>Could not verify archived counts for {failedSeries.size} series.</span>
+      <button type="button" class="btn ghost sm" onclick={retrySeries}>Retry series</button>
+    </div>
+  {/if}
   <div class="cols">
     <section class="main">
       <div class="filters">
         <label class="search">
           <Icon name="search" size={14} />
-          <input placeholder="Search the archive" bind:value={query} aria-label="Search the archive" />
+          <input bind:this={searchInput} placeholder="Search the archive" bind:value={query} aria-label="Search the archive" />
         </label>
         <div class="seg" role="group" aria-label="Kind">
           {#each KIND_FILTERS as option (option.id)}
@@ -174,11 +319,11 @@
           {/each}
         </div>
       </div>
-      <div class="table" role="table" aria-label="Archived items">
+      <div class="table" role="table" aria-label="Archived items" bind:this={tableEl}>
         <div class="tr th xs" role="row">
           <span role="columnheader">Title</span><span role="columnheader">Kind</span><span role="columnheader">Done</span><span role="columnheader">Archived</span><span role="columnheader"><span class="sr">Actions</span></span>
         </div>
-        {#each shown as row (row.reviewId)}
+        {#each shown as row, index (row.reviewId)}
           <div class="tr" role="row">
             <span role="cell" class="ttl">
               <button type="button" class="link" onclick={() => onopen(row.reviewId)}>{row.title}</button>
@@ -189,8 +334,8 @@
             <span role="cell" class="xs muted">{formatDay(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
             <span role="cell" class="act">
               {#if client.unarchiveReview}
-                <button type="button" class="btn sm" aria-label="Restore {row.title}" disabled={restoring.includes(`review:${row.reviewId}`)}
-                  onclick={() => restore(`review:${row.reviewId}`, async () => { await client.unarchiveReview!(row.reviewId); return [row.reviewId]; })}><Icon name="restore" size={12} /> Restore</button>
+                <button type="button" class="btn sm" data-restore-row aria-label="Restore {row.title}" disabled={restoring.includes(`review:${row.reviewId}`)}
+                  onclick={(event) => restore(`review:${row.reviewId}`, async () => { await client.unarchiveReview!(row.reviewId); return [row.reviewId]; }, { scope: "row", index }, event.currentTarget)}><Icon name="restore" size={12} /> Restore</button>
               {/if}
             </span>
           </div>
@@ -199,6 +344,8 @@
             {#if !loaded}{loadError ? "The archive is not available yet." : "Loading…"}
             {:else if kind === "chapters"}Chapter review runs are not listed in the archive yet.
             {:else if rows.length === 0}Nothing is archived.
+            {:else if kind !== "all" && pendingDetails.size > 0}Loading…
+            {:else if kind !== "all" && failedDetails.size > 0}Some item details could not be loaded.
             {:else}No archived item matches.{/if}
           </p>
         {/each}
@@ -211,14 +358,14 @@
         <p class="xs muted">{autoArchiveLine(autoArchiveDays)}</p>
         {#if loaded}<p class="xs faint">{autoCount} archived automatically.</p>{/if}
       </section>
-      <section class="card" aria-labelledby="archive-series">
+      <section class="card" aria-labelledby="archive-series" bind:this={seriesEl}>
         <h2 class="sm" id="archive-series"><Icon name="loop" size={14} /> Series</h2>
-        {#each series as card (card.id)}
+        {#each series as card, index (card.id)}
           <div class="srow xs">
             <span class="grow">{card.title}</span><span class="faint">{card.archived} archived</span>
             {#if card.archived && client.unarchiveSeries}
-              <button type="button" class="btn ghost sm" aria-label="Restore all of {card.title}" disabled={restoring.includes(`series:${card.id}`)}
-                onclick={() => restore(`series:${card.id}`, async () => (await client.unarchiveSeries!(card.id)).reviewIds)}>Restore all</button>
+              <button type="button" class="btn ghost sm" data-restore-series aria-label="Restore all of {card.title}" disabled={!card.ready || restoring.includes(`series:${card.id}`)}
+                onclick={(event) => restore(`series:${card.id}`, async () => (await client.unarchiveSeries!(card.id)).reviewIds, { scope: "series", index }, event.currentTarget)}>Restore all</button>
             {/if}
           </div>
         {:else}

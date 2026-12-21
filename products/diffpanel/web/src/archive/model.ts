@@ -28,11 +28,15 @@ export interface ArchivedRow {
   reviewId: string;
   title: string;
   kind: ArchivedKind;
+  /** True while the detail lookup that determines the final kind is pending or failed. */
+  unresolved?: boolean;
   /** When it was done: submitted when it asks for decisions, all read otherwise; null when not known (yet). */
   doneAt: string | null;
   archivedAt: string;
   by: ArchivedBy;
   series?: { id: string; title: string };
+  /** Every indexed series this review belongs to (primary and secondary), used for search. */
+  allSeries?: { id: string; title: string }[];
 }
 
 /** A series with at least one listed run, and how many of its runs are archived. */
@@ -70,28 +74,41 @@ function readAt(detail: StoredReview | undefined): string | null {
 }
 
 /** The archived reviews of a listing that includes archived ones, newest archived first. */
-export function archivedRows(summaries: readonly ReviewSummary[], details: ReadonlyMap<string, StoredReview> = new Map()): ArchivedRow[] {
+export function archivedRows(
+  summaries: readonly ReviewSummary[],
+  details: ReadonlyMap<string, StoredReview> = new Map(),
+  unresolvedIds: ReadonlySet<string> = new Set(),
+): ArchivedRow[] {
   return summaries.filter(isArchived).map((summary): ArchivedRow => {
     const raw = details.get(summary.reviewId);
     const detail = raw && raw.request.revision === summary.revision ? raw : undefined;
+    const allSeries = reviewSeries(summary, detail);
+    const unresolved = !detail && unresolvedIds.has(summary.reviewId);
     return {
       reviewId: summary.reviewId,
       title: summary.title,
       kind: kindOf(summary, detail),
+      ...(unresolved ? { unresolved: true } : {}),
       // A review with decisions is done when submitted; one with only reports, when they are all read.
       doneAt: summary.decisionItems === 0 ? readAt(detail) : summary.submittedAt,
       archivedAt: summary.archivedAt,
       by: summary.archivedBy ?? "owner",
       ...(summary.series ? { series: summary.series } : {}),
+      ...(allSeries.length ? { allSeries } : {}),
     };
   }).sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt) || a.title.localeCompare(b.title));
 }
 
-/** The rows the search and both filters keep. The search matches the title and the series title. */
+/** The rows the search and both filters keep. The search matches the title and every series title. */
 export function filterRows(rows: readonly ArchivedRow[], { query = "", kind = "all", by = "all" }: { query?: string; kind?: KindFilter; by?: ByFilter }): ArchivedRow[] {
   const needle = normalizeFilter(query);
-  return rows.filter((row) => (kind === "all" || row.kind === kind) && (by === "all" || row.by === by) &&
-    (!needle || normalizeFilter(`${row.title}\n${row.series?.title ?? ""}`).includes(needle)));
+  return rows.filter((row) => {
+    if (kind !== "all" && (row.unresolved || row.kind !== kind)) return false;
+    if (by !== "all" && row.by !== by) return false;
+    if (!needle) return true;
+    const seriesText = row.allSeries ? row.allSeries.map((entry) => entry.title).join("\n") : (row.series?.title ?? "");
+    return normalizeFilter(`${row.title}\n${seriesText}`).includes(needle);
+  });
 }
 
 /** Every indexed series a review belongs to, deduplicated so each review counts once per series. */

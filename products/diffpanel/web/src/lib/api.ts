@@ -70,6 +70,9 @@ export interface SeriesInstance {
   title: string;
   /** YYYY-MM-DD. */
   date: string;
+  /** Set while the review holding this instance is archived. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
 }
 
 /** GET /api/series/<seriesId>: the library's instances of the series, newest first. */

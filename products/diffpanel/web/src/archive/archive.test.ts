@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReviewClient, type ArchiveClient, type ReviewClient, type ReviewSummary, type StoredReview } from "../lib/api";
+import { formatDay } from "../lib/review";
 import { ARCHIVE_PATH, parseRoute } from "../lib/route";
 import Shell from "../shell/Shell.svelte";
 import ArchivedBanner from "./ArchivedBanner.svelte";
@@ -107,6 +108,20 @@ describe("archive model", () => {
     expect(filterRows(rows, { kind: "chapters" })).toEqual([]);
   });
 
+  it("matches secondary series titles in search using the same memberships as series cards", () => {
+    const second = { id: "sample-digest", title: "Sample digest" };
+    const multi: ReviewRequest = {
+      schema: "diffpanel.review/1", reviewId: "set-one", revision: 1, title: "Sample report set", createdAt: "2026-11-01T09:00:00Z",
+      ask: "Read the sample.", requestedBy: { agent: "example-agent" }, groups: [],
+      items: [
+        { type: "report", id: "a", title: "First", report: { format: "markdown", body: "a", series: sample, instanceDate: "2026-11-01" } },
+        { type: "report", id: "b", title: "Second", report: { format: "markdown", body: "b", series: second, instanceDate: "2026-11-01" } },
+      ] as unknown as ReviewRequest["items"],
+    };
+    const rows = archivedRows(library(), new Map([["set-one", stored(multi)]]));
+    expect(filterRows(rows, { query: "digest" }).map((row) => row.reviewId)).toEqual(["set-one"]);
+  });
+
   it("counts the archived runs of each series, including secondary dated series from loaded details", () => {
     expect(seriesCards(library())).toEqual([{ id: sample.id, title: sample.title, archived: 1 }]);
     const second = { id: "sample-digest", title: "Sample digest" };
@@ -163,7 +178,7 @@ describe("Archive page", () => {
     const row = within(table()).getByRole("button", { name: "Sample report one" }).closest("[role=row]") as HTMLElement;
     expect(within(row).getByText("Report")).toBeTruthy();
     expect(within(row).getByText("Sample weekly series")).toBeTruthy();
-    expect(within(row).getByText("5 Nov")).toBeTruthy();
+    expect(within(row).getByText(formatDay("2026-11-05T09:00:00Z"))).toBeTruthy();
     expect(within(row).getByText("auto")).toBeTruthy();
     const owner = within(table()).getByRole("button", { name: "Sample review one" }).closest("[role=row]") as HTMLElement;
     expect(within(owner).queryByText("auto")).toBeNull();
@@ -294,7 +309,85 @@ describe("Archive page", () => {
     expect(within(setRow()).getByText("—")).toBeTruthy();
     currentDetail = read;
     await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
-    await waitFor(() => expect(within(setRow()).getByText("8 Nov")).toBeTruthy());
+    await waitFor(() => expect(within(setRow()).getByText(formatDay("2026-11-08T09:00:00Z"))).toBeTruthy());
+  });
+
+  it("keeps unresolved details out of specific kind filters while loading and retries failed details", async () => {
+    let resolveSet!: (detail: StoredReview | null) => void;
+    let setCalls = 0;
+    const client = {
+      listReviews: vi.fn(async () => [summary("set-one", "Sample report set", { decisionItems: 0, submittedAt: null, archivedAt: "2026-12-11T09:00:00Z", archivedBy: "auto" })]),
+      getReview: vi.fn(() => {
+        setCalls += 1;
+        if (setCalls === 1) return new Promise<StoredReview | null>((resolve) => { resolveSet = resolve; });
+        if (setCalls === 2) return Promise.reject(new Error("Detail timeout"));
+        return Promise.resolve(details["set-one"]!);
+      }),
+    };
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(titles()).toEqual(["Sample report set"]));
+    await fireEvent.click(within(screen.getByRole("group", { name: "Kind" })).getByRole("button", { name: "Reports" }));
+    expect(titles()).toEqual([]);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    resolveSet(null);
+    await waitFor(() => expect(titles()).toEqual(["Sample report set"]));
+
+    // Also test a detail failure + Retry details flow.
+    cleanup();
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry details" })).toBeTruthy());
+    await fireEvent.click(within(screen.getByRole("group", { name: "Kind" })).getByRole("button", { name: "Report sets" }));
+    expect(titles()).toEqual([]);
+    expect(screen.getByText("Some item details could not be loaded.")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry details" }));
+    await waitFor(() => expect(titles()).toEqual(["Sample report set"]));
+  });
+
+  it("moves keyboard focus to the next restore button and then search after a row restore removes its button", async () => {
+    const client = fakeClient([
+      summary("review-one", "Sample review one", { archivedAt: "2026-12-12T09:00:00Z", archivedBy: "owner" }),
+      summary("review-two", "Sample review two", { archivedAt: "2026-12-11T09:00:00Z", archivedBy: "owner" }),
+    ]);
+    render(ArchivePage, { client, onopen: () => {} });
+    const first = await screen.findByRole("button", { name: "Restore Sample review one" });
+    first.focus();
+    await fireEvent.click(first);
+    await waitFor(() => expect(titles()).toEqual(["Sample review two"]));
+    const second = screen.getByRole("button", { name: "Restore Sample review two" });
+    expect(document.activeElement).toBe(second);
+    await fireEvent.click(second);
+    await waitFor(() => expect(titles()).toEqual([]));
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search the archive" }));
+  });
+
+  it("reloads a remounted Archive page when a restore started before navigation finishes", async () => {
+    let finishRestore!: () => void;
+    let list = library();
+    const client = {
+      listReviews: vi.fn(async ({ includeArchived = false } = {}) => (includeArchived ? list : list.filter((row) => !row.archivedAt))),
+      getReview: vi.fn(async (reviewId: string) => details[reviewId] ?? null),
+      watch: () => () => {},
+      unarchiveReview: vi.fn((reviewId: string) => new Promise<void>((resolve) => {
+        finishRestore = () => {
+          list = list.map((row) => (row.reviewId === reviewId ? { ...row, archivedAt: undefined, archivedBy: undefined } : row));
+          resolve();
+        };
+      })),
+    };
+    history.replaceState(null, "", ARCHIVE_PATH);
+    render(Shell, { client });
+    await waitFor(() => expect(titles()).toHaveLength(3));
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
+    // Leave Archive before the restore commits, then come back to a fresh ArchivePage instance.
+    history.pushState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Archived reviews and reports" })).toBeNull());
+    history.pushState(null, "", ARCHIVE_PATH);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() => expect(titles()).toContain("Sample review one"));
+    finishRestore();
+    await waitFor(() => expect(titles()).not.toContain("Sample review one"));
+    history.replaceState(null, "", "/");
   });
 });
 
@@ -326,13 +419,40 @@ describe("Archive side cards", () => {
     expect(await screen.findByText("Never")).toBeTruthy();
     expect(screen.getByText(/Nothing archives on its own/)).toBeTruthy();
   });
+
+  it("resolves series archived counts via getSeries before enabling Restore all and retries on failure", async () => {
+    let seriesCalls = 0;
+    const base = fakeClient();
+    const client = {
+      ...base,
+      getSeries: vi.fn(async (seriesId: string) => {
+        seriesCalls += 1;
+        if (seriesCalls === 1) throw new Error("Series unavailable");
+        return {
+          id: seriesId,
+          title: sample.title,
+          instances: [
+            { reviewId: "report-one", itemId: "main", title: "One", date: "2026-11-01", archivedAt: "2026-12-12T09:00:00Z" },
+            { reviewId: "set-one", itemId: "main", title: "Two", date: "2026-11-02", archivedAt: "2026-12-11T09:00:00Z" },
+          ],
+        };
+      }),
+    };
+    render(ArchivePage, { client, onopen: () => {} });
+    const card = (await screen.findByRole("heading", { name: "Series" })).closest("section") as HTMLElement;
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry series" })).toBeTruthy());
+    expect((within(card).getByRole("button", { name: "Restore all of Sample weekly" }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry series" }));
+    await waitFor(() => expect(within(card).getByText("2 archived")).toBeTruthy());
+    expect((within(card).getByRole("button", { name: "Restore all of Sample weekly" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
 
 describe("ArchivedBanner", () => {
   it("says who archived it and restores it", async () => {
     const onrestore = vi.fn(async () => {});
     render(ArchivedBanner, { archivedAt: "2026-12-10T09:00:00Z", archivedBy: "owner", onrestore });
-    expect(screen.getByRole("status").textContent).toContain("Archived 10 Dec by you.");
+    expect(screen.getByRole("status").textContent).toContain(`Archived ${formatDay("2026-12-10T09:00:00Z")} by you.`);
     await fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     expect(onrestore).toHaveBeenCalledOnce();
   });
@@ -341,12 +461,12 @@ describe("ArchivedBanner", () => {
     render(ArchivedBanner, {
       archivedAt: "2026-12-10T09:00:00Z", archivedBy: "auto", doneAt: "2026-10-26T09:00:00Z", onrestore: async () => {},
     });
-    expect(screen.getByRole("status").textContent).toContain("Archived 10 Dec automatically, 45 days after it was done.");
+    expect(screen.getByRole("status").textContent).toContain(`Archived ${formatDay("2026-12-10T09:00:00Z")} automatically, 45 days after it was done.`);
   });
 
   it("keeps the banner and says why when the restore fails", async () => {
     render(ArchivedBanner, { archivedAt: "2026-12-10T09:00:00Z", archivedBy: "auto", onrestore: async () => { throw new Error("Sample failure"); } });
-    expect(screen.getByRole("status").textContent).toContain("Archived 10 Dec automatically.");
+    expect(screen.getByRole("status").textContent).toContain(`Archived ${formatDay("2026-12-10T09:00:00Z")} automatically.`);
     await fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not restore it: Sample failure");
     expect((screen.getByRole("button", { name: "Restore" }) as HTMLButtonElement).disabled).toBe(false);
