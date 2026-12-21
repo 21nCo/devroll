@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utimes } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
@@ -206,18 +206,23 @@ export class AssetStore {
   }
 
   /**
-   * When the image was last added: the later of its record's date and its file's modification time. An add of bytes the
-   * library already holds sets the file's time, so adding an image again starts its grace period again.
+   * When the image was last added: the later of its record's date and its file's modification time (adding the same
+   * bytes again sets the file's time), or null when there is no record. A missing file counts as no time; any other
+   * failure to read it is an error.
    */
-  async lastAddedAt(ref: string): Promise<Date> {
-    const asset = this.requireAsset(ref);
-    const info = await stat(this.pathFor(ref, asset.type)).catch(() => null);
+  async lastAddedAt(ref: string): Promise<Date | null> {
+    const asset = this.get(ref);
+    if (!asset) return null;
+    const info = await stat(this.pathFor(ref, asset.type)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
     return new Date(Math.max(Date.parse(asset.createdAt) || 0, info?.mtimeMs ?? 0));
   }
 
   /**
    * Deletes image and diff files that have no record and were last written before `before`, except those naming a ref in
-   * `protectedRefs`. A file written since is left alone: an add or a diff may be about to record it. Only regular files
+   * `protectedRefs` (a diff mask with no record is only a stored result, so it is removed whatever it names). A file written since is left alone: an add or a diff may be about to record it. Only regular files
    * under the folder this store would put them in are considered; a link, or a name this store never gives a file, is
    * left alone. Returns the names of the files removed.
    */
@@ -225,11 +230,13 @@ export class AssetStore {
     const removed: string[] = [];
     for (const kind of ["sha256", "diffs"] as const) {
       const root = join(this.assetsPath, kind);
+      // A link in place of the folder is not followed.
+      if (!(await lstat(root).catch(() => null))?.isDirectory()) continue;
       for (const bucket of await readEntries(root)) {
         if (!bucket.isDirectory()) continue;
         for (const entry of await readEntries(join(root, bucket.name))) {
           const refs = entry.isFile() ? namedRefs(kind, bucket.name, entry.name) : null;
-          if (!refs || refs.some((ref) => protectedRefs.has(ref)) || this.hasRecord(kind, refs)) continue;
+          if (!refs || (kind === "sha256" && protectedRefs.has(refs[0]!)) || this.hasRecord(kind, refs)) continue;
           const path = join(root, bucket.name, entry.name);
           const info = await stat(path).catch(() => null);
           if (!info || info.mtimeMs >= before.getTime()) continue;

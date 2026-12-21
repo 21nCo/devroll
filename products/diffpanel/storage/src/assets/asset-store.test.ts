@@ -479,9 +479,9 @@ describe("assets store", () => {
     it("starts the age of an image again when the same bytes are added again", async () => {
       const { asset } = await store.addBytes(png(2, 2));
       await backdate(asset.ref, 10);
-      expect(Date.now() - (await store.lastAddedAt(asset.ref)).getTime()).toBeGreaterThan(9 * DAY);
+      expect(Date.now() - (await store.lastAddedAt(asset.ref))!.getTime()).toBeGreaterThan(9 * DAY);
       expect((await store.addBytes(png(2, 2))).created).toBe(false);
-      expect(Date.now() - (await store.lastAddedAt(asset.ref)).getTime()).toBeLessThan(DAY);
+      expect(Date.now() - (await store.lastAddedAt(asset.ref))!.getTime()).toBeLessThan(DAY);
       // The record keeps the date of the first add.
       expect(Date.now() - Date.parse(store.get(asset.ref)!.createdAt)).toBeGreaterThan(9 * DAY);
     });
@@ -496,6 +496,23 @@ describe("assets store", () => {
       expect(store.list()).toEqual([two]);
       expect(rows("asset_diffs")).toBe(0);
       expect(await readdir(join(home, "assets", "sha256", one.ref.slice(7, 9))).catch(() => [])).not.toContain(`${one.ref.slice(7)}.png`);
+    });
+
+    it("has no add time for an unknown ref, and does not sweep through a linked sha256 or diffs folder", async () => {
+      expect(await store.lastAddedAt(`sha256:${"0".repeat(64)}`)).toBeNull();
+      const outside = await mkdtemp(join(tmpdir(), "diffpanel-assets-outside-"));
+      try {
+        const name = `${"a".repeat(64)}.png`;
+        await mkdir(join(outside, "aa"));
+        await writeFile(join(outside, "aa", name), "x");
+        await utimes(join(outside, "aa", name), new Date(0), new Date(0));
+        await rm(join(home, "assets", "sha256"), { recursive: true, force: true });
+        await symlink(outside, join(home, "assets", "sha256"));
+        expect(await store.removeUnrecordedFiles(new Date())).toEqual([]);
+        expect(await readdir(join(outside, "aa"))).toEqual([name]);
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
     });
 
     it("sweeps only old regular files that have no record, are not protected and sit where the store puts them", async () => {
@@ -518,10 +535,10 @@ describe("assets store", () => {
         await writeFile(join(outside, `${hex("f")}.png`), "x");
         await utimes(join(outside, `${hex("f")}.png`), old, old);
         await symlink(outside, join(root, "ff"));                       // a linked folder: not followed
-        await place(join(home, "assets", "diffs", "aa", `${hex("a")}-${hex("b")}.png`)); // a mask naming a protected ref: kept
+        await place(join(home, "assets", "diffs", "aa", `${hex("a")}-${hex("b")}.png`)); // a mask with no record, naming a protected ref: removed
         await place(join(home, "assets", "diffs", "aa", `${hex("a")}-${hex("c")}.png`)); // a mask with no record: removed
         expect((await store.removeUnrecordedFiles(new Date(Date.now() - DAY), new Set([`sha256:${hex("b")}`]))).sort()).toEqual([
-          `diffs/aa/${hex("a")}-${hex("c")}.png`, `sha256/aa/${hex("a")}.png`,
+          `diffs/aa/${hex("a")}-${hex("b")}.png`, `diffs/aa/${hex("a")}-${hex("c")}.png`, `sha256/aa/${hex("a")}.png`,
         ]);
         expect(await readdir(outside)).toEqual([`${hex("f")}.png`]);
       } finally {
@@ -532,7 +549,7 @@ describe("assets store", () => {
       expect(await readdir(join(root, "cc"))).toEqual([`${hex("c")}.png`]);
       expect(await readdir(join(root, "dd"))).toEqual([`${hex("e")}.png`]);
       expect(await readdir(join(root, "ee"))).toEqual(["notes.txt"]);
-      expect(await readdir(join(home, "assets", "diffs", "aa"))).toEqual([`${hex("a")}-${hex("b")}.png`]);
+      expect(await readdir(join(home, "assets", "diffs", "aa"))).toEqual([]);
     });
   });
 });

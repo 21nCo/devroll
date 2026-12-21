@@ -1,5 +1,5 @@
 import { access, readFile, readdir, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { AssetError, AssetStore, defaultDiffpanelHome, type AddAssetResult, type AssetRecord, type AssetStoreHooks } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 
@@ -53,7 +53,8 @@ export async function runAssetsAdd(files: string[], options: { json?: boolean },
   await withStore(dependencies, async (store) => {
     for (const file of files) {
       // Through the filesystem, so `link/../shot.png` names the file the system opens, not one next to the link's folder.
-      const path = await realpath(file).catch(() => resolve(file));
+      // A path that cannot be resolved stays as written, so the store fails on it, and not on a different file.
+      const path = await realpath(file).catch(() => file);
       try {
         const result: AddAssetResult = await store.addFile(path);
         added.push({ path, created: result.created, asset: result.asset });
@@ -101,7 +102,10 @@ export async function runAssetsGc(options: { json?: boolean }, dependencies: Ass
     const removed: AssetRecord[] = [];
     let kept = 0;
     for (const asset of store.list()) {
-      if (referenced.has(asset.ref) || !((await store.lastAddedAt(asset.ref)).getTime() < cutoff.getTime())) {
+      const added = referenced.has(asset.ref) ? null : await store.lastAddedAt(asset.ref);
+      // No record any more: another gc removed it.
+      if (!referenced.has(asset.ref) && !added) continue;
+      if (!added || !(added.getTime() < cutoff.getTime())) {
         kept += 1;
       } else if (await store.remove(asset.ref)) {
         removed.push(asset);

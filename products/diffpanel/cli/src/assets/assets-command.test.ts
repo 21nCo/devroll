@@ -119,6 +119,18 @@ describe("diffpanel assets add", () => {
     }
   });
 
+  it("does not add a different file when the path goes through a missing folder and ..", async () => {
+    const here = process.cwd();
+    await writeFile(join(here, "diffpanel-assets-probe.png"), png(1));
+    try {
+      const result = await runAssetsAdd(["missing-folder/../diffpanel-assets-probe.png"], { json: true }, dependencies());
+      expect(result.failed).toBe(true);
+      expect(JSON.parse(result.stdout).added).toEqual([]);
+    } finally {
+      await rm(join(here, "diffpanel-assets-probe.png"), { force: true });
+    }
+  });
+
   it("fails for a file that is not there", async () => {
     const result = await runAssetsAdd([join(folder, "missing.png")], { json: true }, dependencies());
     expect(result.failed).toBe(true);
