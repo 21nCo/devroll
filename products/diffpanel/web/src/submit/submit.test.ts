@@ -916,6 +916,37 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("closes a successful Accept-the-rest confirmation without a refusal when a newer plan arrives first", async () => {
+    const daemon = fakeDaemon();
+    const review = daemon.current;
+    const delayed = Promise.withResolvers<void>();
+    const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
+      const answer = await apply(...args);
+      await delayed.promise;
+      return answer;
+    });
+    const { rerender } = render(SubmitActions, {
+      review, client: daemon.client, json: false, onjson: () => undefined,
+      onupdate: () => undefined, onreload: () => undefined,
+    });
+    await fireEvent.click(restButton());
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(daemon.changes).toHaveLength(1));
+
+    // The write committed, then another tab cleared an item before the original answer arrived.
+    const accepted = daemon.current;
+    const cleared = reduceReviewDecisions(accepted.request, accepted.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    await rerender({ review: { ...accepted, decisions: cleared.decisions } });
+    expect(popover()).toBeTruthy();
+    delayed.resolve();
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
+    expect(screen.getByTestId("rest-count").textContent).toBe("1");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps a reopened Accept-the-rest popover open when an earlier delayed answer arrives", async () => {
     const daemon = fakeDaemon();
     await open(daemon);

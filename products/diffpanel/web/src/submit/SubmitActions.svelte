@@ -202,8 +202,8 @@
     void reloading.then(settle, () => settle(false));
   }
 
-  /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
-  async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
+  /** Handles the answer for the sending confirmation before the live-plan checks resume. */
+  async function send(change: ReviewChange, onanswer?: (answer: DecisionAnswer) => void): Promise<DecisionAnswer | null> {
     if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return null;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
@@ -224,6 +224,7 @@
         }
         return null;
       }
+      if (stillShown()) onanswer?.(answer);
       return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
@@ -269,11 +270,9 @@
 
   async function acceptRest() {
     if (checkingBasis) return;
-    // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
-    const sentAt = opening;
-    if (await send({ type: "accept-rest", confirmedItemIds: [...confirmedItemIds] }) && confirmRest && opening === sentAt) {
-      await closeRest();
-    }
+    await send({ type: "accept-rest", confirmedItemIds: [...confirmedItemIds] }, () => {
+      if (confirmRest) void closeRest();
+    });
   }
 
   function openSubmit() {
@@ -320,21 +319,21 @@
     // Retry may fetch the snapshot that releases a Submit write lock after a failed load.
     if (checkFailed) return checkBeforeSubmit();
     if (submitBlocked) return;
-    const sentAt = opening;
-    const answer = await send({
+    await send({
       type: "submit",
       ...(onrecheck && { seenStale: review.decisions.stale }),
       confirmedDecisions: [...confirmedDecisions],
+    }, (answer) => {
+      if (!confirmSubmit) return;
+      if (answer.state === "open") {
+        if (review.request.revision !== answer.revision) return;
+        error = "More items are stale. Review the updated list before submitting.";
+        return;
+      }
+      confirmSubmit = false;
+      // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
+      void refocus();
     });
-    if (!answer || !confirmSubmit || opening !== sentAt) return;
-    if (answer.state === "open") {
-      if (review.request.revision !== answer.revision) return;
-      error = "More items are stale. Review the updated list before submitting.";
-      return;
-    }
-    confirmSubmit = false;
-    // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
-    await refocus();
   }
 
   async function reopen() {
