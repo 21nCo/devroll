@@ -90,6 +90,17 @@
       dismiss(true, submitButton);
     }
   });
+  // What a confirmation shows follows the review, but its click sends what it opened with: once the two differ,
+  // it closes with the refusal, so the owner reopens it and confirms what is there now. Its own request's answer
+  // is handled by the effects above.
+  $effect(() => {
+    if (confirmRest && !busy && !sameIds(plan.itemIds, confirmedItemIds)) refuseChanged(restButton);
+  });
+  $effect(() => {
+    if (confirmSubmit && !busy && !sameIds(review.decisions.decisions.map(decisionKey), confirmedDecisions.map(decisionKey))) {
+      refuseChanged(submitButton);
+    }
+  });
   $effect(() => {
     if (!revisionPending && restoreOnReady) {
       const preferred = restoreOnReady;
@@ -145,6 +156,22 @@
     if (document.activeElement && document.activeElement !== document.body) return;
     const target = [preferred, reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
+  }
+
+  function sameIds(current: readonly string[], confirmed: readonly string[]): boolean {
+    const ids = new Set(confirmed);
+    return ids.size === current.length && current.every((id) => ids.has(id));
+  }
+  function decisionKey({ itemId, actionId, decidedAt }: { itemId: string; actionId: string; decidedAt: string }): string {
+    return JSON.stringify([itemId, actionId, decidedAt]);
+  }
+
+  /** Closes the open confirmation because what it was opened with changed, keeping the refusal as the bar's message. */
+  function refuseChanged(opener: HTMLButtonElement | undefined) {
+    opening += 1;
+    error = changeFailure(new ApiError(409, "The review changed", "decisions_changed")).message;
+    conflicted = true;
+    dismiss(true, opener);
   }
 
   /**
