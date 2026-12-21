@@ -80,16 +80,39 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     } else {
       started.sort((left, right) => left.at - right.at);
     }
+    let replayedFrozen = false;
     const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap(({ run }): DevStateAction[] => {
-      // A move to a time replays as the absolute setting it applied, not as the input that may name a time of day.
-      const input = jsonValue(run.appliedTime?.time === undefined ? run.input : run.appliedTime);
+      const isTime = kinds.get(run.id) === "time" || run.appliedTime !== undefined;
+      const applied = run.appliedTime;
+      const hasAppliedTime = typeof applied?.time === "number" && Number.isFinite(applied.time);
+      const bareTime = typeof run.input === "string" || typeof run.input === "number";
+      // A move to a time replays as the absolute setting it applied, not as an input that may name a time of day.
+      // Keep a bare time input bare (epoch ms) when replay is already in the same freeze state, so it still
+      // dispatches through clock.setTime instead of clock.update.
+      const rawInput = !hasAppliedTime
+        ? run.input
+        : bareTime && (applied.frozen === undefined || applied.frozen === replayedFrozen)
+          ? applied.time
+          : applied;
+      const input = jsonValue(rawInput);
       const parsed = devStateActionSchema.safeParse({
         id: run.id,
         ...(input === undefined ? {} : { input }),
         at: run.time,
         by: options.ranByAgent?.(run.seq) ? "agent" : "owner",
       });
-      return parsed.success ? [parsed.data] : [];
+      if (!parsed.success) return [];
+      if (isTime) {
+        if (typeof applied?.frozen === "boolean") {
+          replayedFrozen = applied.frozen;
+        } else if (run.input === undefined) {
+          replayedFrozen = false;
+        } else if (typeof run.input === "object" && run.input !== null && !Array.isArray(run.input)) {
+          const frozen = (run.input as { frozen?: unknown }).frozen;
+          if (typeof frozen === "boolean") replayedFrozen = frozen;
+        }
+      }
+      return [parsed.data];
     });
     const now = clock(views);
     const result = devStateSchema.safeParse({ controls, actions, ...(now ? { clock: now } : {}) });
