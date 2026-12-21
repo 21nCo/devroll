@@ -740,6 +740,52 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     await waitFor(() => expect(document.activeElement).toBe(restButton()));
   });
 
+  it("sends the decisions shown when the Submit sheet opened, so a comment edit from another tab while it is open is refused", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    // Another tab edits the comment on the same action: the sheet's text does not change.
+    const edited = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, {
+      type: "change", itemId: "one", actionId: "ship", comment: "A sample note from another tab.", decidedAt: "2026-12-17T11:00:00.000Z",
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+    const loads = vi.mocked(daemon.client.getReview).mock.calls.length;
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: edited.decisions, cursor: 3 });
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(vi.mocked(daemon.client.getReview).mock.calls.length).toBeGreaterThan(loads));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(daemon.changes.at(-1)?.type).toBe("submit"));
+    expect(daemon.changes.at(-1)).toMatchObject({ confirmedDecisions: [{ itemId: "one", actionId: "ship", decidedAt: DECIDED }] });
+  });
+
+  it("sends the plan shown when Accept the rest opened, so a same-size swap from another tab while it is open is refused", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(restButton());
+    const shown = restPlan(daemon.current).itemIds;
+    expect(shown).toEqual(["two", "three", "five"]);
+    // Another tab clears one and decides three: the plan has the same size and the same text.
+    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    const swapped = reduceReviewDecisions(daemon.current.request, cleared.decisions, {
+      type: "decide", itemId: "three", actionId: "ship", decidedAt: "2026-12-17T11:00:00.000Z",
+    });
+    if (!swapped.ok) throw new Error(swapped.reason);
+    const remote = { ...daemon.current, decisions: swapped.decisions, cursor: 3 };
+    expect(restPlan(remote).itemIds).toEqual(["one", "two", "five"]);
+    const loads = vi.mocked(daemon.client.getReview).mock.calls.length;
+    vi.mocked(daemon.client.getReview).mockResolvedValue(remote);
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(vi.mocked(daemon.client.getReview).mock.calls.length).toBeGreaterThan(loads));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(daemon.changes.at(-1)?.type).toBe("accept-rest"));
+    expect(daemon.changes.at(-1)).toEqual({ type: "accept-rest", confirmedItemIds: ["two", "three", "five"] });
+  });
+
   it("keeps another tab's submit refusal when its reload fails once and a retry shows the review submitted", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");

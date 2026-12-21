@@ -69,6 +69,12 @@
   let reopenButton: HTMLButtonElement | undefined = $state();
   let jsonButton: HTMLButtonElement | undefined = $state();
   let popover: HTMLElement | undefined = $state();
+  /**
+   * What the open confirmation asked the owner to confirm, taken when it opened. The click sends this, not the
+   * live review, so the daemon refuses a plan or decision set that changed while it was open.
+   */
+  let confirmedItemIds: string[] = [];
+  let confirmedDecisions: { itemId: string; actionId: string; decidedAt: string }[] = [];
   /** The revision the open confirmation was shown for. */
   let shownFor = $state<number | null>(null);
 
@@ -218,6 +224,7 @@
     error = null;
     if (!confirmRest) return;
     shownFor = review.request.revision;
+    confirmedItemIds = [...plan.itemIds];
     // The drawer would cover the confirmation.
     if (json) onjson();
     await tick();
@@ -237,7 +244,7 @@
     if (checkingBasis) return;
     // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
     const sentAt = opening;
-    if (await send({ type: "accept-rest", confirmedItemIds: [...plan.itemIds] }) && confirmRest && opening === sentAt) {
+    if (await send({ type: "accept-rest", confirmedItemIds: [...confirmedItemIds] }) && confirmRest && opening === sentAt) {
       await closeRest();
     }
   }
@@ -248,6 +255,7 @@
     confirmRest = false;
     error = null;
     shownFor = review.request.revision;
+    confirmedDecisions = review.decisions.decisions.map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
     confirmSubmit = true;
     checking = false;
     checkFailed = false;
@@ -286,11 +294,10 @@
     if (checkFailed) return checkBeforeSubmit();
     if (submitBlocked) return;
     const sentAt = opening;
-    const confirmedDecisions = review.decisions.decisions.map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
     const answer = await send({
       type: "submit",
       ...(onrecheck && { seenStale: review.decisions.stale }),
-      confirmedDecisions,
+      confirmedDecisions: [...confirmedDecisions],
     });
     if (!answer || !confirmSubmit || opening !== sentAt) return;
     if (answer.state === "open") {
