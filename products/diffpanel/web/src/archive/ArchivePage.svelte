@@ -10,7 +10,7 @@
     type ByFilter, type KindFilter,
   } from "./model";
 
-  /** How many report details load at once to tell reports from report sets. */
+  /** How many review details load at once to tell reviews, reports and report sets apart. */
   const DETAIL_LOADS = 4;
 
   let { client, loadSettings, onopen, onchange }: {
@@ -43,7 +43,7 @@
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   async function loadDetails(list: readonly ReviewSummary[]) {
-    const queue = list.filter((summary) => needsDetail(summary) && !details.has(summary.reviewId)).map((summary) => summary.reviewId);
+    const queue = list.filter((summary) => needsDetail(summary) && details.get(summary.reviewId)?.request.revision !== summary.revision).map((summary) => summary.reviewId);
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
         try {

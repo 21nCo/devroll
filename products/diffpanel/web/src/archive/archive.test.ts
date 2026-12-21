@@ -87,6 +87,12 @@ describe("archive model", () => {
     ]);
   });
 
+  it("calls a bundle with decision items a report set, done when submitted", () => {
+    const request = reportRequest("review-one", "Sample review one", ["main", "part"]);
+    const rows = archivedRows(library(), new Map([["review-one", stored(request)]]));
+    expect(rows.find((row) => row.reviewId === "review-one")).toMatchObject({ kind: "bundle", doneAt: "2026-11-02T09:00:00Z" });
+  });
+
   it("gives a report with an unread part no done date", () => {
     const unread = stored(reportRequest("set-one", "Sample report set", ["main", "part"]));
     unread.decisions.reports = [{ itemId: "main", readAt: "2026-11-06T09:00:00Z" }, { itemId: "part" }] as typeof unread.decisions.reports;

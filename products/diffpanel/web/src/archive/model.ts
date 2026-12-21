@@ -25,7 +25,7 @@ export interface ArchivedRow {
   reviewId: string;
   title: string;
   kind: ArchivedKind;
-  /** When it was done: submitted for a review, all read for a report or a set; null when not known (yet). */
+  /** When it was done: submitted when it asks for decisions, all read otherwise; null when not known (yet). */
   doneAt: string | null;
   archivedAt: string;
   by: ArchivedBy;
@@ -41,11 +41,18 @@ export interface SeriesCard {
 
 const isArchived = (summary: ReviewSummary): summary is ReviewSummary & { archivedAt: string } => typeof summary.archivedAt === "string";
 
-/** A listed review with no decision items is a report or a set of reports; its detail tells them apart. */
-export const needsDetail = (summary: ReviewSummary) => isArchived(summary) && summary.decisionItems === 0;
+/** An archived review's detail tells a review, a report and a report set apart. */
+export const needsDetail = isArchived;
 
-function reportKind(detail: StoredReview | undefined): ArchivedKind {
-  return !detail || standaloneReport(detail.request) ? "report" : "bundle";
+/**
+ * A request with a bundle, or reports and no decision items, is a report set; a lone report is a report. Until the
+ * detail loads, a review with no decision items counts as a report.
+ */
+function kindOf(summary: ReviewSummary, detail: StoredReview | undefined): ArchivedKind {
+  if (!detail) return summary.decisionItems === 0 ? "report" : "review";
+  if (detail.request.bundle) return "bundle";
+  if (standaloneReport(detail.request)) return "report";
+  return summary.decisionItems === 0 ? "bundle" : "review";
 }
 
 /** A report or set is done when every report in it has been read; it is done at the last read. */
@@ -61,13 +68,13 @@ function readAt(detail: StoredReview | undefined): string | null {
 /** The archived reviews of a listing that includes archived ones, newest archived first. */
 export function archivedRows(summaries: readonly ReviewSummary[], details: ReadonlyMap<string, StoredReview> = new Map()): ArchivedRow[] {
   return summaries.filter(isArchived).map((summary): ArchivedRow => {
-    const report = summary.decisionItems === 0;
     const detail = details.get(summary.reviewId);
     return {
       reviewId: summary.reviewId,
       title: summary.title,
-      kind: report ? reportKind(detail) : "review",
-      doneAt: report ? readAt(detail) : summary.submittedAt,
+      kind: kindOf(summary, detail),
+      // A review with decisions is done when submitted; one with only reports, when they are all read.
+      doneAt: summary.decisionItems === 0 ? readAt(detail) : summary.submittedAt,
       archivedAt: summary.archivedAt,
       by: summary.archivedBy ?? "owner",
       ...(summary.series ? { series: summary.series } : {}),
