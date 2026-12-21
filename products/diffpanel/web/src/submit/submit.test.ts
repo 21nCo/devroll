@@ -664,7 +664,10 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     await waitFor(() => expect((submitButton() as HTMLButtonElement).disabled).toBe(true));
   });
 
-  it("moves focus to an enabled action when the reload after no_decisions disables the restored Submit opener", async () => {
+  it.each([
+    ["keeps focus on it", false],
+    ["drops focus to the page", true],
+  ])("moves focus to an enabled action when the reload after no_decisions disables the restored Submit opener and the browser %s", async (_case, blurOnDisable) => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");
     await open(daemon);
@@ -680,41 +683,60 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
     await waitFor(() => expect(answer).toBeTypeOf("function"));
-    expect(document.activeElement).toBe(submitButton());
+    await waitFor(() => expect(document.activeElement).toBe(submitButton()));
+    const opener = submitButton() as HTMLButtonElement;
+    if (blurOnDisable) {
+      // Some browsers drop focus to the page as soon as the focused control is disabled.
+      const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "disabled")!;
+      Object.defineProperty(opener, "disabled", {
+        configurable: true,
+        get() { return native.get!.call(this); },
+        set(value: boolean) {
+          if (value) opener.blur();
+          native.set!.call(this, value);
+        },
+      });
+    }
     answer({ ...daemon.current, decisions: cleared.decisions, cursor: 3 });
-    await waitFor(() => expect((submitButton() as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(opener.disabled).toBe(true));
     await waitFor(() => expect(document.activeElement).toBe(restButton()));
     expect((restButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("moves focus to an enabled action when the browser blurs the Submit opener as the reload disables it", async () => {
+  it("keeps the Accept-the-rest opener for the new revision when an older plan_changed answer lands during the catch-up", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");
     await open(daemon);
-    await fireEvent.click(submitButton());
-    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
-    if (!cleared.ok) throw new Error(cleared.reason);
-    let answer!: (review: StoredReview) => void;
-    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
-      vi.mocked(daemon.client.getReview).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-      throw new ApiError(409, "No decisions", "no_decisions");
+    await fireEvent.click(restButton());
+    let refuse!: () => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new ApiError(409, "Plan changed", "plan_changed"));
+    }));
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    await waitFor(() => expect(refuse).toBeTypeOf("function"));
+
+    // The list shows revision 3 while its review is still loading: the popover closes for the catch-up.
+    const nextReq = { ...daemon.current.request, revision: 3 };
+    const nextDecisions = reduceReviewDecisions(nextReq, createReviewDecisions(nextReq, SNAPSHOT), {
+      type: "decide", itemId: "one", actionId: "ship", decidedAt: DECIDED,
     });
-    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
-    await waitFor(() => expect(answer).toBeTypeOf("function"));
-    await waitFor(() => expect(document.activeElement).toBe(submitButton()));
-    // Some browsers drop focus to the page as soon as the focused control is disabled.
-    const opener = submitButton() as HTMLButtonElement;
-    const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "disabled")!;
-    Object.defineProperty(opener, "disabled", {
-      configurable: true,
-      get() { return native.get!.call(this); },
-      set(value: boolean) {
-        if (value) opener.blur();
-        native.set!.call(this, value);
-      },
-    });
-    answer({ ...daemon.current, decisions: cleared.decisions, cursor: 3 });
-    await waitFor(() => expect(opener.disabled).toBe(true));
+    if (!nextDecisions.ok) throw new Error(nextDecisions.reason);
+    let finish!: (review: StoredReview) => void;
+    vi.mocked(daemon.client.getReview).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    vi.mocked(daemon.client.listReviews).mockResolvedValue([{
+      reviewId: nextReq.reviewId, revision: 3, title: nextReq.title, state: "open", createdAt: CREATED, submittedAt: null,
+      url: "http://127.0.0.1:1/r/sample-review", apiUrl: "http://127.0.0.1:1/api/reviews/sample-review",
+    }]);
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("Loading the newer review revision…");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
+
+    // The old request's refusal arrives before the new revision has loaded.
+    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, request: nextReq, decisions: nextDecisions.decisions, cursor: 5 });
+    refuse();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
+    finish({ ...daemon.current, request: nextReq, decisions: nextDecisions.decisions, cursor: 5 });
+    await waitFor(() => expect(screen.queryByText("Loading the newer review revision…")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(restButton()));
   });
 

@@ -128,7 +128,8 @@
     confirmRest = false;
     confirmSubmit = false;
     if (!(keepConflict && conflicted)) error = null;
-    if (revisionPending) restoreOnReady = opener;
+    // A later dismissal with nothing open keeps the opener an earlier one saved for the catch-up.
+    if (revisionPending) restoreOnReady = opener ?? restoreOnReady;
     else void refocus(opener);
   }
 
