@@ -85,7 +85,7 @@ A `refresh_requested` event means the owner wants an item (or, when its `itemId`
 
 Answer an owner's question in an item's thread with `reply`. To change a request (new evidence, a corrected recommendation), publish it again as a higher `revision` of the same `reviewId`. Decisions on items that did not change carry over; the result's `clearedItemIds` lists decided items the new revision reset, which you must read again.
 
-Use `list_reviews` to find a review whose `reviewId` you no longer have.
+Use `list_reviews` to find a review whose `reviewId` you no longer have. Archived reviews are left out unless you pass `includeArchived: true`; `get_decisions` still reads them.
 
 ## 4. Summary and resolve
 

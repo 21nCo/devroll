@@ -24,7 +24,8 @@ const actions = [
 ] as const;
 
 type ReviewAction = typeof actions[number];
-type ApiRoute = "list" | "publish" | "get" | "series" | "download-export" | "write-export" | HostRoute | ReviewAction;
+type ArchiveRoute = "archive-review" | "unarchive-review" | "archive-series" | "unarchive-series";
+type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -50,6 +51,10 @@ const router = createRouter({
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
     endpoint("series", "GET", seriesEndpoint),
+    endpoint("archive-series", "POST", `${seriesEndpoint}/archive`),
+    endpoint("unarchive-series", "POST", `${seriesEndpoint}/unarchive`),
+    endpoint("archive-review", "POST", `${reviewEndpoint}/archive`),
+    endpoint("unarchive-review", "POST", `${reviewEndpoint}/unarchive`),
     endpoint("download-export", "GET", `${reviewEndpoint}/export`),
     endpoint("write-export", "POST", `${reviewEndpoint}/export`),
     ...actions.flatMap((action) => {
@@ -167,6 +172,7 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
   const code = reason.replaceAll("-", "_");
   switch (reason) {
     case "review-not-found":
+    case "series-not-found":
     case "unknown-item": return new DaemonHttpError(404, code, message);
     case "renderer-missing": return new DaemonHttpError(500, code, message);
     case "invalid-revision":
@@ -206,7 +212,9 @@ async function dispatch(
   if (route === "list") {
     const state = url.searchParams.get("state");
     if (state !== null && state !== "open" && state !== "submitted") throw invalidRequest("Invalid review state");
-    const reviews = await store.listReviews(state ?? undefined);
+    const archived = url.searchParams.get("includeArchived");
+    if (archived !== null && archived !== "true" && archived !== "false") throw invalidRequest("includeArchived must be true or false");
+    const reviews = await store.listReviews(state ?? undefined, { includeArchived: archived === "true" });
     return sendJson(response, 200, reviews.map((review) => ({
       ...review, ...reviewLocator(info, review.reviewId).links,
     })), headers);
@@ -222,7 +230,17 @@ async function dispatch(
     return sendJson(response, 200, { ...publication, ...links }, headers);
   }
   if (route === "series") return sendJson(response, 200, await store.listSeries(decodeReviewId(params.seriesId!)), headers);
+  if (route === "archive-series" || route === "unarchive-series") {
+    const seriesId = decodeReviewId(params.seriesId!);
+    const { reviewIds } = await (route === "archive-series" ? store.archiveSeries(seriesId) : store.unarchiveSeries(seriesId));
+    return sendJson(response, 200, { seriesId, reviewIds }, headers);
+  }
   const reviewId = decodeReviewId(params.reviewId!);
+  // Archiving hides a review from the default list and changes nothing else. Repeating either call changes nothing.
+  if (route === "archive-review" || route === "unarchive-review") {
+    await (route === "archive-review" ? store.archiveReview(reviewId) : store.unarchiveReview(reviewId));
+    return sendEmpty(response, 204, headers);
+  }
   if (route === "download-export") {
     const format = url.searchParams.get("format");
     if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
