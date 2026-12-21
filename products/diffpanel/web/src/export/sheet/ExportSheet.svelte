@@ -1,21 +1,35 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { exportUrl, type ExportClient, type ExportWritten, type StoredReview } from "../../lib/api";
+  import {
+    exportUrl, type BackupStatus as ReviewBackupStatus, type ExportClient, type ExportWritten, type LastExport, type StoredReview,
+  } from "../../lib/api";
   import Icon from "../../shell/Icon.svelte";
   import { plural } from "../../submit/model";
   import { portal } from "../../submit/portal";
+  import BackupStatus from "../backup/BackupStatus.svelte";
   import { exportPlan, type ExportChoice } from "./model";
 
-  let { review, client, reportId, initial = "review", onclose }: {
+  let { review, client, reportId, initial = "review", backup, lastExport, exports: reviewExports, onclose }: {
     review: StoredReview;
     client: ExportClient;
     /** The report on screen: the one "This report" exports. Absent when the review is on a decision. */
     reportId?: string;
     initial?: ExportChoice;
+    /** Live backup status for this revision; falls back to `review.backup` when omitted. */
+    backup?: ReviewBackupStatus | null;
+    /** Live latest export for this revision; falls back to `review.lastExport` when omitted. */
+    lastExport?: LastExport | null;
+    /** Live per-scope exports for this revision; falls back to `review.exports` when omitted. */
+    exports?: LastExport[];
     onclose: () => void;
   } = $props();
 
   const { reviewId, revision } = $derived(review.request);
+  const currentBackup = $derived(backup !== undefined ? backup : (review.backup ?? null));
+  const currentLastExport = $derived(lastExport !== undefined ? lastExport : (review.lastExport ?? null));
+  const currentExports = $derived(
+    reviewExports !== undefined ? reviewExports : (review.exports ?? (currentLastExport ? [currentLastExport] : [])),
+  );
   const report = $derived(review.request.items.find((item) => item.id === reportId));
   // Scope is a choice only when one report is a part of the review.
   const choosable = $derived(!!report && review.request.items.length > 1);
@@ -24,23 +38,80 @@
   const plan = $derived(exportPlan(review, choice, reportId));
 
   let sheet: HTMLElement | undefined = $state();
-  onMount(() => sheet?.querySelector<HTMLElement>('[aria-pressed="true"], a[href]')?.focus());
+  let mounted = false;
+  onMount(() => {
+    mounted = true;
+    sheet?.querySelector<HTMLElement>('[aria-pressed="true"], a[href]')?.focus();
+  });
 
   let busy = $state(false);
   // What a save answered, with the revision and report it was asked for: it shows only while those are what the
   // sheet shows, so a save still in flight when the scope or the revision changes never reads as the new one.
   const target = $derived(`${revision}/${plan.reportId ?? ""}`);
-  let outcome = $state<{ target: string; written?: ExportWritten; error?: string } | null>(null);
+  let outcome = $state<{ target: string; written?: ExportWritten; error?: string; backupAtSave?: ReviewBackupStatus | null } | null>(null);
   const written = $derived(outcome?.target === target ? outcome.written : undefined);
   const error = $derived(outcome?.target === target ? outcome.error : undefined);
+  const scopeExport = $derived(
+    currentExports.find((entry) =>
+      choice === "review"
+        ? entry.scope.kind === "review"
+        : entry.scope.kind === "report" && entry.scope.itemId === plan.reportId) ?? null,
+  );
+  const anyPersistedExport = $derived(currentExports.length > 0 || currentLastExport !== null);
+  function notNewerThanSavedBackup(candidate: ReviewBackupStatus, before: ReviewBackupStatus | null | undefined): boolean {
+    if (!before) return false;
+    if (candidate === before) return true;
+    if (candidate.sequence !== undefined && before.sequence !== undefined) return candidate.sequence <= before.sequence;
+    return candidate.step === before.step && candidate.updatedAt === before.updatedAt;
+  }
+
+  const effectiveBackup = $derived.by(() => {
+    const scopeBound = scopeExport?.backup ?? null;
+    const isOnlyOrLatestExport = scopeExport !== null && (currentExports.length <= 1 || scopeExport.sequence === currentLastExport?.sequence);
+    // An eligible newer untagged status (for example an untagged retry on a single export) supersedes an older bound status.
+    const untaggedSupersedesBound = scopeBound !== null &&
+      isOnlyOrLatestExport &&
+      currentBackup !== null &&
+      currentBackup.exportSequence === undefined &&
+      currentBackup.sequence !== undefined &&
+      scopeBound.sequence !== undefined &&
+      currentBackup.sequence > scopeBound.sequence &&
+      currentBackup.sequence > scopeExport!.sequence;
+    const candidate = untaggedSupersedesBound ? currentBackup : (scopeBound ?? currentBackup);
+    if (!candidate) return null;
+    if (written && notNewerThanSavedBackup(candidate, outcome?.backupAtSave)) return null;
+    if (scopeBound && !untaggedSupersedesBound) return scopeBound;
+    if (scopeExport) {
+      if (candidate.exportSequence !== undefined) return candidate.exportSequence === scopeExport.sequence ? candidate : null;
+      if (candidate.sequence !== undefined) {
+        return isOnlyOrLatestExport && candidate.sequence > scopeExport.sequence ? candidate : null;
+      }
+      return isOnlyOrLatestExport ? candidate : null;
+    }
+    if (anyPersistedExport) return null;
+    return candidate;
+  });
+  const exported = $derived(Boolean(written) || Boolean(scopeExport));
+
+  $effect(() => {
+    // Keep keyboard focus inside the modal if a live backup update removes the focused "Open backup" link.
+    void effectiveBackup?.step;
+    void effectiveBackup?.url;
+    if (mounted && sheet && !sheet.contains(document.activeElement)) {
+      (sheet.querySelector<HTMLElement>('button[aria-label="Close"]') ?? sheet).focus();
+    }
+  });
 
   async function save() {
     if (busy) return;
     busy = true;
     const asked = target;
+    // Capture prior status before starting the request so a live SSE update arriving before the response is not hidden.
+    const backupBeforeSave = effectiveBackup;
     outcome = null;
     try {
-      outcome = { target: asked, written: await client.writeExport(reviewId, revision, plan.reportId) };
+      const saved = await client.writeExport(reviewId, revision, plan.reportId);
+      outcome = { target: asked, written: saved, backupAtSave: backupBeforeSave };
     } catch (failure) {
       outcome = { target: asked, error: failure instanceof Error ? failure.message : String(failure) };
     } finally {
@@ -130,6 +201,8 @@
       </button>
     </div>
   </section>
+
+  <BackupStatus backup={effectiveBackup} {exported} />
 
 </div>
 </div>

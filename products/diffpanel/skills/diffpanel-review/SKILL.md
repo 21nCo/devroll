@@ -11,7 +11,7 @@ Never put secrets in a review: no tokens, keys, passwords, connection strings or
 
 ## Prerequisites
 
-The Diffpanel MCP server must be connected (`diffpanel mcp`). Its tools are `publish_review`, `get_decisions`, `wait_for_decisions`, `list_reviews`, `mark_working`, `mark_applied` and `reply`. If they are missing, stop and ask the user to connect the Diffpanel MCP server. It starts `diffpanel serve` itself when no daemon answers.
+The Diffpanel MCP server must be connected (`diffpanel mcp`). Its tools are `publish_review`, `get_decisions`, `wait_for_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply` and `backup_status`. This skill does not call `backup_status`, which records the steps of backing up an export for the Export sheet. If any tool this skill calls is missing (every tool above except `backup_status`), stop and ask the user to connect the Diffpanel MCP server. It starts `diffpanel serve` itself when no daemon answers.
 
 ## 1. Shape the request
 
