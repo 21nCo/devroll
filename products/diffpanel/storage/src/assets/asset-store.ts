@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utimes } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
 import { assertDiffable, decodeImage, diffImages } from "./diff.js";
@@ -45,6 +46,8 @@ export interface AssetDiff {
 export interface AssetStoreHooks {
   /** Test seam: called with the temporary file after it is written and before it is renamed into place. */
   beforeRename?(temporaryPath: string): void | Promise<void>;
+  /** Test seam: called in `remove` after the record is deleted and before its files are. */
+  afterRecordRemoved?(ref: string): void | Promise<void>;
 }
 
 interface AssetRow {
@@ -131,7 +134,10 @@ export class AssetStore {
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
     const existing = this.get(ref);
-    if (existing && (await fileSize(path)) === bytes.length) return { asset: existing, created: false };
+    if (existing && (await fileSize(path)) === bytes.length) {
+      await markAdded(path);
+      return { asset: existing, created: false };
+    }
 
     if ((await fileSize(path)) !== bytes.length) await this.writeAtomically(path, bytes);
     // Also for a file another add just renamed into place: the row must not outlive its directory entry.
@@ -142,6 +148,7 @@ export class AssetStore {
       "INSERT OR IGNORE INTO assets (ref, type, bytes, width, height, created_at) VALUES (@ref, @type, @bytes, @width, @height, @created_at)",
     ).run(record);
     const created = inserted.changes > 0;
+    if (!created) await markAdded(path);
     return { asset: toRecord(this.requireRow(ref)), created };
   }
 
@@ -172,6 +179,77 @@ export class AssetStore {
     parseRef(ref);
     const row = this.database.prepare("SELECT * FROM assets WHERE ref = ?").get(ref) as AssetRow | undefined;
     return row ? toRecord(row) : null;
+  }
+
+  /** Every stored image, oldest first. */
+  list(): AssetRecord[] {
+    return (this.database.prepare("SELECT * FROM assets ORDER BY created_at, ref").all() as AssetRow[]).map(toRecord);
+  }
+
+  /**
+   * Removes an image: its record and its stored diffs first, then the files. A removal stopped between the two leaves
+   * files with no record, which `removeUnrecordedFiles` deletes. Returns false when there was no such record.
+   */
+  async remove(ref: string): Promise<boolean> {
+    const asset = this.get(ref);
+    if (!asset) return false;
+    const pairs = this.database.prepare("SELECT before_ref, after_ref FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").all({ ref }) as
+      Array<{ before_ref: string; after_ref: string }>;
+    this.database.transaction(() => {
+      this.database.prepare("DELETE FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").run({ ref });
+      this.database.prepare("DELETE FROM assets WHERE ref = @ref").run({ ref });
+    }).immediate();
+    await this.hooks.afterRecordRemoved?.(ref);
+    for (const pair of pairs) await rm(this.maskPathFor(pair.before_ref, pair.after_ref), { force: true });
+    await rm(this.pathFor(ref, asset.type), { force: true });
+    return true;
+  }
+
+  /**
+   * When the image was last added: the later of its record's date and its file's modification time (adding the same
+   * bytes again sets the file's time), or null when there is no record. A missing file counts as no time; any other
+   * failure to read it is an error.
+   */
+  async lastAddedAt(ref: string): Promise<Date | null> {
+    const asset = this.get(ref);
+    if (!asset) return null;
+    const info = await stat(this.pathFor(ref, asset.type)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    return new Date(Math.max(Date.parse(asset.createdAt) || 0, info?.mtimeMs ?? 0));
+  }
+
+  /**
+   * Deletes image and diff files that have no record and were last written before `before`, except those naming a ref in
+   * `protectedRefs` (a diff mask with no record is only a stored result, so it is removed whatever it names). A file written since is left alone: an add or a diff may be about to record it. Only regular files
+   * under the folder this store would put them in are considered; a link, or a name this store never gives a file, is
+   * left alone. Returns the names of the files removed.
+   */
+  async removeUnrecordedFiles(before: Date, protectedRefs: ReadonlySet<string> = new Set()): Promise<string[]> {
+    const removed: string[] = [];
+    for (const kind of ["sha256", "diffs"] as const) {
+      const root = join(this.assetsPath, kind);
+      // A link in place of the folder is not followed.
+      if (!(await lstat(root).catch(() => null))?.isDirectory()) continue;
+      for (const bucket of await readEntries(root)) {
+        if (!bucket.isDirectory()) continue;
+        for (const entry of await readEntries(join(root, bucket.name))) {
+          const refs = entry.isFile() ? namedRefs(kind, bucket.name, entry.name) : null;
+          if (!refs || (kind === "sha256" && protectedRefs.has(refs[0]!)) || this.hasRecord(kind, refs)) continue;
+          const path = join(root, bucket.name, entry.name);
+          const info = await stat(path).catch(() => null);
+          if (!info || info.mtimeMs >= before.getTime()) continue;
+          await rm(path, { force: true });
+          removed.push(`${kind}/${bucket.name}/${entry.name}`);
+        }
+      }
+    }
+    return removed;
+  }
+
+  private hasRecord(kind: "sha256" | "diffs", refs: string[]): boolean {
+    return kind === "sha256" ? this.get(refs[0]!) !== null : this.findDiff(refs[0]!, refs[1]!) !== null;
   }
 
   /** The path of a stored image. */
@@ -314,6 +392,33 @@ function parseRef(ref: string): string {
   const match = REF_PATTERN.exec(ref);
   if (!match) throw new AssetError("invalid-ref", "Expected an image ref: sha256: and 64 lowercase hex digits.");
   return match[1]!;
+}
+
+/** Marks an image the library holds as added now. */
+async function markAdded(path: string): Promise<void> {
+  const now = new Date();
+  await utimes(path, now, now).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
+/** The refs a file name stands for, when this store would give a file that name in that folder; otherwise null. */
+function namedRefs(kind: "sha256" | "diffs", bucket: string, fileName: string): string[] | null {
+  if (kind === "sha256") {
+    const hex = /^([0-9a-f]{64})\.(?:png|jpg|webp)$/.exec(fileName)?.[1];
+    return hex && hex.slice(0, 2) === bucket ? [`sha256:${hex}`] : null;
+  }
+  const match = /^([0-9a-f]{64})-([0-9a-f]{64})\.png$/.exec(fileName);
+  return match && match[1]!.slice(0, 2) === bucket ? [`sha256:${match[1]}`, `sha256:${match[2]}`] : null;
+}
+
+async function readEntries(path: string): Promise<Dirent[]> {
+  try {
+    return await readdir(path, { withFileTypes: true });
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+    throw error;
+  }
 }
 
 async function fileSize(path: string): Promise<number | null> {
