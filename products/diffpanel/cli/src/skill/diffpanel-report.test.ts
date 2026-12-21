@@ -4,31 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { hashReviewSnapshot, validateReviewRequest, type ReviewReportItem, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DaemonClient } from "../mcp/daemon-client.js";
 import { createDiffpanelMcpServer } from "../mcp/server.js";
-import { registerTools } from "../mcp/tools.js";
 import { startReviewDaemon } from "../serve/index.js";
 
-const skillDir = new URL("../../../skills/diffpanel-report/", import.meta.url);
-const skill = readFileSync(new URL("SKILL.md", skillDir), "utf8");
-const agentMetadata = readFileSync(new URL("agents/openai.yaml", skillDir), "utf8");
-const example: unknown = JSON.parse(readFileSync(new URL("references/example-request.json", skillDir), "utf8"));
+const reportSkillRoot = new URL("../../../skills/diffpanel-report/", import.meta.url);
+const skillText = readFileSync(new URL("SKILL.md", reportSkillRoot), "utf8");
+const agentMetadata = readFileSync(new URL("agents/openai.yaml", reportSkillRoot), "utf8");
+const rawExample: unknown = JSON.parse(readFileSync(new URL("references/example-request.json", reportSkillRoot), "utf8"));
 
-function registeredToolNames(): string[] {
-  const names: string[] = [];
-  const server = { registerTool: (name: string) => void names.push(name) } as unknown as McpServer;
-  registerTools({ server, client: {} as DaemonClient, onError: () => undefined });
-  return names;
-}
-
-function validExample(): ReviewRequest {
-  const validation = validateReviewRequest(example);
-  if (!validation.valid) throw new Error(validation.errors.join("; "));
-  return structuredClone(validation.request);
+function parseExample(): ReviewRequest {
+  const checked = validateReviewRequest(rawExample);
+  expect(checked).toMatchObject({ valid: true, errors: [] });
+  if (!checked.valid) throw new Error(checked.errors.join("; "));
+  return structuredClone(checked.request);
 }
 
 function firstReportItem(request: ReviewRequest): ReviewReportItem {
@@ -102,8 +93,7 @@ describe("diffpanel-report skill", () => {
   }
 
   it("has a valid diffpanel.review/1 routine report example with series metadata, blocks and a decision ask", async () => {
-    expect(validateReviewRequest(example)).toMatchObject({ valid: true, errors: [] });
-    const request = validExample();
+    const request = parseExample();
     expect(await hashReviewSnapshot(request)).toMatch(/^[a-f0-9]{64}$/);
 
     const report = firstReportItem(request);
@@ -120,7 +110,7 @@ describe("diffpanel-report skill", () => {
 
   it("produces one series with two instances across two periods, enforces date uniqueness, and supports a Monday bundle", async () => {
     await startMcp();
-    const week1 = validExample();
+    const week1 = parseExample();
     const week1Report = firstReportItem(week1);
     const week2 = nextPeriodRequest(week1, "2026-01-12", week1Report.report.run!.at);
     expect(validateReviewRequest(week2)).toMatchObject({ valid: true, errors: [] });
@@ -155,6 +145,11 @@ describe("diffpanel-report skill", () => {
     // Adding a routine's next run into a Monday bundle indexes both the main report's series and the child's series.
     const childReport = firstReportItem(nextPeriodRequest(week1, "2026-01-19", "2026-01-12T08:30:00Z"));
     childReport.report.parent = "weekly-pulse";
+    const bundleDecisionId = "ci-health:retry-nightly-upload";
+    const decideSection = childReport.report.blocks.find((block) => block.type === "section" && block.id === "decide");
+    if (decideSection?.type === "section") decideSection.blocks = [{ type: "decision", item: bundleDecisionId }];
+    const bundleDecision = { ...structuredClone(week1.items[1]!), id: bundleDecisionId };
+
     const mondayBundle: ReviewRequest = {
       schema: "diffpanel.review/1",
       reviewId: "monday-review-2026-01-19",
@@ -181,11 +176,11 @@ describe("diffpanel-report skill", () => {
             series: { id: "example-weekly-pulse", title: "Weekly pulse" },
             instanceDate: "2026-01-19",
             run: { at: "2026-01-19T08:30:00Z", status: "success" },
-            blocks: [{ type: "report", to: "ci-health" }, { type: "decision", item: "retry-nightly-upload" }],
+            blocks: [{ type: "report", to: "ci-health" }, { type: "decision", item: bundleDecisionId }],
           },
         },
         childReport,
-        week1.items[1]!,
+        bundleDecision,
       ],
     };
     expect(validateReviewRequest(mondayBundle)).toMatchObject({ valid: true, errors: [] });
@@ -202,29 +197,36 @@ describe("diffpanel-report skill", () => {
     ]);
   }, 15_000);
 
-  it("names publish_review, the series rule, Monday bundle guidance, existing delivery, secrets and diffpanel-review", () => {
-    const tools = registeredToolNames();
+  it("names publish_review, the series rule, Monday bundle guidance, attention asks, existing delivery, secrets and diffpanel-review", async () => {
+    await startMcp();
+    const { tools } = await client!.listTools();
+    const toolNames = tools.map((tool) => tool.name);
     for (const tool of ["publish_review", "list_reviews", "get_decisions"]) {
-      expect(tools).toContain(tool);
-      expect(skill).toContain(`\`${tool}\``);
+      expect(toolNames).toContain(tool);
+      expect(skillText).toContain(`\`${tool}\``);
     }
-    expect(skill).toMatch(/^name: diffpanel-report$/m);
-    expect(skill).toContain("report.series");
-    expect(skill).toContain("report.instanceDate");
-    expect(skill).toContain("<series-id>-<instanceDate>");
-    expect(skill).toContain("series_instance_conflict");
-    expect(skill).toContain("monday-review-<YYYY-MM-DD>");
-    expect(skill).toContain("report.parent");
-    expect(skill).toContain("diffpanel-review");
-    expect(skill).toContain("products/diffpanel/skills/diffpanel-review/SKILL.md");
-    expect(skill).toContain("Recover a lost publish response");
-    expect(skill).toContain("fromReport");
-    expect(skill).toContain("`/schema`");
-    expect(skill).toContain("products/diffpanel/examples/reports/monday-bundle.json");
-    expect(skill).toContain("products/diffpanel/examples/reports/vite-week.json");
-    expect(skill).toMatch(/Keep existing delivery/);
-    expect(skill).toMatch(/Orca item.*tron/i);
-    expect(skill).toMatch(/Never put secrets in a report/);
+    expect(skillText).toMatch(/^name: diffpanel-report$/m);
+    expect(skillText).toContain("report.series");
+    expect(skillText).toContain("report.instanceDate");
+    expect(skillText).toContain("<series-id>-<instanceDate>");
+    expect(skillText).toContain("series_instance_conflict");
+    expect(skillText).toContain("/api/series/<seriesId>");
+    expect(skillText).toContain("monday-review-<YYYY-MM-DD>");
+    expect(skillText).toContain("report.parent");
+    expect(skillText).toContain("required `text` and `dir`");
+    expect(skillText).toContain("decision_asked");
+    expect(skillText).toContain("decision_ask_withdrawn");
+    expect(skillText).toContain("reports[].decisionAsked");
+    expect(skillText).toContain("diffpanel-review");
+    expect(skillText).toContain("products/diffpanel/skills/diffpanel-review/SKILL.md");
+    expect(skillText).toContain("Recover a lost publish response");
+    expect(skillText).toContain("fromReport");
+    expect(skillText).toContain("`/schema`");
+    expect(skillText).toContain("products/diffpanel/examples/reports/monday-bundle.json");
+    expect(skillText).toContain("products/diffpanel/examples/reports/vite-week.json");
+    expect(skillText).toMatch(/Keep existing delivery/);
+    expect(skillText).toMatch(/Orca item.*tron/i);
+    expect(skillText).toMatch(/Never put secrets in a report/);
     expect(agentMetadata).toContain("$diffpanel-report");
-  });
+  }, 15_000);
 });
