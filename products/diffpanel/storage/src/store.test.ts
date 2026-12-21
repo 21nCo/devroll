@@ -1,13 +1,13 @@
 import { access, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { CapturedReview } from "@diffpanel/git";
 import { AssetStore } from "./assets/asset-store.js";
 import { MissingAssetError } from "./missing-assets.js";
 import { DiffpanelStore } from "./store.js";
+import { tinyPng } from "./testing/tiny-png.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -628,25 +628,6 @@ describe("DiffpanelStore", () => {
   });
 
   it("refuses chapter visuals with missing refs and publishes once they are stored", async () => {
-    const chunk = (name: string, data: Buffer): Buffer => {
-      const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
-      const head = Buffer.alloc(4);
-      head.writeUInt32BE(data.length);
-      const tail = Buffer.alloc(4);
-      tail.writeUInt32BE(crc32(body));
-      return Buffer.concat([head, body, tail]);
-    };
-    const tinyPng = (red: number): Buffer => {
-      const header = Buffer.alloc(13);
-      header.writeUInt32BE(1, 0);
-      header.writeUInt32BE(1, 4);
-      header.set([8, 2, 0, 0, 0], 8);
-      return Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
-      ]);
-    };
-
     const home = await mkdtemp(join(tmpdir(), "diffpanel-chapter-assets-"));
     temporaryDirectories.push(home);
     const store = await DiffpanelStore.open(home);

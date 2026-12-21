@@ -4,16 +4,18 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { crc32, deflateSync } from "node:zlib";
 import { MAX_ASSET_BYTES } from "@diffpanel/storage";
+import { ReadBuffer } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { ReviewRequest } from "diffpanel";
+import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAssetsAdd } from "../assets/assets-command.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { startReviewDaemon } from "../serve/index.js";
 import { createDiffpanelMcpServer } from "./server.js";
+import { MCP_MAX_MESSAGE_BYTES } from "./tools.js";
 
 const reviewId = "rollout-plan";
 
@@ -275,34 +277,15 @@ describe("Diffpanel MCP tools", () => {
   });
 
   describe("add_assets and asset_missing publish check", () => {
-    function tinyPng(red: number): Buffer {
-      const chunk = (name: string, data: Buffer): Buffer => {
-        const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
-        const head = Buffer.alloc(4);
-        head.writeUInt32BE(data.length);
-        const tail = Buffer.alloc(4);
-        tail.writeUInt32BE(crc32(body));
-        return Buffer.concat([head, body, tail]);
-      };
-      const header = Buffer.alloc(13);
-      header.writeUInt32BE(1, 0);
-      header.writeUInt32BE(1, 4);
-      header.set([8, 2, 0, 0, 0], 8);
-      return Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
-      ]);
-    }
-
     function requestWithShots(shots: Array<{ id: string; before: string | null; after: string | null }>, revision = 1): ReviewRequest {
       const req = fixture(revision);
-      const first = req.items[0]!;
+      const first = req.items[0] as ReviewDecisionItem;
       return {
         ...req,
         items: [{
           ...first,
           evidence: [{
-            type: "screenshots",
+            type: "screenshots" as const,
             id: "ui-shots",
             title: "Panel before and after",
             for: { items: ["hunk-1"] },
@@ -315,8 +298,8 @@ describe("Diffpanel MCP tools", () => {
     }
 
     it("adds images by path and base64 in the same record shape as the CLI, and dedupes across both", async () => {
-      const bytesA = tinyPng(1);
-      const bytesB = tinyPng(2);
+      const bytesA = TINY_PNGS[0]!;
+      const bytesB = TINY_PNGS[1]!;
       const filePath = join(home, "before.png");
       await writeFile(filePath, bytesA);
       const resolvedPath = await realpath(filePath);
@@ -387,34 +370,45 @@ describe("Diffpanel MCP tools", () => {
 
     it("checks a large base64 payload under the limit as an image, not as an internal error", async () => {
       const nineMb = Buffer.alloc(9 * 1024 * 1024).toString("base64");
-      const error = await errorOf("add_assets", { files: [{ name: "blank.bin", base64: nineMb }] });
-      expect(error.code).not.toBe("internal");
-      expect(error).toMatchObject({ added: [], failed: [{ name: "blank.bin" }] });
-      expect(unexpected).toEqual([]);
+      const result = await ok("add_assets", { files: [{ name: "blank.bin", base64: nineMb }] });
+      expect(result).toMatchObject({ added: [], failed: [{ name: "blank.bin", error: { code: "unsupported-type" } }] });
     });
 
-    it("rejects invalid base64, SVG and missing paths with structured errors", async () => {
-      const badBase64 = await errorOf("add_assets", { files: [{ name: "bad.png", base64: "not-valid!base64" }] });
-      expect(badBase64).toMatchObject({
-        code: "invalid_base64",
-        added: [],
-        failed: [{ name: "bad.png", error: { code: "invalid_base64" } }],
-      });
+    it("accepts a stdio message carrying the full base64 allowance", () => {
+      const buffer = new ReadBuffer({ maxBufferSize: MCP_MAX_MESSAGE_BYTES });
+      const base64 = "A".repeat(Math.ceil(MAX_ASSET_BYTES / 3) * 4);
+      const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add_assets", arguments: { files: [{ name: "full.png", base64 }] } } };
+      buffer.append(Buffer.from(`${JSON.stringify(message)}\n`));
+      expect(buffer.readMessage()).toMatchObject({ method: "tools/call" });
+    });
 
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString("base64");
-      const svgError = await errorOf("add_assets", { files: [{ name: "logo.svg", base64: svg }] });
-      expect(svgError).toMatchObject({
-        code: "svg",
-        added: [],
-        failed: [{ name: "logo.svg", error: { code: "svg" } }],
-      });
+    it("stores the good files of a call and names each refused one with the CLI's error", async () => {
+      const good = join(home, "good.png");
+      await writeFile(good, TINY_PNGS[2]!);
+      const absent = join(home, "absent.png");
+      const cliHome = await mkdtemp(join(tmpdir(), "diffpanel-cli-compare-"));
+      try {
+        const cli = JSON.parse((await runAssetsAdd([absent], { json: true }, { home: cliHome })).stdout) as Body;
+        const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString("base64");
+        const result = await ok("add_assets", { files: [
+          { path: good },
+          { path: absent },
+          { name: "bad.png", base64: "not-valid!base64" },
+          { name: "logo.svg", base64: svg },
+        ] });
+        expect(result.added).toEqual([{ path: await realpath(good), created: true, asset: expect.objectContaining({ type: "image/png" }) }]);
+        expect(result.failed).toEqual([
+          { path: absent, error: cli.failed[0].error },
+          { name: "bad.png", error: { code: "invalid-base64", message: expect.any(String) } },
+          { name: "logo.svg", error: expect.objectContaining({ code: "svg" }) },
+        ]);
+      } finally {
+        await rm(cliHome, { recursive: true, force: true });
+      }
+    });
 
-      const missing = await errorOf("add_assets", { files: [{ path: join(home, "absent.png") }] });
-      expect(missing).toMatchObject({
-        code: "ENOENT",
-        added: [],
-        failed: [{ path: join(home, "absent.png"), error: { code: "ENOENT" } }],
-      });
+    it("refuses a relative path", async () => {
+      expect(await errorOf("add_assets", { files: [{ path: "shots/before.png" }] })).toMatchObject({ code: "invalid_request" });
     });
 
     it("refuses publish_review with asset_missing and missing JSON paths, then succeeds once added", async () => {
@@ -442,8 +436,8 @@ describe("Diffpanel MCP tools", () => {
 
       const added = await ok("add_assets", {
         files: [
-          { name: "before.png", base64: tinyPng(10).toString("base64") },
-          { name: "after.png", base64: tinyPng(20).toString("base64") },
+          { name: "before.png", base64: TINY_PNGS[0]!.toString("base64") },
+          { name: "after.png", base64: TINY_PNGS[1]!.toString("base64") },
         ],
       });
       const published = await ok("publish_review", {

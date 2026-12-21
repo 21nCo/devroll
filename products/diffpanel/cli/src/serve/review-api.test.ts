@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { crc32, deflateSync } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore, type ReviewEvent, type StoredDecisionReview } from "@diffpanel/storage/reviews";
 import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
 
 const reviewId = "rollout/phase #2";
 const reviewerPath = `/r/${encodeURIComponent(reviewId)}`;
@@ -1188,24 +1188,6 @@ describe("Diffpanel review HTTP contract", () => {
   });
 
   it("refuses publish with asset_missing and JSON paths when screenshot refs are absent, and publishes once added", async () => {
-    const chunk = (name: string, data: Buffer): Buffer => {
-      const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
-      const head = Buffer.alloc(4);
-      head.writeUInt32BE(data.length);
-      const tail = Buffer.alloc(4);
-      tail.writeUInt32BE(crc32(body));
-      return Buffer.concat([head, body, tail]);
-    };
-    const tinyPng = (red: number): Buffer => {
-      const header = Buffer.alloc(13);
-      header.writeUInt32BE(1, 0);
-      header.writeUInt32BE(1, 4);
-      header.set([8, 2, 0, 0, 0], 8);
-      return Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
-      ]);
-    };
     const withShots = (shots: Array<{ id: string; before: string | null; after: string | null }>) => {
       const req = fixture();
       req.items[0] = {
@@ -1253,8 +1235,8 @@ describe("Diffpanel review HTTP contract", () => {
     let beforeRef: string;
     let afterRef: string;
     try {
-      beforeRef = (await assets.addBytes(tinyPng(11))).asset.ref;
-      afterRef = (await assets.addBytes(tinyPng(22))).asset.ref;
+      beforeRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+      afterRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
     } finally {
       assets.close();
     }

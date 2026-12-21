@@ -424,12 +424,16 @@ export class ReviewStore {
     requireWellFormedText(reviewId, "Review ID");
     requireWellFormedText(request.title, "Review title");
     for (const item of request.items) requireWellFormedText(item.id, "Item ID");
-    const missing = await findMissingAssetPaths(this.home, screenshotRefsInRequest(request));
-    if (missing.length > 0) {
-      throw new ReviewStoreError("asset_missing", `Missing library assets: ${missing.join(", ")}`, { paths: missing });
-    }
     const snapshot = await hashReviewSnapshot(request);
     const receipt = { reviewId, revision, snapshot };
+    // A retry of a stored revision returns its receipt (or its conflict) below, so only a new revision checks the library.
+    const stored = await this.db.findOne<RevisionRow>({ model: "revisions", where: revisionWhere(reviewId, revision) });
+    if (!stored) {
+      const missing = await findMissingAssetPaths(this.home, screenshotRefsInRequest(request));
+      if (missing.length > 0) {
+        throw new ReviewStoreError("asset_missing", `Missing library assets: ${missing.join(", ")}`, { paths: missing });
+      }
+    }
     return this.db.transaction(async (tx) => {
       const where = revisionWhere(reviewId, revision);
       const existing = await tx.findOne<RevisionRow>({ model: "revisions", where });

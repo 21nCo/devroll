@@ -1,11 +1,11 @@
 import { access, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
 import Database from "better-sqlite3";
 import { hashReviewSnapshot, type ReviewDecisionItem, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssetStore } from "../assets/asset-store.js";
+import { tinyPng } from "../testing/tiny-png.js";
 import { ReviewStore, ReviewStoreError, type StoredDecisionOperation } from "./index.js";
 
 const reviewId = "release-checklist";
@@ -400,31 +400,12 @@ describe("ReviewStore", () => {
     await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  function tinyPng(red: number): Buffer {
-    const chunk = (name: string, data: Buffer): Buffer => {
-      const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
-      const head = Buffer.alloc(4);
-      head.writeUInt32BE(data.length);
-      const tail = Buffer.alloc(4);
-      tail.writeUInt32BE(crc32(body));
-      return Buffer.concat([head, body, tail]);
-    };
-    const header = Buffer.alloc(13);
-    header.writeUInt32BE(1, 0);
-    header.writeUInt32BE(1, 4);
-    header.set([8, 2, 0, 0, 0], 8);
-    return Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.from([0, red, 20, 30]))), chunk("IEND", Buffer.alloc(0)),
-    ]);
-  }
-
   function requestWithScreenshots(shots: Array<{ id: string; before: string | null; after: string | null }>, revision = 1): ReviewRequest {
     const decision = item("docs") as ReviewDecisionItem;
     return request(revision, [{
       ...decision,
       evidence: [{
-        type: "screenshots",
+        type: "screenshots" as const,
         id: "ui-diff",
         title: "Before and after",
         for: { items: ["hunk-1"] },
@@ -501,5 +482,12 @@ describe("ReviewStore", () => {
     }
     expect((await db.getReview(reviewId))?.request.reviewId).toBe(reviewId);
     expect(await db.listReviews()).toHaveLength(1);
+
+    // A retry of the stored revision gets its receipt back; only a new revision checks the library again.
+    const shots = [{ id: "desktop", before: beforeRef, after: afterRef }];
+    await expect(db.publish(requestWithScreenshots(shots))).resolves.toEqual(published);
+    await expect(db.publish(requestWithScreenshots(shots, 2))).rejects.toMatchObject({
+      code: "asset_missing", paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
   });
 });

@@ -1,10 +1,12 @@
 /// <reference lib="es2024.string" />
 import { realpath } from "node:fs/promises";
-import { AssetError, AssetStore, defaultDiffpanelHome, MAX_ASSET_BYTES, type AddAssetResult, type AssetLimit, type AssetRecord } from "@diffpanel/storage";
+import { isAbsolute } from "node:path";
+import { AssetStore, defaultDiffpanelHome, MAX_ASSET_BYTES, type AssetRecord } from "@diffpanel/storage";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { validateReviewRequest, type ReviewDecisions } from "diffpanel";
 import { z } from "zod";
+import { describeFailure, type AddedFile, type FailedFile } from "../assets/assets-command.js";
 import { apiReviewId, type DaemonClient } from "./daemon-client.js";
 import { DiffpanelToolError } from "./errors.js";
 import { registerWaitTool } from "./wait.js";
@@ -61,44 +63,33 @@ const itemId = z.string().min(1).describe("The item's id in the review request."
 const note = z.string().optional().describe("A short note the owner sees next to the item's status.");
 
 const assetFileInput = z.union([
-  z.strictObject({ path: z.string().min(1).describe("Path to a local PNG, JPEG or WebP file.") }),
+  z.strictObject({ path: z.string().min(1).describe("Absolute path to a local PNG, JPEG or WebP file.") }),
   z.strictObject({
     name: z.string().min(1).describe("Filename or label for this image."),
     base64: z.string().min(1).describe("Base64-encoded PNG, JPEG or WebP image bytes."),
   }),
 ]);
 type AssetFileInput = z.infer<typeof assetFileInput>;
-
-interface AssetFailure {
-  code: string;
-  message: string;
-  limit?: AssetLimit;
-}
+type AssetFailure = FailedFile["error"];
 
 const MAX_BASE64_CHARS = Math.ceil(MAX_ASSET_BYTES / 3) * 4;
 // Allow CRLF line wrapping every 64 chars at most; reject larger raw strings before copying.
 const MAX_BASE64_RAW_CHARS = MAX_BASE64_CHARS + Math.ceil(MAX_BASE64_CHARS / 64) * 2;
+/** The stdio read buffer `diffpanel mcp` needs so a call carrying the full base64 allowance reaches `add_assets`. */
+export const MCP_MAX_MESSAGE_BYTES = MAX_BASE64_RAW_CHARS + 1024 * 1024;
 // A flat character class, so a multi-megabyte string is checked without backtracking; length and padding are checked apart.
 const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/;
 
-function describeAssetFailure(error: unknown): AssetFailure {
-  if (error instanceof AssetError) {
-    return { code: error.code.replaceAll("-", "_"), message: error.message, ...(error.limit && { limit: error.limit }) };
-  }
-  const code = (error as NodeJS.ErrnoException).code;
-  return { code: typeof code === "string" ? code : "error", message: error instanceof Error ? error.message : String(error) };
-}
-
+/** Checks the whole call against the base64 allowance before any entry is decoded, then decodes each inline entry. */
 function prepareAssetInputs(files: readonly AssetFileInput[]): Map<number, Buffer | AssetFailure> {
   let totalRawChars = 0;
   let totalDecodedBytes = 0;
-  const decoded = new Map<number, Buffer | AssetFailure>();
-
+  const cleaned = new Map<number, string>();
   for (let index = 0; index < files.length; index += 1) {
     const entry = files[index]!;
     if ("path" in entry) {
-      if (!entry.path.isWellFormed() || !entry.path.trim() || entry.path.includes("\0")) {
-        throw new DiffpanelToolError("invalid_request", `files[${index}].path must be a non-blank file path.`);
+      if (!entry.path.isWellFormed() || !entry.path.trim() || entry.path.includes("\0") || !isAbsolute(entry.path)) {
+        throw new DiffpanelToolError("invalid_request", `files[${index}].path must be an absolute file path.`);
       }
       continue;
     }
@@ -111,29 +102,26 @@ function prepareAssetInputs(files: readonly AssetFileInput[]): Map<number, Buffe
         limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: Math.floor((totalRawChars * 3) / 4) },
       });
     }
-    const cleaned = entry.base64.replace(/[\r\n]/g, "");
-    if (cleaned.length === 0) {
-      decoded.set(index, { code: "invalid_base64", message: "Base64 image data is empty." });
-      continue;
-    }
-    const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
-    const estimatedBytes = Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
-    totalDecodedBytes += estimatedBytes;
+    const text = entry.base64.replace(/[\r\n]/g, "");
+    const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+    totalDecodedBytes += Math.max(0, Math.floor((text.length * 3) / 4) - padding);
     if (totalDecodedBytes > MAX_ASSET_BYTES) {
       throw new DiffpanelToolError("too_large", `Base64 payload is ${totalDecodedBytes} bytes; the limit is ${MAX_ASSET_BYTES} bytes per call.`, {
         limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: totalDecodedBytes },
       });
     }
-    if (cleaned.length % 4 !== 0 || !BASE64_CHARS.test(cleaned)) {
-      decoded.set(index, { code: "invalid_base64", message: "Expected valid base64 image data." });
+    cleaned.set(index, text);
+  }
+
+  const decoded = new Map<number, Buffer | AssetFailure>();
+  for (const [index, text] of cleaned) {
+    if (text.length === 0 || text.length % 4 !== 0 || !BASE64_CHARS.test(text)) {
+      decoded.set(index, { code: "invalid-base64", message: "Expected valid base64 image data." });
       continue;
     }
-    const bytes = Buffer.from(cleaned, "base64");
-    if (bytes.toString("base64") !== cleaned) {
-      decoded.set(index, { code: "invalid_base64", message: "Expected canonical base64 image data." });
-      continue;
-    }
-    decoded.set(index, bytes);
+    const bytes = Buffer.from(text, "base64");
+    decoded.set(index, bytes.toString("base64") === text ? bytes
+      : { code: "invalid-base64", message: "Expected canonical base64 image data." });
   }
   return decoded;
 }
@@ -173,53 +161,43 @@ export function registerTools(context: ToolContext): void {
   server.registerTool("add_assets", {
     title: "Add screenshot assets",
     description: "Stores PNG, JPEG or WebP images in the local Diffpanel library and returns their sha256 refs and records, " +
-      "in the same record shape as `diffpanel assets add --json`. Each entry in `files` is either `{ path }` or `{ name, base64 }`; " +
-      "total base64 payload is capped at 10 MB per call.",
+      "in the same shape as `diffpanel assets add --json`: `added` and `failed` (a file that is refused is named with its error; the others are still added). " +
+      "Each entry in `files` is either `{ path }` with an absolute path or `{ name, base64 }`; the base64 entries of one call decode to at most 10 MB together.",
     inputSchema: {
-      files: z.array(assetFileInput).min(1).describe("Images to store: `{ path }` for a local file, or `{ name, base64 }` for inline bytes."),
+      files: z.array(assetFileInput).min(1).describe("Images to store: `{ path }` for a local file (absolute path), or `{ name, base64 }` for inline bytes."),
     },
   }, ({ files }) => run(context, async () => {
     const prepared = prepareAssetInputs(files);
-    const added: Array<{ path: string; created: boolean; asset: AssetRecord } | { name: string; created: boolean; asset: AssetRecord }> = [];
-    const failed: Array<{ path: string; error: AssetFailure } | { name: string; error: AssetFailure }> = [];
+    const added: Array<AddedFile | { name: string; created: boolean; asset: AssetRecord }> = [];
+    const failed: Array<FailedFile | { name: string; error: AssetFailure }> = [];
     const store = await AssetStore.open(context.home ?? defaultDiffpanelHome());
     try {
       for (let index = 0; index < files.length; index += 1) {
         const entry = files[index]!;
         if ("path" in entry) {
-          const resolved = await realpath(entry.path).catch(() => entry.path);
+          const path = await realpath(entry.path).catch(() => entry.path);
           try {
-            const result: AddAssetResult = await store.addFile(resolved);
-            added.push({ path: resolved, created: result.created, asset: result.asset });
+            const { created, asset } = await store.addFile(path);
+            added.push({ path, created, asset });
           } catch (error) {
-            failed.push({ path: resolved, error: describeAssetFailure(error) });
+            failed.push({ path, error: describeFailure(error) });
           }
-        } else {
-          const bytesOrError = prepared.get(index)!;
-          if (!Buffer.isBuffer(bytesOrError)) {
-            failed.push({ name: entry.name, error: bytesOrError });
-            continue;
-          }
-          try {
-            const result: AddAssetResult = await store.addBytes(bytesOrError);
-            added.push({ name: entry.name, created: result.created, asset: result.asset });
-          } catch (error) {
-            failed.push({ name: entry.name, error: describeAssetFailure(error) });
-          }
+          continue;
+        }
+        const bytes = prepared.get(index)!;
+        if (!Buffer.isBuffer(bytes)) {
+          failed.push({ name: entry.name, error: bytes });
+          continue;
+        }
+        try {
+          const { created, asset } = await store.addBytes(bytes);
+          added.push({ name: entry.name, created, asset });
+        } catch (error) {
+          failed.push({ name: entry.name, error: describeFailure(error) });
         }
       }
     } finally {
       store.close();
-    }
-    if (failed.length > 0) {
-      const first = failed[0]!;
-      const code = failed.every((entry) => entry.error.code === first.error.code) ? first.error.code : "asset_add_failed";
-      const summary = failed.map((entry) => `${"path" in entry ? entry.path : entry.name}: ${entry.error.message}`).join("; ");
-      throw new DiffpanelToolError(code, summary, {
-        added,
-        failed,
-        ...(failed.length === 1 && first.error.limit ? { limit: first.error.limit } : {}),
-      });
     }
     return { added, failed };
   }));
