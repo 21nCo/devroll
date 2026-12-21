@@ -306,4 +306,38 @@ describe("UpdateAnnouncement expiry", () => {
     board.close();
     expect(time.scheduled).toBe(0);
   });
+
+  it("reschedules for the remaining elapsed duration when the timer fires early", () => {
+    const time = manual();
+    let elapsed = 0;
+    const changes: (Announcement | null)[] = [];
+    const board = new UpdateAnnouncement({ now: time.now, elapsed: () => elapsed, schedule: time.schedule, onChange: (change) => changes.push(change) });
+    const made = board.announce("Rebuilding", 5);
+    // The timer fires after 35 s of its own clock, while only 20 s have elapsed on the deadline clock.
+    elapsed = 20_000;
+    time.advance(35_000);
+    expect(changes).toEqual([made]);
+    expect(board.current()).toEqual(made);
+    expect(time.scheduled).toBe(1);
+    // Still active until the rescheduled remaining 15 s elapse.
+    elapsed = 34_999;
+    time.advance(14_999);
+    expect(changes).toEqual([made]);
+    expect(board.current()).toEqual(made);
+    elapsed = 35_000;
+    time.advance(1);
+    expect(changes).toEqual([made, null]);
+    expect(board.current()).toBeNull();
+    expect(time.scheduled).toBe(0);
+    // Closing cancels a rescheduled expiry too.
+    const second = board.announce("Migrating", 5);
+    elapsed = 50_000;
+    time.advance(35_000);
+    expect(time.scheduled).toBe(1);
+    board.close();
+    expect(time.scheduled).toBe(0);
+    elapsed = 70_000;
+    time.advance(20_000);
+    expect(changes).toEqual([made, null, second]);
+  });
 });

@@ -70,11 +70,7 @@ export class UpdateAnnouncement {
     };
     this.#deadline = this.#elapsed() + lifetimeMs;
     this.#replace(announcement);
-    if (!this.#closed) {
-      this.#cancelExpiry = this.#schedule(lifetimeMs, () => {
-        if (this.#current === announcement) this.#replace(null);
-      });
-    }
+    this.#scheduleExpiry(announcement, lifetimeMs);
     return announcement;
   }
 
@@ -88,6 +84,20 @@ export class UpdateAnnouncement {
     this.#closed = true;
     this.#cancelExpiry?.();
     this.#cancelExpiry = undefined;
+  }
+
+  #scheduleExpiry(announcement: Announcement, delayMs: number): void {
+    if (this.#closed || this.#current !== announcement) return;
+    this.#cancelExpiry = this.#schedule(delayMs, () => {
+      if (this.#closed || this.#current !== announcement) return;
+      this.#cancelExpiry = undefined;
+      const remainingMs = this.#deadline - this.#elapsed();
+      if (remainingMs <= 0) {
+        this.#replace(null);
+        return;
+      }
+      this.#scheduleExpiry(announcement, Math.ceil(remainingMs));
+    });
   }
 
   #replace(announcement: Announcement | null): void {
