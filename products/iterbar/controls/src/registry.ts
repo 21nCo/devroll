@@ -33,7 +33,7 @@ interface ControlRecord {
 /** Most unregistered controls whose last state is remembered for when the same id registers again. */
 const MAX_REMEMBERED_STATES = MAX_DEV_CONTROLS;
 
-type TimeMove = () => DevClockState | undefined;
+type TimeMove = () => DevControlRun["appliedTime"] | undefined;
 type StartedRun = DevControlRun & { readonly startSeq: number };
 
 /**
@@ -251,7 +251,7 @@ export class DevControlsRegistry {
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       const applied = move?.();
-      if (applied) entry.appliedTime = Object.freeze({ time: applied.time, frozen: applied.frozen });
+      if (applied) entry.appliedTime = Object.freeze({ ...applied });
       const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (STATEFUL_KINDS.has(definition.kind)) this.#commit(definition, argument!);
@@ -301,17 +301,18 @@ export class DevControlsRegistry {
         return invalid(errorMessage(error));
       }
     };
-    const apply = (changes?: { time?: number; frozen?: boolean }): DevClockState | undefined => {
-      if (typeof clock[APPLY_CONTROL_TIME] === "function") return clock[APPLY_CONTROL_TIME](changes);
-      // Older shared clocks cannot capture the state before they notify listeners. Keep the original run input.
-      if (changes) clock.update(changes);
-      else clock.reset();
+    // The clock's own public methods make the move, so a clock another bundle or a subclass installed sees every call.
+    // A clock that can report the setting those calls applied lets the log keep it; an older shared one cannot, and
+    // the run keeps its original input.
+    const apply = (moves: () => void): DevControlRun["appliedTime"] | undefined => {
+      if (typeof clock[APPLY_CONTROL_TIME] === "function") return clock[APPLY_CONTROL_TIME](moves);
+      moves();
       return undefined;
     };
-    if (input === undefined) return () => apply();
+    if (input === undefined) return () => apply(() => clock.reset());
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
       const target = readTime(input as JsonValue);
-      return () => apply({ time: target });
+      return () => apply(() => clock.setTime(target));
     }
     const keys = Object.keys(input);
     if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
@@ -320,7 +321,7 @@ export class DevControlsRegistry {
     const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
     if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
     const target = time === undefined ? undefined : readTime(time);
-    return () => apply({ time: target, frozen: frozen as boolean | undefined });
+    return () => apply(() => clock.update({ time: target, frozen: frozen as boolean | undefined }));
   }
 
   /**

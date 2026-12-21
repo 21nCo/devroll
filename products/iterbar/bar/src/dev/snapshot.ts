@@ -65,9 +65,11 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
     const kept = api.log().filter((run) => {
-      const isTime = kinds.get(run.id) === "time";
-      // A new control may have registered under the old time control's id after the run.
-      return isTime || (run.ok && run.appliedTime === undefined);
+      const kind = kinds.get(run.id);
+      if (kind === "time") return true;
+      // A clock move stays in the history when its control has unregistered since (the actions after it read the moved
+      // clock), but not when another kind of control has registered under its id: that run is not a time move now.
+      return kind === undefined ? run.ok || run.appliedTime !== undefined : run.ok && run.appliedTime === undefined;
     });
     // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
     // The snapshot requires a start timestamp even when a sequence is available.
@@ -79,7 +81,8 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
       started.sort((left, right) => left.at - right.at);
     }
     const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap(({ run }): DevStateAction[] => {
-      const input = jsonValue(run.appliedTime ?? run.input);
+      // A move to a time replays as the absolute setting it applied, not as the input that may name a time of day.
+      const input = jsonValue(run.appliedTime?.time === undefined ? run.input : run.appliedTime);
       const parsed = devStateActionSchema.safeParse({
         id: run.id,
         ...(input === undefined ? {} : { input }),

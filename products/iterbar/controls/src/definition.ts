@@ -136,8 +136,12 @@ export interface DevControlRun {
   readonly id: string;
   /** The run's input, or for a toggle run without input the flipped setting. */
   readonly input?: JsonValue;
-  /** The absolute clock setting applied by a time run, before its handler runs. */
-  readonly appliedTime?: { readonly time: number; readonly frozen: boolean };
+  /**
+   * On a time run, the absolute clock setting the run applied before its handler ran. It is empty when the run left
+   * nothing for a replay to repeat as a time (a reset, or a freeze or unfreeze that changed nothing). Absent on other
+   * runs, and on time runs made through an older shared clock.
+   */
+  readonly appliedTime?: { readonly time?: number; readonly frozen?: boolean };
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time: string;
   readonly ok: boolean;

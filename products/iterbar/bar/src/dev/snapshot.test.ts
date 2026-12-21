@@ -128,6 +128,36 @@ describe("captureDevState", () => {
     expect(captureDevState(api(registry))!.actions).toEqual([]);
   });
 
+  it("keeps a clock move whose control has unregistered, and the actions that read the moved clock", async () => {
+    const { registry } = page();
+    const unregister = registry.register({ id: "travel", label: "Travel", kind: "time" });
+    await registry.run("travel", { time: START + 3_600_000, frozen: true });
+    await registry.run("seed", { count: 1 });
+    unregister();
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["travel", "seed"]);
+  });
+
+  it("replays a reset as a reset and a no-op freeze with its input, not as a time", async () => {
+    const { registry } = page();
+    await registry.run("clock", { time: START + 3_600_000, frozen: false });
+    await registry.run("clock", { frozen: false });
+    await registry.run("clock");
+    const { actions } = captureDevState(api(registry))!;
+    expect(actions.map(({ id, input }) => [id, input])).toEqual([
+      ["clock", { time: START + 3_600_000, frozen: false }],
+      ["clock", { frozen: false }],
+      ["clock", undefined],
+    ]);
+  });
+
+  it("keeps a reset from becoming a replacement action", async () => {
+    const { registry } = page();
+    registry.register({ id: "replaceable", label: "Clock", kind: "time" });
+    await registry.run("replaceable");
+    registry.register({ id: "replaceable", label: "Seed", kind: "action" }, () => {});
+    expect(captureDevState(api(registry))!.actions).toEqual([]);
+  });
+
   it("holds states and inputs only: no handler code, no page data and no oversized values", async () => {
     const { registry } = page();
     const big = "x".repeat(MAX_DEV_STATE_VALUE_BYTES + 10);

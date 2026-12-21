@@ -18,6 +18,9 @@ export interface DevClockState {
 
 type ClockUpdate = { readonly time?: DevClockTime; readonly frozen?: boolean };
 
+/** The absolute setting a time move gave the clock: the time it was set to and whether it is frozen. */
+type AppliedTime = { readonly time: number; readonly frozen: boolean };
+
 /** Shared by the registry and clocks installed by other copies of this package. */
 export const APPLY_CONTROL_TIME = Symbol.for("iterbar.controls.clock.applyControlTime");
 
@@ -45,6 +48,8 @@ export class DevClock {
   /** States waiting to be delivered, one per change, in order. */
   readonly #pending: DevClockState[] = [];
   #notifying = false;
+  /** Set while a time control runs its clock calls; holds the setting their first change applied. */
+  #capture: { closed: boolean; applied?: AppliedTime } | undefined;
 
   constructor(options: DevClockOptions = {}) {
     this.#realNow = options.realNow ?? Date.now;
@@ -86,26 +91,23 @@ export class DevClock {
    * `RangeError`, changing nothing, for a time it cannot read.
    */
   update(changes: ClockUpdate): void {
-    this.#update(changes);
-  }
-
-  #update(changes: ClockUpdate, capture = false): DevClockState | undefined {
     const { time, frozen } = changes;
     if (frozen !== undefined && typeof frozen !== "boolean") throw new TypeError("frozen must be true or false");
     const target = time === undefined ? undefined : resolveDevClockTime(time, this.now());
     // Without a time, a clock already frozen or running as asked is left alone (re-reading it could move it by a tick).
-    if (target === undefined && (frozen === undefined || frozen === (this.#frozenAt !== undefined))) {
-      return capture ? this.state() : undefined;
-    }
-    return this.#change(() => {
+    if (target === undefined && (frozen === undefined || frozen === (this.#frozenAt !== undefined))) return;
+    this.#change(() => {
       const at = target ?? this.now();
-      if (frozen ?? this.#frozenAt !== undefined) {
+      const freezes = frozen ?? this.#frozenAt !== undefined;
+      if (freezes) {
         this.#frozenAt = at;
       } else {
         this.#offset = at - this.#realNow();
         this.#frozenAt = undefined;
       }
-    }, capture);
+      // The time set, not a second reading of the clock, which a running clock could have moved on by a tick.
+      return { time: at, frozen: freezes };
+    });
   }
 
   /** Stops the dev time where it is now. Does nothing when it is already frozen. */
@@ -120,19 +122,28 @@ export class DevClock {
 
   /** Back to the real time, running. */
   reset(): void {
-    this.#change(() => this.#resetSettings());
+    this.#change(() => {
+      this.#offset = 0;
+      this.#frozenAt = undefined;
+    });
   }
 
-  /** Applies a time control and returns the state captured before any listener could move the clock again. */
-  [APPLY_CONTROL_TIME](changes?: ClockUpdate): DevClockState {
-    return (changes === undefined
-      ? this.#change(() => this.#resetSettings(), true)
-      : this.#update(changes, true))!;
-  }
-
-  #resetSettings(): void {
-    this.#offset = 0;
-    this.#frozenAt = undefined;
+  /**
+   * Runs `moves`, a time control's calls to this clock's public methods, and returns the setting their first change
+   * gave the clock, as it was set and before any listener could move the clock again. It is empty when that change
+   * left no time for a replay to repeat: a freeze or unfreeze that found the clock as asked, or a reset (which a
+   * replay repeats as a reset, to the real time of its day).
+   */
+  [APPLY_CONTROL_TIME](moves: () => void): AppliedTime | Record<string, never> {
+    const previous = this.#capture;
+    const capture: { closed: boolean; applied?: AppliedTime } = { closed: false };
+    this.#capture = capture;
+    try {
+      moves();
+    } finally {
+      this.#capture = previous;
+    }
+    return capture.applied ?? {};
   }
 
   /**
@@ -152,17 +163,20 @@ export class DevClock {
    * Applies `update` and notifies the listeners when it changed what the clock reads: the frozen time, or while
    * running the offset. A running clock's offset left over from before a freeze does not count.
    */
-  #change(update: () => void, capture = false): DevClockState | undefined {
+  #change(update: () => AppliedTime | void): void {
     const before = this.#setting();
-    update();
-    const notify = before !== this.#setting() && this.#listeners.size > 0;
-    if (!capture && !notify) return;
-    const applied = this.state();
-    if (!notify) return applied;
+    const applied = update();
+    // Only the change a time control made counts: a listener's later change to the clock is not that control's.
+    if (this.#capture && !this.#capture.closed) {
+      this.#capture.closed = true;
+      if (applied) this.#capture.applied = applied;
+    }
+    if (before === this.#setting()) return;
+    if (!this.#listeners.size) return;
     // One state per change, delivered in order: a change a listener makes is delivered once the current state has
     // reached every listener, so no listener sees an older state after a newer one.
-    this.#pending.push(applied);
-    if (this.#notifying) return applied;
+    this.#pending.push(this.state());
+    if (this.#notifying) return;
     this.#notifying = true;
     try {
       for (let state = this.#pending.shift(); state; state = this.#pending.shift()) {
@@ -180,7 +194,6 @@ export class DevClock {
     } finally {
       this.#notifying = false;
     }
-    return applied;
   }
 
   #setting(): string {
