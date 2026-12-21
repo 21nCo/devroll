@@ -4,14 +4,11 @@ import {
   announcementResponseSchema,
   feedbackListResponseSchema,
   parseMessage,
-  webSocketProtocols,
   type Announcement,
-  type FeedbackListQuery,
 } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import WebSocket from "ws";
-import type { DaemonClient } from "../mcp/daemon-client.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonClient } from "../mcp/daemon-client.js";
 import { waitForFeedback } from "../mcp/wait.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
 import { UpdateAnnouncement } from "./announcement.js";
@@ -33,6 +30,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const client of clients.splice(0)) client.close();
   await Promise.all(running.splice(0).map((daemon) => daemon.close()));
   await cleanup();
@@ -40,7 +38,12 @@ afterEach(async () => {
 });
 
 async function start(): Promise<RunningDaemon> {
-  const daemon = await startDaemon({ projectRoot: root, onError: (error) => unexpected.push(error), now: () => clock });
+  const daemon = await startDaemon({
+    projectRoot: root,
+    onError: (error) => unexpected.push(error),
+    now: () => clock,
+    elapsed: () => clock - START,
+  });
   running.push(daemon);
   return daemon;
 }
@@ -176,40 +179,58 @@ describe("update announcements", () => {
   it("creates no feedback item, writes nothing to .iterbar/ and does not end or wake wait_for_feedback", async () => {
     const daemon = await start();
     const before = await storeFiles();
+    // The MCP server's own client of this daemon, with its listings counted and the events its wait receives recorded.
+    const client = new DaemonClient({ projectRoot: root });
+    const listFeedback = client.listFeedback.bind(client);
     let listings = 0;
-    // The MCP server's view of this daemon: its listings (counted) and its event stream.
-    const client = {
-      async listFeedback(_query: FeedbackListQuery, signal: AbortSignal) {
-        listings += 1;
-        const response = await fetch(`${daemon.url}/feedback`, { headers: bearer(daemon.info.token), signal });
-        return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items;
-      },
-      openEvents: (signal: AbortSignal) => new Promise<WebSocket>((resolve, reject) => {
-        const socket = new WebSocket(`ws://127.0.0.1:${daemon.info.port}/events`, webSocketProtocols(daemon.info.token));
-        signal.addEventListener("abort", () => socket.terminate(), { once: true });
-        socket.once("open", () => {
-          opened();
-          resolve(socket);
-        });
-        socket.once("error", reject);
-      }),
-    } as unknown as DaemonClient;
+    vi.spyOn(client, "listFeedback").mockImplementation((query, signal) => {
+      listings += 1;
+      return listFeedback(query, signal);
+    });
+    const openEvents = client.openEvents.bind(client);
+    const received: unknown[] = [];
     let opened!: () => void;
     const streamOpen = new Promise<void>((resolve) => (opened = resolve));
+    let bothReceived!: () => void;
+    const bothArrived = new Promise<void>((resolve) => (bothReceived = resolve));
+    vi.spyOn(client, "openEvents").mockImplementation(async (signal) => {
+      const socket = await openEvents(signal);
+      socket.on("message", (data) => {
+        received.push(JSON.parse(String(data)));
+        if (received.length === 2) bothReceived();
+      });
+      opened();
+      return socket;
+    });
 
+    const timeoutMs = 3_000;
     const started = Date.now();
-    const waiting = waitForFeedback(client, { timeoutMs: 1_500, signal: new AbortController().signal });
+    let settled = false;
+    const waiting = waitForFeedback(client, { timeoutMs, signal: new AbortController().signal }).finally(() => (settled = true));
     await streamOpen;
-    // Let the wait's listing after it subscribed settle before counting.
+    // The wait lists once more right after it subscribes; let that settle before counting.
     await new Promise((resolve) => setTimeout(resolve, 200));
     const listedBefore = listings;
-    await announced(await announce(daemon, { note: "Switching branches", etaSeconds: 30 }));
+    const made = await announced(await announce(daemon, { note: "Switching branches", etaSeconds: 30 }));
     await announced(await announce(daemon, { clear: true }));
+
+    // Both events reached the wait's own stream while it was still waiting, before its deadline.
+    await bothArrived;
+    expect(Date.now() - started).toBeLessThan(timeoutMs);
+    expect(settled).toBe(false);
+    expect(received).toEqual([
+      { schemaVersion: 2, type: "update.announced", announcement: made },
+      { schemaVersion: 2, type: "update.announced", announcement: null },
+    ]);
+    // Give a wake-up the time to list again, then check that none did.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(listings).toBe(listedBefore);
+    expect(settled).toBe(false);
 
     const result = await waiting;
     expect(result.outcome).toBe("timeout");
     expect(result.items).toEqual([]);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1_400);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(timeoutMs - 100);
     expect(listings).toBe(listedBefore);
 
     const list = await fetch(`${daemon.url}/feedback`, { headers: bearer(daemon.info.token) });
@@ -247,7 +268,7 @@ describe("UpdateAnnouncement expiry", () => {
   it("publishes null when the announcement expires on its own", () => {
     const time = manual();
     const changes: (Announcement | null)[] = [];
-    const board = new UpdateAnnouncement({ now: time.now, schedule: time.schedule, onChange: (change) => changes.push(change) });
+    const board = new UpdateAnnouncement({ now: time.now, elapsed: time.now, schedule: time.schedule, onChange: (change) => changes.push(change) });
     const made = board.announce("Rebuilding", 5);
     time.advance(34_999);
     expect(changes).toEqual([made]);
@@ -256,10 +277,31 @@ describe("UpdateAnnouncement expiry", () => {
     expect(board.current()).toBeNull();
   });
 
+  it("expires on elapsed time, so a wall-clock step neither ends nor extends it", () => {
+    const time = manual();
+    let wall = START;
+    const changes: (Announcement | null)[] = [];
+    const board = new UpdateAnnouncement({ now: () => wall, elapsed: time.now, schedule: time.schedule, onChange: (change) => changes.push(change) });
+    const made = board.announce("Rebuilding", 10);
+    expect(made.expiresAt).toBe("2026-11-03T10:00:40.000Z");
+    // The wall clock jumps an hour ahead, past expiresAt, while only a second has elapsed.
+    wall = START + 3_600_000;
+    time.advance(1_000);
+    expect(board.current()).toEqual(made);
+    expect(changes).toEqual([made]);
+    // Stepping it back does not extend it either.
+    wall = START - 3_600_000;
+    time.advance(38_999);
+    expect(board.current()).toEqual(made);
+    time.advance(1);
+    expect(changes).toEqual([made, null]);
+    expect(board.current()).toBeNull();
+  });
+
   it("drops a replaced announcement's expiry, and every pending expiry on close", () => {
     const time = manual();
     const changes: (Announcement | null)[] = [];
-    const board = new UpdateAnnouncement({ now: time.now, schedule: time.schedule, onChange: (change) => changes.push(change) });
+    const board = new UpdateAnnouncement({ now: time.now, elapsed: time.now, schedule: time.schedule, onChange: (change) => changes.push(change) });
     board.announce("First", 1);
     const second = board.announce("Second", 600);
     expect(time.scheduled).toBe(1);

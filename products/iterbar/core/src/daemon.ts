@@ -19,9 +19,10 @@ export const DAEMON_HOST = "127.0.0.1";
 
 /**
  * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
- * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway).
+ * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway)
+ * or lacks the route (`announcement`: `POST /announcement` and `GET /announcement`).
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 

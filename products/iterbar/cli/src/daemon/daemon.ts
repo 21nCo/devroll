@@ -30,6 +30,11 @@ export interface StartDaemonOptions {
   readonly onError?: (error: unknown) => void;
   /** Wall clock in epoch milliseconds for the store's timestamps; defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Elapsed-time clock in milliseconds that decides when the in-memory update announcement expires; defaults to
+   * `performance.now`. Unlike `now`, a wall-clock step never moves it.
+   */
+  readonly elapsed?: () => number;
   /** How long a dev page gets to answer a control request; defaults to 10 seconds. */
   readonly controlTimeoutMs?: number;
 }
@@ -79,6 +84,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
   const announcement = new UpdateAnnouncement({
     ...(options.now ? { now: options.now } : {}),
+    ...(options.elapsed ? { elapsed: options.elapsed } : {}),
     onChange: (current) => events.publish({ schemaVersion: SCHEMA_VERSION, type: "update.announced", announcement: current }),
   });
 

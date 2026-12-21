@@ -17,8 +17,13 @@ const scheduleTimeout: Schedule = (ms, run) => {
 export interface UpdateAnnouncementOptions {
   /** Called with the new current announcement, or `null`, each time it changes. */
   readonly onChange: (announcement: Announcement | null) => void;
-  /** Wall clock in epoch milliseconds; defaults to `Date.now`. */
+  /** Wall clock in epoch milliseconds, for the reported `announcedAt` and `expiresAt` only; defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Elapsed-time clock in milliseconds that decides expiry, on reads and in the scheduled expiry alike; defaults to
+   * `performance.now`, so a wall-clock step neither shortens nor lengthens an announcement.
+   */
+  readonly elapsed?: () => number;
   /** Runs the expiry; defaults to an unreferenced `setTimeout`. */
   readonly schedule?: Schedule;
 }
@@ -26,25 +31,30 @@ export interface UpdateAnnouncementOptions {
 /**
  * The daemon's one current update announcement, held in memory only: announcements are not feedback, so nothing here
  * touches the store. A new announcement replaces the current one; it expires `etaSeconds` plus
- * {@link ANNOUNCEMENT_GRACE_SECONDS} after it was made, or {@link DEFAULT_ANNOUNCEMENT_SECONDS} without `etaSeconds`.
+ * {@link ANNOUNCEMENT_GRACE_SECONDS} after it was made, or {@link DEFAULT_ANNOUNCEMENT_SECONDS} without `etaSeconds`,
+ * measured on the elapsed-time clock; `expiresAt` reports that deadline in wall-clock time.
  */
 export class UpdateAnnouncement {
   readonly #onChange: UpdateAnnouncementOptions["onChange"];
   readonly #now: () => number;
+  readonly #elapsed: () => number;
   readonly #schedule: Schedule;
   #current: Announcement | null = null;
+  /** When the current announcement expires, on the elapsed-time clock. */
+  #deadline = 0;
   #cancelExpiry: (() => void) | undefined;
   #closed = false;
 
   constructor(options: UpdateAnnouncementOptions) {
     this.#onChange = options.onChange;
     this.#now = options.now ?? Date.now;
+    this.#elapsed = options.elapsed ?? (() => performance.now());
     this.#schedule = options.schedule ?? scheduleTimeout;
   }
 
   /** The current announcement, or `null` once it has expired or been cleared. */
   current(): Announcement | null {
-    if (this.#current && this.#now() >= Date.parse(this.#current.expiresAt)) this.#replace(null);
+    if (this.#current && this.#elapsed() >= this.#deadline) this.#replace(null);
     return this.#current;
   }
 
@@ -58,6 +68,7 @@ export class UpdateAnnouncement {
       announcedAt: new Date(announcedAt).toISOString(),
       expiresAt: new Date(announcedAt + lifetimeMs).toISOString(),
     };
+    this.#deadline = this.#elapsed() + lifetimeMs;
     this.#replace(announcement);
     if (!this.#closed) {
       this.#cancelExpiry = this.#schedule(lifetimeMs, () => {
