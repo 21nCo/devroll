@@ -140,6 +140,15 @@ function realPath(path: string): string | null {
   }
 }
 
+/** Whether `directory` has a `package.json` entry on disk (such as a dangling symlink) or cannot be inspected. */
+function hasManifestEntry(directory: string): boolean {
+  try {
+    return lstatSync(join(directory, "package.json"), { throwIfNoEntry: false }) !== undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOTDIR";
+  }
+}
+
 /**
  * The package holding real path `segments` in the `node_modules` directory at segment `at`: the directory after it (`ds`,
  * `@scope/ds`), or in a generated dot-directory (`.prisma`) the nearest one below it whose `package.json` has a name.
@@ -158,8 +167,9 @@ function packageIn(segments: readonly string[], at: number): PackageTarget | typ
     }
     return UNREADABLE;
   }
+  const rootEnd = at + 1 + length;
   const name = parts.join("/");
-  const directory = segments.slice(0, at + 1 + length).join("/");
+  const directory = segments.slice(0, rootEnd).join("/");
   const found = readManifest(directory);
   if (found === UNREADABLE) return UNREADABLE;
   if (found !== null) return { kind: "package", name: typeof found.manifest.name === "string" ? found.manifest.name : name, installed: found };
@@ -170,10 +180,20 @@ function packageIn(segments: readonly string[], at: number): PackageTarget | typ
   try {
     // The vendored directory must exist, by its real path: a virtual module under a missing one belongs to no package.
     if (relative(realpathSync(directory), directory) !== "" || !statSync(directory).isDirectory()) return UNREADABLE;
-    // A dangling manifest symlink also yields ENOENT when read.
-    if (lstatSync(join(directory, "package.json"), { throwIfNoEntry: false })) return UNREADABLE;
   } catch {
     return UNREADABLE;
+  }
+  // A dangling manifest symlink also yields ENOENT when read.
+  if (hasManifestEntry(directory)) return UNREADABLE;
+  for (let below = segments.length; below > rootEnd; below -= 1) {
+    const sub = segments.slice(0, below).join("/");
+    const nested = readManifest(sub);
+    if (nested === UNREADABLE) return UNREADABLE;
+    if (nested === null) {
+      if (hasManifestEntry(sub)) return UNREADABLE;
+      continue;
+    }
+    if (typeof nested.manifest.name === "string" && PACKAGES.includes(nested.manifest.name)) return UNREADABLE;
   }
   const owner = packageIn(enclosing, parent);
   return owner === UNREADABLE ? UNREADABLE : { ...owner, vendored: name };

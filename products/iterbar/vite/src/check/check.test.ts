@@ -843,6 +843,40 @@ describe("iterbar check: React", () => {
     }]);
   });
 
+  it("fails closed on a malformed, dangling, or Iterbar-named subdirectory manifest inside a manifestless vendored package", async () => {
+    const directory = "src/node_modules/ds";
+    const vendor = `${directory}/lib/node_modules/@scope/theme`;
+    const config = { resolve: { alias: { ds: join(root, directory, "lib/index.js") } }, build: BUILD };
+    const expected = [{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: "the module imports ds, whose package.json cannot be read, so its Variants cannot be checked",
+    }];
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      [`${directory}/package.json`]: JSON.stringify({ name: "ds", type: "module" }),
+      [`${directory}/lib/index.js`]: 'export { tone } from "./node_modules/@scope/theme/dist/sub/index.js";\n',
+      [`${vendor}/dist/sub/index.js`]: 'export const tone = "warm";\n',
+      [`${vendor}/dist/package.json`]: JSON.stringify({ type: "module" }),
+    });
+    expect(await check("react", [iterbar()], config)).toMatchObject({ passed: true, leftovers: [] });
+
+    await write({ [`${vendor}/dist/package.json`]: "{" });
+    const malformed = await check("react", [iterbar()], config);
+    expect(malformed.passed).toBe(false);
+    expect(found(malformed)).toEqual(expected);
+
+    await write({ [`${vendor}/dist/package.json`]: JSON.stringify({ name: "@iterbar/react" }) });
+    const iterbarNamed = await check("react", [iterbar()], config);
+    expect(iterbarNamed.passed).toBe(false);
+    expect(found(iterbarNamed)).toEqual(expected);
+
+    await rm(join(root, vendor, "dist/package.json"));
+    await symlink(join(root, vendor, "dist/missing.json"), join(root, vendor, "dist/package.json"));
+    const dangling = await check("react", [iterbar()], config);
+    expect(dangling.passed).toBe(false);
+    expect(found(dangling)).toEqual(expected);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
