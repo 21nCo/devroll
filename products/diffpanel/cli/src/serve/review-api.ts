@@ -160,7 +160,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "submit">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -173,10 +173,6 @@ function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies
     case "accept-rest": {
       const confirmedItemIds = textList(body.confirmedItemIds, "confirmedItemIds");
       return { type: route, decidedAt: new Date().toISOString(), ...(confirmedItemIds && { confirmedItemIds }) };
-    }
-    case "submit": {
-      const confirmed = confirmedDecisions(body.confirmedDecisions);
-      return { type: route, submittedAt: new Date().toISOString(), ...(confirmed && { confirmedDecisions: confirmed }) };
     }
     case "reopen": return { type: route };
     case "read-report":
@@ -345,19 +341,17 @@ async function dispatch(
       if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
         throw invalidRequest("Expected seenStale to be a list of item IDs");
       }
+      const confirmed = confirmedDecisions(body.confirmedDecisions);
       // Older callers submit directly. The web sheet confirms every stale item before closing the review.
       const checking = recheck(store, host, reviewId, revision, shutdown);
       const checked = await (seen === undefined ? checking.catch(() => null) : checking);
       const seenIds = new Set(seen);
       const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
-      const submitOperation = operation(route, body);
       // The owner confirmed these decisions before the check found more stale items: they must still hold.
       const result = await store.applyDecision(reviewId, revision, {
         ...(unseenStale
-          ? { type: "recheck", ...(submitOperation.type === "submit" && submitOperation.confirmedDecisions && {
-              confirmedDecisions: submitOperation.confirmedDecisions,
-            }) }
-          : submitOperation),
+          ? { type: "recheck", ...(confirmed && { confirmedDecisions: confirmed }) }
+          : { type: "submit", submittedAt: new Date().toISOString(), ...(confirmed && { confirmedDecisions: confirmed }) }),
         ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);

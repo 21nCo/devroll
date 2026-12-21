@@ -1,4 +1,4 @@
-import type { ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
+import type { ConfirmedDecision, ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
 import type { ReviewBasisCheck } from "../stale/model";
 
 /** One row of GET /api/reviews. */
@@ -82,6 +82,7 @@ export type StreamStatus = "connecting" | "live" | "offline";
 /** Daemon answers that mean the review changed under the page, so the page loads it again. */
 const CONFLICT_CODES = new Set([
   "invalid_revision", "revision_conflict", "review_submitted", "review_open", "already_decided", "not_decided", "stale_decision",
+  "plan_changed", "decisions_changed", "no_decisions",
 ]);
 
 export function isConflict(failure: unknown): boolean {
@@ -126,7 +127,10 @@ export type DecisionChange =
   | { type: "clear"; itemId: string };
 
 /** A change to the whole review: decide the rest as recommended, submit, or reopen after a submit. */
-export type ReviewChange = { type: "accept-rest" } | { type: "submit"; seenStale?: string[] } | { type: "reopen" };
+export type ReviewChange =
+  | { type: "accept-rest"; confirmedItemIds?: string[] }
+  | { type: "submit"; seenStale?: string[]; confirmedDecisions?: ConfirmedDecision[] }
+  | { type: "reopen" };
 
 /** The decisions plus response metadata the Shell removes before the document is shown or stored. */
 export type DecisionAnswer = ReviewDecisions & { basisCheck?: ReviewBasisCheck; cursor?: number };

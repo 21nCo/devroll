@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
   import { tick } from "svelte";
-  import type { DecisionAnswer, DecisionClient, ReviewChange, StoredReview } from "../lib/api";
+  import { ApiError, type DecisionAnswer, type DecisionClient, type ReviewChange, type StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
@@ -41,10 +41,18 @@
   let checkFailed = $state(false);
   const submitBlocked = $derived(busy || submitting || reportWriting || folderSaving);
   let error = $state<string | null>(null);
+  /** Conflict codes that mean the confirmed plan or decision set no longer matches the review. */
+  const CONFIRMATION_CONFLICTS = new Set(["plan_changed", "decisions_changed", "no_decisions"]);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
-  /** The refusal outlasts the next change of the review's state: a submit from another tab is what refused it. */
+  /**
+   * The refusal outlasts the next review snapshot if that snapshot changes the review's state: a submit or reopen
+   * from elsewhere is what refused it. The first snapshot that keeps the state spends it, so it never outlives the
+   * reload the refusal started.
+   */
   let keepThroughState = false;
+  /** Opener to focus once a revision catch-up finishes and the bar is no longer inert. */
+  let restoreOnReady: HTMLButtonElement | undefined;
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
    * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
@@ -61,40 +69,59 @@
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
   // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) {
+      dismiss(true, restButton);
+    }
   });
   $effect(() => {
-    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) {
+      dismiss(true, submitButton);
+    }
+  });
+  $effect(() => {
+    if (!revisionPending && restoreOnReady) {
+      const preferred = restoreOnReady;
+      restoreOnReady = undefined;
+      void refocus(preferred);
+    }
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
+  /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
+  let lastReview: StoredReview | null = null;
   $effect(() => {
-    const state = review.decisions.state;
-    if (lastState !== null && state !== lastState) {
-      if (keepThroughState) keepThroughState = false;
-      else error = null;
-      void refocus();
+    const current = review;
+    const state = current.decisions.state;
+    if (lastReview !== null && current !== lastReview) {
+      if (state !== lastState) {
+        if (!keepThroughState) error = null;
+        void refocus();
+      }
+      keepThroughState = false;
     }
     lastState = state;
+    lastReview = current;
   });
 
   /**
    * Closes the open confirmation. A refusal it just got because the review changed stays on as the bar's message,
    * so a closing sheet never reads as a success.
    */
-  function dismiss(keepConflict = false) {
+  function dismiss(keepConflict = false, preferred?: HTMLButtonElement) {
+    const opener = preferred ?? (confirmRest ? restButton : confirmSubmit ? submitButton : undefined);
     confirmRest = false;
     confirmSubmit = false;
     if (!(keepConflict && conflicted)) error = null;
-    void refocus();
+    if (revisionPending) restoreOnReady = opener;
+    else void refocus(opener);
   }
 
-  /** After a re-render, gives focus to the bar's main action when the focused control went away with it. */
-  async function refocus() {
+  /** After a re-render, gives focus to the dismissed confirmation's opener or the bar's main action when focus fell to the body. */
+  async function refocus(preferred?: HTMLButtonElement) {
     await tick();
     if (document.activeElement && document.activeElement !== document.body) return;
-    const target = [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
+    const target = [preferred, reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
   }
 
@@ -104,6 +131,7 @@
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
+    const stateAtSend = lastState;
     busy = true;
     error = null;
     conflicted = false;
@@ -124,7 +152,11 @@
       if (stillShown()) {
         error = message;
         conflicted = conflict;
-        keepThroughState = conflict;
+        // Only while no state change has been handled since the send: one handled already left the message alone.
+        keepThroughState = conflict && lastState === stateAtSend;
+        if (failure instanceof ApiError && failure.code !== null && CONFIRMATION_CONFLICTS.has(failure.code)) {
+          dismiss(true);
+        }
       }
       if (conflict) onreload();
       return null;
@@ -147,20 +179,22 @@
     popover?.querySelector<HTMLButtonElement>("button.primary")?.focus();
   }
 
-  /** Closes the confirmation. Focus goes back to its button, or to Submit once nothing is left to accept. */
+  /** Closes the confirmation. Focus goes back to its button, or to an enabled bar action once nothing is left to accept. */
   async function closeRest() {
     opening += 1;
     confirmRest = false;
     error = null;
     await tick();
-    (restButton?.disabled ? submitButton : restButton)?.focus();
+    [restButton, submitButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
   }
 
   async function acceptRest() {
     if (checkingBasis) return;
     // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
     const sentAt = opening;
-    if (await send({ type: "accept-rest" }) && confirmRest && opening === sentAt) await closeRest();
+    if (await send({ type: "accept-rest", confirmedItemIds: [...plan.itemIds] }) && confirmRest && opening === sentAt) {
+      await closeRest();
+    }
   }
 
   function openSubmit() {
@@ -198,7 +232,7 @@
     confirmSubmit = false;
     error = null;
     await tick();
-    submitButton?.focus();
+    [submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
   }
 
   async function submit() {
@@ -207,10 +241,15 @@
     if (checkFailed) return checkBeforeSubmit();
     if (submitBlocked) return;
     const sentAt = opening;
-    const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
-    if (!answer || opening !== sentAt) return;
+    const confirmedDecisions = review.decisions.decisions.map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
+    const answer = await send({
+      type: "submit",
+      ...(onrecheck && { seenStale: review.decisions.stale }),
+      confirmedDecisions,
+    });
+    if (!answer || !confirmSubmit || opening !== sentAt) return;
     if (answer.state === "open") {
-      if (!confirmSubmit || review.request.revision !== answer.revision) return;
+      if (review.request.revision !== answer.revision) return;
       error = "More items are stale. Review the updated list before submitting.";
       return;
     }
@@ -228,6 +267,7 @@
       opening += 1;
       confirmRest = false;
       error = null;
+      void refocus(restButton);
     }
   }
 
