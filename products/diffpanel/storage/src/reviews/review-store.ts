@@ -426,15 +426,14 @@ export class ReviewStore {
     for (const item of request.items) requireWellFormedText(item.id, "Item ID");
     const snapshot = await hashReviewSnapshot(request);
     const receipt = { reviewId, revision, snapshot };
-    // Only a revision the transaction below would store checks the library: a retry of a stored revision gets its
-    // receipt or conflict, and a revision that is not newer or a submitted review gets its own error first.
-    const current = await this.db.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", reviewId)] });
-    if (!current || (current.revision < revision && current.state !== "submitted")) {
+    // Runs inside the transaction once it is known to store this revision, so a retry of a stored revision gets its
+    // receipt or conflict, a revision that is not newer or a submitted review gets its own error, and nothing is written first.
+    const requireAssets = async () => {
       const missing = await findMissingAssetPaths(this.home, screenshotRefsInRequest(request));
       if (missing.length > 0) {
         throw new ReviewStoreError("asset_missing", `Missing library assets: ${missing.join(", ")}`, { paths: missing });
       }
-    }
+    };
     return this.db.transaction(async (tx) => {
       const where = revisionWhere(reviewId, revision);
       const existing = await tx.findOne<RevisionRow>({ model: "revisions", where });
@@ -460,10 +459,12 @@ export class ReviewStore {
           throw new Error(`Could not carry over decisions: ${result.reason}`);
         }
         ({ decisions, clearedItemIds: cleared } = result);
+        await requireAssets();
         // A new revision can ask for something new: it comes back to the list, and counts its age from now.
         const restored = review.archived_at === null ? {} : { archived_at: null, archived_by: null, restored_at: new Date().toISOString() };
         await tx.update({ model: "reviews", where: reviewWhere, data: { ...latest, ...restored } });
       } else {
+        await requireAssets();
         decisions = createReviewDecisions(request, snapshot, staleItemIds);
         await tx.create({ model: "reviews", data: {
           review_id: reviewId, ...latest, state: decisions.state, created_at: request.createdAt,

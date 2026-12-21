@@ -361,6 +361,14 @@ describe("Diffpanel MCP tools", () => {
       expect(result.failed.map(({ error }: Body) => error.code)).not.toContain("too-large");
     });
 
+    it("accepts many separately wrapped entries that together decode to exactly the limit", async () => {
+      const wrap = (bytes: Buffer) => `${bytes.toString("base64").match(/.{1,64}/g)!.join("\r\n")}\r\n`;
+      const small = Array.from({ length: 9 }, (_, index) => ({ name: `small-${index}.bin`, base64: wrap(Buffer.alloc(97)) }));
+      const result = await ok("add_assets", { files: [...small, { name: "large.bin", base64: wrap(Buffer.alloc(MAX_ASSET_BYTES - 9 * 97)) }] });
+      expect(result.failed).toHaveLength(10);
+      expect(result.failed.map(({ error }: Body) => error.code)).not.toContain("too-large");
+    });
+
     it("rejects an oversize base64 call (single image or combined) without storing anything", async () => {
       const oversizeSingle = Buffer.alloc(MAX_ASSET_BYTES + 1).toString("base64");
       const singleError = await errorOf("add_assets", { files: [{ name: "huge.png", base64: oversizeSingle }] });

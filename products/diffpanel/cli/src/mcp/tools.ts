@@ -97,8 +97,8 @@ function prepareAssetInputs(files: readonly AssetFileInput[]): Map<number, Buffe
       throw new DiffpanelToolError("invalid_request", `files[${index}].name must be non-blank text.`);
     }
     totalRawChars += entry.base64.length;
-    // Each entry may be wrapped on its own, so each may round its line breaks up and end with one more.
-    if (totalRawChars > MAX_BASE64_RAW_CHARS + 4 * (cleaned.size + 1)) {
+    // Bounds the copies below by what one stdio message can carry; the decoded total after removing line breaks is the limit.
+    if (totalRawChars > MCP_MAX_MESSAGE_BYTES) {
       throw new DiffpanelToolError("too_large", `Base64 payload exceeds the ${MAX_ASSET_BYTES}-byte per-call limit.`, {
         limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: Math.floor((totalRawChars * 3) / 4) },
       });
