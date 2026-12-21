@@ -309,6 +309,48 @@ program
     ));
   });
 
+const assets = program
+  .command("assets")
+  .description("Add, list, show and clean up the images that review screenshots refer to.");
+
+assets
+  .command("add")
+  .description("Store image files (PNG, JPEG or WebP) and print their refs.")
+  .argument("<files...>", "Image files to add")
+  .option("--json", "Print JSON")
+  .action(async (files: string[], options: { json?: boolean }) => {
+    const { runAssetsAdd } = await import("./assets/assets-command.js");
+    await printAssets(runAssetsAdd(files, options));
+  });
+
+assets
+  .command("ls")
+  .description("List the stored images.")
+  .option("--json", "Print JSON")
+  .action(async (options: { json?: boolean }) => {
+    const { runAssetsList } = await import("./assets/assets-command.js");
+    await printAssets(runAssetsList(options));
+  });
+
+assets
+  .command("show")
+  .description("Show one stored image.")
+  .argument("<ref>", "Image ref (sha256: and 64 hex digits)")
+  .option("--json", "Print JSON")
+  .action(async (ref: string, options: { json?: boolean }) => {
+    const { runAssetsShow } = await import("./assets/assets-command.js");
+    await printAssets(runAssetsShow(ref, options));
+  });
+
+assets
+  .command("gc")
+  .description("Remove stored images that no review uses and that are more than 7 days old.")
+  .option("--json", "Print JSON")
+  .action(async (options: { json?: boolean }) => {
+    const { runAssetsGc } = await import("./assets/assets-command.js");
+    await printAssets(runAssetsGc(options));
+  });
+
 program
   .command("mcp")
   .description("Run the Diffpanel MCP server on stdin and stdout for a coding agent.")
@@ -322,6 +364,13 @@ program.parseAsync(process.argv).catch((error: unknown) => {
   process.stderr.write(`diffpanel: ${message}\n`);
   process.exitCode = 1;
 });
+
+async function printAssets(running: Promise<{ stdout: string; stderr: string; failed: boolean }>): Promise<void> {
+  const { stdout, stderr, failed } = await running;
+  process.stdout.write(stdout);
+  process.stderr.write(stderr);
+  if (failed) process.exitCode = 1;
+}
 
 function parseInteger(value: string): number {
   const parsed = Number(value);

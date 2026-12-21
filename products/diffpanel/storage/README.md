@@ -30,3 +30,9 @@ of the changed pixels and a change score once, and reads the stored result on la
 calls; requests for one pair in the same process share one computation. A pair that
 covers more than 25 million pixels is kept but not diffed (`diff-too-large`), and
 pixel data is checked when a diff is computed.
+
+`list()` returns every stored image, and `remove(ref)` deletes an image's record and
+stored diffs first, then its files. `lastAddedAt(ref)` is the later of the record's date and the file's modification time (adding the same bytes again sets the file's time). `removeUnrecordedFiles(before, protectedRefs)` deletes regular image and
+diff files that have no record, name no protected ref and were last written before `before`, which finishes a
+removal that stopped between the two steps. `ReviewStore.referencedImageRefs()` returns
+every ref any stored revision names, for deciding which images are unused.
