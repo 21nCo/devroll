@@ -207,7 +207,10 @@ handlers finish successfully.
 
 The setter throws `unknown_control` for an unregistered id, `invalid_option`
 for an undeclared select option, and `invalid_input` for other control kinds
-or invalid toggle values. Call it from dev-only code after registration.
+or invalid toggle values. Call it from dev-only code after registration. If a
+bundle with an older `@iterbar/controls` created the page's registry first, the
+page keeps that one registry and the setter throws `not_runnable`: use one
+version of `@iterbar/controls` in every bundle.
 
 ## The project config
 

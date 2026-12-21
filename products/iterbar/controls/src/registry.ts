@@ -463,7 +463,8 @@ const SHARED_REGISTRY = Symbol.for(DEV_CONTROLS_REGISTRY_MARKER);
 export function getDevControlsRegistry(): DevControlsRegistry {
   const holder = globalThis as Record<symbol, unknown>;
   const existing = holder[SHARED_REGISTRY];
-  if (existing instanceof DevControlsRegistry || isRegistryLike(existing)) return existing as DevControlsRegistry;
+  if (existing instanceof DevControlsRegistry) return existing;
+  if (isRegistryLike(existing)) return withStateSetter(existing);
   const registry = new DevControlsRegistry();
   Object.defineProperty(holder, SHARED_REGISTRY, { value: registry, configurable: true, enumerable: false });
   getVariantsRegistry();
@@ -565,7 +566,25 @@ function callSafely(stop: () => void): void {
   }
 }
 
-function isRegistryLike(value: unknown): boolean {
+/**
+ * An older copy of this package may own the page's registry and lack `setState`. Its controls and subscribers stay on
+ * that one registry; `setState` then refuses with a `not_runnable` error naming the mismatch instead of a `TypeError`.
+ */
+function withStateSetter(existing: object): DevControlsRegistry {
+  const registry = existing as DevControlsRegistry;
+  if (typeof (registry as Partial<DevControlsRegistry>).setState === "function" || !Object.isExtensible(registry)) return registry;
+  console.warn("Iterbar: the page's dev controls registry comes from an older @iterbar/controls without setState; use one version of @iterbar/controls in every bundle.");
+  const setState: DevControlsRegistry["setState"] = (id) => {
+    throw new DevControlError(
+      "not_runnable",
+      `Iterbar dev control ${JSON.stringify(String(id))}: the page's dev controls registry comes from an older @iterbar/controls that cannot set state; use one version of @iterbar/controls in every bundle`,
+    );
+  };
+  Object.defineProperty(registry, "setState", { value: setState, configurable: true, enumerable: false, writable: false });
+  return registry;
+}
+
+function isRegistryLike(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<Record<keyof DevControlsRegistry, unknown>>;
   return typeof candidate.register === "function" && typeof candidate.run === "function"
