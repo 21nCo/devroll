@@ -30,6 +30,7 @@ export class HostSession {
   #editorReadError = $state<string | null>(null);
   #editorActionBusy = $state(false);
   #preferenceKnown = false;
+  #preferenceVersion = 0;
   #pendingEditorAction: (() => void) | null = null;
   #refreshEditors = false;
   #refreshRepositories = false;
@@ -70,33 +71,40 @@ export class HostSession {
     return this.startEditorAction(async () => {
       const host = this.host;
       if (!host?.editors.some((entry) => entry.id === editor)) throw new Error("The selected editor is no longer detected.");
+      this.#preferenceVersion += 1;
       return { host, editor: (await this.client.setEditor(editor)).editor ?? null };
     });
   }
 
   private async readEditors(scan: HostInfo | Promise<HostInfo>) {
+    const version = ++this.#preferenceVersion;
+    let scanFailed = false;
+    let readEditor: EditorId | null | undefined;
     const settings = this.client.getSettings().then(
-      ({ editor }) => ({ editor: editor ?? null }),
+      ({ editor }) => {
+        readEditor = editor ?? null;
+        if (scanFailed) this.applyPreference(readEditor, version);
+        return { editor: readEditor };
+      },
       (error: unknown) => ({
         warning: `Could not read the saved editor preference. ${message(error)}`,
       }),
     );
-    const [hostResult, preference] = await Promise.all([
-      Promise.resolve(scan).then(
-        (host) => ({ ok: true as const, host }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-      settings,
-    ]);
-    if (!hostResult.ok) {
-      if ("editor" in preference) {
-        this.preferredEditor = preference.editor;
-        this.#preferenceKnown = true;
-        if (this.host) this.host = this.resolveHost(this.host);
-      }
-      throw hostResult.error;
+    try {
+      const [host, preference] = await Promise.all([scan, settings]);
+      return { host, ...preference };
+    } catch (error) {
+      scanFailed = true;
+      if (readEditor !== undefined) this.applyPreference(readEditor, version);
+      throw error;
     }
-    return { host: hostResult.host, ...preference };
+  }
+
+  private applyPreference(editor: EditorId | null, version: number) {
+    if (version !== this.#preferenceVersion) return;
+    this.preferredEditor = editor;
+    this.#preferenceKnown = true;
+    if (this.host) this.host = this.resolveHost(this.host);
   }
 
   private resolveHost(host: HostInfo): HostInfo {
