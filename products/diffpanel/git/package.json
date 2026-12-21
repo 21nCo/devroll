@@ -1,6 +1,6 @@
 {
   "name": "@diffpanel/git",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Bounded, cancellation-aware Git capture for Diffpanel reviews.",
   "type": "module",
   "license": "MIT",
