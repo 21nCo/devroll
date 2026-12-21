@@ -198,12 +198,24 @@ describe("submit", () => {
     expect(within(listed).getAllByRole("listitem").map((item) => item.textContent!.replace(/\s+/g, " ").trim()))
       .toEqual(["Sample item three · stale", "Sample item four", "Sample item five"]);
     expect(screen.getByTestId("summary").textContent).toBe("2 of 5 decided: 1 ship it, 1 drop it; 3 still open.");
-    expect(document.activeElement).toBe(within(sheet()).getByRole("button", { name: "Submit" }));
+    expect(document.activeElement).toBe(sheet());
 
     await fireEvent.click(within(sheet()).getByRole("button", { name: "Keep reviewing" }));
     expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull();
     expect(daemon.changes).toEqual([]);
     expect(document.activeElement).toBe(submitButton());
+  });
+
+  it("keeps keyboard focus inside the sheet when moving back from its top", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    expect(document.activeElement).toBe(sheet());
+    await fireEvent.keyDown(sheet(), { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(within(sheet()).getByRole("button", { name: "Submit" }));
+    await fireEvent.keyDown(sheet(), { key: "Tab" });
+    expect(document.activeElement).toBe(within(sheet()).getByRole("button", { name: "Keep reviewing" }));
   });
 
   it("lists decided items that have gone stale since", async () => {
