@@ -5,10 +5,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKUP_STEPS } from "@diffpanel/storage/reviews";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createReviewDecisions, hashReviewSnapshot, reviewDecisionsSchema, validateReviewRequest } from "diffpanel";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { renderer } from "../export/fixture.js";
+import { registerBackupTool } from "../mcp/backup.js";
+import { DaemonClient } from "../mcp/daemon-client.js";
 
 const exec = promisify(execFile);
 const skillRoot = new URL("../../../skills/diffpanel-backup/", import.meta.url);
@@ -55,6 +60,7 @@ const configSchema = z.strictObject({
   event: z.strictObject({
     kind: z.literal("export_ready"),
     sequence: z.number().int().positive(),
+    createdAt: z.iso.datetime(),
     reviewId: z.string().min(1),
     revision: z.number().int().positive(),
     scope: z.discriminatedUnion("kind", [reviewScope, reportScope]),
@@ -63,6 +69,12 @@ const configSchema = z.strictObject({
 });
 
 const workflowSchema = z.strictObject({
+  statusFromEvent: z.strictObject({
+    reviewId: z.literal("reviewId"),
+    revision: z.literal("revision"),
+    exportSequence: z.literal("sequence"),
+  }),
+  resumeAfterUpload: z.literal("write_summary"),
   steps: z.array(z.discriminatedUnion("action", [
     z.strictObject({ action: z.literal("attach_files") }),
     z.strictObject({ action: z.literal("write_summary") }),
@@ -96,11 +108,34 @@ describe("diffpanel-backup skill", () => {
       "Run date: 2026-01-05",
       "Decisions: 1 recorded, 0 open. Report-line asks: 0.",
       "",
-      "Build health — http://diffpanel.example.test/r/example-monday-2026-01-05/r/build-health",
+      "Build health",
+      "Report link: http://diffpanel.example.test/r/example-monday-2026-01-05/r/build-health",
       "Builds finished: 38 of 40",
       "Median build: 11 min",
       "",
     ].join("\n"));
+  });
+
+  it("rejects a receipt that belongs to another report", async () => {
+    const { json } = await buildExample("monday", "build-health");
+    const source = JSON.parse(json);
+    source.receipt = { itemId: "weekly-pulse", decisionAsked: [] };
+    await expect(runSummary(JSON.stringify(source))).rejects.toMatchObject({ code: 1, stdout: "" });
+  });
+
+  it.each([
+    [".", "..", "/r/~./r/~.."],
+    ["~review", "part / 1", "/r/~~review/r/part%20%2F%201"],
+    ["review", "report-\uD800", "/r/review/r/~!%22report-%5Cud800%22"],
+    ["review", "a".repeat(8 * 1024), `/r/review#/r/${"a".repeat(8 * 1024)}`],
+  ])("links to report IDs with route escaping (case %#)", async (reviewId, itemId, path) => {
+    const { json } = await buildExample("vite");
+    const source = JSON.parse(json);
+    source.request.reviewId = reviewId;
+    source.request.items[0].id = itemId;
+    source.request.items[0].title = "Ops — https://title.example.test/ 👨‍👩‍👧";
+    const { stdout } = await runSummary(JSON.stringify(source));
+    expect(stdout).toContain(`\nOps — https://title.example.test/ 👨‍👩‍👧\nReport link: ${origin}${path}\n`);
   });
 
   it("refuses an unsafe report origin without logging credentials or export contents", async () => {
@@ -123,14 +158,19 @@ describe("diffpanel-backup skill", () => {
     await expect(runSummary(json, example.diffpanelOrigin)).resolves.toMatchObject({ stderr: "" });
   });
 
-  it.each(["success", "attach_files", "write_summary"] as const)("follows the Notion handoff on %s", async (outcome) => {
+  it.each(["success", "attach_files", "write_summary", "resume"] as const)("follows the Notion handoff on %s", async (outcome) => {
     const { example, workflow } = await readRunbook();
     const { json, html } = await buildExample("monday");
     const summary = (await runSummary(json, example.diffpanelOrigin)).stdout;
     const { reviewId, revision, sequence: exportSequence, paths } = example.event;
-    const source = { reviewId, revision, exportSequence };
+    const eventBatch = [example.event, { ...example.event, sequence: exportSequence + 1 }];
+    const selected = eventBatch.find((event) => event.sequence === exportSequence)!;
+    const statusArgs = Object.fromEntries(
+      Object.entries(workflow.statusFromEvent).map(([arg, field]) => [arg, selected[field]]),
+    );
+    const source = { revision, exportSequence };
     const files = new Map([[paths.html, html], [paths.json, json]]);
-    const row = { url: rowUrl, files: new Map<string, string>(), body: "" };
+    const row = { url: rowUrl, files: outcome === "resume" ? new Map(files) : new Map<string, string>(), body: "" };
     const calls: unknown[] = [];
     const notion = {
       attach(path: string) {
@@ -144,35 +184,67 @@ describe("diffpanel-backup skill", () => {
         row.body = body;
       },
     };
-    let url: string | undefined;
-    for (const action of workflow.steps) {
-      try {
-        if (action.action === "attach_files") {
-          url = row.url;
-          notion.attach(paths.html);
-          notion.attach(paths.json);
-        } else if (action.action === "write_summary") {
-          notion.write(summary);
-        } else {
-          calls.push({ ...source, step: action.step, ...(url && { url }) });
+    const server = new McpServer({ name: "backup-server-test", version: "1.0.0" });
+    const client = new Client({ name: "backup-skill-test", version: "1.0.0" });
+    const daemon = new DaemonClient({ home: tmpdir() });
+    const request = vi.spyOn(daemon, "request").mockImplementation(async (_method, _path, body) => {
+      calls.push(body);
+      return { reviewId };
+    });
+    registerBackupTool({ server, client: daemon, onError: vi.fn() }, {
+      async run(body) { return { content: [], structuredContent: await body() }; },
+    });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const postStatus = async (step: string, url?: string, note?: string) => {
+      const result = await client.callTool({
+        name: "backup_status", arguments: { ...statusArgs, step, ...(url && { url }), ...(note && { note }) },
+      });
+      expect(result.isError).toBeFalsy();
+    };
+
+    let url: string | undefined = outcome === "resume" ? row.url : undefined;
+    try {
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+      const steps = outcome === "resume"
+        ? workflow.steps.slice(workflow.steps.findIndex(({ action }) => action === workflow.resumeAfterUpload))
+        : workflow.steps;
+      for (const action of steps) {
+        try {
+          if (action.action === "attach_files") {
+            url = row.url;
+            notion.attach(paths.html);
+            notion.attach(paths.json);
+          } else if (action.action === "write_summary") {
+            notion.write(summary);
+          } else {
+            await postStatus(action.step, url);
+          }
+        } catch (error) {
+          if (action.action === "report_status") throw error;
+          await postStatus(workflow.onFailure.step, url, workflow.onFailure.notes[action.action]);
+          break;
         }
-      } catch (error) {
-        if (action.action === "report_status") throw error;
-        calls.push({ ...source, step: workflow.onFailure.step, note: workflow.onFailure.notes[action.action], url });
-        break;
       }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    for (const [method, path] of request.mock.calls) {
+      expect(method).toBe("POST");
+      expect(path).toBe(`/api/reviews/${reviewId}/backup-status`);
     }
     const uploaded = { ...source, step: "uploaded", url: rowUrl };
-    const expected: unknown[] = [{ ...source, step: "uploading" }, paths.html, paths.json];
+    const expected: unknown[] = outcome === "resume" ? [] : [{ ...source, step: "uploading" }, paths.html, paths.json];
     if (outcome === "attach_files") {
       expected.push({ ...source, step: "failed", note: "Could not attach both export files.", url: rowUrl });
     } else {
-      expected.push(uploaded, "Write summary", outcome === "write_summary"
+      if (outcome !== "resume") expected.push(uploaded);
+      expected.push("Write summary", outcome === "write_summary"
         ? { ...source, step: "failed", note: "Could not write the backup summary.", url: rowUrl }
         : { ...source, step: "summary_written", url: rowUrl });
     }
     expect(calls).toEqual(expected);
     expect(row.files).toEqual(outcome === "attach_files" ? new Map([[paths.html, html]]) : files);
-    expect(row.body).toBe(outcome === "success" ? summary : "");
+    expect(row.body).toBe(outcome === "success" || outcome === "resume" ? summary : "");
   });
 });

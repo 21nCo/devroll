@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 
 function text(value) {
   if (typeof value !== "string" || !value.trim()) throw new Error("Expected non-empty summary text.");
-  return value.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
+  return value.replace(/[\s\p{Cc}]+/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim();
 }
 
 function list(value) {
@@ -40,6 +40,9 @@ function summarize(source, origin) {
   if (single && (source.item?.type !== "report" || source.item.id !== source.scope.itemId)) {
     throw new Error("The report does not match the export scope.");
   }
+  if (single && source.receipt != null && source.receipt.itemId !== source.scope.itemId) {
+    throw new Error("The report receipt does not match the export scope.");
+  }
 
   const review = single ? source.review : source.request;
   const items = single ? [source.item] : list(review.items);
@@ -61,7 +64,7 @@ function summarize(source, origin) {
   for (const { id, title: reportTitle, report } of reports) {
     const stats = firstStats(report.blocks) ?? (report.glance ? [report.glance] : []);
     const numbers = stats.slice(0, 3).map(({ label, value }) => `${text(label)}: ${text(value)}`);
-    lines.push("", `${text(reportTitle)} — ${reportLink(origin, review.reviewId, id)}`, ...numbers);
+    lines.push("", text(reportTitle), `Report link: ${reportLink(origin, review.reviewId, id)}`, ...numbers);
   }
   return `${lines.join("\n")}\n`;
 }

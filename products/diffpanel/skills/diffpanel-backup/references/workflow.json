@@ -1,4 +1,10 @@
 {
+  "statusFromEvent": {
+    "reviewId": "reviewId",
+    "revision": "revision",
+    "exportSequence": "sequence"
+  },
+  "resumeAfterUpload": "write_summary",
   "steps": [
     { "action": "report_status", "step": "uploading" },
     { "action": "attach_files" },
