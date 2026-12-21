@@ -96,6 +96,13 @@
   /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
   let lastReview: StoredReview | null = null;
+  // Before the snapshot renders: a browser may blur a focused control as soon as it is disabled.
+  let focusedBefore: HTMLButtonElement | undefined;
+  $effect.pre(() => {
+    void review;
+    const active = document.activeElement;
+    focusedBefore = [reopenButton, submitButton, restButton, jsonButton].find((button) => button && button === active);
+  });
   $effect(() => {
     const current = review;
     const state = current.decisions.state;
@@ -106,7 +113,7 @@
       }
       if (!refusalReload) keepThroughState = false;
       // The snapshot may disable the control that has focus, such as Submit once no decision is left.
-      void leaveDisabled();
+      void leaveDisabled(focusedBefore);
     }
     lastState = state;
     lastReview = current;
@@ -133,13 +140,16 @@
     target?.focus();
   }
 
-  /** Moves focus off a bar action this snapshot disabled, to the next enabled one. */
-  async function leaveDisabled() {
+  /**
+   * Moves focus off a bar action this snapshot disabled, to the next enabled one. The browser may already have
+   * blurred it to the page; focus the owner moved elsewhere stays where it is.
+   */
+  async function leaveDisabled(focused: HTMLButtonElement | undefined) {
     await tick();
-    const bar = [reopenButton, submitButton, restButton, jsonButton];
+    if (!focused?.disabled) return;
     const active = document.activeElement;
-    if (!(active instanceof HTMLButtonElement) || !active.disabled || !bar.includes(active)) return;
-    bar.find((button) => button?.isConnected && !button.disabled)?.focus();
+    if (active !== focused && active && active !== document.body) return;
+    [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
   }
 
   /** Reloads after a refusal and keeps its message through every snapshot until that reload has been shown. */
@@ -148,13 +158,14 @@
     if (!reloading) return;
     const id = ++reloads;
     refusalReload = id;
-    const settle = async () => {
+    const settle = async (shown: unknown) => {
       await tick();
       if (refusalReload !== id) return;
       refusalReload = 0;
-      keepThroughState = false;
+      // A load that failed showed nothing and retries later: the first snapshot that does arrive spends the refusal.
+      if (shown !== false) keepThroughState = false;
     };
-    void reloading.then(settle, settle);
+    void reloading.then(settle, () => settle(false));
   }
 
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */

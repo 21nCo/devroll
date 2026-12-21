@@ -687,6 +687,55 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     expect((restButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("moves focus to an enabled action when the browser blurs the Submit opener as the reload disables it", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    let answer!: (review: StoredReview) => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      throw new ApiError(409, "No decisions", "no_decisions");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    await waitFor(() => expect(document.activeElement).toBe(submitButton()));
+    // Some browsers drop focus to the page as soon as the focused control is disabled.
+    const opener = submitButton() as HTMLButtonElement;
+    const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "disabled")!;
+    Object.defineProperty(opener, "disabled", {
+      configurable: true,
+      get() { return native.get!.call(this); },
+      set(value: boolean) {
+        if (value) opener.blur();
+        native.set!.call(this, value);
+      },
+    });
+    answer({ ...daemon.current, decisions: cleared.decisions, cursor: 3 });
+    await waitFor(() => expect(opener.disabled).toBe(true));
+    await waitFor(() => expect(document.activeElement).toBe(restButton()));
+  });
+
+  it("keeps another tab's submit refusal when its reload fails once and a retry shows the review submitted", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+    if (!result.ok) throw new Error(result.reason);
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview)
+        .mockRejectedValueOnce(new Error("Sample network failure"))
+        .mockResolvedValue({ ...daemon.current, decisions: result.decisions, cursor: 3 });
+      throw new ApiError(409, "Already submitted", "review_submitted");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy(), { timeout: 5_000 });
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+  });
+
   it("keeps another tab's submit refusal through an earlier load that still shows the review open", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");
