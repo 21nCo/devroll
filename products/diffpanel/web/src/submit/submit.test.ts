@@ -105,6 +105,17 @@ const popover = () => screen.getByRole("dialog", { name: "Accept the rest as rec
 const sheet = () => screen.getByRole("dialog", { name: /^Submit/ });
 const decided = () => screen.getByTestId("progress").textContent;
 
+/** Holds the daemon's next answer until the returned release runs. */
+function holdNextAnswer(daemon: ReturnType<typeof fakeDaemon>) {
+  let release: (() => void) | undefined;
+  const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
+  vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => (release = resolve));
+    return apply(...args);
+  });
+  return () => release?.();
+}
+
 beforeEach(() => history.replaceState(null, "", reviewPath("sample-review")));
 afterEach(() => {
   cleanup();
@@ -653,6 +664,53 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     await waitFor(() => expect((submitButton() as HTMLButtonElement).disabled).toBe(true));
   });
 
+  it("moves focus to an enabled action when the reload after no_decisions disables the restored Submit opener", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const cleared = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "clear", itemId: "one" });
+    if (!cleared.ok) throw new Error(cleared.reason);
+    // The reload answers only after the sheet closed and focus went back to the still-enabled Submit button.
+    let answer!: (review: StoredReview) => void;
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      throw new ApiError(409, "No decisions", "no_decisions");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    expect(document.activeElement).toBe(submitButton());
+    answer({ ...daemon.current, decisions: cleared.decisions, cursor: 3 });
+    await waitFor(() => expect((submitButton() as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(document.activeElement).toBe(restButton()));
+    expect((restButton() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps another tab's submit refusal through an earlier load that still shows the review open", async () => {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    await open(daemon);
+    await fireEvent.click(submitButton());
+    const openSnapshot = { ...daemon.current, cursor: 2 };
+    // A load starts before this tab's Submit and answers late with the review still open.
+    let answerEarlier!: (review: StoredReview) => void;
+    vi.mocked(daemon.client.getReview).mockImplementationOnce(() => new Promise((resolve) => (answerEarlier = resolve)));
+    daemon.progress({ itemId: "two", status: "working", note: null });
+    await waitFor(() => expect(answerEarlier).toBeTypeOf("function"));
+    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+    if (!result.ok) throw new Error(result.reason);
+    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async () => {
+      vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions, cursor: 3 });
+      throw new ApiError(409, "Already submitted", "review_submitted");
+    });
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
+    answerEarlier(openSnapshot);
+    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved");
+  });
+
   it("shows another tab's submit refusal when the submitted state streams in first and clears it on a later reopen", async () => {
     const daemon = fakeDaemon();
     daemon.decide("one", "ship");
@@ -738,12 +796,7 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     const daemon = fakeDaemon();
     await open(daemon);
     await fireEvent.click(restButton());
-    let release!: () => void;
-    const apply = vi.mocked(daemon.client.applyDecision).getMockImplementation()!;
-    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(async (...args) => {
-      await new Promise<void>((resolve) => (release = resolve));
-      return apply(...args);
-    });
+    const release = holdNextAnswer(daemon);
     await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
     await fireEvent.click(within(popover()).getByRole("button", { name: "Cancel" }));
     await fireEvent.click(restButton());

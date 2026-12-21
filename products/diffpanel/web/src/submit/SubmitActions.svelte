@@ -24,8 +24,8 @@
     onexport?: (opener: HTMLElement) => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
-    /** The review changed under the page: load it again. */
-    onreload: () => void;
+    /** The review changed under the page: load it again. A returned promise settles once that load is shown. */
+    onreload: () => void | Promise<unknown>;
   } = $props();
 
   const submitted = $derived(review.decisions.state === "submitted");
@@ -51,6 +51,12 @@
    * reload the refusal started.
    */
   let keepThroughState = false;
+  /**
+   * The reload a refusal started, while it runs. A snapshot from a load that began earlier may land first: until
+   * this one settles, no snapshot spends the kept refusal.
+   */
+  let refusalReload = 0;
+  let reloads = 0;
   /** Opener to focus once a revision catch-up finishes and the bar is no longer inert. */
   let restoreOnReady: HTMLButtonElement | undefined;
   /**
@@ -98,7 +104,9 @@
         if (!keepThroughState) error = null;
         void refocus();
       }
-      keepThroughState = false;
+      if (!refusalReload) keepThroughState = false;
+      // The snapshot may disable the control that has focus, such as Submit once no decision is left.
+      void leaveDisabled();
     }
     lastState = state;
     lastReview = current;
@@ -125,6 +133,30 @@
     target?.focus();
   }
 
+  /** Moves focus off a bar action this snapshot disabled, to the next enabled one. */
+  async function leaveDisabled() {
+    await tick();
+    const bar = [reopenButton, submitButton, restButton, jsonButton];
+    const active = document.activeElement;
+    if (!(active instanceof HTMLButtonElement) || !active.disabled || !bar.includes(active)) return;
+    bar.find((button) => button?.isConnected && !button.disabled)?.focus();
+  }
+
+  /** Reloads after a refusal and keeps its message through every snapshot until that reload has been shown. */
+  function reloadAfterRefusal() {
+    const reloading = onreload();
+    if (!reloading) return;
+    const id = ++reloads;
+    refusalReload = id;
+    const settle = async () => {
+      await tick();
+      if (refusalReload !== id) return;
+      refusalReload = 0;
+      keepThroughState = false;
+    };
+    void reloading.then(settle, settle);
+  }
+
   /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
   async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
     if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return null;
@@ -136,6 +168,7 @@
     error = null;
     conflicted = false;
     keepThroughState = false;
+    refusalReload = 0;
     try {
       const answer = await client.applyDecision(reviewId, revision, change);
       const updated = onupdate(answer);
@@ -158,7 +191,7 @@
           dismiss(true);
         }
       }
-      if (conflict) onreload();
+      if (conflict) reloadAfterRefusal();
       return null;
     } finally {
       busy = false;

@@ -160,6 +160,8 @@ describe("confirmed Accept the rest and Submit", () => {
     ["submit", { confirmedDecisions: "one" }],
     ["submit", { confirmedDecisions: ["one"] }],
     ["submit", { confirmedDecisions: [{ itemId: "one", actionId: "now" }] }],
+    ["submit", { confirmedDecisions: [{ itemId: "one", actionId: "now", decidedAt: "yesterday" }] }],
+    ["submit", { seenStale: [], confirmedDecisions: [{ itemId: "one", actionId: "now", decidedAt: "2026-13-40T00:00:00Z" }] }],
   ])("rejects a malformed confirmation for %s: %j", async (action, body) => {
     expect((await act("decide", { itemId: "one", actionId: "now" })).status).toBe(200);
     const refused = await act(action, body);

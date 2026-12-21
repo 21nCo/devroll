@@ -4,6 +4,7 @@ import {
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
 import type { ConfirmedDecision } from "diffpanel";
+import { z } from "zod";
 import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
@@ -129,6 +130,9 @@ function textList(value: unknown, field: string): string[] | undefined {
   return value.map((entry) => text(entry, field));
 }
 
+/** The stored decisions' timestamp form: a malformed one is a bad request, not a changed decision. */
+const decisionTimestamp = z.iso.datetime({ offset: true });
+
 /** The decisions the owner confirmed, when the caller says which. Older callers send none and are not checked. */
 function confirmedDecisions(value: unknown): ConfirmedDecision[] | undefined {
   if (value === undefined) return undefined;
@@ -138,7 +142,8 @@ function confirmedDecisions(value: unknown): ConfirmedDecision[] | undefined {
       throw invalidRequest("confirmedDecisions must be a list of decisions");
     }
     const { itemId, actionId, decidedAt } = entry as Body;
-    return { itemId: text(itemId, "itemId"), actionId: text(actionId, "actionId"), decidedAt: text(decidedAt, "decidedAt") };
+    if (!decisionTimestamp.safeParse(decidedAt).success) throw invalidRequest("decidedAt must be an ISO timestamp");
+    return { itemId: text(itemId, "itemId"), actionId: text(actionId, "actionId"), decidedAt: decidedAt as string };
   });
 }
 
