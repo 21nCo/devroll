@@ -152,10 +152,10 @@ describe("diffpanel-backup skill", () => {
     });
   });
 
-  it("keeps visible titles for an export with direction marks as titles", async () => {
+  it.each(["\u200e", "\u200b", "\u2060", "\u00ad"])("keeps a visible title for invisible text (case %#)", async (invisible) => {
     const { request } = await buildExample("vite");
-    request.title = "\u200e";
-    request.items[0]!.title = "\u200e";
+    request.title = invisible;
+    request.items[0]!.title = invisible;
     const decisions = createReviewDecisions(request, await hashReviewSnapshot(request));
     const { json } = (await renderer()).renderExport({ request, decisions, exportedAt: EXPORT_TIME, revisioned: true });
     const { stdout } = await runSummary(json);

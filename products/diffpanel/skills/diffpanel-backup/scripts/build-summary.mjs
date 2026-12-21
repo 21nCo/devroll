@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 
 function text(value, empty = "—") {
   if (typeof value !== "string" || !value.trim()) throw new Error("Expected non-empty summary text.");
-  return value.replace(/[\s\p{Cc}]+/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim() || empty;
+  const normalized = value.replace(/[\s\p{Cc}]+/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim();
+  // Preserve joiners and variation selectors in text that has visible content.
+  return normalized.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim() ? normalized : empty;
 }
 
 function list(value) {
