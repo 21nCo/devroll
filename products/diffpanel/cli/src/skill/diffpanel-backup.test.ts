@@ -123,6 +123,13 @@ describe("diffpanel-backup skill", () => {
     await expect(runSummary(JSON.stringify(source))).rejects.toMatchObject({ code: 1, stdout: "" });
   });
 
+  it.each(["reviewId", "revision"] as const)("rejects bundle decisions with a mismatched %s", async (field) => {
+    const { json } = await buildExample("monday");
+    const source = JSON.parse(json);
+    source.decisions[field] = field === "reviewId" ? "other-review" : source.request.revision + 1;
+    await expect(runSummary(JSON.stringify(source))).rejects.toMatchObject({ code: 1, stdout: "" });
+  });
+
   it.each([
     [".", "..", "/r/~./r/~.."],
     ["~review", "part / 1", "/r/~~review/r/part%20%2F%201"],
@@ -131,7 +138,7 @@ describe("diffpanel-backup skill", () => {
   ])("links to report IDs with route escaping (case %#)", async (reviewId, itemId, path) => {
     const { json } = await buildExample("vite");
     const source = JSON.parse(json);
-    source.request.reviewId = reviewId;
+    source.request.reviewId = source.decisions.reviewId = reviewId;
     source.request.items[0].id = itemId;
     source.request.items[0].title = "Ops — https://title.example.test/ 👨‍👩‍👧";
     const { stdout } = await runSummary(JSON.stringify(source));

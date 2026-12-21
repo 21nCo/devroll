@@ -48,6 +48,9 @@ function summarize(source, origin) {
   const items = single ? [source.item] : list(review.items);
   const reports = items.filter((item) => item.type === "report");
   const { decisions } = source;
+  if (!single && (decisions.reviewId !== review.reviewId || decisions.revision !== review.revision)) {
+    throw new Error("The decisions do not match the exported review revision.");
+  }
   const recorded = list(single ? decisions.decided : decisions.decisions).length;
   const open = list(decisions.open).length;
   const receipts = single ? (source.receipt == null ? [] : [source.receipt]) : list(decisions.reports ?? []);
