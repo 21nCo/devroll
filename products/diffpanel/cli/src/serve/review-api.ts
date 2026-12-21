@@ -3,10 +3,13 @@ import {
   DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
-import { ReviewStoreError, type ReviewStore, type StoredDecisionOperation } from "@diffpanel/storage/reviews";
+import {
+  BACKUP_STEPS, ReviewStoreError, type BackupStep, type ReviewStore, type StoredDecisionOperation,
+} from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
-import { buildExport, ExportError, writeExport, type ExportServices } from "../export/export.js";
+import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
+import { buildExport, ExportError, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { streamReviewEvents } from "./events.js";
@@ -20,7 +23,7 @@ const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
 const actions = [
   "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
-  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask",
+  "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask", "backup-status",
 ] as const;
 
 type ReviewAction = typeof actions[number];
@@ -140,7 +143,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -264,12 +267,11 @@ async function dispatch(
   }
   if (route === "write-export") {
     const body = await readJson(request);
-    const built = await buildExport(store, exports.renderer, {
+    const { revision, directory, files, paths } = await exportAndNotify(store, exports, {
       reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
       revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
-    }, exports.now);
-    const { directory, paths } = await writeExport(built, exports.directory);
-    return sendJson(response, 200, { revision: built.revision, directory, files: built.files, paths }, headers);
+    });
+    return sendJson(response, 200, { revision, directory, files, paths }, headers);
   }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
@@ -302,6 +304,16 @@ async function dispatch(
     case "replies":
       return sendJson(response, 201, await store.reply(reviewId, revision,
         text(body.itemId, "itemId"), text(body.text, "text")), headers);
+    case "backup-status": {
+      const step = text(body.step, "step");
+      if (!(BACKUP_STEPS as readonly string[]).includes(step)) {
+        throw invalidRequest(`step must be one of ${BACKUP_STEPS.join(", ")}`);
+      }
+      const note = body.note == null ? undefined : text(body.note, "note");
+      const backupUrl = body.url == null ? undefined : text(body.url, "url");
+      const status = await store.recordBackupStatus(reviewId, revision, step as BackupStep, { note, url: backupUrl });
+      return sendJson(response, 200, { reviewId, ...status }, headers);
+    }
     case "get":
     case "events":
       throw notFound();
@@ -325,7 +337,10 @@ async function dispatch(
         ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
       });
       if (!result.ok) throw reviewError(result.reason);
-      const answer = { ...result.decisions, cursor: result.cursor };
+      const exportCursor = !unseenStale && result.decisions.state === "submitted"
+        ? await exportOnSubmit(store, exports, reviewId, revision)
+        : undefined;
+      const answer = { ...result.decisions, cursor: exportCursor ?? result.cursor };
       return sendJson(response, 200, checked
         ? { ...answer, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
         : answer, headers);

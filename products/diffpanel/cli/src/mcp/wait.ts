@@ -1,5 +1,6 @@
 import type { ReportReceipt, ReviewDecisions } from "diffpanel";
 import { z } from "zod";
+import type { ReviewBackupStatus } from "./backup.js";
 import { apiReviewId, type DaemonEvent } from "./daemon-client.js";
 import { DiffpanelToolError } from "./errors.js";
 import type { ToolContext } from "./tools.js";
@@ -10,13 +11,14 @@ const MAX_TIMEOUT_SECONDS = 1800;
 const BATCH_IDLE_MS = 150;
 const HEARTBEAT_MS = 20_000;
 const WAKING = new Set([
-  "decided", "changed", "cleared", "refresh_requested", "submitted", "reopened", "decision_asked", "decision_ask_withdrawn",
+  "decided", "changed", "cleared", "refresh_requested", "submitted", "reopened",
+  "decision_asked", "decision_ask_withdrawn", "export_ready",
 ]);
 
 export interface WaitDeps {
   /** Reads the stored review and remembers what this session saw, as get_decisions does. */
   readonly read: (reviewId: string, cancelled?: AbortSignal) => Promise<{
-    decisions: ReviewDecisions; reports: ReportReceipt[]; progress: unknown[]; replies: unknown[]; cursor: number;
+    decisions: ReviewDecisions; reports: ReportReceipt[]; progress: unknown[]; replies: unknown[]; backup: ReviewBackupStatus | null; cursor: number;
   }>;
   readonly run: (body: () => Promise<Record<string, unknown>>) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>;
 }
@@ -45,11 +47,12 @@ export function registerWaitTool(context: ToolContext, deps: WaitDeps): void {
   server.registerTool("wait_for_decisions", {
     title: "Wait for decisions",
     description: "Waits until the owner decides, changes or clears an item, asks for a refresh, submits or reopens the review, " +
-      "or asks for or withdraws a decision on a report line. Returns {outcome: \"events\", events, decisions, reports, progress, replies, cursor}. " +
+      "asks for or withdraws a decision on a report line, or an export is ready (`export_ready`). " +
+      "Returns {outcome: \"events\", events, decisions, reports, progress, replies, backup, cursor}. " +
       "Act on the decisions you get, even when the review is not complete, " +
       "and call again with the returned cursor. Without a cursor it returns at once with the current decisions and a cursor. " +
       "When nothing actionable happens in time it returns outcome \"timeout\" and the same cursor. " +
-      "Report reads, acknowledgments, and your own progress and replies never end the wait.",
+      "Report reads, acknowledgments, backup status updates, and your own progress and replies never end the wait.",
     inputSchema: {
       reviewId: z.string().min(1).describe("The review's reviewId."),
       cursor: z.string().optional().describe("The cursor of the last return; omit it for the first call."),

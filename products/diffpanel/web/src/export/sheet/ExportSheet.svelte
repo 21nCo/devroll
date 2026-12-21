@@ -1,21 +1,25 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { exportUrl, type ExportClient, type ExportWritten, type StoredReview } from "../../lib/api";
+  import { exportUrl, type BackupStatus as ReviewBackupStatus, type ExportClient, type ExportWritten, type StoredReview } from "../../lib/api";
   import Icon from "../../shell/Icon.svelte";
   import { plural } from "../../submit/model";
   import { portal } from "../../submit/portal";
+  import BackupStatus from "../backup/BackupStatus.svelte";
   import { exportPlan, type ExportChoice } from "./model";
 
-  let { review, client, reportId, initial = "review", onclose }: {
+  let { review, client, reportId, initial = "review", backup, onclose }: {
     review: StoredReview;
     client: ExportClient;
     /** The report on screen: the one "This report" exports. Absent when the review is on a decision. */
     reportId?: string;
     initial?: ExportChoice;
+    /** Live backup status for this revision; falls back to `review.backup` when omitted. */
+    backup?: ReviewBackupStatus | null;
     onclose: () => void;
   } = $props();
 
   const { reviewId, revision } = $derived(review.request);
+  const currentBackup = $derived(backup !== undefined ? backup : (review.backup ?? null));
   const report = $derived(review.request.items.find((item) => item.id === reportId));
   // Scope is a choice only when one report is a part of the review.
   const choosable = $derived(!!report && review.request.items.length > 1);
@@ -130,6 +134,8 @@
       </button>
     </div>
   </section>
+
+  <BackupStatus backup={currentBackup} exported={Boolean(written)} />
 
 </div>
 </div>

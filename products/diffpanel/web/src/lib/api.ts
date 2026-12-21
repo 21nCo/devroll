@@ -31,12 +31,31 @@ export interface ReviewReply {
   createdAt: string;
 }
 
+export type BackupStep = "uploading" | "uploaded" | "summary_written" | "failed";
+
+export interface BackupStatus {
+  revision: number;
+  step: BackupStep;
+  note?: string;
+  url?: string;
+  updatedAt: string;
+}
+
+export type ExportReadyScope = { kind: "review" } | { kind: "report"; itemId: string };
+
+export interface ExportReadyPaths {
+  html: string;
+  json: string;
+}
+
 /** GET /api/reviews/<reviewId>. */
 export interface StoredReview {
   request: ReviewRequest;
   decisions: ReviewDecisions;
   progress: ReviewProgress[];
   replies: ReviewReply[];
+  /** Latest backup status recorded for this revision, or null before any backup step. Absent from an older daemon. */
+  backup?: BackupStatus | null;
   /** The last event recorded for this review; the event stream resumes after it. */
   cursor: number;
 }
@@ -52,6 +71,8 @@ export type ReviewEvent = {
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths }
+  | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string }
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply)
   | ReportReceiptEvent
