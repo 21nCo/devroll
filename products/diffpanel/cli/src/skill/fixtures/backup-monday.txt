@@ -1,0 +1,20 @@
+Monday review, 29 December to 5 January
+Period: 29 Dec to 5 Jan
+Decisions: 3 recorded, 0 open. Report-line asks: 1.
+
+Weekly pulse — http://diffpanel.example.test/r/example-monday-2026-01-05/r/weekly-pulse
+Changes merged: 120
+Tasks closed: 48
+Decisions waiting: 3
+
+Build health — http://diffpanel.example.test/r/example-monday-2026-01-05/r/build-health
+Builds finished: 38 of 40
+Median build: 11 min
+
+Flaky tests — http://diffpanel.example.test/r/example-monday-2026-01-05/r/flaky-tests
+
+Worker review — http://diffpanel.example.test/r/example-monday-2026-01-05/r/worker-review
+Task success: 94%
+Runs: 212
+
+Site traffic — http://diffpanel.example.test/r/example-monday-2026-01-05/r/site-traffic
