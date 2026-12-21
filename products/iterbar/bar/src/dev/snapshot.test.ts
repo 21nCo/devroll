@@ -253,9 +253,11 @@ describe("replaying a snapshot", () => {
     expect(run.input).toBe("17:00");
     expect(source.clock.now()).toBe(target);
     const snapshot = captureDevState(api(source.registry))!;
-    expect(snapshot.actions[0]!.input).toEqual(frozen ? { time: target, frozen: true } : target);
+    expect(snapshot.actions[0]!.input).toEqual(target);
 
+    // The app sets its clock up the same way on the fresh page.
     const fresh = setup(START + 86_400_000);
+    if (frozen) fresh.clock.freeze();
     await replay(fresh.registry, snapshot);
     expect(fresh.clock.state()).toMatchObject({ time: target, frozen });
   });
@@ -314,6 +316,63 @@ describe("replaying a snapshot", () => {
     expect(fresh.clock.ops).toEqual(source.clock.ops);
     expect(fresh.clock.synced).toEqual([[at17, false], [at18, true], [at19, false]]);
     expect(fresh.clock.state()).toMatchObject({ time: at19, frozen: false });
+  });
+
+  it.each([false, true])("replays a bare move through a setTime override exactly once when the app starts frozen=%s", async (startsFrozen) => {
+    const HOUR = 3_600_000;
+    /** An app clock whose setTime moves every target an hour on, and records each call. */
+    class ShiftedClock extends DevClock {
+      readonly calls: Array<[string, unknown]> = [];
+
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        this.calls.push(["setTime", time]);
+        super.setTime(Number(time) + HOUR);
+      }
+
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        this.calls.push(["update", changes]);
+        super.update(changes);
+      }
+    }
+
+    function setup(realTime: number) {
+      const clock = new ShiftedClock({ realNow: () => realTime });
+      if (startsFrozen) clock.freeze();
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    const target = START + 2 * HOUR;
+    await source.registry.run("clock", target);
+    expect(source.clock.state()).toMatchObject({ time: target + HOUR, frozen: startsFrozen });
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([target]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.calls).toEqual(source.clock.calls);
+    expect(fresh.clock.state()).toMatchObject({ time: target + HOUR, frozen: startsFrozen });
+  });
+
+  it("replays an object move with its time resolved and its other settings as given", async () => {
+    function setup(realTime: number) {
+      const clock = new DevClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    await source.registry.run("clock", { time: "17:00", frozen: true });
+    const target = new Date(START).setHours(17, 0, 0, 0);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([{ time: target, frozen: true }]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.state()).toMatchObject({ time: target, frozen: true });
   });
 
   it("reaches the same control states on a fresh page", async () => {

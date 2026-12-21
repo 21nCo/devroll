@@ -142,6 +142,11 @@ export interface DevControlRun {
    * runs, and on time runs made through an older shared clock.
    */
   readonly appliedTime?: { readonly time?: number; readonly frozen?: boolean };
+  /**
+   * On a time run given a time, that time resolved to milliseconds since the epoch, as the run passed it to the clock
+   * (before a clock override could change it). Absent on other runs.
+   */
+  readonly resolvedTime?: number;
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time: string;
   readonly ok: boolean;

@@ -484,6 +484,26 @@ describe("the time control", () => {
     expect(clock.now()).toBe(START);
   });
 
+  it("records the time a run passed the clock, resolved and before a clock override changes it", async () => {
+    class ShiftedClock extends DevClock {
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        super.setTime(Number(time) + HOUR);
+      }
+    }
+    const clock = new ShiftedClock({ realNow: () => START });
+    Object.defineProperty(clock, APPLY_CONTROL_TIME, { value: undefined });
+    const registry = createDevControlsRegistry({ clock, now: () => START });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const at17 = new Date(START).setHours(17, 0, 0, 0);
+    const bare = await registry.api.run("clock", "17:00");
+    expect(bare).toMatchObject({ ok: true, input: "17:00", resolvedTime: at17 });
+    const both = await registry.api.run("clock", { time: START, frozen: true });
+    expect(both).toMatchObject({ ok: true, resolvedTime: START });
+    const freeze = await registry.api.run("clock", { frozen: false });
+    const reset = await registry.api.run("clock");
+    expect([freeze.resolvedTime, reset.resolvedTime]).toEqual([undefined, undefined]);
+  });
+
   it("records the exact time a move to a time set, even when the real time moves on between clock readings", async () => {
     let real = START;
     const clock = new DevClock({ realNow: () => real++ });

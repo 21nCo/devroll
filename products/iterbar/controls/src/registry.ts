@@ -33,7 +33,8 @@ interface ControlRecord {
 /** Most unregistered controls whose last state is remembered for when the same id registers again. */
 const MAX_REMEMBERED_STATES = MAX_DEV_CONTROLS;
 
-type TimeMove = () => DevControlRun["appliedTime"] | undefined;
+/** A checked time run: the absolute time it passes the clock (absent for a reset or a freeze alone) and the move. */
+type TimeMove = { readonly time?: number; readonly move: () => DevControlRun["appliedTime"] | undefined };
 type StartedRun = DevControlRun & { readonly startSeq: number };
 
 /**
@@ -250,7 +251,8 @@ export class DevControlsRegistry {
     if (argument !== undefined) entry.input = argument;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
-      const applied = move?.();
+      if (move?.time !== undefined) entry.resolvedTime = move.time;
+      const applied = move?.move();
       if (applied) entry.appliedTime = Object.freeze({ ...applied });
       const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
@@ -309,10 +311,10 @@ export class DevControlsRegistry {
       moves();
       return undefined;
     };
-    if (input === undefined) return () => apply(() => clock.reset());
+    if (input === undefined) return { move: () => apply(() => clock.reset()) };
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
       const target = readTime(input as JsonValue);
-      return () => apply(() => clock.setTime(target));
+      return { time: target, move: () => apply(() => clock.setTime(target)) };
     }
     const keys = Object.keys(input);
     if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
@@ -321,7 +323,7 @@ export class DevControlsRegistry {
     const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
     if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
     const target = time === undefined ? undefined : readTime(time);
-    return () => apply(() => clock.update({ time: target, frozen: frozen as boolean | undefined }));
+    return { time: target, move: () => apply(() => clock.update({ time: target, frozen: frozen as boolean | undefined })) };
   }
 
   /**

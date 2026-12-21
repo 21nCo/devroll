@@ -2,7 +2,7 @@ import {
   DEV_STATE_ACTION_LIMIT, DEV_STATE_CONTROL_LIMIT, devStateActionSchema, devStateClockSchema, devStateControlSchema,
   devStateSchema, type DevState, type DevStateAction, type DevStateClock, type DevStateControl,
 } from "@iterbar/core";
-import type { DevControlsPageApi, DevControlView } from "./dev-sheet.js";
+import type { DevControlRunView, DevControlsPageApi, DevControlView } from "./dev-sheet.js";
 
 /**
  * Largest serialized control state or action input a snapshot carries. A larger one is replaced by the marker agent
@@ -44,6 +44,22 @@ function clock(controls: readonly DevControlView[]): DevStateClock | undefined {
   return undefined;
 }
 
+/**
+ * The input that replays `run`: a time run given a time (which may name a time of day) replays the absolute time it
+ * passed the clock, in the input's own shape, so replay makes the same clock call (a bare time stays a `setTime`) and a
+ * clock override sees the same argument. A freeze or unfreeze alone that moved the clock replays the setting it
+ * applied. Any other run, and a run from an older registry, replays its input.
+ */
+function replayInput(run: DevControlRunView): unknown {
+  const { input, resolvedTime, appliedTime } = run;
+  if (typeof resolvedTime === "number" && Number.isFinite(resolvedTime)) {
+    if (typeof input === "string" || typeof input === "number") return resolvedTime;
+    if (typeof input === "object" && input !== null && !Array.isArray(input)) return { ...input, time: resolvedTime };
+  }
+  if (typeof appliedTime?.time === "number" && Number.isFinite(appliedTime.time)) return appliedTime;
+  return input;
+}
+
 export interface DevStateOptions {
   /** Whether the run with this action log `seq` was asked for by an agent through the daemon. */
   readonly ranByAgent?: (seq: number) => boolean;
@@ -69,7 +85,8 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
       if (kind === "time") return true;
       // A clock move stays in the history when its control has unregistered since (the actions after it read the moved
       // clock), but not when another kind of control has registered under its id: that run is not a time move now.
-      return kind === undefined ? run.ok || run.appliedTime !== undefined : run.ok && run.appliedTime === undefined;
+      const timed = run.appliedTime !== undefined || run.resolvedTime !== undefined;
+      return kind === undefined ? run.ok || timed : run.ok && !timed;
     });
     // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
     // The snapshot requires a start timestamp even when a sequence is available.
@@ -80,39 +97,15 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     } else {
       started.sort((left, right) => left.at - right.at);
     }
-    let replayedFrozen = false;
     const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap(({ run }): DevStateAction[] => {
-      const isTime = kinds.get(run.id) === "time" || run.appliedTime !== undefined;
-      const applied = run.appliedTime;
-      const hasAppliedTime = typeof applied?.time === "number" && Number.isFinite(applied.time);
-      const bareTime = typeof run.input === "string" || typeof run.input === "number";
-      // A move to a time replays as the absolute setting it applied, not as an input that may name a time of day.
-      // Keep a bare time input bare (epoch ms) when replay is already in the same freeze state, so it still
-      // dispatches through clock.setTime instead of clock.update.
-      const rawInput = !hasAppliedTime
-        ? run.input
-        : bareTime && (applied.frozen === undefined || applied.frozen === replayedFrozen)
-          ? applied.time
-          : applied;
-      const input = jsonValue(rawInput);
+      const input = jsonValue(replayInput(run));
       const parsed = devStateActionSchema.safeParse({
         id: run.id,
         ...(input === undefined ? {} : { input }),
         at: run.time,
         by: options.ranByAgent?.(run.seq) ? "agent" : "owner",
       });
-      if (!parsed.success) return [];
-      if (isTime) {
-        if (typeof applied?.frozen === "boolean") {
-          replayedFrozen = applied.frozen;
-        } else if (run.input === undefined) {
-          replayedFrozen = false;
-        } else if (typeof run.input === "object" && run.input !== null && !Array.isArray(run.input)) {
-          const frozen = (run.input as { frozen?: unknown }).frozen;
-          if (typeof frozen === "boolean") replayedFrozen = frozen;
-        }
-      }
-      return [parsed.data];
+      return parsed.success ? [parsed.data] : [];
     });
     const now = clock(views);
     const result = devStateSchema.safeParse({ controls, actions, ...(now ? { clock: now } : {}) });
