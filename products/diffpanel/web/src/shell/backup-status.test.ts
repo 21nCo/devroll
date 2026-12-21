@@ -277,4 +277,51 @@ describe("Export sheet backup status", () => {
     emit({ kind: "backup_status", itemId: null, step: "failed", note: "Retry failed", sequence: 6, reviewId: ID, revision: 1, createdAt: "2026-12-20T09:25:00.000Z" });
     await waitFor(() => expect(within(dialog).getByTestId("backup-badge").textContent).toBe("Failed"));
   });
+
+  it("keeps a live status that arrives before Save resolves, and does not mark both scopes complete on an untagged update", async () => {
+    const reviewExport: LastExport = {
+      revision: 1, scope: { kind: "review" },
+      paths: { html: "/data/Diffpanel/exports/monday-r1.html", json: "/data/Diffpanel/exports/monday-r1.json" },
+      exportedAt: "2026-12-20T09:21:00.000Z", sequence: 2,
+    };
+    const reportExport: LastExport = {
+      revision: 1, scope: { kind: "report", itemId: "build-health" },
+      paths: { html: "/data/Diffpanel/exports/monday-r1-build-health.html", json: "/data/Diffpanel/exports/monday-r1-build-health.json" },
+      exportedAt: "2026-12-20T09:22:00.000Z", sequence: 4,
+    };
+    const untaggedDone: BackupStatus = {
+      revision: 1, step: "summary_written", url: BACKUP_URL, updatedAt: "2026-12-20T09:23:00.000Z", sequence: 5,
+    };
+    render(ExportSheet, {
+      review: makeReview(untaggedDone, reportExport, 1, [reviewExport, reportExport]),
+      client: makeClient(),
+      reportId: "build-health",
+      initial: "review",
+      onclose: () => {},
+    });
+    const section = screen.getByTestId("backup-section");
+    // Whole review (seq 2) is not the latest export (seq 4), so an untagged summary_written does not mark it complete.
+    expect(within(section).getByTestId("backup-badge").textContent).toBe("Waiting for agent");
+    await fireEvent.click(screen.getByRole("button", { name: /This report/ }));
+    expect(within(section).getByTestId("backup-badge").textContent).toBe("Summary written");
+    cleanup();
+
+    // Live SSE status arriving while Save is still in flight must remain visible after Save resolves.
+    const files = exportFiles({ request: bundle, revisioned: true });
+    let resolveWrite!: (value: ExportWritten) => void;
+    const pendingWrite = new Promise<ExportWritten>((resolve) => { resolveWrite = resolve; });
+    const delayedClient: ExportClient = { writeExport: () => pendingWrite };
+    const { rerender } = render(ExportSheet, { review: makeReview(null), client: delayedClient, onclose: () => {} });
+    await fireEvent.click(screen.getByRole("button", { name: /Save to the exports folder/ }));
+    const freshStatus: BackupStatus = {
+      revision: 1, step: "summary_written", url: BACKUP_URL, updatedAt: "2026-12-20T09:25:00.000Z", sequence: 6,
+    };
+    await rerender({ review: makeReview(freshStatus), client: delayedClient, backup: freshStatus, onclose: () => {} });
+    resolveWrite({
+      revision: 1, directory: "/data/Diffpanel/exports", files,
+      paths: { html: `/data/Diffpanel/exports/${files.html}`, json: `/data/Diffpanel/exports/${files.json}` },
+    });
+    await waitFor(() => expect(screen.getByTestId("written")).toBeTruthy());
+    expect(within(screen.getByTestId("backup-section")).getByTestId("backup-badge").textContent).toBe("Summary written");
+  });
 });

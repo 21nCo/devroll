@@ -614,6 +614,10 @@
         stream = "connecting";
       } else {
         reload();
+        if (exporting && exporting.review.request.reviewId === active.reviewId &&
+          exporting.review.request.revision !== review?.request.revision) {
+          refreshPinnedExport(active, exporting.review.request.revision);
+        }
         void loadList();
       }
     };

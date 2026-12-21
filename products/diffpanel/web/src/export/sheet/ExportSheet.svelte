@@ -58,18 +58,24 @@
         : entry.scope.kind === "report" && entry.scope.itemId === plan.reportId) ?? null,
   );
   const anyPersistedExport = $derived(currentExports.length > 0 || currentLastExport !== null);
-  const backupMatchesScope = $derived.by(() => {
-    if (!currentBackup) return false;
-    if (written && currentBackup === outcome?.backupAtSave) return false;
+  const effectiveBackup = $derived.by(() => {
+    // Prefer an export-bound status for this scope's latest export so updates for another scope cannot hide it.
+    const scopeBound = scopeExport?.backup ?? null;
+    const candidate = scopeBound ?? currentBackup;
+    if (!candidate) return null;
+    if (written && candidate === outcome?.backupAtSave) return null;
+    if (scopeBound) return scopeBound;
     if (scopeExport) {
-      if (currentBackup.exportSequence !== undefined) return currentBackup.exportSequence === scopeExport.sequence;
-      if (currentBackup.sequence !== undefined) return currentBackup.sequence > scopeExport.sequence;
-      return true;
+      if (candidate.exportSequence !== undefined) return candidate.exportSequence === scopeExport.sequence ? candidate : null;
+      const isOnlyOrLatestExport = currentExports.length <= 1 || scopeExport.sequence === currentLastExport?.sequence;
+      if (candidate.sequence !== undefined) {
+        return isOnlyOrLatestExport && candidate.sequence > scopeExport.sequence ? candidate : null;
+      }
+      return isOnlyOrLatestExport ? candidate : null;
     }
-    if (anyPersistedExport) return false;
-    return true;
+    if (anyPersistedExport) return null;
+    return candidate;
   });
-  const effectiveBackup = $derived(backupMatchesScope ? currentBackup : null);
   const exported = $derived(Boolean(written) || Boolean(scopeExport));
 
   $effect(() => {
@@ -85,10 +91,12 @@
     if (busy) return;
     busy = true;
     const asked = target;
+    // Capture prior status before starting the request so a live SSE update arriving before the response is not hidden.
+    const backupBeforeSave = effectiveBackup;
     outcome = null;
     try {
       const saved = await client.writeExport(reviewId, revision, plan.reportId);
-      outcome = { target: asked, written: saved, backupAtSave: currentBackup };
+      outcome = { target: asked, written: saved, backupAtSave: backupBeforeSave };
     } catch (failure) {
       outcome = { target: asked, error: failure instanceof Error ? failure.message : String(failure) };
     } finally {

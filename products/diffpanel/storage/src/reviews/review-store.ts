@@ -49,8 +49,10 @@ export interface ReviewLastExport {
   paths: ExportReadyPaths;
   exportedAt: string;
   sequence: number;
-  /** Sequence of the `submitted` event that triggered this automatic export, when applicable. */
-  sourceSubmitSequence?: number;
+  /** Sequence of the `submitted` event that triggered this automatic export, or null for manual exports. */
+  sourceSubmitSequence?: number | null;
+  /** Latest backup status explicitly bound to this export via `exportSequence`, when present. */
+  backup?: ReviewBackupStatus | null;
 }
 export type ArchivedBy = "owner" | "auto";
 /** The ages, in days, that the auto-archive setting offers besides never. */
@@ -76,7 +78,7 @@ type ReviewEventDetail =
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
-  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths; sourceSubmitSequence?: number }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths; sourceSubmitSequence?: number | null }
   | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string; exportSequence?: number }
   | ReportReceiptEvent
   | ({ kind: "progress" } & ReviewProgress)
@@ -268,40 +270,51 @@ function validateBackupUrl(value: string): string {
   return value;
 }
 
-function latestBackupStatus(revision: number, rows: readonly EventRow[]): ReviewBackupStatus | null {
+function reduceBackupStatuses(revision: number, rows: readonly EventRow[]): {
+  latest: ReviewBackupStatus | null;
+  byExport: Map<number, ReviewBackupStatus>;
+} {
   let latest: ReviewBackupStatus | null = null;
-  let attemptUrl: string | undefined;
-  let attemptExportSequence: number | undefined;
-  let uploadedInAttempt = false;
+  const attempts = new Map<number | "default", { url?: string; uploadedInAttempt: boolean }>();
+  const byExport = new Map<number, ReviewBackupStatus>();
   for (const row of rows) {
     if (row.detail_json.kind !== "backup_status") continue;
     const { step, note, url, exportSequence } = row.detail_json;
-    // Starting a fresh upload drops any URL, export binding and stage progress from an earlier attempt unless carried here.
-    if (step === "uploading") {
-      attemptUrl = url;
-      attemptExportSequence = exportSequence;
-      uploadedInAttempt = false;
+    const key: number | "default" = exportSequence ?? "default";
+    let state = attempts.get(key);
+    // Starting a fresh upload resets URL and stage progress for this export attempt only.
+    if (!state || step === "uploading") {
+      state = { url, uploadedInAttempt: false };
+      attempts.set(key, state);
     } else {
-      if (url !== undefined) attemptUrl = url;
-      if (exportSequence !== undefined) attemptExportSequence = exportSequence;
-      if (step === "uploaded" || step === "summary_written") uploadedInAttempt = true;
+      if (url !== undefined) state.url = url;
     }
-    latest = {
+    if (step === "uploaded" || step === "summary_written") state.uploadedInAttempt = true;
+    const status: ReviewBackupStatus = {
       revision,
       step,
       ...(note !== undefined ? { note } : {}),
-      ...(attemptUrl !== undefined ? { url: attemptUrl } : {}),
-      ...(step === "failed" ? { failedStage: uploadedInAttempt ? "summary" : "upload" } : {}),
-      ...(attemptExportSequence !== undefined ? { exportSequence: attemptExportSequence } : {}),
+      ...(state.url !== undefined ? { url: state.url } : {}),
+      ...(step === "failed" ? { failedStage: state.uploadedInAttempt ? "summary" : "upload" } : {}),
+      ...(exportSequence !== undefined ? { exportSequence } : {}),
       updatedAt: row.created_at,
       sequence: row.sequence,
     };
+    latest = status;
+    if (exportSequence !== undefined) byExport.set(exportSequence, status);
   }
-  return latest;
+  return { latest, byExport };
 }
 
-function toLastExport(revision: number, row: EventRow): ReviewLastExport | null {
+function latestBackupStatus(revision: number, rows: readonly EventRow[]): ReviewBackupStatus | null {
+  return reduceBackupStatuses(revision, rows).latest;
+}
+
+function toLastExport(
+  revision: number, row: EventRow, byExport?: ReadonlyMap<number, ReviewBackupStatus>,
+): ReviewLastExport | null {
   if (row.detail_json.kind !== "export_ready") return null;
+  const boundBackup = byExport?.get(row.sequence);
   return {
     revision,
     scope: row.detail_json.scope,
@@ -309,21 +322,26 @@ function toLastExport(revision: number, row: EventRow): ReviewLastExport | null 
     exportedAt: row.created_at,
     sequence: row.sequence,
     ...(row.detail_json.sourceSubmitSequence !== undefined ? { sourceSubmitSequence: row.detail_json.sourceSubmitSequence } : {}),
+    ...(boundBackup !== undefined ? { backup: boundBackup } : {}),
   };
 }
 
-function latestExportReady(revision: number, rows: readonly EventRow[]): ReviewLastExport | null {
+function latestExportReady(
+  revision: number, rows: readonly EventRow[], byExport?: ReadonlyMap<number, ReviewBackupStatus>,
+): ReviewLastExport | null {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const entry = toLastExport(revision, rows[index]!);
+    const entry = toLastExport(revision, rows[index]!, byExport);
     if (entry) return entry;
   }
   return null;
 }
 
-function latestExportsByScope(revision: number, rows: readonly EventRow[]): ReviewLastExport[] {
+function latestExportsByScope(
+  revision: number, rows: readonly EventRow[], byExport?: ReadonlyMap<number, ReviewBackupStatus>,
+): ReviewLastExport[] {
   const byScope = new Map<string, ReviewLastExport>();
   for (const row of rows) {
-    const entry = toLastExport(revision, row);
+    const entry = toLastExport(revision, row, byExport);
     if (!entry) continue;
     const key = entry.scope.kind === "review" ? "review" : `report:${entry.scope.itemId}`;
     byScope.set(key, entry);
@@ -783,13 +801,14 @@ export class ReviewStore {
         where: [...where, { field: "kind", operator: "in", value: ["backup_status", "export_ready"] }],
         orderBy: [{ field: "sequence", direction: "asc" }],
       });
+      const { latest: backup, byExport } = reduceBackupStatuses(selected, backupAndExportEvents);
       return {
         ...stored,
         progress: progress.map(({ item_id: itemId, status, note }) => ({ itemId, status, note })),
         replies: replies.map(toReply),
-        backup: latestBackupStatus(selected, backupAndExportEvents),
-        lastExport: latestExportReady(selected, backupAndExportEvents),
-        exports: latestExportsByScope(selected, backupAndExportEvents),
+        backup,
+        lastExport: latestExportReady(selected, backupAndExportEvents, byExport),
+        exports: latestExportsByScope(selected, backupAndExportEvents, byExport),
         cursor: await eventCursor(tx, reviewWhere),
       };
     });
@@ -931,7 +950,8 @@ export class ReviewStore {
         itemId,
         scope: normalizedScope,
         paths: { html: paths.html, json: paths.json },
-        ...(options.sourceSubmitSequence !== undefined ? { sourceSubmitSequence: options.sourceSubmitSequence } : {}),
+        // Explicit null marks a manual export so callers can distinguish it from an older daemon omitting the field.
+        sourceSubmitSequence: options.sourceSubmitSequence ?? null,
       });
     }).immediate());
   }
@@ -958,6 +978,17 @@ export class ReviewStore {
         throw new ReviewStoreError("invalid-input", "exportSequence must be a positive integer");
       }
       existingRevisionSync(this.database, reviewId, revision);
+      if (options.exportSequence !== undefined) {
+        const exportEvent = this.database.prepare(
+          "SELECT 1 FROM events WHERE sequence = ? AND review_id = ? AND revision = ? AND kind = 'export_ready'",
+        ).get(options.exportSequence, reviewId, revision);
+        if (!exportEvent) {
+          throw new ReviewStoreError(
+            "invalid-input",
+            `exportSequence ${options.exportSequence} does not match an export_ready event for review "${reviewId}" revision ${revision}`,
+          );
+        }
+      }
       appendEventSync(this.database, reviewId, revision, {
         kind: "backup_status",
         itemId: null,

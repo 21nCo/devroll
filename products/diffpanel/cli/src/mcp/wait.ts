@@ -64,8 +64,9 @@ function pendingSubmitExport(events: readonly DaemonEvent[]): boolean {
     if (event.revision !== rev || event.sequence <= submitted.sequence) return false;
     if (event.kind === "reopened") return true;
     if (event.kind !== "export_ready") return false;
-    // Match the originating Submit sequence when carried, or fall back to whole-review scope for older daemons.
+    // Match the originating Submit sequence; null marks a manual export, and undefined falls back only for older daemons.
     if (typeof event.sourceSubmitSequence === "number") return event.sourceSubmitSequence === submitted.sequence;
+    if (event.sourceSubmitSequence === null) return false;
     return (event.scope as { kind?: unknown } | undefined)?.kind === "review";
   });
 }

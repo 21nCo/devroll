@@ -157,6 +157,31 @@ describe("ReviewStore backup and export_ready events", () => {
     expect((await store!.getReview("weekly-backup"))?.backup).toMatchObject({ step: "uploading", exportSequence: revSeq });
   });
 
+  it("isolates interleaved per-export backup attempts and rejects unmatched exportSequence", async () => {
+    const seqA = await store!.recordExportReady("weekly-backup", 1, { kind: "review" }, { html: "/a.html", json: "/a.json" });
+    const seqB = await store!.recordExportReady("weekly-backup", 1, { kind: "report", itemId: "summary" }, { html: "/b.html", json: "/b.json" });
+
+    // Interleave A uploading -> B uploading+uploaded with URL B -> A failing (must not inherit URL B or summary stage).
+    await store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: seqA });
+    await store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: seqB });
+    await store!.recordBackupStatus("weekly-backup", 1, "uploaded", { exportSequence: seqB, url: "https://example.invalid/row/b" });
+    const failedA = await store!.recordBackupStatus("weekly-backup", 1, "failed", { exportSequence: seqA, note: "A failed" });
+    expect(failedA).toMatchObject({ step: "failed", failedStage: "upload", exportSequence: seqA, note: "A failed" });
+    expect(failedA.url).toBeUndefined();
+
+    const review = await store!.getReview("weekly-backup");
+    expect(review?.exports.find((entry) => entry.sequence === seqA)?.backup).toMatchObject({
+      step: "failed", failedStage: "upload", note: "A failed",
+    });
+    expect(review?.exports.find((entry) => entry.sequence === seqB)?.backup).toMatchObject({
+      step: "uploaded", url: "https://example.invalid/row/b",
+    });
+
+    // Reject an exportSequence that does not match an export_ready event for this review and revision.
+    await expect(store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: 9999 }))
+      .rejects.toMatchObject({ code: "invalid-input" });
+  });
+
   it("rejects unknown backup steps, malformed URLs and non-http(s) URLs", async () => {
     await expect(store!.recordBackupStatus("weekly-backup", 1, "bogus" as never))
       .rejects.toMatchObject({ code: "invalid-input" });

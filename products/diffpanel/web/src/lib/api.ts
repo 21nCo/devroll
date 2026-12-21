@@ -58,7 +58,8 @@ export interface LastExport {
   paths: ExportReadyPaths;
   exportedAt: string;
   sequence: number;
-  sourceSubmitSequence?: number;
+  sourceSubmitSequence?: number | null;
+  backup?: BackupStatus | null;
 }
 
 /** GET /api/reviews/<reviewId>. */
