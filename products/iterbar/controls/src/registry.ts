@@ -566,13 +566,19 @@ function callSafely(stop: () => void): void {
   }
 }
 
+/** Each older registry's view with `setState`, so the mismatch warning shows once and callers get one object. */
+const olderRegistryViews = new WeakMap<object, DevControlsRegistry>();
+
 /**
  * An older copy of this package may own the page's registry and lack `setState`. Its controls and subscribers stay on
  * that one registry; `setState` then refuses with a `not_runnable` error naming the mismatch instead of a `TypeError`.
+ * A registry that cannot take the method (frozen or sealed) is reached through a view that adds it.
  */
 function withStateSetter(existing: object): DevControlsRegistry {
   const registry = existing as DevControlsRegistry;
-  if (typeof (registry as Partial<DevControlsRegistry>).setState === "function" || !Object.isExtensible(registry)) return registry;
+  if (typeof (registry as Partial<DevControlsRegistry>).setState === "function") return registry;
+  const known = olderRegistryViews.get(existing);
+  if (known) return known;
   console.warn("Iterbar: the page's dev controls registry comes from an older @iterbar/controls without setState; use one version of @iterbar/controls in every bundle.");
   const setState: DevControlsRegistry["setState"] = (id) => {
     throw new DevControlError(
@@ -580,8 +586,22 @@ function withStateSetter(existing: object): DevControlsRegistry {
       `Iterbar dev control ${JSON.stringify(String(id))}: the page's dev controls registry comes from an older @iterbar/controls that cannot set state; use one version of @iterbar/controls in every bundle`,
     );
   };
-  Object.defineProperty(registry, "setState", { value: setState, configurable: true, enumerable: false, writable: false });
-  return registry;
+  let view = registry;
+  if (Object.isExtensible(registry)) {
+    Object.defineProperty(registry, "setState", { value: setState, configurable: true, enumerable: false, writable: false });
+  } else {
+    // A separate target: a frozen registry's own properties would bind the proxy to return them unchanged.
+    view = new Proxy(Object.create(null) as DevControlsRegistry, {
+      get(_view, key) {
+        if (key === "setState") return setState;
+        const value: unknown = Reflect.get(registry, key, registry);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(registry) : value;
+      },
+      has: (_view, key) => key === "setState" || Reflect.has(registry, key),
+    });
+  }
+  olderRegistryViews.set(existing, view);
+  return view;
 }
 
 function isRegistryLike(value: unknown): value is object {
