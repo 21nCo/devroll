@@ -1,5 +1,3 @@
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
 import {
   announcementResponseSchema,
   feedbackListResponseSchema,
@@ -10,10 +8,11 @@ import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../mcp/daemon-client.js";
 import { waitForFeedback } from "../mcp/wait.js";
+import { listFiles } from "../store/files.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
 import { UpdateAnnouncement } from "./announcement.js";
 import { startDaemon, type RunningDaemon } from "./daemon.js";
-import { bearer, connectEvents, json, type EventClient } from "./test-support/client.js";
+import { bearer, connectEvents, EventClient, json } from "./test-support/client.js";
 
 const START = Date.parse("2026-11-03T10:00:00.000Z");
 
@@ -78,13 +77,8 @@ async function errorCode(response: Response): Promise<string> {
 
 /** Every file under `.iterbar/` except daemon.json and the store lock, which a running daemon always holds. */
 async function storeFiles(): Promise<string[]> {
-  const { directory } = iterbarPaths(root);
-  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(directory.length + 1))
-    .filter((path) => path !== "daemon.json" && path !== "store.lock")
-    .sort();
+  const files = await listFiles(iterbarPaths(root).directory);
+  return files.filter((path) => path !== "daemon.json" && path !== "store.lock");
 }
 
 describe("update announcements", () => {
@@ -179,49 +173,50 @@ describe("update announcements", () => {
   it("creates no feedback item, writes nothing to .iterbar/ and does not end or wake wait_for_feedback", async () => {
     const daemon = await start();
     const before = await storeFiles();
-    // The MCP server's own client of this daemon, with its listings counted and the events its wait receives recorded.
+    // The MCP server's own client of this daemon, with its listings counted and the wait's own stream observed.
     const client = new DaemonClient({ projectRoot: root });
     const listFeedback = client.listFeedback.bind(client);
     let listings = 0;
+    let subscribed = false;
+    let relisting = false;
+    let relistDone!: () => void;
+    const relisted = new Promise<void>((resolve) => (relistDone = resolve));
     vi.spyOn(client, "listFeedback").mockImplementation((query, signal) => {
       listings += 1;
-      return listFeedback(query, signal);
+      const listing = listFeedback(query, signal);
+      if (subscribed && !relisting) {
+        relisting = true;
+        listing.then(relistDone, relistDone);
+      }
+      return listing;
     });
     const openEvents = client.openEvents.bind(client);
-    const received: unknown[] = [];
-    let opened!: () => void;
-    const streamOpen = new Promise<void>((resolve) => (opened = resolve));
-    let bothReceived!: () => void;
-    const bothArrived = new Promise<void>((resolve) => (bothReceived = resolve));
+    let stream!: (events: EventClient) => void;
+    const streamOpen = new Promise<EventClient>((resolve) => (stream = resolve));
     vi.spyOn(client, "openEvents").mockImplementation(async (signal) => {
       const socket = await openEvents(signal);
-      socket.on("message", (data) => {
-        received.push(JSON.parse(String(data)));
-        if (received.length === 2) bothReceived();
-      });
-      opened();
+      subscribed = true;
+      stream(new EventClient(socket));
       return socket;
     });
 
     const timeoutMs = 3_000;
     const started = Date.now();
+    const deadline = started + timeoutMs;
     let settled = false;
     const waiting = waitForFeedback(client, { timeoutMs, signal: new AbortController().signal }).finally(() => (settled = true));
-    await streamOpen;
-    // The wait lists once more right after it subscribes; let that settle before counting.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const received = await streamOpen;
+    // The wait lists once more right after it subscribes; let that listing complete before counting.
+    await relisted;
     const listedBefore = listings;
+    expect(settled).toBe(false);
     const made = await announced(await announce(daemon, { note: "Switching branches", etaSeconds: 30 }));
     await announced(await announce(daemon, { clear: true }));
 
-    // Both events reached the wait's own stream while it was still waiting, before its deadline.
-    await bothArrived;
-    expect(Date.now() - started).toBeLessThan(timeoutMs);
+    // Both events reach the wait's own stream while it is still waiting, before its deadline.
+    expect(await received.next(deadline - Date.now())).toEqual({ schemaVersion: 2, type: "update.announced", announcement: made });
+    expect(await received.next(deadline - Date.now())).toEqual({ schemaVersion: 2, type: "update.announced", announcement: null });
     expect(settled).toBe(false);
-    expect(received).toEqual([
-      { schemaVersion: 2, type: "update.announced", announcement: made },
-      { schemaVersion: 2, type: "update.announced", announcement: null },
-    ]);
     // Give a wake-up the time to list again, then check that none did.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(listings).toBe(listedBefore);

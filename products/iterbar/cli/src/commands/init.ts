@@ -1,8 +1,9 @@
-import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { listFiles } from "../store/files.js";
 import { packageVersion } from "../version.js";
 
 /**
@@ -238,15 +239,6 @@ export async function bundledSkill(): Promise<string> {
     }
   }
   throw new Error(`The iterbar skill is missing from this copy of ${OWN_PACKAGE}; reinstall the package.`);
-}
-
-/** Every file under `directory`, as sorted paths relative to it. */
-async function listFiles(directory: string): Promise<string[]> {
-  const files: string[] = [];
-  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
-    if (entry.isFile()) files.push(relative(directory, join(entry.parentPath, entry.name)));
-  }
-  return files.sort();
 }
 
 /** Whether two folders hold the same files with the same bytes. */
