@@ -38,9 +38,25 @@ export async function exportAndNotify(
     isSuperseded?: () => boolean;
   } = {},
 ): Promise<CompletedExport | undefined> {
-  const built = await buildExport(store, exports.renderer, request, exports.now);
+  // Remember the decisions each build rendered, so publication can tell when the stored review has moved on since.
+  let rendered: string | undefined;
+  const source: ExportSource = {
+    getReview: async (reviewId, revision) => {
+      const review = await store.getReview(reviewId, revision);
+      rendered = review ? JSON.stringify(review.decisions) : undefined;
+      return review;
+    },
+  };
+  let built = await buildExport(source, exports.renderer, request, exports.now);
   const publish = async (): Promise<CompletedExport | undefined> => {
     if (options.isSuperseded?.()) return undefined;
+    // An export that waited its turn behind another (for example a Submit) renders again when the stored decisions
+    // changed meanwhile, so an older snapshot never replaces the files a newer one just published.
+    const current = await store.getReview(request.reviewId, built.revision);
+    if (current && JSON.stringify(current.decisions) !== rendered) {
+      built = await buildExport(source, exports.renderer, { ...request, revision: built.revision }, exports.now);
+      if (options.isSuperseded?.()) return undefined;
+    }
     const { directory, paths } = await writeExport(built, exports.directory);
     const cursor = await store.recordExportReady?.(
       request.reviewId,

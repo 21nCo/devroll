@@ -8,7 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewRequest } from "diffpanel";
 import { describe, expect, it } from "vitest";
-import { exportOnSubmit } from "../export/backup.js";
+import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { runExport } from "../export/export-command.js";
 import type { ExportRenderer } from "../export/export.js";
 import { clock, mondayBundle, renderer, reportId } from "../export/fixture.js";
@@ -353,6 +353,32 @@ describe("Diffpanel backup events and MCP backup_status", () => {
     );
     expect(result).toBeUndefined();
     expect(reported).toHaveLength(1);
+  });
+
+  it("renders a queued export from the review as stored when its publication turn comes", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "diffpanel-queued-export-"));
+    try {
+      const request = await mondayBundle();
+      const decisions = (state: "open" | "submitted") => ({
+        schema: "diffpanel.decisions/1", reviewId: request.reviewId, revision: 1, snapshot: "0".repeat(64), state,
+        ...(state === "submitted" ? { submittedAt: EXPORTED_AT } : {}), decisions: [], open: [], stale: [], summary: "0 of 0 decided",
+      }) as unknown as import("diffpanel").ReviewDecisions;
+      let stored = decisions("open");
+      const source = { getReview: async () => ({ request, decisions: stored }) };
+      let releaseTurn!: () => void;
+      const turn = new Promise<void>((resolve) => { releaseTurn = resolve; });
+      const queued = exportAndNotify(source, { renderer, now: clock(EXPORTED_AT), directory }, { reviewId: request.reviewId }, {
+        serializePublish: async (task) => { await turn; return task(); },
+      });
+      await sleep(10);
+      stored = decisions("submitted");
+      releaseTurn();
+      const written = await queued;
+      const json = JSON.parse(await readFile(written!.paths.json, "utf8")) as JsonObject;
+      expect(json.decisions.state).toBe("submitted");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("does not write an export or emit export_ready on Submit for a review without reports", () =>
