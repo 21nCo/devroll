@@ -58,16 +58,31 @@
         : entry.scope.kind === "report" && entry.scope.itemId === plan.reportId) ?? null,
   );
   const anyPersistedExport = $derived(currentExports.length > 0 || currentLastExport !== null);
+  function notNewerThanSavedBackup(candidate: ReviewBackupStatus, before: ReviewBackupStatus | null | undefined): boolean {
+    if (!before) return false;
+    if (candidate === before) return true;
+    if (candidate.sequence !== undefined && before.sequence !== undefined) return candidate.sequence <= before.sequence;
+    return candidate.step === before.step && candidate.updatedAt === before.updatedAt;
+  }
+
   const effectiveBackup = $derived.by(() => {
-    // Prefer an export-bound status for this scope's latest export so updates for another scope cannot hide it.
     const scopeBound = scopeExport?.backup ?? null;
-    const candidate = scopeBound ?? currentBackup;
+    const isOnlyOrLatestExport = scopeExport !== null && (currentExports.length <= 1 || scopeExport.sequence === currentLastExport?.sequence);
+    // An eligible newer untagged status (for example an untagged retry on a single export) supersedes an older bound status.
+    const untaggedSupersedesBound = scopeBound !== null &&
+      isOnlyOrLatestExport &&
+      currentBackup !== null &&
+      currentBackup.exportSequence === undefined &&
+      currentBackup.sequence !== undefined &&
+      scopeBound.sequence !== undefined &&
+      currentBackup.sequence > scopeBound.sequence &&
+      currentBackup.sequence > scopeExport!.sequence;
+    const candidate = untaggedSupersedesBound ? currentBackup : (scopeBound ?? currentBackup);
     if (!candidate) return null;
-    if (written && candidate === outcome?.backupAtSave) return null;
-    if (scopeBound) return scopeBound;
+    if (written && notNewerThanSavedBackup(candidate, outcome?.backupAtSave)) return null;
+    if (scopeBound && !untaggedSupersedesBound) return scopeBound;
     if (scopeExport) {
       if (candidate.exportSequence !== undefined) return candidate.exportSequence === scopeExport.sequence ? candidate : null;
-      const isOnlyOrLatestExport = currentExports.length <= 1 || scopeExport.sequence === currentLastExport?.sequence;
       if (candidate.sequence !== undefined) {
         return isOnlyOrLatestExport && candidate.sequence > scopeExport.sequence ? candidate : null;
       }

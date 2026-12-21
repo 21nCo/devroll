@@ -323,5 +323,41 @@ describe("Export sheet backup status", () => {
     });
     await waitFor(() => expect(screen.getByTestId("written")).toBeTruthy());
     expect(within(screen.getByTestId("backup-section")).getByTestId("backup-badge").textContent).toBe("Summary written");
+    cleanup();
+
+    // Cloned pre-save backup object reloaded while Save is in flight stays hidden as Waiting for agent.
+    let resolveResave!: (value: ExportWritten) => void;
+    const resavePending = new Promise<ExportWritten>((resolve) => { resolveResave = resolve; });
+    const resaveClient: ExportClient = { writeExport: () => resavePending };
+    const priorDone: BackupStatus = {
+      revision: 1, step: "summary_written", url: BACKUP_URL, updatedAt: "2026-12-20T09:24:00.000Z", sequence: 5,
+    };
+    const priorExport: LastExport = { ...reviewExport, sequence: 2, backup: priorDone };
+    const resaveView = render(ExportSheet, {
+      review: makeReview(priorDone, priorExport, 1, [priorExport]), client: resaveClient, onclose: () => {},
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /Save to the exports folder/ }));
+    const clonedPrior: BackupStatus = { ...priorDone };
+    const clonedExport: LastExport = { ...priorExport, backup: clonedPrior };
+    await resaveView.rerender({
+      review: makeReview(clonedPrior, clonedExport, 1, [clonedExport]),
+      client: resaveClient, backup: clonedPrior, lastExport: clonedExport, exports: [clonedExport], onclose: () => {},
+    });
+    resolveResave({
+      revision: 1, directory: "/data/Diffpanel/exports", files,
+      paths: { html: `/data/Diffpanel/exports/${files.html}`, json: `/data/Diffpanel/exports/${files.json}` },
+    });
+    await waitFor(() => expect(screen.getByTestId("written")).toBeTruthy());
+    expect(within(screen.getByTestId("backup-section")).getByTestId("backup-badge").textContent).toBe("Waiting for agent");
+    cleanup();
+
+    // A newer untagged retry supersedes an older tagged summary_written on a single export.
+    const untaggedRetryFailed: BackupStatus = {
+      revision: 1, step: "failed", failedStage: "upload", note: "Retry failed", updatedAt: "2026-12-20T09:27:00.000Z", sequence: 8,
+    };
+    render(ExportSheet, {
+      review: makeReview(untaggedRetryFailed, priorExport, 1, [priorExport]), client: makeClient(), onclose: () => {},
+    });
+    expect(within(screen.getByTestId("backup-section")).getByTestId("backup-badge").textContent).toBe("Failed");
   });
 });

@@ -180,6 +180,17 @@ describe("ReviewStore backup and export_ready events", () => {
     // Reject an exportSequence that does not match an export_ready event for this review and revision.
     await expect(store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: 9999 }))
       .rejects.toMatchObject({ code: "invalid-input" });
+
+    // Untagged follow-up steps after a tagged uploading step inherit that attempt's exportSequence and progress.
+    await store!.recordBackupStatus("weekly-backup", 1, "uploading", { exportSequence: seqA });
+    await store!.recordBackupStatus("weekly-backup", 1, "uploaded", { url: "https://example.invalid/row/a" });
+    const doneA = await store!.recordBackupStatus("weekly-backup", 1, "summary_written");
+    expect(doneA).toMatchObject({
+      step: "summary_written", exportSequence: seqA, url: "https://example.invalid/row/a",
+    });
+    expect((await store!.getReview("weekly-backup"))?.exports.find((entry) => entry.sequence === seqA)?.backup).toMatchObject({
+      step: "summary_written", exportSequence: seqA, url: "https://example.invalid/row/a",
+    });
   });
 
   it("rejects unknown backup steps, malformed URLs and non-http(s) URLs", async () => {

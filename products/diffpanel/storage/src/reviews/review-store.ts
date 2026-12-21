@@ -275,12 +275,17 @@ function reduceBackupStatuses(revision: number, rows: readonly EventRow[]): {
   byExport: Map<number, ReviewBackupStatus>;
 } {
   let latest: ReviewBackupStatus | null = null;
+  let currentKey: number | "default" = "default";
   const attempts = new Map<number | "default", { url?: string; uploadedInAttempt: boolean }>();
   const byExport = new Map<number, ReviewBackupStatus>();
   for (const row of rows) {
     if (row.detail_json.kind !== "backup_status") continue;
     const { step, note, url, exportSequence } = row.detail_json;
-    const key: number | "default" = exportSequence ?? "default";
+    // Tagged steps stay isolated in their export slot; untagged follow-up steps continue the active uploading attempt.
+    const key: number | "default" =
+      exportSequence !== undefined ? exportSequence : (step === "uploading" ? "default" : currentKey);
+    if (step === "uploading") currentKey = key;
+    const effectiveExportSequence = key === "default" ? undefined : key;
     let state = attempts.get(key);
     // Starting a fresh upload resets URL and stage progress for this export attempt only.
     if (!state || step === "uploading") {
@@ -296,12 +301,12 @@ function reduceBackupStatuses(revision: number, rows: readonly EventRow[]): {
       ...(note !== undefined ? { note } : {}),
       ...(state.url !== undefined ? { url: state.url } : {}),
       ...(step === "failed" ? { failedStage: state.uploadedInAttempt ? "summary" : "upload" } : {}),
-      ...(exportSequence !== undefined ? { exportSequence } : {}),
+      ...(effectiveExportSequence !== undefined ? { exportSequence: effectiveExportSequence } : {}),
       updatedAt: row.created_at,
       sequence: row.sequence,
     };
     latest = status;
-    if (exportSequence !== undefined) byExport.set(exportSequence, status);
+    if (effectiveExportSequence !== undefined) byExport.set(effectiveExportSequence, status);
   }
   return { latest, byExport };
 }
