@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
 import Database from "better-sqlite3";
 import {
-  canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, reduceReviewDecisions, reportReceiptsForRequest,
-  isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
+  canonicalReviewJson, createReviewDecisions, hashReviewSnapshot, httpUrl, reduceReviewDecisions,
+  reportReceiptsForRequest, isDecisionItem, validateReviewRequest, type ReportReceiptEvent,
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
@@ -28,12 +28,24 @@ export interface ExportReadyPaths {
   html: string;
   json: string;
 }
+export type BackupFailedStage = "upload" | "summary";
 export interface ReviewBackupStatus {
   revision: number;
   step: BackupStep;
   note?: string;
   url?: string;
+  /** The stage that failed when `step === "failed"`, derived from the current attempt's last completed step. */
+  failedStage?: BackupFailedStage;
   updatedAt: string;
+  /** Sequence of the event that recorded this status. */
+  sequence: number;
+}
+export interface ReviewLastExport {
+  revision: number;
+  scope: ExportReadyScope;
+  paths: ExportReadyPaths;
+  exportedAt: string;
+  sequence: number;
 }
 export type ArchivedBy = "owner" | "auto";
 /** The ages, in days, that the auto-archive setting offers besides never. */
@@ -85,6 +97,8 @@ export interface StoredDecisionReview {
   replies: ReviewReply[];
   /** Latest backup status recorded for this revision, or null before any backup step. */
   backup: ReviewBackupStatus | null;
+  /** Latest export recorded for this revision, or null before any export. */
+  lastExport: ReviewLastExport | null;
   /** The last event observed for this review, or zero before its first event. */
   cursor: number;
 }
@@ -240,14 +254,9 @@ function requireWellFormedText(value: string, field: string): void {
 
 function validateBackupUrl(value: string): string {
   requireWellFormedText(value, "Backup URL");
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new ReviewStoreError("invalid-input", "Backup URL must be a valid http or https URL");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new ReviewStoreError("invalid-input", "Backup URL must use http or https");
+  const parsed = httpUrl.safeParse(value);
+  if (!parsed.success) {
+    throw new ReviewStoreError("invalid-input", parsed.error.issues[0]?.message ?? "Backup URL must be a valid http or https URL");
   }
   return value;
 }
@@ -255,21 +264,44 @@ function validateBackupUrl(value: string): string {
 function latestBackupStatus(revision: number, rows: readonly EventRow[]): ReviewBackupStatus | null {
   let latest: ReviewBackupStatus | null = null;
   let attemptUrl: string | undefined;
+  let uploadedInAttempt = false;
   for (const row of rows) {
     if (row.detail_json.kind !== "backup_status") continue;
     const { step, note, url } = row.detail_json;
-    // Starting a fresh upload drops any URL from an earlier attempt unless this event carries one.
-    if (step === "uploading") attemptUrl = url;
-    else if (url !== undefined) attemptUrl = url;
+    // Starting a fresh upload drops any URL and stage progress from an earlier attempt unless this event carries one.
+    if (step === "uploading") {
+      attemptUrl = url;
+      uploadedInAttempt = false;
+    } else {
+      if (url !== undefined) attemptUrl = url;
+      if (step === "uploaded" || step === "summary_written") uploadedInAttempt = true;
+    }
     latest = {
       revision,
       step,
       ...(note !== undefined ? { note } : {}),
       ...(attemptUrl !== undefined ? { url: attemptUrl } : {}),
+      ...(step === "failed" ? { failedStage: uploadedInAttempt ? "summary" : "upload" } : {}),
       updatedAt: row.created_at,
+      sequence: row.sequence,
     };
   }
   return latest;
+}
+
+function latestExportReady(revision: number, rows: readonly EventRow[]): ReviewLastExport | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    if (row.detail_json.kind !== "export_ready") continue;
+    return {
+      revision,
+      scope: row.detail_json.scope,
+      paths: row.detail_json.paths,
+      exportedAt: row.created_at,
+      sequence: row.sequence,
+    };
+  }
+  return null;
 }
 
 function toReply(row: ReplyRow): ReviewReply {
@@ -354,16 +386,25 @@ async function readRevision(tx: TransactionAdapter, reviewId: string, revision: 
   return { request, decisions: reports.length ? { ...decisions, reports } : decisions };
 }
 
-async function existingRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
+function existingRevisionSync(database: Database.Database, reviewId: string, revision: number): ReviewRequest {
   requireWellFormedText(reviewId, "Review ID");
   if (!Number.isSafeInteger(revision) || revision < 1) {
     throw new ReviewStoreError("invalid-input", "Revision must be a positive integer");
   }
-  const review = await tx.findOne<ReviewRow>({ model: "reviews", where: [eq("review_id", reviewId)] });
+  const review = database.prepare("SELECT 1 FROM reviews WHERE review_id = ?").get(reviewId);
   if (!review) throw new ReviewStoreError("review-not-found");
-  const stored = await readRevision(tx, reviewId, revision);
-  if (!stored) throw new ReviewStoreError("invalid-revision");
-  return stored;
+  const row = database.prepare("SELECT request_json FROM revisions WHERE review_id = ? AND revision = ?")
+    .get(reviewId, revision) as { request_json: string } | undefined;
+  if (!row) throw new ReviewStoreError("invalid-revision");
+  return JSON.parse(row.request_json) as ReviewRequest;
+}
+
+function appendEventSync(database: Database.Database, reviewId: string, revision: number, detail: ReviewEventDetail): number {
+  const createdAt = detail.kind === "reply" ? detail.createdAt : new Date().toISOString();
+  const info = database.prepare(
+    "INSERT INTO events (review_id, revision, kind, item_id, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(reviewId, revision, detail.kind, detail.itemId, JSON.stringify(detail), createdAt);
+  return Number(info.lastInsertRowid);
 }
 
 async function currentRevision(tx: TransactionAdapter, reviewId: string, revision: number) {
@@ -445,6 +486,8 @@ export class ReviewStore {
       import("@superfunctions/db/adapters"), import("@superfunctions/db/schema"), import("kysely"),
     ]);
     const database = new Database(databasePath);
+    // Wait briefly for concurrent writers (for example `diffpanel export` writing while the daemon is active).
+    database.pragma("busy_timeout = 5000");
     const kysely = new Kysely({ dialect: new SqliteDialect({ database }) });
     const db = wrapWithSchema(kyselyAdapter({ db: kysely, dialect: "sqlite", schema: reviewTables }), reviewJsonSchema);
     try {
@@ -703,14 +746,17 @@ export class ReviewStore {
       const where = revisionWhere(reviewId, selected);
       const progress = await tx.findMany<ProgressRow>({ model: "progress", where, orderBy: [{ field: "item_id", direction: "asc" }] });
       const replies = await tx.findMany<ReplyRow>({ model: "replies", where, orderBy: [{ field: "id", direction: "asc" }] });
-      const backupEvents = await tx.findMany<EventRow>({
-        model: "events", where: [...where, eq("kind", "backup_status")], orderBy: [{ field: "sequence", direction: "asc" }],
+      const backupAndExportEvents = await tx.findMany<EventRow>({
+        model: "events",
+        where: [...where, { field: "kind", operator: "in", value: ["backup_status", "export_ready"] }],
+        orderBy: [{ field: "sequence", direction: "asc" }],
       });
       return {
         ...stored,
         progress: progress.map(({ item_id: itemId, status, note }) => ({ itemId, status, note })),
         replies: replies.map(toReply),
-        backup: latestBackupStatus(selected, backupEvents),
+        backup: latestBackupStatus(selected, backupAndExportEvents),
+        lastExport: latestExportReady(selected, backupAndExportEvents),
         cursor: await eventCursor(tx, reviewWhere),
       };
     });
@@ -808,17 +854,21 @@ export class ReviewStore {
     return refs;
   }
 
-  /** Records that an export was written to disk so a waiting agent can back it up. */
-  recordExportReady(
+  /**
+   * Records that an export was written to disk so a waiting agent can back it up.
+   * Runs as an immediate SQLite transaction so a CLI export writing concurrently with the daemon
+   * acquires the write lock before reading instead of failing a deferred lock upgrade in WAL mode.
+   */
+  async recordExportReady(
     reviewId: string, revision: number, scope: ExportReadyScope, paths: ExportReadyPaths,
   ): Promise<number> {
-    return this.db.transaction(async (tx) => {
+    return this.database.transaction(() => {
       requireWellFormedText(paths.html, "HTML export path");
       requireWellFormedText(paths.json, "JSON export path");
       if (!paths.html.trim() || !paths.json.trim()) {
         throw new ReviewStoreError("invalid-input", "Export paths cannot be blank");
       }
-      const { request } = await existingRevision(tx, reviewId, revision);
+      const request = existingRevisionSync(this.database, reviewId, revision);
       let normalizedScope: ExportReadyScope;
       let itemId: string | null = null;
       if (scope.kind === "review") {
@@ -835,18 +885,17 @@ export class ReviewStore {
       } else {
         throw new ReviewStoreError("invalid-input", "Export scope must be review or report");
       }
-      await appendEvent(tx, reviewId, revision, {
+      return appendEventSync(this.database, reviewId, revision, {
         kind: "export_ready", itemId, scope: normalizedScope, paths: { html: paths.html, json: paths.json },
       });
-      return eventCursor(tx, [eq("review_id", reviewId)]);
-    });
+    }).immediate();
   }
 
   /** Appends an agent backup status step for a review revision and returns the latest status for that revision. */
-  recordBackupStatus(
+  async recordBackupStatus(
     reviewId: string, revision: number, step: BackupStep, options: { note?: string; url?: string } = {},
   ): Promise<ReviewBackupStatus> {
-    return this.db.transaction(async (tx) => {
+    return this.database.transaction(() => {
       if (typeof step !== "string" || !backupSteps.has(step)) {
         throw new ReviewStoreError("invalid-input", `Unknown backup step "${String(step)}". Expected uploading, uploaded, summary_written or failed.`);
       }
@@ -856,21 +905,24 @@ export class ReviewStore {
         if (options.note.trim() !== "") note = options.note;
       }
       const url = options.url === undefined ? undefined : validateBackupUrl(options.url);
-      await existingRevision(tx, reviewId, revision);
-      await appendEvent(tx, reviewId, revision, {
+      existingRevisionSync(this.database, reviewId, revision);
+      appendEventSync(this.database, reviewId, revision, {
         kind: "backup_status",
         itemId: null,
         step,
         ...(note !== undefined ? { note } : {}),
         ...(url !== undefined ? { url } : {}),
       });
-      const backupEvents = await tx.findMany<EventRow>({
-        model: "events",
-        where: [...revisionWhere(reviewId, revision), eq("kind", "backup_status")],
-        orderBy: [{ field: "sequence", direction: "asc" }],
-      });
+      const rawRows = this.database.prepare(
+        "SELECT sequence, review_id, revision, detail_json, created_at FROM events WHERE review_id = ? AND revision = ? AND kind = 'backup_status' ORDER BY sequence ASC",
+      ).all(reviewId, revision) as Array<{
+        sequence: number; review_id: string; revision: number; detail_json: string; created_at: string;
+      }>;
+      const backupEvents: EventRow[] = rawRows.map((row) => ({
+        ...row, detail_json: JSON.parse(row.detail_json) as ReviewEventDetail,
+      }));
       return latestBackupStatus(revision, backupEvents)!;
-    });
+    }).immediate();
   }
 
   async listEvents(reviewId: string, afterSequence = 0, limit = 100): Promise<ReviewEvent[]> {

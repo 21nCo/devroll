@@ -82,10 +82,61 @@ describe("ReviewStore backup and export_ready events", () => {
     expect((await store!.getReview("weekly-backup", 1))?.backup).toMatchObject({ revision: 1, step: "uploading" });
   });
 
-  it("rejects unknown backup steps and non-http(s) URLs", async () => {
+  it("exposes lastExport on getReview and derives failedStage from the attempt's last completed step", async () => {
+    expect((await store!.getReview("weekly-backup"))?.lastExport).toBeNull();
+    const seq = await store!.recordExportReady("weekly-backup", 1, { kind: "review" }, {
+      html: "/exports/weekly-backup-r1.html", json: "/exports/weekly-backup-r1.json",
+    });
+    expect((await store!.getReview("weekly-backup"))?.lastExport).toMatchObject({
+      revision: 1,
+      scope: { kind: "review" },
+      paths: { html: "/exports/weekly-backup-r1.html", json: "/exports/weekly-backup-r1.json" },
+      sequence: seq,
+    });
+
+    // An upload that succeeded without a URL, followed by failure, marks summary as the failed stage.
+    await store!.recordBackupStatus("weekly-backup", 1, "uploading");
+    await store!.recordBackupStatus("weekly-backup", 1, "uploaded");
+    const summaryFailed = await store!.recordBackupStatus("weekly-backup", 1, "failed", { note: "Summary failed" });
+    expect(summaryFailed).toMatchObject({ step: "failed", failedStage: "summary", note: "Summary failed" });
+    expect(summaryFailed.url).toBeUndefined();
+
+    // A fresh upload that already had a destination URL, followed by failure, still marks upload as the failed stage.
+    await store!.recordBackupStatus("weekly-backup", 1, "uploading", { url: "https://example.invalid/row/2" });
+    const uploadFailed = await store!.recordBackupStatus("weekly-backup", 1, "failed", { note: "Upload failed" });
+    expect(uploadFailed).toMatchObject({
+      step: "failed", failedStage: "upload", url: "https://example.invalid/row/2", note: "Upload failed",
+    });
+  });
+
+  it("handles concurrent WAL writes across connections when recording export_ready", async () => {
+    const Database = (await import("better-sqlite3")).default;
+    const raw = new Database(store!.databasePath);
+    try {
+      raw.pragma("journal_mode = WAL");
+    } finally {
+      raw.close();
+    }
+    const second = await ReviewStore.open(home);
+    try {
+      const results = await Promise.all([
+        store!.recordExportReady("weekly-backup", 1, { kind: "review" }, { html: "/a.html", json: "/a.json" }),
+        second.recordExportReady("weekly-backup", 1, { kind: "report", itemId: "summary" }, { html: "/b.html", json: "/b.json" }),
+        store!.recordBackupStatus("weekly-backup", 1, "uploading"),
+      ]);
+      expect(results[0]).toBeGreaterThan(0);
+      expect(results[1]).toBeGreaterThan(0);
+    } finally {
+      await second.close();
+    }
+  });
+
+  it("rejects unknown backup steps, malformed URLs and non-http(s) URLs", async () => {
     await expect(store!.recordBackupStatus("weekly-backup", 1, "bogus" as never))
       .rejects.toMatchObject({ code: "invalid-input" });
-    await expect(store!.recordBackupStatus("weekly-backup", 1, "uploaded", { url: "javascript:alert(1)" }))
-      .rejects.toMatchObject({ code: "invalid-input" });
+    for (const url of ["javascript:alert(1)", "https:example.invalid/backup", " https://example.invalid/row/1 "]) {
+      await expect(store!.recordBackupStatus("weekly-backup", 1, "uploaded", { url }))
+        .rejects.toMatchObject({ code: "invalid-input" });
+    }
   });
 });

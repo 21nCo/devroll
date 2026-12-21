@@ -32,13 +32,16 @@ export interface ReviewReply {
 }
 
 export type BackupStep = "uploading" | "uploaded" | "summary_written" | "failed";
+export type BackupFailedStage = "upload" | "summary";
 
 export interface BackupStatus {
   revision: number;
   step: BackupStep;
   note?: string;
   url?: string;
+  failedStage?: BackupFailedStage;
   updatedAt: string;
+  sequence?: number;
 }
 
 export type ExportReadyScope = { kind: "review" } | { kind: "report"; itemId: string };
@@ -46,6 +49,14 @@ export type ExportReadyScope = { kind: "review" } | { kind: "report"; itemId: st
 export interface ExportReadyPaths {
   html: string;
   json: string;
+}
+
+export interface LastExport {
+  revision: number;
+  scope: ExportReadyScope;
+  paths: ExportReadyPaths;
+  exportedAt: string;
+  sequence: number;
 }
 
 /** GET /api/reviews/<reviewId>. */
@@ -56,6 +67,8 @@ export interface StoredReview {
   replies: ReviewReply[];
   /** Latest backup status recorded for this revision, or null before any backup step. Absent from an older daemon. */
   backup?: BackupStatus | null;
+  /** Latest export recorded for this revision, or null before any export. Absent from an older daemon. */
+  lastExport?: LastExport | null;
   /** The last event recorded for this review; the event stream resumes after it. */
   cursor: number;
 }
@@ -132,8 +145,8 @@ export async function apiFailure(response: Response): Promise<ApiError> {
 
 export interface ReviewClient {
   listReviews(): Promise<ReviewSummary[]>;
-  /** The review, or null when the daemon has no review with this ID. */
-  getReview(reviewId: string): Promise<StoredReview | null>;
+  /** The review (or a specific revision of it), or null when the daemon has no matching review. */
+  getReview(reviewId: string, revision?: number): Promise<StoredReview | null>;
   /** Streams the review's events after `cursor`. Returns a function that closes the stream. */
   watch(reviewId: string, cursor: number, handlers: {
     onevent: (event: ReviewEvent) => void;
@@ -178,6 +191,8 @@ export interface ExportWritten {
   directory: string;
   files: { html: string; json: string };
   paths: { html: string; json: string };
+  /** Event cursor recorded for this export's `export_ready` event, when available. */
+  cursor?: number;
 }
 
 export interface ExportClient {
@@ -226,8 +241,9 @@ export function createReviewClient(
     async listReviews() {
       return readJson<ReviewSummary[]>(await get("/api/reviews"));
     },
-    async getReview(reviewId) {
-      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
+    async getReview(reviewId, revision) {
+      const query = revision === undefined ? "" : `?revision=${revision}`;
+      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}${query}`);
       return response.status === 404 ? null : readJson<StoredReview>(response);
     },
     async getSeries(seriesId) {

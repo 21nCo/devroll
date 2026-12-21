@@ -1,29 +1,18 @@
 /// <reference lib="es2024.string" />
-import { BACKUP_STEPS, type BackupStep, type ReviewBackupStatus } from "@diffpanel/storage/reviews";
+import {
+  BACKUP_STEPS, type BackupStep, type ReviewBackupStatus, type ReviewLastExport,
+} from "@diffpanel/storage/reviews";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { httpUrl } from "diffpanel";
 import { z } from "zod";
 import { apiReviewId } from "./daemon-client.js";
 import { DiffpanelToolError } from "./errors.js";
 import type { ToolContext } from "./tools.js";
 
-export { BACKUP_STEPS, type BackupStep, type ReviewBackupStatus };
+export { BACKUP_STEPS, type BackupStep, type ReviewBackupStatus, type ReviewLastExport };
 
 export interface BackupDeps {
   readonly run: (body: () => Promise<Record<string, unknown>>) => Promise<CallToolResult>;
-}
-
-function validateUrl(url: string): string {
-  if (!url.isWellFormed()) throw new DiffpanelToolError("invalid_request", "url must be well-formed Unicode text.");
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new DiffpanelToolError("invalid_request", "url must be a valid http or https URL.");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new DiffpanelToolError("invalid_request", "url must use http or https.");
-  }
-  return url;
 }
 
 export function registerBackupTool(context: ToolContext, deps: BackupDeps): void {
@@ -46,13 +35,26 @@ export function registerBackupTool(context: ToolContext, deps: BackupDeps): void
     if (note !== undefined && !note.isWellFormed()) {
       throw new DiffpanelToolError("invalid_request", "note must be well-formed Unicode text.");
     }
-    const validatedUrl = url === undefined ? undefined : validateUrl(url);
-    const status = await client.request("POST", `/api/reviews/${segment}/backup-status`, {
-      revision,
-      step,
-      ...(note === undefined ? {} : { note }),
-      ...(validatedUrl === undefined ? {} : { url: validatedUrl }),
-    }) as ReviewBackupStatus & { reviewId: string };
-    return { ...status };
+    if (url !== undefined) {
+      if (!url.isWellFormed()) throw new DiffpanelToolError("invalid_request", "url must be well-formed Unicode text.");
+      const parsed = httpUrl.safeParse(url);
+      if (!parsed.success) {
+        throw new DiffpanelToolError("invalid_request", parsed.error.issues[0]?.message ?? "url must be a valid http or https URL.");
+      }
+    }
+    try {
+      const status = await client.request("POST", `/api/reviews/${segment}/backup-status`, {
+        revision,
+        step,
+        ...(note === undefined ? {} : { note }),
+        ...(url === undefined ? {} : { url }),
+      }) as ReviewBackupStatus & { reviewId: string };
+      return { ...status };
+    } catch (error) {
+      if (error instanceof DiffpanelToolError && error.code === "invalid_input") {
+        throw new DiffpanelToolError("invalid_request", error.message, {}, { cause: error });
+      }
+      throw error;
+    }
   }));
 }

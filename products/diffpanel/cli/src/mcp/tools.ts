@@ -4,7 +4,7 @@ import { validateReviewRequest, type ReviewDecisions } from "diffpanel";
 import { z } from "zod";
 import { apiReviewId, type DaemonClient } from "./daemon-client.js";
 import { DiffpanelToolError } from "./errors.js";
-import { registerBackupTool, type ReviewBackupStatus } from "./backup.js";
+import { registerBackupTool, type ReviewBackupStatus, type ReviewLastExport } from "./backup.js";
 import { registerWaitTool } from "./wait.js";
 
 interface StoredReview {
@@ -13,6 +13,7 @@ interface StoredReview {
   progress: unknown[];
   replies: unknown[];
   backup?: ReviewBackupStatus | null;
+  lastExport?: ReviewLastExport | null;
   cursor: number;
 }
 
@@ -126,18 +127,18 @@ export function registerTools(context: ToolContext): void {
   // Reads a review and remembers what this session saw of each decided item. Replaces this review's reads, so an
   // item a new revision removed is no longer remembered.
   const readAndRemember = async (id: string, cancelled?: AbortSignal) => {
-    const { decisions, progress, replies, backup = null, cursor } = await read(id);
+    const { decisions, progress, replies, backup = null, lastExport = null, cursor } = await read(id);
     // A cancelled call's answer is discarded, so what it read must not count as seen.
     if (cancelled?.aborted) throw new DiffpanelToolError("cancelled", "The call was cancelled.");
     reads.set(id, new Map([...decisions.open, ...decisions.decisions.map((decision) => decision.itemId)].map((itemId) => [
       itemId, { actionId: decisions.decisions.find((decision) => decision.itemId === itemId)?.actionId ?? null, cursor },
     ])));
-    return { decisions, reports: decisions.reports ?? [], progress, replies, backup, cursor };
+    return { decisions, reports: decisions.reports ?? [], progress, replies, backup, lastExport, cursor };
   };
 
   server.registerTool("get_decisions", {
     title: "Get decisions",
-    description: "Reads a review's current decisions (diffpanel.decisions/1), report receipts, progress, replies and latest backup status without waiting. " +
+    description: "Reads a review's current decisions (diffpanel.decisions/1), report receipts, progress, replies, latest backup status and latest export without waiting. " +
       "mark_working and mark_applied compare against what you read here.",
     inputSchema: { reviewId },
   }, ({ reviewId: id }) => run(context, () => readAndRemember(id)));

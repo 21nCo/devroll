@@ -293,6 +293,20 @@
       onevent(event) {
         if (!target.retryingOlderSnapshot) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
+        const pinned = exporting;
+        if (pinned &&
+          (event.kind === "backup_status" || event.kind === "export_ready") &&
+          event.revision === pinned.review.request.revision &&
+          pinned.review.request.revision !== review?.request.revision) {
+          const rev = pinned.review.request.revision;
+          void client.getReview(target.reviewId, rev).then((updated) => {
+            if (!target.closed && updated && exporting &&
+              exporting.review.request.reviewId === target.reviewId &&
+              exporting.review.request.revision === rev) {
+              exporting = { ...exporting, review: updated };
+            }
+          }).catch(() => undefined);
+        }
       },
       onstatus(status) {
         if (target.closed) return;
@@ -676,6 +690,7 @@
               reportId={exporting.reportId}
               initial={exporting.initial}
               backup={shown.request.revision === exporting.review.request.revision ? (shown.backup ?? null) : (exporting.review.backup ?? null)}
+              lastExport={shown.request.revision === exporting.review.request.revision ? (shown.lastExport ?? null) : (exporting.review.lastExport ?? null)}
               onclose={closeExport}
             />
           {/if}

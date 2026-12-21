@@ -1,4 +1,5 @@
 import type { ExportReadyPaths, ExportReadyScope } from "@diffpanel/storage/reviews";
+import type { ReviewDecisions } from "diffpanel";
 import {
   buildExport, ExportError, writeExport,
   type ExportFileNames, type ExportRequest, type ExportServices, type ExportSource,
@@ -34,19 +35,24 @@ export async function exportAndNotify(
 
 /**
  * Runs the automatic whole-review bundle export on Submit when the review holds at least one report item,
- * writing both files and emitting `export_ready`. Reviews without report items are skipped, and export failures
- * never roll back or fail an already committed Submit.
+ * writing both files and emitting `export_ready`. Renders from the committed Submit decisions snapshot so a
+ * concurrent reopen cannot alter the bundle, skips reviews without report items, and never fails a committed Submit.
  */
 export async function exportOnSubmit(
   store: ExportNotificationTarget,
   exports: ExportServices,
   reviewId: string,
   revision: number,
+  committedDecisions: ReviewDecisions,
 ): Promise<number | undefined> {
-  const review = await store.getReview(reviewId, revision);
-  if (!review || !review.request.items.some((item) => item.type === "report")) return undefined;
   try {
-    const result = await exportAndNotify(store, exports, { reviewId, revision });
+    const review = await store.getReview(reviewId, revision);
+    if (!review || !review.request.items.some((item) => item.type === "report")) return undefined;
+    const snapshotTarget: ExportNotificationTarget = {
+      getReview: async () => ({ request: review.request, decisions: committedDecisions }),
+      recordExportReady: store.recordExportReady?.bind(store),
+    };
+    const result = await exportAndNotify(snapshotTarget, exports, { reviewId, revision });
     return result.cursor;
   } catch (error) {
     if (!(error instanceof ExportError && error.code === "renderer-missing")) exports.onError?.(error);

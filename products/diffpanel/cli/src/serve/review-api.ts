@@ -4,7 +4,7 @@ import {
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
 import {
-  BACKUP_STEPS, ReviewStoreError, type BackupStep, type ReviewStore, type StoredDecisionOperation,
+  ReviewStoreError, type BackupStep, type ReviewStore, type StoredDecisionOperation,
 } from "@diffpanel/storage/reviews";
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
@@ -267,11 +267,11 @@ async function dispatch(
   }
   if (route === "write-export") {
     const body = await readJson(request);
-    const { revision, directory, files, paths } = await exportAndNotify(store, exports, {
+    const { revision, directory, files, paths, cursor } = await exportAndNotify(store, exports, {
       reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
       revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
     });
-    return sendJson(response, 200, { revision, directory, files, paths }, headers);
+    return sendJson(response, 200, { revision, directory, files, paths, ...(cursor === undefined ? {} : { cursor }) }, headers);
   }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
@@ -306,9 +306,6 @@ async function dispatch(
         text(body.itemId, "itemId"), text(body.text, "text")), headers);
     case "backup-status": {
       const step = text(body.step, "step");
-      if (!(BACKUP_STEPS as readonly string[]).includes(step)) {
-        throw invalidRequest(`step must be one of ${BACKUP_STEPS.join(", ")}`);
-      }
       const note = body.note == null ? undefined : text(body.note, "note");
       const backupUrl = body.url == null ? undefined : text(body.url, "url");
       const status = await store.recordBackupStatus(reviewId, revision, step as BackupStep, { note, url: backupUrl });
@@ -323,28 +320,32 @@ async function dispatch(
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
     });
-    case "submit": return serialized(reviewId, async () => {
-      const seen = body.seenStale;
-      if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
-        throw invalidRequest("Expected seenStale to be a list of item IDs");
-      }
-      // Older callers submit directly. The web sheet confirms every stale item before closing the review.
-      const checking = recheck(store, host, reviewId, revision, shutdown);
-      const checked = await (seen === undefined ? checking.catch(() => null) : checking);
-      const seenIds = new Set(seen);
-      const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
-      const result = await store.applyDecision(reviewId, revision, {
-        ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+    case "submit": {
+      const committed = await serialized(reviewId, async () => {
+        const seen = body.seenStale;
+        if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
+          throw invalidRequest("Expected seenStale to be a list of item IDs");
+        }
+        // Older callers submit directly. The web sheet confirms every stale item before closing the review.
+        const checking = recheck(store, host, reviewId, revision, shutdown);
+        const checked = await (seen === undefined ? checking.catch(() => null) : checking);
+        const seenIds = new Set(seen);
+        const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
+        const result = await store.applyDecision(reviewId, revision, {
+          ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+        });
+        if (!result.ok) throw reviewError(result.reason);
+        return { checked, unseenStale, result };
       });
-      if (!result.ok) throw reviewError(result.reason);
-      const exportCursor = !unseenStale && result.decisions.state === "submitted"
-        ? await exportOnSubmit(store, exports, reviewId, revision)
-        : undefined;
-      const answer = { ...result.decisions, cursor: exportCursor ?? result.cursor };
-      return sendJson(response, 200, checked
-        ? { ...answer, basisCheck: { newlyStale: checked.newlyStale, items: checked.items } }
+      if (!committed.unseenStale && committed.result.decisions.state === "submitted") {
+        await exportOnSubmit(store, exports, reviewId, revision, committed.result.decisions);
+      }
+      // Return the committed Submit snapshot's cursor so a concurrent reopen cannot be masked by the later export_ready event.
+      const answer = { ...committed.result.decisions, cursor: committed.result.cursor };
+      return sendJson(response, 200, committed.checked
+        ? { ...answer, basisCheck: { newlyStale: committed.checked.newlyStale, items: committed.checked.items } }
         : answer, headers);
-    });
+    }
     default: {
       const result = await store.applyDecision(reviewId, revision, operation(route, body));
       if (!result.ok) throw reviewError(result.reason);

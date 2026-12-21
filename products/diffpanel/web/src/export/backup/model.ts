@@ -1,3 +1,4 @@
+import { safeHref } from "../../evidence/model";
 import type { BackupStatus } from "../../lib/api";
 
 export type StepVisualState = "pending" | "running" | "done" | "failed";
@@ -16,15 +17,9 @@ export interface BackupView {
   failed: boolean;
 }
 
-/** Accepts only http(s) URLs so untrusted backup status payloads cannot inject script or local-file links. */
+/** Accepts only http(s) URLs by reusing `safeHref` at the backup view boundary. */
 export function safeBackupUrl(url?: string): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
-  } catch {
-    return null;
-  }
+  return safeHref(url) ?? null;
 }
 
 /** Projects the latest backup status event and local export state onto the Export sheet's backup step list. */
@@ -68,18 +63,20 @@ export function backupView(backup: BackupStatus | null | undefined, exported = f
         note,
         failed: false,
       };
-    case "failed":
+    case "failed": {
+      const uploadDone = backup.failedStage !== undefined ? backup.failedStage === "summary" : Boolean(linkUrl);
       return {
         badge: { label: "Failed", tone: "danger" },
         steps: [
           { id: "export", label: "Export HTML and JSON", state: "done" },
-          { id: "upload", label: "Upload files", state: linkUrl ? "done" : "failed" },
-          { id: "summary", label: "Write summary", state: linkUrl ? "failed" : "pending" },
+          { id: "upload", label: "Upload files", state: uploadDone ? "done" : "failed" },
+          { id: "summary", label: "Write summary", state: uploadDone ? "failed" : "pending" },
         ],
         linkUrl,
         note,
         failed: true,
       };
+    }
     default:
       return {
         badge: { label: exported ? "Waiting for agent" : "Not backed up", tone: "neutral" },

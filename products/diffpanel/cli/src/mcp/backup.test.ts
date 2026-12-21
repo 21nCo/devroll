@@ -1,4 +1,4 @@
-import { access, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,8 +7,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { exportOnSubmit } from "../export/backup.js";
 import { runExport } from "../export/export-command.js";
+import type { ExportRenderer } from "../export/export.js";
 import { clock, mondayBundle, renderer, reportId } from "../export/fixture.js";
 import { startReviewDaemon } from "../serve/index.js";
 import { createDiffpanelMcpServer } from "./server.js";
@@ -43,223 +45,300 @@ function decisionsOnlyFixture(): ReviewRequest {
   };
 }
 
-type Body = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type JsonObject = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-describe("Diffpanel backup events and MCP backup_status", () => {
-  let home: string;
-  let daemon: Awaited<ReturnType<typeof startReviewDaemon>>;
-  let client: Client;
-  let bundle: ReviewRequest;
+interface Harness {
+  home: string;
+  bundle: ReviewRequest;
+  invoke: (tool: string, args?: JsonObject) => Promise<CallToolResult>;
+  tool: (tool: string, args?: JsonObject) => Promise<JsonObject>;
+  toolError: (tool: string, args?: JsonObject) => Promise<JsonObject>;
+  api: (reviewId: string, action: string, body?: JsonObject) => Promise<Response>;
+}
+
+async function withBackupHarness(
+  body: (harness: Harness) => Promise<void>,
+  options: { loadRenderer?: () => Promise<ExportRenderer> } = {},
+): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), "diffpanel-backup-mcp-"));
+  const bundle = await mondayBundle();
   const unexpected: unknown[] = [];
-
-  beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "diffpanel-backup-mcp-"));
-    bundle = await mondayBundle();
-    daemon = await startReviewDaemon({ home, port: 0, renderer, now: clock(EXPORTED_AT) });
-    const server = createDiffpanelMcpServer({ home, onError: (error) => unexpected.push(error) });
-    client = new Client({ name: "diffpanel-backup-test", version: "1.0.0" });
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.server.connect(serverSide), client.connect(clientSide)]);
+  const daemon = await startReviewDaemon({
+    home,
+    port: 0,
+    renderer: options.loadRenderer ?? renderer,
+    now: clock(EXPORTED_AT),
   });
-
-  afterEach(async () => {
+  const mcp = createDiffpanelMcpServer({ home, onError: (error) => unexpected.push(error) });
+  const client = new Client({ name: "diffpanel-backup-harness", version: "1.0.0" });
+  const [cSide, sSide] = InMemoryTransport.createLinkedPair();
+  await Promise.all([mcp.server.connect(sSide), client.connect(cSide)]);
+  const invoke = (name: string, args: JsonObject = {}) =>
+    client.callTool({ name, arguments: args }) as Promise<CallToolResult>;
+  const tool = async (name: string, args: JsonObject = {}) => {
+    const res = await invoke(name, args);
+    expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+    return res.structuredContent as JsonObject;
+  };
+  const toolError = async (name: string, args: JsonObject = {}) => {
+    const res = await invoke(name, args);
+    expect(res.isError).toBe(true);
+    return (res.structuredContent as JsonObject).error;
+  };
+  const api = (reviewId: string, action: string, payload: JsonObject = {}) =>
+    fetch(`${daemon.url}/api/reviews/${encodeURIComponent(reviewId)}/${action}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8_000),
+    });
+  try {
+    await body({ home, bundle, invoke, tool, toolError, api });
+  } finally {
     await client.close();
     await daemon.close();
     await rm(home, { recursive: true, force: true });
-    expect(unexpected.splice(0)).toEqual([]);
-  });
-
-  async function call(name: string, args: Body = {}): Promise<CallToolResult> {
-    return await client.callTool({ name, arguments: args }) as CallToolResult;
+    expect(unexpected).toEqual([]);
   }
+}
 
-  async function ok(name: string, args: Body = {}): Promise<Body> {
-    const result = await call(name, args);
-    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
-    return result.structuredContent as Body;
-  }
+describe("Diffpanel backup events and MCP backup_status", () => {
+  it("releases wait_for_decisions with both paths when an export is written over HTTP or CLI", () =>
+    withBackupHarness(async ({ home, bundle, tool, api }) => {
+      await tool("publish_review", { request: bundle });
+      const { cursor } = await tool("wait_for_decisions", { reviewId: bundle.reviewId });
 
-  async function errorOf(name: string, args: Body = {}): Promise<Body> {
-    const result = await call(name, args);
-    expect(result.isError).toBe(true);
-    return (result.structuredContent as Body).error;
-  }
+      // Whole-review export over HTTP wakes a waiting agent with both paths and updates lastExport.
+      const waiting = tool("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 });
+      await sleep(250);
+      const written = await api(bundle.reviewId, "export", { revision: 1 });
+      expect(written.status).toBe(200);
+      const exportBody = await written.json() as { paths: { html: string; json: string }; cursor: number };
+      expect(exportBody.cursor).toBeGreaterThan(0);
 
-  async function post(reviewId: string, action: string, body: Body = {}): Promise<Response> {
-    return fetch(`${daemon.url}/api/reviews/${encodeURIComponent(reviewId)}/${action}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8_000),
-    });
-  }
+      const woken = await waiting;
+      expect(woken.outcome).toBe("events");
+      expect(woken.events).toMatchObject([{
+        kind: "export_ready",
+        reviewId: bundle.reviewId,
+        revision: 1,
+        scope: { kind: "review" },
+        paths: exportBody.paths,
+      }]);
+      expect(woken.lastExport).toMatchObject({ revision: 1, scope: { kind: "review" }, paths: exportBody.paths });
 
-  it("releases wait_for_decisions with both paths when an export is written over HTTP or CLI", async () => {
-    await ok("publish_review", { request: bundle });
-    const { cursor } = await ok("wait_for_decisions", { reviewId: bundle.reviewId });
+      // Single-report export via `diffpanel export` CLI also wakes a waiting agent with report scope and paths.
+      const nextWait = tool("wait_for_decisions", { reviewId: bundle.reviewId, cursor: woken.cursor, timeoutSeconds: 15 });
+      await sleep(250);
+      const output = await runExport({ reviewId: bundle.reviewId, report: reportId }, { home, renderer, now: clock(EXPORTED_AT) });
+      const [htmlPath, jsonPath] = output.trimEnd().split("\n");
 
-    // Whole-review export over HTTP wakes a waiting agent with both paths.
-    const waiting = ok("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 });
-    await sleep(250);
-    const written = await post(bundle.reviewId, "export", { revision: 1 });
-    expect(written.status).toBe(200);
-    const exportBody = await written.json() as { paths: { html: string; json: string } };
+      const reportWoken = await nextWait;
+      expect(reportWoken.outcome).toBe("events");
+      expect(reportWoken.events).toMatchObject([{
+        kind: "export_ready",
+        reviewId: bundle.reviewId,
+        revision: 1,
+        itemId: reportId,
+        scope: { kind: "report", itemId: reportId },
+        paths: { html: htmlPath, json: jsonPath },
+      }]);
+    }));
 
-    const woken = await waiting;
-    expect(woken.outcome).toBe("events");
-    expect(woken.events).toMatchObject([{
-      kind: "export_ready",
-      reviewId: bundle.reviewId,
-      revision: 1,
-      scope: { kind: "review" },
-      paths: exportBody.paths,
-    }]);
-
-    // Single-report export via `diffpanel export` CLI also wakes a waiting agent with report scope and paths.
-    const nextWait = ok("wait_for_decisions", { reviewId: bundle.reviewId, cursor: woken.cursor, timeoutSeconds: 15 });
-    await sleep(250);
-    const output = await runExport({ reviewId: bundle.reviewId, report: reportId }, { home, renderer, now: clock(EXPORTED_AT) });
-    const [htmlPath, jsonPath] = output.trimEnd().split("\n");
-
-    const reportWoken = await nextWait;
-    expect(reportWoken.outcome).toBe("events");
-    expect(reportWoken.events).toMatchObject([{
-      kind: "export_ready",
-      reviewId: bundle.reviewId,
-      revision: 1,
-      itemId: reportId,
-      scope: { kind: "report", itemId: reportId },
-      paths: { html: htmlPath, json: jsonPath },
-    }]);
-  });
-
-  it("writes the bundle export and emits export_ready on Submit for a review with reports", async () => {
-    await ok("publish_review", { request: bundle });
-    expect((await post(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
-    const { cursor } = await ok("wait_for_decisions", { reviewId: bundle.reviewId });
-
-    const waiting = ok("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 });
-    await sleep(250);
-    const submitResponse = await post(bundle.reviewId, "submit", { revision: 1 });
-    expect(submitResponse.status).toBe(200);
-
-    const first = await waiting;
-    const events: Body[] = [...first.events];
-    if (!events.some((event) => event.kind === "export_ready")) {
-      const follow = await ok("wait_for_decisions", { reviewId: bundle.reviewId, cursor: first.cursor, timeoutSeconds: 15 });
-      events.push(...follow.events);
-    }
-
-    const expectedPaths = {
-      html: join(home, "exports", `${bundle.reviewId}-r1.html`),
-      json: join(home, "exports", `${bundle.reviewId}-r1.json`),
+  it("returns both submitted and export_ready in one wait even when export crosses the SSE poll boundary", async () => {
+    const baseRenderer = await renderer();
+    const slowRenderer = async (): Promise<ExportRenderer> => {
+      await sleep(350);
+      return baseRenderer;
     };
-    expect(events.map((event) => event.kind)).toEqual(["submitted", "export_ready"]);
-    expect(events[1]).toMatchObject({
-      kind: "export_ready",
-      reviewId: bundle.reviewId,
-      revision: 1,
-      scope: { kind: "review" },
-      paths: expectedPaths,
-    });
-    await expect(access(expectedPaths.html)).resolves.toBeUndefined();
-    await expect(access(expectedPaths.json)).resolves.toBeUndefined();
+    await withBackupHarness(async ({ home, bundle, tool, api }) => {
+      await tool("publish_review", { request: bundle });
+      expect((await api(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
+      const { cursor } = await tool("wait_for_decisions", { reviewId: bundle.reviewId });
+
+      const waiting = tool("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 15 });
+      await sleep(250);
+      const submitResponse = await api(bundle.reviewId, "submit", { revision: 1 });
+      expect(submitResponse.status).toBe(200);
+
+      const woken = await waiting;
+      const expectedPaths = {
+        html: join(home, "exports", `${bundle.reviewId}-r1.html`),
+        json: join(home, "exports", `${bundle.reviewId}-r1.json`),
+      };
+      expect(woken.events.map((event: JsonObject) => event.kind)).toEqual(["submitted", "export_ready"]);
+      expect(woken.events[1]).toMatchObject({
+        kind: "export_ready",
+        reviewId: bundle.reviewId,
+        revision: 1,
+        scope: { kind: "review" },
+        paths: expectedPaths,
+      });
+      expect(woken.lastExport).toMatchObject({ revision: 1, scope: { kind: "review" }, paths: expectedPaths });
+      await expect(access(expectedPaths.html)).resolves.toBeUndefined();
+      await expect(access(expectedPaths.json)).resolves.toBeUndefined();
+    }, { loadRenderer: slowRenderer });
   });
 
-  it("does not write an export or emit export_ready on Submit for a review without reports", async () => {
-    const request = decisionsOnlyFixture();
-    await ok("publish_review", { request });
-    expect((await post(request.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
-    const { cursor } = await ok("wait_for_decisions", { reviewId: request.reviewId });
+  it("exports the committed Submit snapshot and returns the Submit cursor even if reopened during export", async () => {
+    const baseRenderer = await renderer();
+    let releaseRenderer!: () => void;
+    let rendererStarted!: () => void;
+    const started = new Promise<void>((resolve) => { rendererStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseRenderer = resolve; });
+    const gatedRenderer = async (): Promise<ExportRenderer> => {
+      rendererStarted();
+      await gate;
+      return baseRenderer;
+    };
+    await withBackupHarness(async ({ home, bundle, tool, api }) => {
+      await tool("publish_review", { request: bundle });
+      expect((await api(bundle.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
 
-    expect((await post(request.reviewId, "submit", { revision: 1 })).status).toBe(200);
-    const woken = await ok("wait_for_decisions", { reviewId: request.reviewId, cursor, timeoutSeconds: 10 });
-    expect(woken.events.map((event: Body) => event.kind)).toEqual(["submitted"]);
+      const submitPromise = api(bundle.reviewId, "submit", { revision: 1 });
+      await started;
+      // Reopen while the automatic Submit export is still rendering.
+      const reopenResponse = await api(bundle.reviewId, "reopen", { revision: 1 });
+      expect(reopenResponse.status).toBe(200);
+      const reopened = await reopenResponse.json() as { cursor: number; state: string };
+      expect(reopened.state).toBe("open");
 
-    const after = await ok("wait_for_decisions", { reviewId: request.reviewId, cursor: woken.cursor, timeoutSeconds: 1 });
-    expect(after).toMatchObject({ outcome: "timeout", events: [] });
-    await expect(readdir(join(home, "exports"))).rejects.toMatchObject({ code: "ENOENT" });
+      releaseRenderer();
+      const submitResponse = await submitPromise;
+      expect(submitResponse.status).toBe(200);
+      const submitted = await submitResponse.json() as { cursor: number; state: string };
+      expect(submitted.state).toBe("submitted");
+      // Submit's returned cursor must stay behind the concurrent reopen event.
+      expect(submitted.cursor).toBeLessThan(reopened.cursor);
+
+      // The bundle exported by Submit must hold the committed submitted decisions, not the reopened state.
+      const exportedJson = JSON.parse(await readFile(join(home, "exports", `${bundle.reviewId}-r1.json`), "utf8")) as {
+        decisions: { state: string };
+      };
+      expect(exportedJson.decisions.state).toBe("submitted");
+    }, { loadRenderer: gatedRenderer });
   });
 
-  it("stores backup_status steps in order, returns the latest in get_decisions, and does not wake wait_for_decisions", async () => {
-    await ok("publish_review", { request: bundle });
-    expect((await ok("get_decisions", { reviewId: bundle.reviewId })).backup).toBeNull();
-
-    const { cursor } = await ok("wait_for_decisions", { reviewId: bundle.reviewId });
-    const waiting = ok("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 2 });
-    await sleep(200);
-
-    const rowUrl = "https://example.invalid/artifacts/monday-2026-12-14";
-    const s1 = await ok("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploading", note: "Uploading 2 files" });
-    expect(s1).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "uploading", note: "Uploading 2 files" });
-    expect((await ok("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
-      revision: 1, step: "uploading", note: "Uploading 2 files",
-    });
-
-    const s2 = await ok("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploaded", url: rowUrl });
-    expect(s2).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "uploaded", url: rowUrl });
-    expect((await ok("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
-      revision: 1, step: "uploaded", url: rowUrl,
-    });
-
-    const s3 = await ok("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "summary_written" });
-    expect(s3).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "summary_written", url: rowUrl });
-    expect((await ok("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
-      revision: 1, step: "summary_written", url: rowUrl,
-    });
-
-    const s4 = await ok("backup_status", {
-      reviewId: bundle.reviewId, revision: 1, step: "failed", note: "Destination database not found",
-    });
-    expect(s4).toMatchObject({
-      reviewId: bundle.reviewId, revision: 1, step: "failed", note: "Destination database not found", url: rowUrl,
-    });
-    expect((await ok("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
-      revision: 1, step: "failed", note: "Destination database not found", url: rowUrl,
-    });
-
-    // None of the agent's own backup_status events woke wait_for_decisions.
-    const waitResult = await waiting;
-    expect(waitResult).toMatchObject({
-      outcome: "timeout",
-      events: [],
-      cursor,
-      backup: { revision: 1, step: "failed", note: "Destination database not found", url: rowUrl },
-    });
-
-    // Verify all four backup_status events were persisted in exact sequence order.
-    const store = await ReviewStore.open(home);
-    try {
-      const events = await store.listEvents(bundle.reviewId, 0, 100);
-      expect(events.filter((event) => event.kind === "backup_status").map((event) => event.step)).toEqual([
-        "uploading", "uploaded", "summary_written", "failed",
-      ]);
-    } finally {
-      await store.close();
-    }
+  it("swallows a store read failure inside exportOnSubmit so Submit never fails after commit", async () => {
+    const reported: unknown[] = [];
+    const failingStore = {
+      getReview: async () => { throw new Error("store closed"); },
+    };
+    const result = await exportOnSubmit(
+      failingStore,
+      { renderer, now: clock(EXPORTED_AT), directory: "/unused", onError: (error) => reported.push(error) },
+      "any-review",
+      1,
+      { schema: "diffpanel.decisions/1", reviewId: "any-review", revision: 1, snapshot: "0".repeat(64), state: "submitted", submittedAt: EXPORTED_AT, decisions: [], open: [], stale: [], summary: "0 of 0 decided" },
+    );
+    expect(result).toBeUndefined();
+    expect(reported).toHaveLength(1);
   });
 
-  it("refuses unknown steps, unsafe URLs, unknown reviews and nonexistent revisions", async () => {
-    await ok("publish_review", { request: bundle });
+  it("does not write an export or emit export_ready on Submit for a review without reports", () =>
+    withBackupHarness(async ({ home, tool, api }) => {
+      const request = decisionsOnlyFixture();
+      await tool("publish_review", { request });
+      expect((await api(request.reviewId, "accept-rest", { revision: 1 })).status).toBe(200);
+      const { cursor } = await tool("wait_for_decisions", { reviewId: request.reviewId });
 
-    // Unknown step refused by MCP tool schema validation.
-    const badStep = await call("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "done" });
-    expect(badStep.isError).toBe(true);
+      expect((await api(request.reviewId, "submit", { revision: 1 })).status).toBe(200);
+      const woken = await tool("wait_for_decisions", { reviewId: request.reviewId, cursor, timeoutSeconds: 10 });
+      expect(woken.events.map((event: JsonObject) => event.kind)).toEqual(["submitted"]);
 
-    // Unknown step also refused directly by the daemon HTTP endpoint.
-    const badHttpStep = await post(bundle.reviewId, "backup-status", { revision: 1, step: "done" });
-    expect(badHttpStep.status).toBe(400);
+      const after = await tool("wait_for_decisions", { reviewId: request.reviewId, cursor: woken.cursor, timeoutSeconds: 1 });
+      expect(after).toMatchObject({ outcome: "timeout", events: [] });
+      await expect(readdir(join(home, "exports"))).rejects.toMatchObject({ code: "ENOENT" });
+    }));
 
-    // Unsafe or malformed URLs refused.
-    for (const url of ["javascript:alert(1)", "file:///tmp/x", "not-a-url"]) {
-      expect(await errorOf("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploaded", url }))
-        .toMatchObject({ code: "invalid_request" });
-    }
+  it("stores backup_status steps in order, returns the latest in get_decisions, and does not wake wait_for_decisions", () =>
+    withBackupHarness(async ({ home, bundle, tool }) => {
+      await tool("publish_review", { request: bundle });
+      expect((await tool("get_decisions", { reviewId: bundle.reviewId })).backup).toBeNull();
 
-    // Missing review or revision refused.
-    expect(await errorOf("backup_status", { reviewId: "missing-review", revision: 1, step: "uploading" }))
-      .toMatchObject({ code: "review_not_found" });
-    expect(await errorOf("backup_status", { reviewId: bundle.reviewId, revision: 9, step: "uploading" }))
-      .toMatchObject({ code: "invalid_revision" });
-  });
+      const { cursor } = await tool("wait_for_decisions", { reviewId: bundle.reviewId });
+      const waiting = tool("wait_for_decisions", { reviewId: bundle.reviewId, cursor, timeoutSeconds: 2 });
+      await sleep(200);
+
+      const rowUrl = "https://example.invalid/artifacts/monday-2026-12-14";
+      const s1 = await tool("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploading", note: "Uploading 2 files" });
+      expect(s1).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "uploading", note: "Uploading 2 files" });
+      expect((await tool("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
+        revision: 1, step: "uploading", note: "Uploading 2 files",
+      });
+
+      const s2 = await tool("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploaded", url: rowUrl });
+      expect(s2).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "uploaded", url: rowUrl });
+      expect((await tool("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
+        revision: 1, step: "uploaded", url: rowUrl,
+      });
+
+      const s3 = await tool("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "summary_written" });
+      expect(s3).toMatchObject({ reviewId: bundle.reviewId, revision: 1, step: "summary_written", url: rowUrl });
+      expect((await tool("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
+        revision: 1, step: "summary_written", url: rowUrl,
+      });
+
+      const s4 = await tool("backup_status", {
+        reviewId: bundle.reviewId, revision: 1, step: "failed", note: "Destination database not found",
+      });
+      expect(s4).toMatchObject({
+        reviewId: bundle.reviewId, revision: 1, step: "failed", failedStage: "summary",
+        note: "Destination database not found", url: rowUrl,
+      });
+      expect((await tool("get_decisions", { reviewId: bundle.reviewId })).backup).toMatchObject({
+        revision: 1, step: "failed", failedStage: "summary", note: "Destination database not found", url: rowUrl,
+      });
+
+      // None of the agent's own backup_status events woke wait_for_decisions.
+      const waitResult = await waiting;
+      expect(waitResult).toMatchObject({
+        outcome: "timeout",
+        events: [],
+        cursor,
+        backup: { revision: 1, step: "failed", failedStage: "summary", note: "Destination database not found", url: rowUrl },
+      });
+
+      // Verify all four backup_status events were persisted in exact sequence order.
+      const store = await ReviewStore.open(home);
+      try {
+        const events = await store.listEvents(bundle.reviewId, 0, 100);
+        expect(events.filter((event) => event.kind === "backup_status").map((event) => event.step)).toEqual([
+          "uploading", "uploaded", "summary_written", "failed",
+        ]);
+      } finally {
+        await store.close();
+      }
+    }));
+
+  it("refuses unknown steps, unsafe or malformed URLs, unknown reviews and nonexistent revisions", () =>
+    withBackupHarness(async ({ bundle, invoke, tool, toolError, api }) => {
+      await tool("publish_review", { request: bundle });
+
+      // Unknown step refused by MCP tool schema validation.
+      const badStep = await invoke("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "done" });
+      expect(badStep.isError).toBe(true);
+
+      // Unknown step also refused directly by the daemon HTTP endpoint.
+      const badHttpStep = await api(bundle.reviewId, "backup-status", { revision: 1, step: "done" });
+      expect(badHttpStep.status).toBe(400);
+
+      // Unsafe or malformed URLs refused consistently via core's httpUrl schema.
+      for (const url of [
+        "javascript:alert(1)",
+        "file:///tmp/x",
+        "not-a-url",
+        "https:example.invalid/backup",
+        " https://example.invalid/backup ",
+      ]) {
+        expect(await toolError("backup_status", { reviewId: bundle.reviewId, revision: 1, step: "uploaded", url }))
+          .toMatchObject({ code: "invalid_request" });
+      }
+
+      // Missing review or revision refused.
+      expect(await toolError("backup_status", { reviewId: "missing-review", revision: 1, step: "uploading" }))
+        .toMatchObject({ code: "review_not_found" });
+      expect(await toolError("backup_status", { reviewId: bundle.reviewId, revision: 9, step: "uploading" }))
+        .toMatchObject({ code: "invalid_revision" });
+    }));
 });
