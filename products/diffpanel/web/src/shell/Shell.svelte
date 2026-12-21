@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
-  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
+  import type { ArchiveClient, DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
@@ -15,6 +15,7 @@
   import ExportSheet from "../export/sheet/ExportSheet.svelte";
   import type { ExportChoice } from "../export/sheet/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
+  import ArchivePage from "../archive/ArchivePage.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
   import SubmittedView from "../submit/SubmittedView.svelte";
@@ -27,7 +28,7 @@
   const RETRY_MAX_MS = 30_000;
 
   let { client, now, hostClient, editorBridge }: {
-    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient>;
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient & ArchiveClient>;
     now?: Date;
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
@@ -683,6 +684,8 @@
       {/if}
     {:else if route.kind === "schema"}
       <SchemaDocs />
+    {:else if route.kind === "archive"}
+      <ArchivePage {client} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={navigate} onchange={() => void loadList()} />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
