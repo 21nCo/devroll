@@ -184,7 +184,7 @@
     width: min(560px, calc(100vw - 32px)); max-height: min(80vh, calc(100dvh - 32px)); padding: 18px 20px;
     border: 1px solid var(--dp-border); border-radius: 12px; background: var(--dp-card); color: var(--dp-fg); box-shadow: var(--dp-shadow);
   }
-  dialog::backdrop { background: rgb(15 20 30 / .28); }
+  dialog::backdrop { background: var(--dp-scrim); }
   h2 { font-size: 17px; }
   h3 { font-size: var(--dp-text-sm); }
   .sheet, section, .editor-list, ul, .folder-form { display: grid; gap: 8px; }
