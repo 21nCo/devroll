@@ -40,16 +40,14 @@ const NAMED_LIST = [
 ] as const;
 
 const NAMED = NAMED_LIST.join("|");
-const HEX = String.raw`(?<![&\w-])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![\w-])`;
-// Functional colour literals (allowing signed numbers, `none`, `calc(...)` and multiline args); `from var(--x)` derives from a token.
-const FUNC = String.raw`\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*(?:[+-]?(?:\d|\.\d)|none\b|calc\()(?:[^()]*|\([^()]*\))*\)`;
-const COLOR_FN = String.raw`\bcolor\(\s*(?!from\b)(?:--)?[a-z][a-z0-9-]*(?:[^()]*|\([^()]*\))*\)`;
-const NAMED_IN_CSS = String.raw`(?<![\w-#.])(?:${NAMED})(?![\w-(])`;
-const CSS_VALUE_LITERAL = new RegExp([HEX, FUNC, COLOR_FN, NAMED_IN_CSS].join("|"), "gi");
-const EXPLICIT_COLOR_LITERAL = new RegExp([HEX, FUNC, COLOR_FN].join("|"), "gi");
+const HEX_RE = /(?<![&\w-])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![\w-])/g;
+const COLOR_FN_OPEN = /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi;
+const NAMED_IN_CSS_RE = new RegExp(String.raw`(?<![\w-#.])(?:${NAMED})(?![\w-(])`, "gi");
 const EXACT_NAMED = new RegExp(`^(?:${NAMED})$`, "i");
 const NON_COLOR_CSS_PROPS = new Set(["content", "font-family", "font", "grid-template-areas", "animation-name", "counter-reset", "counter-increment"]);
 const COLOR_ATTRS = new Set(["fill", "stroke", "color", "bgcolor", "stop-color", "flood-color", "lighting-color"]);
+const CSS_DECL_COLOR_PROP = /^(?:--[\w-]+|color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|accent-color|caret-color|text-decoration-color|column-rule-color|stop-color|flood-color|lighting-color)\s*:/i;
+const TS_COLOR_CONTEXT = /(?:(?:\.style\.(?!content\b|fontFamily\b|font\b|gridTemplateAreas\b|animationName\b)[a-zA-Z]+|\.style\[["'][^"']+["']\]|\b(?:fillStyle|strokeStyle|fill|stroke|color|colour|background|backgroundColor|borderColor|outlineColor|accentColor|caretColor|stopColor|floodColor|lightingColor|bg|fg|scrim|shadow|tint|wash))\s*[:=]|\bsetProperty\(\s*["'](?:--[\w-]+|[^"']*color[^"']*|background|border|outline|fill|stroke|box-shadow)["']\s*,|\bsetAttribute\(\s*["'](?:fill|stroke|color|bgcolor|stop-color|flood-color|lighting-color|style)["']\s*,)/i;
 
 type SourceKind = "css" | "svelte" | "ts";
 
@@ -65,9 +63,58 @@ function stripQuotedStrings(text: string): string {
   return text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, " ");
 }
 
+/** Linear-time balanced-parenthesis scan for CSS functional colour literals (avoids regex backtracking). */
+function findFunctionalColours(text: string): Array<{ start: number; end: number; value: string }> {
+  const closeAt = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") stack.push(i);
+    else if (ch === ")" && stack.length > 0) closeAt.set(stack.pop()!, i);
+  }
+  const hits: Array<{ start: number; end: number; value: string }> = [];
+  let minStart = 0;
+  for (const m of text.matchAll(COLOR_FN_OPEN)) {
+    const start = m.index;
+    if (start < minStart) continue;
+    const open = start + m[0].length - 1;
+    const close = closeAt.get(open);
+    if (close === undefined) continue;
+    const name = m[1]!.toLowerCase();
+    const args = text.slice(open + 1, close).trim();
+    const isLiteral = name === "color"
+      ? /^(?!from\b)(?:--)?[a-z][a-z0-9-]*\b/i.test(args)
+      : /^(?:[+-]?(?:\d|\.\d)|none\b|calc\()/i.test(args);
+    if (isLiteral) {
+      hits.push({ start, end: close + 1, value: text.slice(start, close + 1) });
+      minStart = close + 1;
+    }
+  }
+  return hits;
+}
+
+function findExplicitColours(text: string): string[] {
+  const fns = findFunctionalColours(text);
+  const hits: Array<{ start: number; value: string }> = fns.map(({ start, value }) => ({ start, value }));
+  for (const m of text.matchAll(HEX_RE)) {
+    const start = m.index;
+    if (!fns.some((fn) => start >= fn.start && start < fn.end)) hits.push({ start, value: m[0] });
+  }
+  return hits.sort((a, b) => a.start - b.start).map((h) => h.value);
+}
+
 function scanCssValue(value: string): string[] {
   const cleaned = stripQuotedStrings(stripUrls(stripCssComments(value)));
-  return [...cleaned.matchAll(CSS_VALUE_LITERAL)].map((m) => m[0]);
+  const fns = findFunctionalColours(cleaned);
+  const hits: Array<{ start: number; value: string }> = fns.map(({ start, value: v }) => ({ start, value: v }));
+  const insideFn = (idx: number) => fns.some((fn) => idx >= fn.start && idx < fn.end);
+  for (const m of cleaned.matchAll(HEX_RE)) {
+    if (!insideFn(m.index)) hits.push({ start: m.index, value: m[0] });
+  }
+  for (const m of cleaned.matchAll(NAMED_IN_CSS_RE)) {
+    if (!insideFn(m.index)) hits.push({ start: m.index, value: m[0] });
+  }
+  return hits.sort((a, b) => a.start - b.start).map((h) => h.value);
 }
 
 function splitDeclarations(body: string): Array<{ prop: string; value: string }> {
@@ -148,9 +195,59 @@ function scanCss(css: string): string[] {
   return hits;
 }
 
-/** Extracts string and template-chunk contents from JS/TS source, skipping comments and regex literals. */
-function scriptStrings(code: string): string[] {
-  const out: string[] = [];
+/** Finds the closing `}` for the `{` at `open`, respecting nested braces, strings, templates and comments. */
+function findBalancedBrace(text: string, open: number): number {
+  let depth = 1;
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (ch === "/" && next === "/") {
+      const nl = text.indexOf("\n", i + 2);
+      i = nl === -1 ? text.length : nl;
+    } else if (ch === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 1;
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      i++;
+      for (; i < text.length; i++) {
+        const c = text[i]!;
+        if (c === "\\" && i + 1 < text.length) {
+          i++;
+        } else if (quote === "`" && c === "$" && text[i + 1] === "{") {
+          const end = findBalancedBrace(text, i + 1);
+          i = end === -1 ? text.length : end;
+        } else if (c === quote) {
+          break;
+        }
+      }
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function hasColorContextPrefix(code: string, start: number): boolean {
+  // Inspect the current statement/entry prefix back to the nearest terminator or opening brace.
+  let bound = Math.max(0, start - 160);
+  for (let i = start - 1; i >= bound; i--) {
+    const ch = code[i];
+    if (ch === ";" || ch === "\n" || ch === "{") {
+      bound = i + 1;
+      break;
+    }
+  }
+  const prefix = code.slice(bound, start).replace(/\/\*[\s\S]*?\*\//g, " ");
+  return TS_COLOR_CONTEXT.test(prefix);
+}
+
+/** Extracts string/template chunks from JS/TS source with whether each sits in a colour-bearing context. */
+function scriptStrings(code: string, inheritedColorContext: boolean): Array<{ value: string; colorContext: boolean }> {
+  const out: Array<{ value: string; colorContext: boolean }> = [];
   let prevToken = "";
   for (let i = 0; i < code.length; i++) {
     const ch = code[i]!;
@@ -176,6 +273,7 @@ function scriptStrings(code: string): string[] {
       prevToken = "/";
     } else if (ch === '"' || ch === "'" || ch === "`") {
       const quote = ch;
+      const colorContext = inheritedColorContext || hasColorContextPrefix(code, i);
       let buf = "";
       i++;
       for (; i < code.length; i++) {
@@ -184,35 +282,19 @@ function scriptStrings(code: string): string[] {
           buf += code[i + 1]!;
           i++;
         } else if (quote === "`" && c === "$" && code[i + 1] === "{") {
-          out.push(buf);
+          out.push({ value: buf, colorContext });
           buf = "";
-          // Step over the interpolated expression; inner strings are scanned recursively below.
-          let depth = 1;
-          let innerQuote: string | null = null;
-          const exprStart = i + 2;
-          i += 2;
-          for (; i < code.length && depth > 0; i++) {
-            const ec = code[i]!;
-            if (innerQuote) {
-              if (ec === "\\" && i + 1 < code.length) i++;
-              else if (ec === innerQuote) innerQuote = null;
-            } else if (ec === '"' || ec === "'" || ec === "`") {
-              innerQuote = ec;
-            } else if (ec === "{") {
-              depth++;
-            } else if (ec === "}") {
-              depth--;
-            }
-          }
-          out.push(...scriptStrings(code.slice(exprStart, i - 1)));
-          i--;
+          const close = findBalancedBrace(code, i + 1);
+          const expr = code.slice(i + 2, close === -1 ? code.length : close);
+          out.push(...scriptStrings(expr, colorContext));
+          i = close === -1 ? code.length : close;
         } else if (c === quote) {
           break;
         } else {
           buf += c;
         }
       }
-      out.push(buf);
+      out.push({ value: buf, colorContext });
       prevToken = quote;
     } else if (!/\s/.test(ch)) {
       prevToken = ch;
@@ -221,78 +303,130 @@ function scriptStrings(code: string): string[] {
   return out;
 }
 
-function scanScriptString(value: string): string[] {
+function scanScriptString(value: string, colorContext: boolean): string[] {
   const trimmed = value.trim();
   if (!trimmed) return [];
   // Skip URLs, protocol links (e.g. `r:report#face`) and hash routes (`#/review`).
   if (/^(?:(?:https?|mailto|tel|data|blob|file|vscode|cursor|r):|\/\/|#\/)/i.test(trimmed)) return [];
-  if (EXACT_NAMED.test(trimmed)) return [trimmed];
-  // A string that holds inline CSS declarations (e.g. `"color: red"`).
-  if (/^[a-z-]+\s*:/i.test(trimmed)) return scanCssDeclarationList(trimmed);
-  const cleaned = stripUrls(value);
-  return [...cleaned.matchAll(EXPLICIT_COLOR_LITERAL)].map((m) => m[0]);
+  if (colorContext) {
+    if (EXACT_NAMED.test(trimmed)) return [trimmed];
+    if (/^[a-z-]+\s*:/i.test(trimmed)) return scanCssDeclarationList(trimmed);
+    return scanCssValue(value);
+  }
+  if (CSS_DECL_COLOR_PROP.test(trimmed)) return scanCssDeclarationList(trimmed);
+  return findExplicitColours(stripUrls(value));
 }
 
-function scanTs(code: string): string[] {
-  return scriptStrings(code).flatMap(scanScriptString);
+function scanTs(code: string, colorContext = false): string[] {
+  return scriptStrings(code, colorContext).flatMap(({ value, colorContext: ctx }) => scanScriptString(value, ctx));
 }
 
-function scanSvelteStyleAttr(value: string): string[] {
-  const hits: string[] = [];
-  // Split out `{...}` Svelte expressions so `style="color: {ok ? '#fff' : 'red'}"` scans both parts.
-  let staticPart = "";
-  let i = 0;
-  while (i < value.length) {
+/** Splits `{...}` Svelte expressions out of a quoted attribute value, scanning each expression and returning static text. */
+function scanQuotedSvelteAttr(value: string, colorContext: boolean): { exprHits: string[]; staticText: string } {
+  const exprHits: string[] = [];
+  let staticText = "";
+  for (let i = 0; i < value.length; i++) {
     if (value[i] === "{") {
-      let depth = 1;
-      const start = i + 1;
-      i++;
-      while (i < value.length && depth > 0) {
-        if (value[i] === "{") depth++;
-        else if (value[i] === "}") depth--;
-        i++;
-      }
-      hits.push(...scanTs(value.slice(start, i - 1)));
-      staticPart += " var(--expr) ";
+      const close = findBalancedBrace(value, i);
+      const expr = value.slice(i + 1, close === -1 ? value.length : close);
+      exprHits.push(...scanTs(expr, colorContext));
+      staticText += " var(--expr) ";
+      i = close === -1 ? value.length : close;
     } else {
-      staticPart += value[i]!;
-      i++;
+      staticText += value[i]!;
     }
   }
-  hits.push(...scanCssDeclarationList(staticPart));
-  return hits;
+  return { exprHits, staticText };
+}
+
+function scanSvelteTag(markup: string, start: number, hits: string[]): number {
+  let i = start + 1;
+  // Skip tag name.
+  while (i < markup.length && /[\w:.-]/.test(markup[i]!)) i++;
+  while (i < markup.length) {
+    while (i < markup.length && /\s/.test(markup[i]!)) i++;
+    if (i >= markup.length) return i;
+    if (markup[i] === ">") return i;
+    if (markup[i] === "/" && markup[i + 1] === ">") return i + 1;
+    if (markup[i] === "{") {
+      const close = findBalancedBrace(markup, i);
+      const expr = markup.slice(i + 1, close === -1 ? markup.length : close);
+      hits.push(...scanTs(expr, false));
+      i = close === -1 ? markup.length : close + 1;
+      continue;
+    }
+    const nameStart = i;
+    while (i < markup.length && !/[\s=/>]/.test(markup[i]!)) i++;
+    const rawName = markup.slice(nameStart, i);
+    const name = rawName.toLowerCase();
+    while (i < markup.length && /\s/.test(markup[i]!)) i++;
+    if (markup[i] !== "=") continue;
+    i++;
+    while (i < markup.length && /\s/.test(markup[i]!)) i++;
+
+    const isStyleAttr = name === "style";
+    const styleProp = name.startsWith("style:") ? name.slice(6).split("|")[0]! : null;
+    const isStyleDirective = styleProp !== null && !NON_COLOR_CSS_PROPS.has(styleProp);
+    const isColorAttr = COLOR_ATTRS.has(name);
+    const colorContext = isStyleAttr || isStyleDirective || isColorAttr;
+
+    if (markup[i] === "{") {
+      const close = findBalancedBrace(markup, i);
+      const expr = markup.slice(i + 1, close === -1 ? markup.length : close);
+      hits.push(...scanTs(expr, colorContext));
+      i = close === -1 ? markup.length : close + 1;
+    } else if (markup[i] === '"' || markup[i] === "'") {
+      const quote = markup[i]!;
+      const valStart = i + 1;
+      i++;
+      while (i < markup.length && markup[i] !== quote) {
+        if (markup[i] === "{") {
+          const close = findBalancedBrace(markup, i);
+          i = close === -1 ? markup.length : close + 1;
+        } else {
+          i++;
+        }
+      }
+      const val = markup.slice(valStart, i);
+      if (i < markup.length) i++;
+      const { exprHits, staticText } = scanQuotedSvelteAttr(val, colorContext);
+      hits.push(...exprHits);
+      if (isStyleAttr) hits.push(...scanCssDeclarationList(staticText));
+      else if (isStyleDirective || isColorAttr) hits.push(...scanCssValue(staticText));
+    } else {
+      const valStart = i;
+      while (i < markup.length && !/[\s/>]/.test(markup[i]!)) i++;
+      const val = markup.slice(valStart, i);
+      if (isStyleAttr) hits.push(...scanCssDeclarationList(val));
+      else if (isStyleDirective || isColorAttr) hits.push(...scanCssValue(val));
+    }
+  }
+  return i;
 }
 
 function scanSvelte(source: string): string[] {
   const hits: string[] = [];
-  const withoutBlocks = source
+  const markup = source
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {
       hits.push(...scanCss(css));
       return " ";
     })
     .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (_, code: string) => {
-      hits.push(...scanTs(code));
+      hits.push(...scanTs(code, false));
       return " ";
     });
 
-  // Inline `style="..."` / `style='...'` attributes.
-  for (const m of withoutBlocks.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
-    hits.push(...scanSvelteStyleAttr(m[1] ?? m[2] ?? ""));
-  }
-  // Svelte `style:prop=...` directives.
-  for (const m of withoutBlocks.matchAll(/\bstyle:([a-z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\})/gi)) {
-    const prop = m[1]!.toLowerCase();
-    if (NON_COLOR_CSS_PROPS.has(prop)) continue;
-    if (m[4] !== undefined) hits.push(...scanTs(m[4]));
-    else hits.push(...scanCssValue(m[2] ?? m[3] ?? ""));
-  }
-  // HTML/SVG colour-bearing attributes (`fill="white"`, `stroke={cond ? "#fff" : "black"}`).
-  for (const m of withoutBlocks.matchAll(/(?<![\w:-])([a-z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\})/gi)) {
-    const attr = m[1]!.toLowerCase();
-    if (!COLOR_ATTRS.has(attr)) continue;
-    if (m[4] !== undefined) hits.push(...scanTs(m[4]));
-    else hits.push(...scanCssValue(m[2] ?? m[3] ?? ""));
+  for (let i = 0; i < markup.length; i++) {
+    const ch = markup[i]!;
+    if (ch === "<" && /[A-Za-z]/.test(markup[i + 1] ?? "")) {
+      i = scanSvelteTag(markup, i, hits);
+    } else if (ch === "{") {
+      const close = findBalancedBrace(markup, i);
+      const expr = markup.slice(i + 1, close === -1 ? markup.length : close);
+      hits.push(...scanTs(expr, false));
+      i = close === -1 ? markup.length : close;
+    }
   }
   return hits;
 }
@@ -301,9 +435,9 @@ function scanSvelte(source: string): string[] {
 export function colourLiterals(text: string, kind?: SourceKind): string[] {
   if (kind === "css") return scanCss(text);
   if (kind === "svelte") return scanSvelte(text);
-  if (kind === "ts") return scanTs(text);
-  if (/<!--|<[a-z]/i.test(text)) return scanSvelte(text);
-  if (/^\s*(?:\/\/|const\b|let\b|var\b|function\b|return\b|import\b|export\b)/m.test(text)) return scanTs(text);
+  if (kind === "ts") return scanTs(text, false);
+  if (/<!--|<[a-z]|\{[#:@]/i.test(text)) return scanSvelte(text);
+  if (/^\s*(?:\/\/|const\b|let\b|var\b|function\b|return\b|import\b|export\b)/m.test(text)) return scanTs(text, false);
   return scanCss(text);
 }
 
@@ -322,7 +456,7 @@ function sources(dir: string): string[] {
   });
 }
 
-/** Parses exact `property: value` declarations from a CSS rule body (never matching property substrings). */
+/** Parses exact `property: value` declarations from matching top-level CSS rules (never matching property substrings). */
 export function ruleDeclarations(css: string, selector: string): Record<string, string> {
   const out: Record<string, string> = {};
   const target = selector.replace(/\s+/g, " ").trim();
@@ -330,6 +464,32 @@ export function ruleDeclarations(css: string, selector: string): Record<string, 
     const selectors = rule.selector.split(",").map((s) => s.replace(/\s+/g, " ").trim());
     if (!selectors.includes(target)) continue;
     for (const { prop, value } of splitDeclarations(rule.body)) out[prop] = value;
+  }
+  return out;
+}
+
+/** Computes CSS specificity `(classes/attrs/pseudos, elements)` for simple class/pseudo selectors used in DecisionBar. */
+function selectorSpecificity(selector: string): number {
+  const withoutNot = selector.replace(/:not\(([^)]*)\)/g, "$1");
+  const classes = (withoutNot.match(/\.[a-zA-Z_-][\w-]*|:[a-zA-Z_-][\w-]*|\[[^\]]+\]/g) ?? []).length;
+  return classes;
+}
+
+/** Resolves effective declarations for an element matching `activeSelectors`, applying CSS specificity then source order. */
+function effectiveDeclarations(css: string, activeSelectors: readonly string[]): Record<string, string> {
+  const matched: Array<{ specificity: number; order: number; decls: Array<{ prop: string; value: string }> }> = [];
+  let order = 0;
+  for (const rule of topLevelRules(stripCssComments(css))) {
+    const selectors = rule.selector.split(",").map((s) => s.replace(/\s+/g, " ").trim());
+    const matching = selectors.filter((s) => activeSelectors.includes(s));
+    if (matching.length === 0) continue;
+    const specificity = Math.max(...matching.map(selectorSpecificity));
+    matched.push({ specificity, order: order++, decls: splitDeclarations(rule.body) });
+  }
+  matched.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+  const out: Record<string, string> = {};
+  for (const entry of matched) {
+    for (const { prop, value } of entry.decls) out[prop] = value;
   }
   return out;
 }
@@ -366,11 +526,18 @@ describe("Diffpanel colour literals", () => {
     expect(colourLiterals("a { background: color-mix(in srgb, black 20%, var(--k)); }")).toEqual(["black"]);
     expect(colourLiterals("a { background: linear-gradient(red 0%, var(--dp-bg)); }")).toEqual(["red"]);
     expect(colourLiterals("a { color: var(--dp-fg, black); }")).toEqual(["black"]);
-    expect(colourLiterals('<path fill="white" />')).toEqual(["white"]);
-    expect(colourLiterals('<p style="color: red">Hi</p>')).toEqual(["red"]);
-    expect(colourLiterals('const c = "white"; const s = "color: red";', "ts")).toEqual(["white", "red"]);
-    expect(colourLiterals("const re = /'/; const c = \"#fff\";", "ts")).toEqual(["#fff"]);
     expect(colourLiterals("@media (min-width: 600px) { .a:hover { color: #fff; } }")).toEqual(["#fff"]);
+    expect(colourLiterals('<path fill="white" />')).toEqual(["white"]);
+    expect(colourLiterals('<path fill="{ok ? \'white\' : \'black\'}" />')).toEqual(["white", "black"]);
+    expect(colourLiterals('<path fill={f({ a: 1 }, "#fff")} />')).toEqual(["#fff"]);
+    expect(colourLiterals('<p style="color: red">Hi</p>')).toEqual(["red"]);
+    expect(colourLiterals('<p style:color="{ok ? \'#fff\' : \'red\'}">Hi</p>')).toEqual(["#fff", "red"]);
+    expect(colourLiterals('<div style={ok ? "background: #fff" : "color: red"}></div>')).toEqual(["#fff", "red"]);
+    expect(colourLiterals('<p style={`color: #fff`}>Hi</p>')).toEqual(["#fff"]);
+    expect(colourLiterals('{#each [["n", "#fff"], ["m", "var(--dp-muted)"]] as [id, stroke]}<path {stroke} />{/each}')).toEqual(["#fff"]);
+    expect(colourLiterals('{@const c = "#fff"}<p>{c}</p>')).toEqual(["#fff"]);
+    expect(colourLiterals('el.style.color = ok ? "white" : "black"; const s = "color: red";', "ts")).toEqual(["white", "black", "red"]);
+    expect(colourLiterals('const re = /\'/; const c = "#fff";', "ts")).toEqual(["#fff"]);
   });
 
   it("leaves tokens, derived colours, comments, URLs and non-colour text alone", () => {
@@ -380,10 +547,17 @@ describe("Diffpanel colour literals", () => {
     expect(colourLiterals("a { transform: rotate(tan(45deg)); }")).toEqual([]);
     expect(colourLiterals("/* white labels at #fff */ <!-- black -->")).toEqual([]);
     expect(colourLiterals("// see #172 and #fff\nconst ok = true;", "ts")).toEqual([]);
+    expect(colourLiterals('const label = "Orange"; const note = "Status: Orange";', "ts")).toEqual([]);
     expect(colourLiterals('const u = "https://example.com/#face"; const r = "r:report#beef";', "ts")).toEqual([]);
     expect(colourLiterals("a { color: transparent; border-color: currentColor; fill: none; }")).toEqual([]);
     expect(colourLiterals('<a href="#face">Needs a red flag &#8230;</a>')).toEqual([]);
+    expect(colourLiterals('<div data-style="color: red"></div>')).toEqual([]);
     expect(colourLiterals('<path fill="url(#fade)" />')).toEqual([]);
+  });
+
+  it("handles unterminated functional colour strings in linear time", () => {
+    const malformed = `const s = "rgb(0${" ".repeat(500)}";`;
+    expect(colourLiterals(malformed, "ts")).toEqual([]);
   });
 });
 
@@ -392,6 +566,8 @@ describe("Diffpanel chosen decision buttons and dialog backdrop", () => {
   const decisionBar = readFileSync(join(SRC, "review/DecisionBar.svelte"), "utf8");
   const decisionBarStyle = extractStyle(decisionBar);
   const KIND_CLASSES = [".k-accept", ".k-reject", ".k-later", ".k-custom"] as const;
+  const CHOSEN_SELECTORS = [".act", ".act.chosen"] as const;
+  const CHOSEN_HOVER_SELECTORS = [".act", ".act:hover:not(:disabled)", ".act.chosen", ".act.chosen:hover:not(:disabled)"] as const;
 
   const resolveVar = (value: string | undefined, context: string): string => {
     const match = value?.match(/^var\((--dp-[\w-]+)\)$/);
@@ -399,18 +575,23 @@ describe("Diffpanel chosen decision buttons and dialog backdrop", () => {
     return match[1]!;
   };
 
-  it("reads exact properties without confusing border-color for color", () => {
-    const mutated = ruleDeclarations(".act.chosen { background: var(--k-text); border-color: var(--dp-on-fill); color: var(--k-text); }", ".act.chosen");
-    expect(mutated["color"]).toBe("var(--k-text)");
-    expect(mutated["color"]).not.toBe("var(--dp-on-fill)");
+  it("reads exact properties and respects hover specificity", () => {
+    const mutatedColor = ruleDeclarations(".act.chosen { background: var(--k-text); border-color: var(--dp-on-fill); color: var(--k-text); }", ".act.chosen");
+    expect(mutatedColor["color"]).toBe("var(--k-text)");
+    expect(mutatedColor["color"]).not.toBe("var(--dp-on-fill)");
+
+    const missingHover = ".act:hover:not(:disabled) { background: var(--k-soft); } .act.chosen { background: var(--k-text); color: var(--dp-on-fill); }";
+    expect(effectiveDeclarations(missingHover, CHOSEN_HOVER_SELECTORS)["background"]).toBe("var(--k-soft)");
   });
 
-  it("fills a chosen button with the kind's text colour and labels it with the on-fill colour", () => {
+  it("fills a chosen button (including on hover) with the kind's text colour and labels it with the on-fill colour", () => {
     expect(decisionBar).toMatch(/class="act k-\{action\.kind\}"/);
-    const chosen = ruleDeclarations(decisionBarStyle, ".act.chosen");
-    expect(chosen["background"]).toBe("var(--k-text)");
-    expect(chosen["border-color"]).toBe("var(--k-text)");
-    expect(chosen["color"]).toBe("var(--dp-on-fill)");
+    for (const [label, selectors] of [["resting", CHOSEN_SELECTORS], ["hovered", CHOSEN_HOVER_SELECTORS]] as const) {
+      const effective = effectiveDeclarations(decisionBarStyle, selectors);
+      expect(effective["background"], label).toBe("var(--k-text)");
+      expect(effective["border-color"], label).toBe("var(--k-text)");
+      expect(effective["color"], label).toBe("var(--dp-on-fill)");
+    }
 
     const badge = ruleDeclarations(decisionBarStyle, ".chosen .recmark");
     expect(badge["background"]).toBe("var(--k-wash)");
@@ -419,8 +600,8 @@ describe("Diffpanel chosen decision buttons and dialog backdrop", () => {
 
   for (const [scheme, tokens] of [["light", light], ["dark", dark]] as const) {
     it(`gives the label and recommended badge 4.5:1 on every kind's fill in ${scheme}`, () => {
-      const chosen = ruleDeclarations(decisionBarStyle, ".act.chosen");
-      const fgToken = resolveVar(chosen["color"], ".act.chosen color");
+      const resting = effectiveDeclarations(decisionBarStyle, CHOSEN_SELECTORS);
+      const hovered = effectiveDeclarations(decisionBarStyle, CHOSEN_HOVER_SELECTORS);
       const badge = ruleDeclarations(decisionBarStyle, ".chosen .recmark");
       const badgeFgToken = resolveVar(badge["color"], ".chosen .recmark color");
 
@@ -430,8 +611,12 @@ describe("Diffpanel chosen decision buttons and dialog backdrop", () => {
         const wash = decl["--k-wash"];
         expect(wash, `${cls} --k-wash`).toBeDefined();
 
-        expect(PAIRS.some(([fg, bg, min]) => fg === fgToken && bg === kindFill && min >= 4.5), cls).toBe(true);
-        expect(contrast(tokens, fgToken, kindFill), `${cls} button`).toBeGreaterThanOrEqual(4.5);
+        for (const [state, effective] of [["resting", resting], ["hovered", hovered]] as const) {
+          const fgToken = resolveVar(effective["color"], `${state} color`);
+          const bgToken = effective["background"] === "var(--k-text)" ? kindFill : resolveVar(effective["background"], `${state} background`);
+          expect(PAIRS.some(([fg, bg, min]) => fg === fgToken && bg === bgToken && min >= 4.5), `${cls} ${state}`).toBe(true);
+          expect(contrast(tokens, fgToken, bgToken), `${cls} ${state}`).toBeGreaterThanOrEqual(4.5);
+        }
 
         const badgeBg = composite({ ...tokens, "--wash": wash! }, "--wash", kindFill);
         expect(contrast({ ...tokens, "--badge-bg": badgeBg }, badgeFgToken, "--badge-bg"), `${cls} badge`).toBeGreaterThanOrEqual(4.5);
