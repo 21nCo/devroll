@@ -1,6 +1,9 @@
 import type { ConfirmedDecision, ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
 import type { ReviewBasisCheck } from "../stale/model";
 
+/** Who archived a review: the owner, or the auto-archive pass. */
+export type ArchivedBy = "owner" | "auto";
+
 /** One row of GET /api/reviews. */
 export interface ReviewSummary {
   reviewId: string;
@@ -14,6 +17,9 @@ export interface ReviewSummary {
   /** The series of the review's first report instance and that instance's date. Absent from an older daemon. */
   series?: { id: string; title: string };
   instanceDate?: string;
+  /** Set while the review is archived. Only listed when the list asks for archived reviews. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
   url: string;
   apiUrl: string;
 }
@@ -103,6 +109,9 @@ export interface SeriesInstance {
   title: string;
   /** YYYY-MM-DD. */
   date: string;
+  /** Set while the review holding this instance is archived. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
 }
 
 /** GET /api/series/<seriesId>: the library's instances of the series, newest first. */
@@ -150,7 +159,8 @@ export async function apiFailure(response: Response): Promise<ApiError> {
 
 
 export interface ReviewClient {
-  listReviews(): Promise<ReviewSummary[]>;
+  /** The reviews, newest first. Archived reviews are left out unless asked for. */
+  listReviews(options?: { includeArchived?: boolean }): Promise<ReviewSummary[]>;
   /** The review (or a specific revision of it), or null when the daemon has no matching review. */
   getReview(reviewId: string, revision?: number): Promise<StoredReview | null>;
   /** Streams the review's events after `cursor`. Returns a function that closes the stream. */
@@ -218,12 +228,20 @@ export function exportUrl(reviewId: string, revision: number, format: "html" | "
   return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 
+export interface ArchiveClient {
+  archiveReview(reviewId: string): Promise<void>;
+  unarchiveReview(reviewId: string): Promise<void>;
+  /** Archives or restores every run of a series; answers the reviews it covers. */
+  archiveSeries(seriesId: string): Promise<{ reviewIds: string[] }>;
+  unarchiveSeries(seriesId: string): Promise<{ reviewIds: string[] }>;
+}
+
 type EventSourceFactory = (url: string) => EventSource;
 
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient {
+): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient & ArchiveClient {
   function get(path: string): Promise<Response> {
     return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
   }
@@ -233,8 +251,8 @@ export function createReviewClient(
     return await response.json() as T;
   }
 
-  async function postReview(reviewId: string, action: string, body: object): Promise<Response> {
-    const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${action}`, {
+  async function post(path: string, body: object): Promise<Response> {
+    const response = await fetcher(path, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -244,9 +262,18 @@ export function createReviewClient(
     return response;
   }
 
+  function postReview(reviewId: string, action: string, body: object): Promise<Response> {
+    return post(`/api/reviews/${apiReviewSegment(reviewId)}/${action}`, body);
+  }
+
+  async function postSeries(seriesId: string, action: string): Promise<{ reviewIds: string[] }> {
+    const { reviewIds } = await (await post(`/api/series/${apiReviewSegment(seriesId)}/${action}`, {})).json() as { reviewIds: string[] };
+    return { reviewIds };
+  }
+
   return {
-    async listReviews() {
-      return readJson<ReviewSummary[]>(await get("/api/reviews"));
+    async listReviews({ includeArchived = false } = {}) {
+      return readJson<ReviewSummary[]>(await get(includeArchived ? "/api/reviews?includeArchived=true" : "/api/reviews"));
     },
     async getReview(reviewId, revision) {
       const query = revision === undefined ? "" : `?revision=${revision}`;
@@ -291,5 +318,13 @@ export function createReviewClient(
     async requestRefresh(reviewId, revision, itemId) {
       await postReview(reviewId, "refresh", { revision, itemId });
     },
+    async archiveReview(reviewId) {
+      await postReview(reviewId, "archive", {});
+    },
+    async unarchiveReview(reviewId) {
+      await postReview(reviewId, "unarchive", {});
+    },
+    archiveSeries: (seriesId) => postSeries(seriesId, "archive"),
+    unarchiveSeries: (seriesId) => postSeries(seriesId, "unarchive"),
   };
 }
