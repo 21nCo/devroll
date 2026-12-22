@@ -1,0 +1,24 @@
+{
+  "statusFromEvent": {
+    "reviewId": "reviewId",
+    "revision": "revision",
+    "exportSequence": "sequence"
+  },
+  "resumeAfterUpload": "write_summary",
+  "steps": [
+    { "action": "report_status", "step": "uploading" },
+    { "action": "attach_files" },
+    { "action": "report_status", "step": "uploaded" },
+    { "action": "write_summary" },
+    { "action": "report_status", "step": "summary_written" }
+  ],
+  "onFailure": {
+    "action": "report_status",
+    "step": "failed",
+    "notes": {
+      "prepare": "Could not verify the export for backup.",
+      "attach_files": "Could not attach both export files.",
+      "write_summary": "Could not write the backup summary."
+    }
+  }
+}
