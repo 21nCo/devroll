@@ -1,0 +1,28 @@
+name: Iterbar browser tests on Depot CI
+# The macOS half of .github/workflows/iterbar-browser.yml, for a pull request whose GitHub macOS job was cancelled
+# because no runner was free. Start it only with `node scripts/macos-depot-fallback.mjs <pull request>`: that checks the
+# monthly macOS limit and Depot's included minutes first, and its check on GitHub feeds the required one.
+#
+# `depot ci run` can carry a local patch, so its result must not count for the pushed commit: it gets another name.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iterbar-browser-macos
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'macOS' || 'macOS (local trial)' }}
+    runs-on: depot-macos-26
+    timeout-minutes: 15 # MAX_RUN_MINUTES in scripts/macos-depot-fallback.mjs
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.depot/actions/iterbar-browser-tests
+        with:
+          os: macos-latest
