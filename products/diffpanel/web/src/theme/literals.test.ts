@@ -404,18 +404,82 @@ function scanSvelteTag(markup: string, start: number, hits: string[]): number {
   return i;
 }
 
+/** Walks a Svelte/HTML document once without HTML-filtering regexes, extracting `<style>` and `<script>` bodies. */
+function splitSvelteBlocks(source: string): { markup: string; styles: string[]; scripts: string[] } {
+  const lower = source.toLowerCase();
+  const styles: string[] = [];
+  const scripts: string[] = [];
+  let markup = "";
+  let i = 0;
+
+  while (i < source.length) {
+    if (source.startsWith("<!--", i)) {
+      const end = source.indexOf("-->", i + 4);
+      markup += " ";
+      i = end === -1 ? source.length : end + 3;
+      continue;
+    }
+    if (source[i] === "<") {
+      const tag = lower.startsWith("<style", i) ? "style" : lower.startsWith("<script", i) ? "script" : null;
+      const afterName = tag ? source[i + 1 + tag.length] : undefined;
+      if (tag && (afterName === ">" || afterName === "/" || (afterName !== undefined && /\s/.test(afterName)))) {
+        let openEnd = i + 1 + tag.length;
+        let quote: string | null = null;
+        while (openEnd < source.length) {
+          const ch = source[openEnd]!;
+          if (quote) {
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === ">") {
+            break;
+          }
+          openEnd++;
+        }
+        if (openEnd >= source.length) break;
+        if (source[openEnd - 1] === "/") {
+          markup += " ";
+          i = openEnd + 1;
+          continue;
+        }
+        const bodyStart = openEnd + 1;
+        const closeNeedle = `</${tag}`;
+        let searchFrom = bodyStart;
+        let closeStart = -1;
+        let closeEnd = -1;
+        while (searchFrom < source.length) {
+          const idx = lower.indexOf(closeNeedle, searchFrom);
+          if (idx === -1) break;
+          const afterClose = source[idx + closeNeedle.length];
+          if (afterClose === ">" || (afterClose !== undefined && /\s/.test(afterClose))) {
+            const gt = source.indexOf(">", idx + closeNeedle.length);
+            if (gt !== -1) {
+              closeStart = idx;
+              closeEnd = gt + 1;
+              break;
+            }
+          }
+          searchFrom = idx + closeNeedle.length;
+        }
+        const body = source.slice(bodyStart, closeStart === -1 ? source.length : closeStart);
+        if (tag === "style") styles.push(body);
+        else scripts.push(body);
+        markup += " ";
+        i = closeEnd === -1 ? source.length : closeEnd;
+        continue;
+      }
+    }
+    markup += source[i]!;
+    i++;
+  }
+  return { markup, styles, scripts };
+}
+
 function scanSvelte(source: string): string[] {
   const hits: string[] = [];
-  const markup = source
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {
-      hits.push(...scanCss(css));
-      return " ";
-    })
-    .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (_, code: string) => {
-      hits.push(...scanTs(code, false));
-      return " ";
-    });
+  const { markup, styles, scripts } = splitSvelteBlocks(source);
+  for (const css of styles) hits.push(...scanCss(css));
+  for (const code of scripts) hits.push(...scanTs(code, false));
 
   for (let i = 0; i < markup.length; i++) {
     const ch = markup[i]!;
@@ -495,9 +559,14 @@ function effectiveDeclarations(css: string, activeSelectors: readonly string[]):
 }
 
 function extractStyle(svelte: string): string {
-  const match = svelte.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i);
-  if (!match) throw new Error("Expected a <style> block");
-  return match[1]!;
+  const { styles } = splitSvelteBlocks(svelte);
+  if (styles.length === 0) throw new Error("Expected a <style> block");
+  return styles.join("\n");
+}
+
+function isScannedSource(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/");
+  return normalized !== "app.css" && !normalized.startsWith("theme/");
 }
 
 describe("Diffpanel colour literals", () => {
@@ -505,9 +574,16 @@ describe("Diffpanel colour literals", () => {
     // src/theme reads colours out of app.css to test them; it draws nothing.
     const found = sources(SRC)
       .map((file) => relative(SRC, file))
-      .filter((file) => file !== "app.css" && !file.startsWith("theme/"))
+      .filter(isScannedSource)
       .flatMap((file) => colourLiterals(readFileSync(join(SRC, file), "utf8"), sourceKind(file)).map((hit) => `${file}: ${hit}`));
     expect(found).toEqual([]);
+  });
+
+  it("excludes app.css and theme/ on both POSIX and Windows paths", () => {
+    expect(isScannedSource("app.css")).toBe(false);
+    expect(isScannedSource("theme/contrast.ts")).toBe(false);
+    expect(isScannedSource("theme\\contrast.ts")).toBe(false);
+    expect(isScannedSource("review\\DecisionBar.svelte")).toBe(true);
   });
 
   it("finds the literals it is meant to", () => {
@@ -536,6 +612,7 @@ describe("Diffpanel colour literals", () => {
     expect(colourLiterals('<p style={`color: #fff`}>Hi</p>')).toEqual(["#fff"]);
     expect(colourLiterals('{#each [["n", "#fff"], ["m", "var(--dp-muted)"]] as [id, stroke]}<path {stroke} />{/each}')).toEqual(["#fff"]);
     expect(colourLiterals('{@const c = "#fff"}<p>{c}</p>')).toEqual(["#fff"]);
+    expect(colourLiterals('<script>const c = "#fff";</script ><style>a { color: red; }</style >')).toEqual(["red", "#fff"]);
     expect(colourLiterals('el.style.color = ok ? "white" : "black"; const s = "color: red";', "ts")).toEqual(["white", "black", "red"]);
     expect(colourLiterals('const re = /\'/; const c = "#fff";', "ts")).toEqual(["#fff"]);
   });
