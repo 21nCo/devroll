@@ -2,7 +2,7 @@ import { relative } from "node:path";
 import {
   DaemonHttpError, invalidRequest, notFound, sendBytes, sendJson, type LocalDaemonInfo, type LocalRouteContext,
 } from "@devroll/local-daemon";
-import { AssetError, AssetStore, changedAreas } from "@diffpanel/storage";
+import { AssetError, AssetStore } from "@diffpanel/storage";
 import type { HttpMethod } from "@superfunctions/http";
 import { asset } from "./web.js";
 
@@ -51,7 +51,7 @@ export async function handleAssetRoute(
     if (route === "library-diff-mask") return sendBytes(response, "image/png", mask, cached);
     const { beforeRef, afterRef, width, height, changedPixels, totalPixels, score } = diff;
     return sendJson(response, 200, {
-      beforeRef, afterRef, width, height, changedPixels, totalPixels, score, areas: changedAreas(mask),
+      beforeRef, afterRef, width, height, changedPixels, totalPixels, score, areas: store.changedAreas(mask),
     }, cached);
   } catch (error) {
     // A record whose file is gone cannot be compared.

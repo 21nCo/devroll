@@ -6,7 +6,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AssetError, AssetStore, changedAreas, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
+import { AssetError, AssetStore, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
 
 // A 1 x 1 lossless WebP, made by the reference encoder.
 const WEBP_1X1 = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
@@ -388,7 +388,7 @@ describe("assets store", () => {
       };
       const areasOf = async (points: Array<[number, number]>) => {
         const [before, after] = await pair(png(100, 60, [0, 0, 0, 255]), paint(points));
-        return changedAreas(await readFile((await store.getDiff(before, after)).maskPath));
+        return store.changedAreas(await readFile((await store.getDiff(before, after)).maskPath));
       };
       expect(await areasOf([])).toEqual([]);
       // Two far apart, and one made of a diagonal pair in touching squares. The canvas edges do not wrap.

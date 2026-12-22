@@ -29,7 +29,7 @@ missing file is written again). `getDiff(beforeRef, afterRef)` computes a PNG ma
 of the changed pixels and a change score once, and reads the stored result on later
 calls; requests for one pair in the same process share one computation. A pair that
 covers more than 25 million pixels is kept but not diffed (`diff-too-large`), and
-pixel data is checked when a diff is computed. `changedAreas(maskPng)` returns the boxes around
+pixel data is checked when a diff is computed. `changedAreas(maskPng)` on the store returns the boxes around
 the changed pixels of a stored mask; changes close to each other share one box.
 
 `list()` returns every stored image, and `remove(ref)` deletes an image's record and

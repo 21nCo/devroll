@@ -4,7 +4,7 @@ import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utim
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
-import { assertDiffable, decodeImage, diffImages } from "./diff.js";
+import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
@@ -273,6 +273,11 @@ export class AssetStore {
     const started = this.getDiffOnce(beforeRef, afterRef).finally(() => diffsInProgress.delete(key));
     diffsInProgress.set(key, started);
     return started;
+  }
+
+  /** The boxes around the changed pixels of a stored diff mask, top to bottom, then left to right. */
+  changedAreas(maskPng: Uint8Array): DiffArea[] {
+    return changedAreas(maskPng);
   }
 
   private async getDiffOnce(beforeRef: string, afterRef: string): Promise<AssetDiff> {
