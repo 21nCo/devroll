@@ -5,12 +5,14 @@ import {
   type Announcement,
 } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
+import { lstat, readdir } from "node:fs/promises";
+import { uptime } from "node:os";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../mcp/daemon-client.js";
 import { waitForFeedback } from "../mcp/wait.js";
-import { listFiles } from "../store/files.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
-import { UpdateAnnouncement } from "./announcement.js";
+import { suspendAwareElapsed, UpdateAnnouncement } from "./announcement.js";
 import { startDaemon, type RunningDaemon } from "./daemon.js";
 import { bearer, connectEvents, EventClient, json } from "./test-support/client.js";
 
@@ -75,10 +77,20 @@ async function errorCode(response: Response): Promise<string> {
   return ((await response.json()) as { error: { code: string } }).error.code;
 }
 
-/** Every file under `.iterbar/` except daemon.json and the store lock, which a running daemon always holds. */
-async function storeFiles(): Promise<string[]> {
-  const files = await listFiles(iterbarPaths(root).directory);
-  return files.filter((path) => path !== "daemon.json" && path !== "store.lock");
+/**
+ * Every file and directory under `.iterbar/`, itself included, with the identity, size and change times a write moves.
+ * Creating, renaming or removing an entry moves its directory's times, so a temporary file that is gone again shows too.
+ */
+async function storeState(): Promise<Record<string, string>> {
+  const { directory } = iterbarPaths(root);
+  const entries = await readdir(directory, { withFileTypes: true, recursive: true });
+  const paths = [directory, ...entries.map((entry) => join(entry.parentPath, entry.name))];
+  const state: Record<string, string> = {};
+  for (const path of paths) {
+    const { ino, size, mtimeNs, ctimeNs } = await lstat(path, { bigint: true });
+    state[relative(directory, path)] = [ino, size, mtimeNs, ctimeNs].join(":");
+  }
+  return state;
 }
 
 describe("update announcements", () => {
@@ -172,7 +184,6 @@ describe("update announcements", () => {
 
   it("creates no feedback item, writes nothing to .iterbar/ and does not end or wake wait_for_feedback", async () => {
     const daemon = await start();
-    const before = await storeFiles();
     // The MCP server's own client of this daemon, with its listings counted and the wait's own stream observed.
     const client = new DaemonClient({ projectRoot: root });
     const listFeedback = client.listFeedback.bind(client);
@@ -210,8 +221,14 @@ describe("update announcements", () => {
     await relisted;
     const listedBefore = listings;
     expect(settled).toBe(false);
+    // Let file times move on from the daemon's own start-up writes, so any later write changes them.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = await storeState();
+    expect(Object.keys(before)).toEqual(expect.arrayContaining(["", "daemon.json", "store.lock"]));
     const made = await announced(await announce(daemon, { note: "Switching branches", etaSeconds: 30 }));
+    expect(await storeState()).toEqual(before);
     await announced(await announce(daemon, { clear: true }));
+    expect(await storeState()).toEqual(before);
 
     // Both events reach the wait's own stream while it is still waiting, before its deadline.
     expect(await received.next(deadline - Date.now())).toEqual({ schemaVersion: 2, type: "update.announced", announcement: made });
@@ -230,7 +247,7 @@ describe("update announcements", () => {
 
     const list = await fetch(`${daemon.url}/feedback`, { headers: bearer(daemon.info.token) });
     expect(parseMessage(feedbackListResponseSchema, await list.json(), "feedback list").items).toEqual([]);
-    expect(await storeFiles()).toEqual(before);
+    expect(await storeState()).toEqual(before);
   });
 });
 
@@ -291,6 +308,35 @@ describe("UpdateAnnouncement expiry", () => {
     time.advance(1);
     expect(changes).toEqual([made, null]);
     expect(board.current()).toBeNull();
+  });
+
+  it("counts time spent suspended, on the next read and within a second of resuming", () => {
+    const time = manual();
+    let elapsed = 0;
+    const changes: (Announcement | null)[] = [];
+    const board = new UpdateAnnouncement({ now: time.now, elapsed: () => elapsed, schedule: time.schedule, onChange: (change) => changes.push(change) });
+    // Suspended for an hour: the deadline clock moves on while no timer does.
+    const first = board.announce("Rebuilding", 600);
+    elapsed += 3_600_000;
+    expect(changes).toEqual([first]);
+    time.advance(1_000);
+    expect(changes).toEqual([first, null]);
+    const second = board.announce("Migrating", 600);
+    elapsed += 3_600_000;
+    expect(board.current()).toBeNull();
+    expect(changes).toEqual([first, null, second, null]);
+    expect(time.scheduled).toBe(0);
+  });
+
+  it("reads the system uptime on Linux, where performance.now stops during suspend", () => {
+    const before = uptime() * 1000;
+    const linux = suspendAwareElapsed("linux");
+    expect(linux).toBeGreaterThanOrEqual(before);
+    expect(linux).toBeLessThanOrEqual(uptime() * 1000);
+    const started = performance.now();
+    const other = suspendAwareElapsed("darwin");
+    expect(other).toBeGreaterThanOrEqual(started);
+    expect(other).toBeLessThanOrEqual(performance.now());
   });
 
   it("drops a replaced announcement's expiry, and every pending expiry on close", () => {

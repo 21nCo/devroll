@@ -1,3 +1,4 @@
+import { uptime } from "node:os";
 import {
   ANNOUNCEMENT_GRACE_SECONDS,
   DEFAULT_ANNOUNCEMENT_SECONDS,
@@ -14,6 +15,20 @@ const scheduleTimeout: Schedule = (ms, run) => {
   return () => clearTimeout(timer);
 };
 
+/**
+ * Longest wait before the deadline is checked again. Timers stop while the machine is suspended, so one long timer would
+ * publish the expiry late by the time it slept.
+ */
+const EXPIRY_CHECK_MS = 1_000;
+
+/**
+ * Milliseconds on a clock that a wall-clock step never moves and that keeps counting while the machine is suspended.
+ * `performance.now` does both except on Linux, where it stops during suspend; the system uptime there does not.
+ */
+export function suspendAwareElapsed(platform: NodeJS.Platform = process.platform): number {
+  return platform === "linux" ? uptime() * 1000 : performance.now();
+}
+
 export interface UpdateAnnouncementOptions {
   /** Called with the new current announcement, or `null`, each time it changes. */
   readonly onChange: (announcement: Announcement | null) => void;
@@ -21,7 +36,8 @@ export interface UpdateAnnouncementOptions {
   readonly now?: () => number;
   /**
    * Elapsed-time clock in milliseconds that decides expiry, on reads and in the scheduled expiry alike; defaults to
-   * `performance.now`, so a wall-clock step neither shortens nor lengthens an announcement.
+   * {@link suspendAwareElapsed}, so a wall-clock step neither shortens nor lengthens an announcement and time spent
+   * suspended counts.
    */
   readonly elapsed?: () => number;
   /** Runs the expiry; defaults to an unreferenced `setTimeout`. */
@@ -48,7 +64,7 @@ export class UpdateAnnouncement {
   constructor(options: UpdateAnnouncementOptions) {
     this.#onChange = options.onChange;
     this.#now = options.now ?? Date.now;
-    this.#elapsed = options.elapsed ?? (() => performance.now());
+    this.#elapsed = options.elapsed ?? (() => suspendAwareElapsed());
     this.#schedule = options.schedule ?? scheduleTimeout;
   }
 
@@ -70,7 +86,7 @@ export class UpdateAnnouncement {
     };
     this.#deadline = this.#elapsed() + lifetimeMs;
     this.#replace(announcement);
-    this.#scheduleExpiry(announcement, lifetimeMs);
+    this.#scheduleExpiry(announcement);
     return announcement;
   }
 
@@ -86,17 +102,14 @@ export class UpdateAnnouncement {
     this.#cancelExpiry = undefined;
   }
 
-  #scheduleExpiry(announcement: Announcement, delayMs: number): void {
+  #scheduleExpiry(announcement: Announcement): void {
     if (this.#closed || this.#current !== announcement) return;
+    const delayMs = Math.min(Math.max(Math.ceil(this.#deadline - this.#elapsed()), 0), EXPIRY_CHECK_MS);
     this.#cancelExpiry = this.#schedule(delayMs, () => {
       if (this.#closed || this.#current !== announcement) return;
       this.#cancelExpiry = undefined;
-      const remainingMs = this.#deadline - this.#elapsed();
-      if (remainingMs <= 0) {
-        this.#replace(null);
-        return;
-      }
-      this.#scheduleExpiry(announcement, Math.ceil(remainingMs));
+      // Reading it drops it once its deadline has passed.
+      if (this.current()) this.#scheduleExpiry(announcement);
     });
   }
 

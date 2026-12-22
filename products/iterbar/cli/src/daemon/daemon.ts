@@ -32,7 +32,7 @@ export interface StartDaemonOptions {
   readonly now?: () => number;
   /**
    * Elapsed-time clock in milliseconds that decides when the in-memory update announcement expires; defaults to
-   * `performance.now`. Unlike `now`, a wall-clock step never moves it.
+   * `suspendAwareElapsed`. Unlike `now`, a wall-clock step never moves it.
    */
   readonly elapsed?: () => number;
   /** How long a dev page gets to answer a control request; defaults to 10 seconds. */
