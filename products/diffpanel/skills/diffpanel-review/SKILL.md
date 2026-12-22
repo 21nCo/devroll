@@ -11,7 +11,7 @@ Never put secrets in a review: no tokens, keys, passwords, connection strings or
 
 ## Prerequisites
 
-The Diffpanel MCP server must be connected (`diffpanel mcp`). Its tools are `publish_review`, `get_decisions`, `wait_for_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply` and `backup_status`. This skill does not call `backup_status`, which records the steps of backing up an export for the Export sheet. If any tool this skill calls is missing (every tool above except `backup_status`), stop and ask the user to connect the Diffpanel MCP server. It starts `diffpanel serve` itself when no daemon answers.
+The Diffpanel MCP server must be connected (`diffpanel mcp`). Its tools are `add_assets`, `publish_review`, `get_decisions`, `wait_for_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply` and `backup_status`. This skill does not call `backup_status`, which records the steps of backing up an export for the Export sheet. If any tool this skill calls is missing (every tool above except `backup_status`), stop and ask the user to connect the Diffpanel MCP server. It starts `diffpanel serve` itself when no daemon answers.
 
 ## 1. Shape the request
 
@@ -36,6 +36,7 @@ A request is at most 2 MB and 200 items. If the ask is bigger, split it into sev
 
 1. Call `publish_review` with the request. After the first publish only, and before you post the link, call `wait_for_decisions` once without a cursor, keep its `cursor` and handle the decisions it returns like any later return (step 3 below), so a refresh request or decision made right after the owner gets the link is not lost. After a later revision keep using the cursor you already have, and when you resume in a new session reuse the last cursor you processed. If publishing fails:
    - `invalid_request` returns an `issues` list of JSON paths and rules. Fix each and publish again.
+   - `asset_missing` returns a `paths` list of screenshot JSON paths whose `sha256:` refs are not in the local library. Add those images with `add_assets` and publish again.
    - `revision_not_newer` means the review already has that revision or a newer one. Read the current revision with `get_decisions`, then find a confirmed copy of the request for that revision. `get_decisions` omits the request, so a copy is confirmed only when it is the exact request published for that revision, from your own publish or an authorized read of the store (the publish result carries identifiers and the `snapshot`, never the request, so it supplies the snapshot to compare), and the `snapshot` it was published with equals the `snapshot` in `get_decisions`. A draft whose publish was rejected is not confirmed. Apply your intended edits to that copy, preserving newer content outside those edits, and publish with the current stored revision plus one. If another publish wins, repeat the reconciliation. If you cannot verify the current request or resolve conflicting edits, pause and ask the owner how to proceed.
    - `review_submitted` means the owner already submitted. Wait for the owner to reopen the review before you publish again.
    - After `daemon_unavailable`, the revision may be stored while you lack its URL. Follow "Recover a lost publish response" below before you retry.
