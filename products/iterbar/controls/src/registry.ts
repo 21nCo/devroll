@@ -1,6 +1,6 @@
 import { PAGE_API_GLOBAL } from "@iterbar/core";
 import { getVariantsRegistry } from "@iterbar/variants";
-import { getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
+import { APPLY_CONTROL_TIME, getDevClock, resolveDevClockTime, type DevClock, type DevClockState } from "./clock.js";
 import {
   ACTION_LOG_LIMIT, dateProblem, DevControlError, MAX_DEV_CONTROLS, numberProblem, validateDevControlDefinition,
   type ActionControlDefinition, type ActionHandler, type DateControlDefinition, type DateHandler, type DevControlDefinition, type DevControlHandler, type DevControlInfo, type DevControlKind, type DevControlRun, type DevControlsApi,
@@ -33,6 +33,10 @@ interface ControlRecord {
 /** Most unregistered controls whose last state is remembered for when the same id registers again. */
 const MAX_REMEMBERED_STATES = MAX_DEV_CONTROLS;
 
+/** A checked time run: the absolute time it passes the clock (absent for a reset or a freeze alone) and the move. */
+type TimeMove = { readonly time?: number; readonly move: () => DevControlRun["appliedTime"] | undefined };
+type StartedRun = DevControlRun & { readonly startSeq: number };
+
 /**
  * The dev controls registered on one page. Controls are kept by id: registering an id again replaces the earlier
  * registration (as a hot update does), keeping a select's or toggle's state when it is still valid. Handlers stay in
@@ -52,6 +56,7 @@ export class DevControlsRegistry {
   readonly #remembered = new Map<string, { kind: DevControlKind; state: JsonValue }>();
   #log: DevControlRun[] = [];
   #seq = 0;
+  #startSeq = 0;
   /**
    * Per id, settles when the select or toggle runs queued so far have finished; they run one at a time, across
    * replacements of the control.
@@ -248,21 +253,35 @@ export class DevControlsRegistry {
   }
 
   /** Calls the handler and records the run; never rejects. A time run first moves the clock (`move`) and calls the handler with the new time. */
-  async #execute(record: ControlRecord, argument: JsonValue | undefined, move?: () => string): Promise<DevControlRun> {
+  async #execute(record: ControlRecord, argument: JsonValue | undefined, move?: TimeMove): Promise<DevControlRun> {
     const { definition } = record;
     const id = definition.id;
+    const startSeq = ++this.#startSeq;
     const time = new Date(this.#now()).toISOString();
-    let entry: { -readonly [K in keyof DevControlRun]: DevControlRun[K] } = { seq: 0, id, time, ok: true };
+    let entry: { -readonly [K in keyof StartedRun]: StartedRun[K] } = { seq: 0, startSeq, id, time, ok: true };
     if (argument !== undefined) entry.input = argument;
+    let clockChanged = false;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
-      const handlerArgument = move ? move() : thaw(argument);
+      if (move?.time !== undefined) entry.resolvedTime = move.time;
+      if (move) {
+        const before = clockSetting(this.#devClock());
+        try {
+          const applied = move.move();
+          if (applied) entry.appliedTime = Object.freeze({ ...applied });
+        } finally {
+          // Read before the handler runs, so a change is this move's own; a clock override can throw after it made one.
+          clockChanged = clockSetting(this.#devClock()) !== before;
+        }
+      }
+      const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (STATEFUL_KINDS.has(definition.kind)) this.#commit(definition, argument!);
       const result = returned === undefined ? undefined : frozenJsonCopy(returned);
       if (result !== undefined) entry.result = result;
     } catch (error) {
       entry = { ...entry, ok: false, error: errorMessage(error) };
+      if (move) entry.clockChanged = clockChanged;
     }
     entry.seq = ++this.#seq;
     const frozen = Object.freeze(entry);
@@ -292,7 +311,7 @@ export class DevControlsRegistry {
    * a time (a string or milliseconds) sets it; `{ time?, frozen? }` sets the time and freezes or unfreezes it.
    * Throws `invalid_input` without changing anything for any other input.
    */
-  #timeMove(id: string, input: JsonValue | undefined): () => string {
+  #timeMove(id: string, input: JsonValue | undefined): TimeMove {
     const clock = this.#devClock();
     const invalid = (problem: string): never => {
       throw new DevControlError("invalid_input", `Iterbar dev control "${id}": ${problem}`);
@@ -305,11 +324,18 @@ export class DevControlsRegistry {
         return invalid(errorMessage(error));
       }
     };
-    const done = () => new Date(clock.now()).toISOString();
-    if (input === undefined) return () => (clock.reset(), done());
+    // The clock's own public methods make the move, so a clock another bundle or a subclass installed sees every call.
+    // A clock that can report the setting those calls applied lets the log keep it; an older shared one cannot, and
+    // the run keeps its original input.
+    const apply = (moves: () => void): DevControlRun["appliedTime"] | undefined => {
+      if (typeof clock[APPLY_CONTROL_TIME] === "function") return clock[APPLY_CONTROL_TIME](moves);
+      moves();
+      return undefined;
+    };
+    if (input === undefined) return { move: () => apply(() => clock.reset()) };
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
       const target = readTime(input as JsonValue);
-      return () => (clock.setTime(target), done());
+      return { time: target, move: () => apply(() => clock.setTime(target)) };
     }
     const keys = Object.keys(input);
     if (!keys.length || keys.some((key) => key !== "time" && key !== "frozen")) {
@@ -318,7 +344,7 @@ export class DevControlsRegistry {
     const { time, frozen } = input as { time?: JsonValue; frozen?: JsonValue };
     if (frozen !== undefined && typeof frozen !== "boolean") return invalid("frozen must be true or false");
     const target = time === undefined ? undefined : readTime(time);
-    return () => (clock.update({ time: target, frozen: frozen as boolean | undefined }), done());
+    return { time: target, move: () => apply(() => clock.update({ time: target, frozen: frozen as boolean | undefined })) };
   }
 
   /**
@@ -547,6 +573,19 @@ function takes(definition: ValidDefinition, value: unknown): boolean {
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */
 function thaw(value: JsonValue | undefined): JsonValue | undefined {
   return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
+}
+
+/**
+ * What a time run can change on the clock: the frozen time, or while it runs its offset from the real time. `undefined`
+ * for a clock whose state cannot be read, which must not stop the run.
+ */
+function clockSetting(clock: DevClock): string | undefined {
+  try {
+    const { time, offset, frozen } = clock.state();
+    return frozen ? `frozen:${time}` : `running:${offset}`;
+  } catch {
+    return undefined;
+  }
 }
 
 function errorMessage(error: unknown): string {

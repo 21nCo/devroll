@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { CapturedReview } from "@diffpanel/git";
+import { AssetStore } from "./assets/asset-store.js";
+import { MissingAssetError } from "./missing-assets.js";
 import { DiffpanelStore } from "./store.js";
+import { TINY_PNGS } from "./testing/tiny-pngs.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -622,5 +625,50 @@ describe("DiffpanelStore", () => {
       expect(maintainer.lastRecoveryReport?.removedOrphanRunIds).toContain("active-external-writer");
       await expect(access(orphan)).rejects.toThrow();
     } finally { maintainer.close(); }
+  });
+
+  it("refuses chapter visuals with missing refs and publishes once they are stored", async () => {
+    const home = await mkdtemp(join(tmpdir(), "diffpanel-chapter-assets-"));
+    temporaryDirectories.push(home);
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      const missingBefore = `sha256:${"c".repeat(64)}`;
+      const missingAfter = `sha256:${"d".repeat(64)}`;
+      const withVisuals = (before: string | null, after: string | null) => ({
+        ...generatedReview(receipt.runId),
+        chapters: [{
+          ...generatedReview(receipt.runId).chapters[0]!,
+          visuals: [{
+            type: "screenshots" as const,
+            id: "chapter-ui",
+            title: "Chapter screenshots",
+            for: { items: ["item-1"] },
+            shots: [{ id: "main", label: "Main", viewport: { width: 800, height: 600 }, before, after }],
+          }],
+        }],
+      });
+
+      const err = await store.publish(receipt.runId, withVisuals(missingBefore, missingAfter)).catch((error: unknown) => error);
+      expect(err).toBeInstanceOf(MissingAssetError);
+      expect(err).toMatchObject({
+        code: "asset_missing",
+        paths: ["$.chapters[0].visuals[0].shots[0].before", "$.chapters[0].visuals[0].shots[0].after"],
+      });
+      expect(store.listRuns(undefined, true).find((run) => run.runId === receipt.runId)?.status).toBe("prepared");
+
+      const assets = await AssetStore.open(home);
+      let beforeRef: string;
+      let afterRef: string;
+      try {
+        beforeRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+        afterRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
+      } finally {
+        assets.close();
+      }
+
+      const published = await store.publish(receipt.runId, withVisuals(beforeRef, afterRef));
+      expect(published.chapters[0]?.visuals?.[0]?.shots[0]).toMatchObject({ before: beforeRef, after: afterRef });
+    } finally { store.close(); }
   });
 });

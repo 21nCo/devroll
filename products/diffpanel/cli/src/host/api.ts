@@ -7,7 +7,7 @@ import { editorIds } from "diffpanel";
 import type { LinearOptions } from "../basis/linear-basis.js";
 import type { HostScanner } from "./editors.js";
 import { repositoryKey, reportRepositories } from "./repositories.js";
-import { isAutoArchiveDays, resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
+import { isAppearance, isAutoArchiveDays, resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
 
 export interface HostServices {
   scanner: HostScanner;
@@ -78,7 +78,7 @@ export async function handleHostRoute(route: HostRoute, { request, response, hea
       }
       case "update-settings": {
         const body = await readJson(request);
-        const { editor, roots, autoArchiveDays } = body;
+        const { editor, roots, autoArchiveDays, appearance } = body;
         if (editor !== undefined && editor !== null && !(editorIds as readonly unknown[]).includes(editor)) {
           throw invalidRequest("Unknown editor");
         }
@@ -88,10 +88,14 @@ export async function handleHostRoute(route: HostRoute, { request, response, hea
         if (autoArchiveDays !== undefined && !isAutoArchiveDays(autoArchiveDays)) {
           throw invalidRequest("autoArchiveDays must be 14, 30, 90 or null for never");
         }
+        if (appearance !== undefined && !isAppearance(appearance)) {
+          throw invalidRequest("appearance must be system, light or dark");
+        }
         const settings = await host.settings.patch({
           ...(editor !== undefined && { editor: editor as typeof editorIds[number] | null }),
           ...(roots !== undefined && { roots: roots as string[] }),
           ...(autoArchiveDays !== undefined && { autoArchiveDays }),
+          ...(appearance !== undefined && { appearance }),
         });
         return reply(settingsView(settings, resolveEditor(settings, await host.scanner.get())));
       }
