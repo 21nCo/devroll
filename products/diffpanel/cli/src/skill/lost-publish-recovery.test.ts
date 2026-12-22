@@ -208,7 +208,8 @@ describe("recovering a publish whose response was lost", () => {
     expect(skill).toMatch(/delivers `refresh_requested` events that arrived on hold/);
     expect(skill).toMatch(/use a neutral status line unless the request details are authorized for that place/);
     expect(skill).toMatch(/Only when step 3 of this list captured an initial cursor \(a first publish\), ask the owner to restate in the private channel any item they asked to refresh before then/);
-    expect(skill).toMatch(/A cursor you already held for a later revision replays every request after it, so do not ask for those again, and still handle any refresh request an earlier return already gave you/);
+    expect(skill).toMatch(/A cursor you already held for a later revision replays every request after it, so do not ask for those again, and still handle any refresh request from an earlier return that is still pending/);
+    expect(skill).toMatch(/do the same if step 3 captured one for a later revision because you held none/);
     expect(skill).toMatch(/keep the cursor you already hold, or do as for a first publish if you hold none/);
     expect(skill).toMatch(/returns as section 3 describes, including a `submitted` review/);
     expect(skill).toMatch(/If any pair differs, or the owner says the request does not match or does not confirm, hold every decision and refresh/);
