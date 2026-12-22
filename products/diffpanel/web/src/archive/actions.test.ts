@@ -217,6 +217,57 @@ describe("Archive and Restore on a review", () => {
     expect(client.unarchiveReview).toHaveBeenCalledWith("run-two");
   });
 
+  it.each([
+    ["review-one", "Archive", "archiveReview", "review-one"],
+    ["run-two", "Archive the Sample weekly series", "archiveSeries", "sample-weekly"],
+    ["review-two", "Restore", "unarchiveReview", "review-two"],
+  ] as const)("keeps a waiting change on %s, pressed with %s, when another review opens", async (id, name, method, sent) => {
+    const client = fakeClient();
+    let finish!: () => void;
+    client.archiveReview.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }));
+    const go = (reviewId: string) => {
+      history.pushState(null, "", `/r/${reviewId}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      return screen.findByRole("heading", { level: 1, name: library().find((entry) => entry.reviewId === reviewId)!.title });
+    };
+    open("/r/run-one", client);
+    await fireEvent.click(await (await bar()).findByRole("button", { name: "Archive" }));
+    await go(id);
+    const pressed = id === "review-two" ? within(banner()!) : await bar();
+    await fireEvent.click(pressed.getByRole("button", { name }));
+    await go("done-one");
+    client.archiveReview.mockClear();
+    finish();
+    await waitFor(() => expect(client[method]).toHaveBeenCalledTimes(1));
+    expect(client[method]).toHaveBeenCalledWith(sent);
+    const others = [client.archiveReview, client.unarchiveReview, client.archiveSeries].filter((call) => call !== client[method]);
+    for (const call of others) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("sends the change that was pressed when the list has moved on by its turn", async () => {
+    const client = fakeClient();
+    const apply = client.archiveSeries.getMockImplementation()!;
+    let finish!: () => void;
+    client.archiveSeries.mockImplementationOnce(async (id) => {
+      const covered = await apply(id);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return covered;
+    });
+    open("/r/run-one", client);
+    client.listReviews.mockResolvedValueOnce(library());
+    await fireEvent.click(await screen.findByRole("button", { name: "Archive the Sample weekly series" }));
+    history.pushState(null, "", "/r/run-two");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await screen.findByRole("heading", { level: 1, name: "Sample run two" });
+    await fireEvent.click((await bar()).getByRole("button", { name: "Archive" }));
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(banner()).toBeTruthy());
+    finish();
+    await waitFor(() => expect(client.archiveReview).toHaveBeenCalledWith("run-two"));
+    expect(client.unarchiveReview).not.toHaveBeenCalled();
+  });
+
   it("runs one archive or restore at a time for a review, from the header or the banner", async () => {
     const client = fakeClient();
     let finish!: () => void;

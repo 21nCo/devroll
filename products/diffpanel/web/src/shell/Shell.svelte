@@ -440,6 +440,10 @@
     });
   }
 
+  function restoreFromBanner(reviewId: string) {
+    return changeArchive(reviewId, false, async () => client.unarchiveReview?.(reviewId));
+  }
+
   /** An item was archived or restored: settles once the lists show it. */
   function archiveChanged() {
     archiveRevision += 1;
@@ -465,7 +469,10 @@
     unarchiveSeries: client.unarchiveSeries && ((seriesId: string) => inTurn(async () => (await client.unarchiveSeries?.(seriesId)) ?? { reviewIds: [] })),
   });
 
-  /** Archives or restores from a review's screen, and settles once the lists show it. */
+  /**
+   * Archives or restores from a review's screen, and settles once the lists show it. `change` can run after another
+   * review has opened, so it must hold the ID it was pressed for and not read what is on screen.
+   */
   async function changeArchive(reviewId: string, archive: boolean, change: () => Promise<void | { reviewIds: string[] }>) {
     if (archiving.has(reviewId)) return;
     archiving.add(reviewId);
@@ -797,7 +804,7 @@
               <ArchivedBanner archivedAt={activeSummary.archivedAt} archivedBy={activeSummary.archivedBy ?? "owner"}
                 doneAt={activeSummary.revision === shown.request.revision ? doneAt(activeSummary, shown) : null}
                 busy={archiving.has(activeSummary.reviewId)}
-                onrestore={() => changeArchive(shown.request.reviewId, false, async () => client.unarchiveReview?.(shown.request.reviewId))} />
+                onrestore={() => restoreFromBanner(shown.request.reviewId)} />
             {/key}
           {/if}
           <ReviewHeader review={shown} {stream} bind:barHeight>

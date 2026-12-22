@@ -31,12 +31,13 @@
     failure = null;
   });
 
-  async function run(change: Change) {
+  /** Changes the item the button named when it was pressed: the change can wait its turn while another review opens. */
+  async function run(send: (id: string) => ReturnType<Change>, id: string) {
     if (busy) return;
     const before = archived;
     failure = null;
     try {
-      await onrun(change);
+      await onrun(() => send(id));
     } catch (error) {
       // The list can show the change went through before its reply is lost.
       if (archived === before) failure = `Could not ${before ? "restore" : "archive"} it: ${error instanceof Error ? error.message : String(error)}`;
@@ -45,12 +46,12 @@
 </script>
 
 {#if toggle}
-  <button type="button" class="btn sm" class:ghost={!archived} data-archive-toggle data-archive-control aria-disabled={busy || undefined} onclick={() => run(() => toggle(summary.reviewId))}>
+  <button type="button" class="btn sm" class:ghost={!archived} data-archive-toggle data-archive-control aria-disabled={busy || undefined} onclick={() => run(toggle, summary.reviewId)}>
     <Icon name={archived ? "restore" : "archive"} size={13} /> {archived ? "Restore" : "Archive"}
   </button>
 {/if}
 {#if series && !archived && archiveSeries}
-  <button type="button" class="btn ghost sm series" data-archive-control aria-disabled={busy || undefined} onclick={() => run(() => archiveSeries(series.id))}>
+  <button type="button" class="btn ghost sm series" data-archive-control aria-disabled={busy || undefined} onclick={() => run(archiveSeries, series.id)}>
     <Icon name="loop" size={13} /> Archive the {series.title} series
   </button>
 {/if}
