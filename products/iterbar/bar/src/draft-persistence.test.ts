@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+import { SCHEMA_VERSION, type Feedback, type FeedbackDraft } from "@iterbar/core";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonConnection } from "./connection.js";
+import {
+  DraftStore, draftsStorageKey, MAX_DRAFT_AGE_MS, MAX_STORED_DRAFTS_LENGTH, RESTORED_SCREENSHOT_REASON, type StoredDraft,
+} from "./draft-persistence.js";
+import { mountIterbarBar, type IterbarBarElement } from "./element.js";
+
+const PROJECT = "/fake/project";
+const KEY = draftsStorageKey(PROJECT);
+const PAGE = "http://localhost:3000/";
+
+function stored(id: string, overrides: Partial<StoredDraft> = {}): StoredDraft {
+  return {
+    id, text: `Fake text of ${id}`, attemptId: `attempt-${id}`, evidence: false,
+    target: { selector: `#${id}`, textExcerpt: `Fake ${id}`, boundingBox: { x: 1, y: 2, width: 3, height: 4 }, sourceLocation: null },
+    pageUrl: PAGE, activeVariants: [{ slot: "fake-slot", variant: "fake-variant" }], ...overrides,
+  };
+}
+
+const entries = () => JSON.parse(localStorage.getItem(KEY) ?? "[]") as (StoredDraft & { createdAt: number })[];
+const storedIds = () => entries().map((entry) => entry.id);
+const seed = (...drafts: StoredDraft[]) => new DraftStore(PROJECT).save(drafts);
+const load = (limit = 100) => new DraftStore(PROJECT).load(limit);
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("DraftStore", () => {
+  it("gives back what was stored, in order, for its own project only", () => {
+    const drafts = [stored("b", { evidence: true }), stored("a", { target: null, activeVariants: [] })];
+    expect(seed(...drafts)).toBe(true);
+    expect(load()).toEqual(drafts);
+    expect(new DraftStore("/fake/other").load(100)).toEqual([]);
+    expect(new DraftStore(null).load(100)).toEqual([]);
+  });
+
+  it("writes nothing for a tray that was never used", () => {
+    seed();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("drops entries older than 7 days, counted from when the draft was first stored", () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const store = new DraftStore(PROJECT);
+    store.save([stored("a")]);
+    vi.advanceTimersByTime(MAX_DRAFT_AGE_MS / 2);
+    store.save([stored("a", { text: "Edited" }), stored("b")]);
+    vi.advanceTimersByTime(MAX_DRAFT_AGE_MS / 2);
+    expect(load().map((draft) => draft.text)).toEqual(["Edited", "Fake text of b"]);
+    vi.advanceTimersByTime(1);
+    expect(load().map((draft) => draft.id)).toEqual(["b"]);
+  });
+
+  it.each([
+    ["text that is not JSON", "{"],
+    ["a value that is not a list", '{"a":1}'],
+    ["null", "null"],
+    ["an oversized value", JSON.stringify([{ ...stored("a"), createdAt: Date.now(), pad: "x".repeat(MAX_STORED_DRAFTS_LENGTH) }])],
+  ])("ignores %s, and stores over it", (_name, value) => {
+    vi.spyOn(Storage.prototype, "getItem").mockReturnValueOnce(value).mockReturnValueOnce(value);
+    const store = new DraftStore(PROJECT);
+    expect(store.load(100)).toEqual([]);
+    expect(store.save([stored("b")])).toBe(true);
+    expect(storedIds()).toEqual(["b"]);
+  });
+
+  it("skips malformed entries and repeated ids, and keeps the rest", () => {
+    const at = { createdAt: Date.now() };
+    localStorage.setItem(KEY, JSON.stringify([
+      null, 1, {}, { ...stored("a"), ...at, text: "x".repeat(20_001) }, { ...stored("a"), ...at, text: " " },
+      { ...stored("a"), ...at, pageUrl: "file:///fake" }, { ...stored("a"), ...at, target: { selector: "" } },
+      { ...stored("a"), ...at, attemptId: undefined }, { ...stored("a"), ...at, id: "Not an id" }, { ...stored("a"), createdAt: "now" },
+      { ...stored("good"), ...at }, { ...stored("good"), ...at, text: "Repeated" },
+    ]));
+    expect(load()).toEqual([stored("good")]);
+  });
+
+  it("loads at most the given number and leaves the others stored", () => {
+    seed(stored("a"), stored("b"), stored("c"));
+    const store = new DraftStore(PROJECT);
+    expect(store.load(2).map((draft) => draft.id)).toEqual(["a", "b"]);
+    store.save([stored("b")]);
+    expect(storedIds()).toEqual(["b", "c"]);
+  });
+
+  it("keeps another tab's drafts and edits, and does not bring back one that tab sent", () => {
+    seed(stored("a"), stored("b"));
+    const [one, two] = [new DraftStore(PROJECT), new DraftStore(PROJECT)];
+    one.load(100);
+    two.load(100);
+    one.save([stored("b", { text: "Edited in one" }), stored("c")]);
+    two.save([stored("a"), stored("b"), stored("d")]);
+    expect(storedIds()).toEqual(["b", "c", "d"]);
+    expect(entries()[0]!.text).toBe("Edited in one");
+  });
+
+  it("stores the tray again after the page cleared its storage", () => {
+    const store = new DraftStore(PROJECT);
+    store.save([stored("a")]);
+    localStorage.clear();
+    store.save([stored("a"), stored("b")]);
+    expect(storedIds()).toEqual(["a", "b"]);
+  });
+
+  it("still removes a draft when there is no room for a new one, and stores that one once there is", () => {
+    const store = new DraftStore(PROJECT);
+    store.save([stored("a"), stored("b")]);
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (value.includes('"c"')) throw new DOMException("Fake quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    expect(store.save([stored("b"), stored("c")])).toBe(false);
+    expect(storedIds()).toEqual(["b"]);
+    full.mockRestore();
+    expect(store.save([stored("b"), stored("c")])).toBe(true);
+    expect(storedIds()).toEqual(["b", "c"]);
+  });
+
+  it("does without storage", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Fake refusal", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake refusal", "SecurityError");
+    });
+    const store = new DraftStore(PROJECT);
+    expect(store.load(100)).toEqual([]);
+    expect(store.save([stored("a")])).toBe(false);
+  });
+});
+
+describe("the bar's tray", () => {
+  let posts: { draft: FeedbackDraft; screenshot: Blob | null }[];
+  let fail: Error | null;
+
+  beforeAll(() => {
+    // jsdom lays nothing out, and has no CSS.escape (the ids here need no escaping).
+    (globalThis as { CSS?: unknown }).CSS ??= { escape: (value: string) => value };
+    Element.prototype.checkVisibility = () => true;
+    Element.prototype.scrollIntoView = () => {};
+  });
+
+  beforeEach(() => {
+    posts = [];
+    fail = null;
+    vi.spyOn(DaemonConnection.prototype, "start").mockImplementation(() => {});
+    vi.spyOn(DaemonConnection.prototype, "sendFeedback").mockImplementation(async (draft, screenshot) => {
+      if (fail) throw fail;
+      posts.push({ draft, screenshot });
+      const now = new Date().toISOString();
+      return {
+        ...draft, schemaVersion: SCHEMA_VERSION, id: `fake-${posts.length}`, status: "open", screenshot: null, evidence: null, replies: [],
+        createdAt: now, updatedAt: now,
+      } as unknown as Feedback;
+    });
+    document.body.innerHTML = '<button id="save">Save</button><p id="lead">Lead</p>';
+  });
+
+  /** Loads the bar as a page that was just (re)loaded does. */
+  function mount(project: string | null = PROJECT): IterbarBarElement {
+    document.querySelector("iterbar-bar")?.remove();
+    return mountIterbarBar({ project, daemonUrl: "http://127.0.0.1:4555", token: "0".repeat(64) });
+  }
+
+  const all = (bar: IterbarBarElement, selector: string) => [...bar.shadowRoot!.querySelectorAll<HTMLElement>(selector)];
+  const click = (bar: IterbarBarElement, selector: string) => all(bar, selector)[0]!.click();
+  const texts = (bar: IterbarBarElement) => all(bar, ".draft p.draft-text").map((element) => element.textContent);
+  const missing = (bar: IterbarBarElement) => all(bar, "[data-role=draft-missing]").map((element) => !element.hidden);
+
+  function add(bar: IterbarBarElement, id: string, text: string): void {
+    // Only the user's own (trusted) input picks, which jsdom cannot make: the picker's listener gets the click directly.
+    const listen = vi.spyOn(window, "addEventListener");
+    bar.commentMode = true;
+    const target = document.getElementById(id)!;
+    const event = {
+      type: "click", button: 0, isTrusted: true, target, composedPath: () => [target], preventDefault: () => {}, stopImmediatePropagation: () => {},
+    };
+    const onClick = listen.mock.calls.find(([type]) => type === "click")![1] as unknown as (event: object) => void;
+    listen.mockRestore();
+    onClick(event);
+    const box = all(bar, "[data-role=composer-text]")[0] as HTMLTextAreaElement;
+    box.value = text;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    bar.commentMode = false;
+  }
+
+  it("comes back in order with its text after a reload, edits included", () => {
+    const bar = mount();
+    add(bar, "save", "First");
+    add(bar, "lead", "Second");
+    click(bar, "[data-role=draft-edit]");
+    (all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement).value = "First, edited";
+    click(bar, "[data-role=draft-save]");
+
+    const reloaded = mount();
+    expect(texts(reloaded)).toEqual(["First, edited", "Second"]);
+    expect(reloaded.draftCount).toBe(2);
+    expect(missing(reloaded)).toEqual([false, false]);
+    expect(all(reloaded, "[data-role=draft-pin]")).toHaveLength(2);
+    expect(all(reloaded, "[data-role=drafts-empty]")[0]!.textContent).toContain("Drafts survive a page reload");
+  });
+
+  it("holds at most 100 restored drafts", () => {
+    seed(...Array.from({ length: 101 }, (_, index) => stored(`d${index}`)));
+    expect(mount().draftCount).toBe(100);
+  });
+
+  it("marks a draft whose element is gone, gives it no pin, and follows the element", async () => {
+    seed(stored("save"), stored("gone"), stored("lead", { pageUrl: `${PAGE}other` }));
+    const bar = mount();
+    // Gone from the page, and on another page.
+    expect(missing(bar)).toEqual([false, true, true]);
+    expect(all(bar, "[data-role=draft-missing]")[1]!.textContent).toBe("Element not found on this page");
+    expect(all(bar, "[data-role=draft-pin]")).toHaveLength(1);
+    // The app renders it later, and removes the other.
+    document.body.insertAdjacentHTML("beforeend", '<i id="gone">Late</i>');
+    document.getElementById("save")!.remove();
+    await vi.waitFor(() => expect(missing(bar)).toEqual([true, false, true]));
+  });
+
+  it("sends restored drafts, found or not, without a screenshot and with the reason, and forgets them", async () => {
+    seed(stored("save"), stored("gone"));
+    const bar = mount();
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+    expect(posts.map((post) => post.draft)).toMatchObject(["save", "gone"].map((id) => ({
+      text: `Fake text of ${id}`, attemptId: `attempt-${id}`, target: stored(id).target, pageUrl: PAGE,
+      activeVariants: stored(id).activeVariants, screenshotUnavailableReason: RESTORED_SCREENSHOT_REASON,
+    })));
+    expect(posts.map((post) => post.screenshot)).toEqual([null, null]);
+    expect(storedIds()).toEqual([]);
+    expect(mount().draftCount).toBe(0);
+  });
+
+  it("keeps a refused draft stored, and forgets a removed one", async () => {
+    seed(stored("save"), stored("lead"));
+    const bar = mount();
+    fail = new Error("Fake refusal");
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(all(bar, ".draft[data-state=failed]")).toHaveLength(2));
+    expect(storedIds()).toEqual(["save", "lead"]);
+    await vi.waitFor(() => expect((all(bar, "[data-role=draft-remove]")[0] as HTMLButtonElement).disabled).toBe(false));
+    click(bar, "[data-role=draft-remove]");
+    expect(storedIds()).toEqual(["lead"]);
+    expect(texts(mount())).toEqual(["Fake text of lead"]);
+  });
+
+  it("restores without evidence, as a new attempt, when the bar's evidence is off", () => {
+    seed(stored("save", { evidence: true }));
+    mount();
+    expect(entries()[0]).toMatchObject({ id: "save", evidence: false });
+    expect(entries()[0]!.attemptId).not.toBe("attempt-save");
+  });
+
+  it("restores the drafts of a project given later, and stores the tray with it", () => {
+    seed(stored("lead"));
+    const bar = mount(null);
+    add(bar, "save", "Before the project was known");
+    bar.project = PROJECT;
+    expect(texts(bar)).toEqual(["Fake text of lead", "Before the project was known"]);
+    expect(storedIds()).toHaveLength(2);
+    expect(new DraftStore(null).load(100)).toEqual([]);
+  });
+
+  it("ignores a corrupt stored value without an error", () => {
+    localStorage.setItem(KEY, "{corrupt");
+    const bar = mount();
+    expect(bar.draftCount).toBe(0);
+    add(bar, "save", "Works");
+    expect(storedIds()).toHaveLength(1);
+  });
+});

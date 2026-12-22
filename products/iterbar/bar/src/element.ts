@@ -9,6 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
+import { DraftStore, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -33,7 +34,7 @@ import { applyBarStyles } from "./theme.js";
 import { installCrosshair } from "./pick/crosshair.js";
 import { ElementPicker } from "./pick/picker.js";
 import { captureScreenshot, RenderSlot, type ScreenshotResult } from "./pick/screenshot.js";
-import { describeTarget, labelElement, readActiveVariants, type TargetLabel } from "./pick/target.js";
+import { describeTarget, labelElement, labelTarget, readActiveVariants, type TargetLabel } from "./pick/target.js";
 import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
@@ -258,7 +259,12 @@ interface Pick {
   readonly withdraw: AbortController;
 }
 
-/** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
+/** A draft's pick; `element` is `null` for a draft restored after a reload, which the pins find by its target. */
+interface DraftPick extends Omit<Pick, "element"> {
+  readonly element: Element | null;
+}
+
+/** A comment in the draft tray, kept until Send all and stored in the browser; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
   readonly id: string;
   /**
@@ -266,7 +272,7 @@ interface Draft extends BatchDraft {
    * arriving. An edit, or removing its evidence, makes a new attempt: the changed comment is filed, as a copy.
    */
   attemptId: string;
-  readonly pick: Pick;
+  readonly pick: DraftPick;
   text: string;
   state: DraftView["state"];
   error: string | null;
@@ -414,6 +420,8 @@ export class IterbarBarElement extends ElementBase {
    */
   #postingPick: Pick | null = null;
   #drafts: Draft[] = [];
+  /** Where the tray is stored; `null` until the bar is first in the document. */
+  #draftStore: DraftStore | null = null;
   /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
@@ -480,7 +488,7 @@ export class IterbarBarElement extends ElementBase {
       onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
       recentEvidence: () => pageEvidence().recentCount(),
       onEdit: (id, text) => this.#editDraft(id, text),
-      onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
+      onHighlight: (id) => this.#picker.mark(id === null ? null : this.#pins.draftElement(id)),
       onAgentHelp: () => this.#openPanel("agent", true),
     });
     this.#agentRuns = new AgentRuns({
@@ -566,6 +574,7 @@ export class IterbarBarElement extends ElementBase {
         this.#pendingPinReveal = { panel: "drafts", id: ids[0]! };
         this.#openPanel("drafts", false);
       },
+      onDraftElements: () => this.#refreshDraftEvidence(),
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
     this.#picker = new ElementPicker({
@@ -675,6 +684,7 @@ export class IterbarBarElement extends ElementBase {
       this.#state = readStoredState(this.#project);
       this.#threads.filter = this.#state.filter;
       this.#applyState();
+      this.#restoreDrafts();
     }
   }
 
@@ -727,6 +737,7 @@ export class IterbarBarElement extends ElementBase {
       if (draft.evidence) draft.attemptId = localId("attempt");
       draft.evidence = false;
     }
+    this.#saveDrafts();
     // In place: a draft being edited keeps its editor.
     this.#refreshDraftEvidence();
   }
@@ -823,6 +834,7 @@ export class IterbarBarElement extends ElementBase {
     this.#composer.evidence.resume();
     // The pins enter the top layer before the toolbar, so the toolbar and its sheet always paint over them.
     this.#pins.attach();
+    this.#restoreDrafts();
     this.#raise();
     if (this.#commentMode) {
       this.#picker.start();
@@ -1226,7 +1238,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /** Why a comment on `pick` cannot be sent, or `null` when it can. */
-  #sendProblem(pick: Pick): string | null {
+  #sendProblem(pick: DraftPick): string | null {
     if (!this.#connection) {
       return "Comments need the Iterbar daemon, and the bar has none. Start the dev server with the Iterbar plugin.";
     }
@@ -1288,7 +1300,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #feedbackDraft(
-    pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
+    pick: DraftPick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
     attemptId: string | null = null,
   ): FeedbackDraft {
@@ -1326,6 +1338,7 @@ export class IterbarBarElement extends ElementBase {
       id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
+    this.#saveDrafts();
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
     this.#closeComposer();
@@ -1336,11 +1349,61 @@ export class IterbarBarElement extends ElementBase {
     this.#announce(`Draft added. ${count} ${count === 1 ? "draft" : "drafts"} waiting; Send all is in the draft tray.`);
   }
 
+  /** Stores the tray as it is now. */
+  #saveDrafts(): void {
+    this.#draftStore?.save(this.#storedDrafts());
+  }
+
+  #storedDrafts(): StoredDraft[] {
+    return this.#drafts.map(({ id, text, attemptId, evidence, pick }) => ({
+      // A pick without a page URL never becomes a draft.
+      id, text, attemptId, evidence, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: pick.activeVariants,
+    }));
+  }
+
+  /**
+   * Adds the project's stored drafts to the tray, once for each project the bar is given: the ones a reload left behind.
+   * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
+   */
+  #restoreDrafts(): void {
+    const previous = this.#draftStore;
+    if (previous && previous.project === this.#project) return;
+    const store = new DraftStore(this.#project);
+    this.#draftStore = store;
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length).map((stored): Draft => ({
+      id: stored.id,
+      // Without its evidence a draft is a new attempt, as when evidence is turned off.
+      attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
+      pick: {
+        element: null,
+        target: stored.target,
+        label: labelTarget(stored.target) ?? { name: "Element", source: null, sourcePath: null, selector: null },
+        pageUrl: stored.pageUrl,
+        activeVariants: stored.activeVariants,
+        devState: undefined,
+        screenshot: Promise.resolve({ ok: false, reason: RESTORED_SCREENSHOT_REASON }),
+        withdraw: new AbortController(),
+      },
+      text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
+      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
+    }));
+    this.#drafts = [...restored, ...this.#drafts];
+    if (store.save(this.#storedDrafts())) previous?.save([]);
+    if (restored.length > 0) this.#renderDrafts();
+  }
+
+  /** `draft` was sent: it leaves the tray and storage. */
+  #draftSent(draft: Draft): void {
+    this.#drafts = this.#drafts.filter((each) => each !== draft);
+    this.#saveDrafts();
+  }
+
   #removeDraft(id: string): void {
     if (this.#sendingBatch) return;
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
     const [draft] = this.#drafts.splice(index, 1);
+    this.#saveDrafts();
     draft!.pick.withdraw.abort();
     if (draft!.batchId) {
       // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
@@ -1372,6 +1435,7 @@ export class IterbarBarElement extends ElementBase {
     draft.evidence = false;
     // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
     draft.attemptId = localId("attempt");
+    this.#saveDrafts();
     // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
     // the same draft's Remove.
     this.#refreshDraftEvidence();
@@ -1383,6 +1447,7 @@ export class IterbarBarElement extends ElementBase {
     if (!draft || this.#sendingBatch || text.trim().length === 0) return;
     if (text !== draft.text) draft.attemptId = localId("attempt");
     draft.text = text;
+    this.#saveDrafts();
     this.#renderDrafts();
     this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
   }
@@ -1432,7 +1497,7 @@ export class IterbarBarElement extends ElementBase {
     const seenSizes = new Map<string, number | undefined>(plan.records.map((record) => [record.id, record.batchSize]));
     // Sent before, and the store shows it took them: they leave the tray as sent.
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
-    for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
+    for (const { draft } of plan.stored) this.#draftSent(draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
     let size = postedSize(batch);
     /** A comment came back as filed in an earlier batch: the comments sent are not all in this one. */
@@ -1473,7 +1538,7 @@ export class IterbarBarElement extends ElementBase {
           split = true;
         }
         if (this.#connection === connection) this.#threads.merge(feedback);
-        this.#drafts = this.#drafts.filter((each) => each !== draft);
+        this.#draftSent(draft);
         sent += 1;
       } catch (error) {
         draft.state = "failed";
@@ -1496,7 +1561,7 @@ export class IterbarBarElement extends ElementBase {
             batch.stored.set(copy.id, draft.batchIndex!);
             seenSizes.set(copy.id, copy.batchSize);
             if (this.#connection === connection) connection.refresh();
-            this.#drafts = this.#drafts.filter((each) => each !== draft);
+            this.#draftSent(draft);
             sent += 1;
             continue;
           }
@@ -1618,6 +1683,7 @@ export class IterbarBarElement extends ElementBase {
   #draftViews(): DraftView[] {
     return this.#drafts.map((draft) => ({
       id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error, evidence: this.#draftEvidence(draft),
+      elementMissing: draft.pick.element === null && this.#pins.draftElement(draft.id) === null,
     }));
   }
 
@@ -1645,9 +1711,12 @@ export class IterbarBarElement extends ElementBase {
   #renderDrafts(keepFocus = false): void {
     const focused = this.#root.activeElement;
     const inPanel = keepFocus && focused !== null && this.#panel.contains(focused);
+    // Before the tray, which says which drafts have no element on the page.
+    this.#pins.updateDrafts(this.#drafts.map(({ id, pick }) => ({
+      id, element: pick.element, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: [...pick.activeVariants],
+    })));
     this.#tray.render(this.#draftViews(), this.#sendingBatch, this.#batchError);
     if (inPanel && !this.#panel.hidden && !this.#usableInPanel(this.#root.activeElement)) this.#panelClose.focus();
-    this.#pins.updateDrafts(this.#drafts.map((draft) => ({ id: draft.id, element: draft.pick.element })));
     this.#renderCounts();
     // The settings' Clear drafts follows the drafts and whether a batch is being sent.
     if (this.#state.panel === "settings") this.#renderSettings(false);

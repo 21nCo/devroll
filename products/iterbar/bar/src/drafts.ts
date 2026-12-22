@@ -13,6 +13,8 @@ export interface DraftView {
   readonly error: string | null;
   /** Its evidence attachment, or `null` once removed (or when it was made without one). */
   readonly evidence: DraftEvidenceView | null;
+  /** It was restored after a reload and its element is not on this page; it can still be sent. */
+  readonly elementMissing: boolean;
 }
 
 export interface DraftTrayOptions {
@@ -32,7 +34,7 @@ export interface DraftTrayOptions {
 }
 
 /**
- * The draft tray: comments picked and written but kept in the page until Send all posts them together as one batch.
+ * The draft tray: comments picked and written but kept in the browser until Send all posts them together as one batch.
  * Each draft can be edited or removed first, and shows its evidence, which can be removed too.
  */
 export class DraftTray {
@@ -40,7 +42,7 @@ export class DraftTray {
   readonly #options: DraftTrayOptions;
   readonly #list = h("ol", { class: "drafts", "aria-label": "Drafts", "data-role": "drafts" });
   readonly #empty = h("p", { class: "muted empty", "data-role": "drafts-empty" },
-    "No drafts. Press Comment, pick an element and choose Add draft. Drafts stay in this tab until you send them.");
+    "No drafts. Press Comment, pick an element and choose Add draft. Drafts survive a page reload: they stay in this browser until you send them, for up to 7 days.");
   readonly #error = h("p", { class: "composer-error", role: "alert", "data-role": "drafts-error", hidden: true });
   readonly #sendAll = h("button", { type: "button", class: "primary", "data-role": "drafts-send" }, "Send all");
   readonly #footer = h("div", { class: "drafts-footer", hidden: true }, h("div", { class: "composer-actions" }, h("span", { class: "spacer" }), this.#sendAll));
@@ -88,10 +90,11 @@ export class DraftTray {
   }
 
   /**
-   * Brings each shown draft's evidence up to date in place, with `drafts` when given (their evidence changed, the rest
-   * as rendered), so an open draft editor is never replaced: its line, and its Remove evidence button, which goes once
-   * the evidence has (focus on it moves to the same draft's Remove). While a draft's evidence window is not open yet,
-   * its count of recent events keeps being refreshed, as long as the tray is in the document.
+   * Brings each shown draft's evidence, and whether its element is missing, up to date in place, with `drafts` when
+   * given (those changed, the rest as rendered), so an open draft editor is never replaced: its lines, and its Remove
+   * evidence button, which goes once the evidence has (focus on it moves to the same draft's Remove). While a draft's
+   * evidence window is not open yet, its count of recent events keeps being refreshed, as long as the tray is in the
+   * document.
    */
   refreshEvidence(drafts?: readonly DraftView[]): void {
     if (drafts) {
@@ -101,6 +104,8 @@ export class DraftTray {
     const recent = this.#drafts.some((draft) => draft.evidence?.state === "pending") ? this.#options.recentEvidence() : 0;
     for (const draft of this.#drafts) {
       const row = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(draft.id)}"]`);
+      const missing = row?.querySelector<HTMLElement>("[data-role=draft-missing]");
+      if (missing) missing.hidden = !draft.elementMissing;
       const line = row?.querySelector<HTMLElement>("[data-role=draft-evidence]");
       if (line) line.textContent = draftEvidenceText(draft.evidence, recent);
       const removeEvidence = draft.evidence ? null : row?.querySelector<HTMLElement>("[data-role=draft-evidence-remove]");
@@ -152,7 +157,9 @@ export class DraftTray {
     const editing = this.#editing?.id === draft.id ? this.#editing : null;
     const row = h("li", { class: "draft", "data-draft-id": draft.id, "data-state": draft.state },
       h("span", { class: "draft-index", "aria-hidden": "true" }, String(index + 1)));
-    const body = h("div", { class: "draft-body" }, label);
+    const body = h("div", { class: "draft-body" }, label,
+      // Shown by refreshEvidence, which keeps it up to date.
+      h("p", { class: "draft-missing", "data-role": "draft-missing", hidden: true }, "Element not found on this page"));
     if (editing) {
       const area = h("textarea", {
         class: "composer-text", "data-role": "draft-text", rows: "3", maxlength: String(MAX_COMMENT_LENGTH),
