@@ -774,7 +774,7 @@ describe("review loading", () => {
 
   it("shows a list 404 as an error and treats an individual review 404 as missing", async () => {
     let available = false;
-    const client = createReviewClient(async (path) => available && path === "/api/reviews"
+    const client = createReviewClient(async (path) => available && path === "/api/reviews?includeArchived=true"
       ? Response.json([])
       : Response.json({ error: { message: "Not found" } }, { status: 404 }));
     render(Shell, { client, now: NOW });
