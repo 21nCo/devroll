@@ -182,5 +182,5 @@
   .thread p { white-space: pre-line; }
   .who { display: flex; align-items: center; gap: 4px; }
   .evidence { flex: 1; min-width: 0; }
-  footer { position: sticky; bottom: 0; z-index: 2; display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: 0 -10px 16px -12px rgba(15, 20, 30, .12); }
+  footer { position: sticky; bottom: 0; z-index: 2; display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); box-shadow: var(--dp-shadow-up); }
 </style>

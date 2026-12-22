@@ -31,14 +31,26 @@ function luminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
 }
 
-/** Contrast ratio of `fg` over `bg`; a translucent `fg` is composited on `bg` first. */
-export function contrast(tokens: TokenMap, fg: string, bg: string): number {
+function compositeRgb(tokens: TokenMap, fg: string, bg: string): { mixed: [number, number, number]; back: [number, number, number] } {
   const back = parseColour(value(tokens, bg));
   // The backdrop under a translucent background is not known here, so a pair may not use one.
   if (back.alpha !== 1) throw new Error(`Background ${bg} must be opaque to measure contrast`);
   const front = parseColour(value(tokens, fg));
   const mixed = front.rgb.map((x, i) => x * front.alpha + back.rgb[i]! * (1 - front.alpha)) as [number, number, number];
-  const [hi, lo] = [luminance(mixed), luminance(back.rgb)].sort((a, b) => b - a) as [number, number];
+  return { mixed, back: back.rgb };
+}
+
+/** Composites `fg` (opaque or translucent) over opaque `bg`, returning an opaque `rgb(...)` colour. */
+export function composite(tokens: TokenMap, fg: string, bg: string): string {
+  const { mixed } = compositeRgb(tokens, fg, bg);
+  const channels = mixed.map((v) => (Math.max(0, Math.min(255, v)) || 0).toFixed(6));
+  return `rgb(${channels[0]} ${channels[1]} ${channels[2]})`;
+}
+
+/** Contrast ratio of `fg` over `bg`; a translucent `fg` is composited on `bg` first. */
+export function contrast(tokens: TokenMap, fg: string, bg: string): number {
+  const { mixed, back } = compositeRgb(tokens, fg, bg);
+  const [hi, lo] = [luminance(mixed), luminance(back)].sort((a, b) => b - a) as [number, number];
   const ratio = (hi + 0.05) / (lo + 0.05);
   if (!Number.isFinite(ratio)) throw new Error(`Cannot measure ${fg} on ${bg}`);
   return ratio;
