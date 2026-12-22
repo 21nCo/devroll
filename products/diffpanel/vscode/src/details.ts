@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { Chapter } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
+import { screenshotLibrary, screenshotUris } from "./screenshot-assets.js";
 
 export interface DetailsSelection {
   run: StoredRun;
@@ -10,6 +11,7 @@ export interface DetailsSelection {
 export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
+  private library: string | undefined;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -19,10 +21,8 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist")],
-    };
+    this.library = undefined;
+    this.allowLibrary(view.webview);
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string }) => {
       if (message.type === "openDiagram" && typeof message.runId === "string" && message.runId === this.selection?.run.summary.runId
@@ -47,7 +47,29 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   private pushSelection(): void {
     if (!this.view) return;
-    void this.view.webview.postMessage({ type: "selection", payload: this.selection ?? null });
+    const { webview } = this.view;
+    const library = this.allowLibrary(webview);
+    const images = this.selection ? screenshotUris(webview, library, this.selection.run) : {};
+    void webview.postMessage({ type: "selection", payload: this.selection ?? null, images });
+  }
+
+  /**
+   * Lets the webview load files from the extension's `dist` and the image library, and nothing else. The options are
+   * set again only when the library moved (the `diffpanel.home` setting changed), because setting them reloads the page.
+   */
+  private allowLibrary(webview: vscode.Webview): string {
+    const library = screenshotLibrary(
+      vscode.workspace.getConfiguration("diffpanel").get<string>("home", ""),
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.extensionUri.fsPath,
+    );
+    if (library !== this.library) {
+      this.library = library;
+      webview.options = {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist"), vscode.Uri.file(library)],
+      };
+    }
+    return library;
   }
 
   private html(webview: vscode.Webview): string {
@@ -59,7 +81,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
         <head>
           <meta charset="UTF-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
           <link rel="stylesheet" href="${style}" />
           <title>Diffpanel Review Details</title>
         </head>
