@@ -1,0 +1,124 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Appearance } from "../theme/appearance";
+import { createHostClient, type HostClient } from "./api";
+import { AppearanceSetting } from "./appearance.svelte";
+import { HostSession } from "./session.svelte";
+import Settings from "./Settings.svelte";
+
+const theme = () => document.documentElement.dataset.theme;
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  delete document.documentElement.dataset.theme;
+  // jsdom has no modal dialogs.
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+});
+afterEach(cleanup);
+
+describe("the appearance setting", () => {
+  it("reads and saves through the host settings API", async () => {
+    let saved = "dark";
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") saved = (JSON.parse(String(init.body)) as { appearance: string }).appearance;
+      return Response.json({ editor: null, appearance: saved });
+    });
+    const setting = new AppearanceSetting(createHostClient(fetcher as unknown as typeof fetch));
+    await setting.refresh();
+    expect(setting.value).toBe("dark");
+    expect(theme()).toBe("dark");
+    await setting.set("light");
+    expect(fetcher).toHaveBeenLastCalledWith("/api/settings", expect.objectContaining({ method: "PUT", body: '{"appearance":"light"}' }));
+    expect(theme()).toBe("light");
+    // An unknown stored value reads as system.
+    saved = "sepia";
+    await setting.refresh();
+    expect(setting.value).toBe("system");
+  });
+
+  it("does not let an older read undo a newer choice", async () => {
+    const read = deferred<Appearance>();
+    const setting = new AppearanceSetting({ getAppearance: () => read.promise, setAppearance: async (value) => value });
+    const refreshing = setting.refresh();
+    await setting.set("dark");
+    read.resolve("light");
+    await refreshing;
+    expect(setting.value).toBe("dark");
+    expect(theme()).toBe("dark");
+  });
+
+  it("saves one choice at a time and ends on the last one", async () => {
+    const first = deferred<Appearance>();
+    const setAppearance = vi.fn<NonNullable<HostClient["setAppearance"]>>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (value) => value);
+    const setting = new AppearanceSetting({ getAppearance: async () => "system", setAppearance });
+    const saving = setting.set("dark");
+    void setting.set("system");
+    void setting.set("light");
+    expect(theme()).toBe("light");
+    expect(setAppearance).toHaveBeenCalledTimes(1);
+    first.reject(new Error("offline"));
+    await saving;
+    expect(setAppearance.mock.calls).toEqual([["dark"], ["light"]]);
+    expect(setting.value).toBe("light");
+    expect(setting.error).toBeNull();
+  });
+
+  it("returns to the saved appearance and says so when a save fails", async () => {
+    const setting = new AppearanceSetting({
+      getAppearance: async () => "light",
+      setAppearance: async () => { throw new Error("disk full"); },
+    });
+    await setting.refresh();
+    await setting.set("dark");
+    expect(setting.value).toBe("light");
+    expect(theme()).toBe("light");
+    expect(setting.error).toBe("Could not save the appearance. disk full");
+  });
+
+  it("keeps the choice when the host saved it but the reply was lost", async () => {
+    let saved: Appearance = "light";
+    const setting = new AppearanceSetting({
+      getAppearance: async () => saved,
+      setAppearance: async (value) => { saved = value; throw new Error("connection reset"); },
+    });
+    await setting.set("dark");
+    expect(setting.value).toBe("dark");
+    expect(theme()).toBe("dark");
+  });
+});
+
+describe("the Appearance control in Settings", () => {
+  const client = (extra: Partial<HostClient>): HostClient => ({
+    getHost: () => new Promise(() => undefined),
+    getSettings: async () => ({ editor: null }),
+    rescan: () => new Promise(() => undefined),
+    setEditor: async (editor) => ({ editor }),
+    getRepositories: async () => ({ repositories: [] }),
+    ...extra,
+  });
+
+  it("offers System, Light and Dark, and applies and saves the one picked", async () => {
+    const setAppearance = vi.fn(async (value: Appearance) => value);
+    const session = new HostSession(client({ getAppearance: async () => "system", setAppearance }));
+    render(Settings, { session, onclose: () => undefined });
+    const radio = (name: string) => screen.getByRole<HTMLInputElement>("radio", { name, hidden: true });
+    expect(["System", "Light", "Dark"].map((name) => radio(name).checked)).toEqual([true, false, false]);
+    await fireEvent.click(radio("Dark"));
+    expect(theme()).toBe("dark");
+    expect(setAppearance).toHaveBeenCalledWith("dark");
+    await waitFor(() => expect(["System", "Light", "Dark"].map((name) => radio(name).checked)).toEqual([false, false, true]));
+  });
+
+  it("is left out when the host does not keep the appearance", () => {
+    render(Settings, { session: new HostSession(client({})), onclose: () => undefined });
+    expect(screen.queryByRole("radiogroup", { name: "Appearance", hidden: true })).toBeNull();
+  });
+});

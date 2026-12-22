@@ -462,6 +462,26 @@ describe("Diffpanel review HTTP contract", () => {
     expect((await call("/api/settings", {}, false)).status).toBe(401);
   });
 
+  it("saves the appearance across a daemon restart, defaults to system and refuses an unknown value", async () => {
+    const put = (body: unknown) => call("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const appearance = async () => ((await (await call("/api/settings")).json()) as { appearance: string }).appearance;
+    expect(await appearance()).toBe("system");
+    for (const value of ["light", "system", "dark"]) {
+      const saved = await put({ appearance: value });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ appearance: value });
+      expect(await appearance()).toBe(value);
+    }
+    for (const value of ["sepia", "Dark", "", null, 1, {}]) {
+      expect((await put({ appearance: value })).status, JSON.stringify(value)).toBe(400);
+    }
+    // Other settings leave it alone.
+    expect((await put({ editor: null })).status).toBe(200);
+    await daemon.close();
+    await startOnEphemeralPort();
+    expect(await appearance()).toBe("dark");
+  });
+
   it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));

@@ -1,5 +1,6 @@
 import type { EditorId, HostInfo } from "diffpanel";
 import { apiFailure } from "../lib/api";
+import { readAppearance, type Appearance } from "../theme/appearance";
 
 export interface RepositoryFolder {
   repository: string;
@@ -16,6 +17,9 @@ export interface HostClient {
   getSettings(): Promise<EditorSettings>;
   rescan(): Promise<HostInfo>;
   setEditor(editor: EditorId): Promise<EditorSettings>;
+  /** Both absent when the host does not keep the appearance, in which case Settings leaves it out. */
+  getAppearance?(): Promise<Appearance>;
+  setAppearance?(appearance: Appearance): Promise<Appearance>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
   /** Absent when the host cannot change checkouts, in which case Settings only lists them. */
   setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
@@ -30,11 +34,15 @@ export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(
     return await response.json() as T;
   }
 
+  const appearanceOf = (settings: { appearance?: unknown }) => readAppearance(settings.appearance);
+
   return {
     getHost: () => request("/api/host"),
     getSettings: () => request("/api/settings"),
     rescan: () => request("/api/host/rescan", "POST"),
     setEditor: (editor) => request("/api/settings", "PUT", { editor }),
+    getAppearance: async () => appearanceOf(await request("/api/settings")),
+    setAppearance: async (appearance) => appearanceOf(await request("/api/settings", "PUT", { appearance })),
     getRepositories: () => request("/api/repositories"),
     setFolder: (repository, folder) => request("/api/repositories/folder", "PUT", { repository, folder }),
   };

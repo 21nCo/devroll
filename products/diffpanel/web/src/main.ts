@@ -4,6 +4,7 @@ import { mount } from "svelte";
 import { createReviewClient } from "./lib/api";
 import { createHostClient } from "./settings/api";
 import type { EditorBridge } from "./open-in/model";
+import { followSystem } from "./theme/appearance";
 import Shell from "./shell/Shell.svelte";
 
 declare global {
@@ -13,6 +14,7 @@ declare global {
   }
 }
 
+followSystem();
 mount(Shell, {
   target: document.getElementById("app")!,
   props: { client: createReviewClient(), hostClient: createHostClient(), editorBridge: window.diffpanelEditorBridge },
