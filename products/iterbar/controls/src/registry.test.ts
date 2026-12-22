@@ -8,6 +8,7 @@ import {
   installControlsApi,
   MAX_DEV_CONTROLS,
   registerDevControl,
+  type DevControlRun,
   type DevControlsApi,
   type DevControlsSnapshot,
   type JsonValue,
@@ -108,7 +109,7 @@ describe("running controls", () => {
 
     expect(handler).toHaveBeenCalledWith({ title: "Test ask" });
     expect(entry).toEqual({
-      seq: 1, id: "inbox.add", input: { title: "Test ask" }, time: new Date(FIXED_TIME).toISOString(),
+      seq: 1, startSeq: 1, id: "inbox.add", input: { title: "Test ask" }, time: new Date(FIXED_TIME).toISOString(),
       ok: true, result: { added: { title: "Test ask" } },
     });
     expect(api.log()).toEqual([entry]);
@@ -119,7 +120,7 @@ describe("running controls", () => {
     const { registry, api } = setup();
     registry.register({ id: "slow", label: "Slow", kind: "action" }, async () => new Map());
     const entry = await api.run("slow");
-    expect(entry).toEqual({ seq: 1, id: "slow", time: new Date(FIXED_TIME).toISOString(), ok: true });
+    expect(entry).toEqual({ seq: 1, startSeq: 1, id: "slow", time: new Date(FIXED_TIME).toISOString(), ok: true });
   });
 
   it("chooses a select option", async () => {
@@ -357,6 +358,23 @@ describe("the page API", () => {
     delete holder[Symbol.for("iterbar.variants.registry.v1")];
   });
 
+  it("reuses a shared registry that has no start-order metadata", async () => {
+    const entry: DevControlRun = {
+      id: "seed", seq: 1, time: new Date(FIXED_TIME).toISOString(), ok: true,
+    };
+    const run = async () => entry;
+    const legacy = {
+      register: vi.fn(),
+      run,
+      subscribe: vi.fn(),
+      api: { ...setup().api, run, log: () => [entry] },
+    };
+    Object.defineProperty(globalThis, Symbol.for("iterbar.controls.registry.v1"), { value: legacy, configurable: true });
+    const shared = getDevControlsRegistry();
+    expect(shared).toBe(legacy);
+    expect(await shared.api.run("seed")).toEqual(entry);
+  });
+
   it("installs the shared registry as window.__ITERBAR__.controls beside the variants page API", async () => {
     const unregister = registerDevControl({ id: "act", label: "Act", kind: "action" }, () => "done");
     const pageApi = readPageApi(window);
@@ -433,7 +451,7 @@ describe("round trips that must not lose or change state", () => {
     expect(() => {
       (entry.result as { count: number }).count = 0;
     }).toThrow(TypeError);
-    expect(api.log()[0]).toEqual({ seq: 1, id: "act", input: { items: [] }, time: new Date(FIXED_TIME).toISOString(), ok: true, result: { count: 1 } });
+    expect(api.log()[0]).toEqual({ seq: 1, startSeq: 1, id: "act", input: { items: [] }, time: new Date(FIXED_TIME).toISOString(), ok: true, result: { count: 1 } });
   });
 
   it("does not call toJSON: a value with one is checked as it is", async () => {
@@ -546,7 +564,7 @@ describe("hardening", () => {
     registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () =>
       Object.defineProperty({}, "x", { enumerable: true, get: () => { throw new Error("getter ran"); } }));
     const entry = await api.run("offline");
-    expect(entry).toEqual({ seq: 1, id: "offline", input: true, time: new Date(FIXED_TIME).toISOString(), ok: true });
+    expect(entry).toEqual({ seq: 1, startSeq: 1, id: "offline", input: true, time: new Date(FIXED_TIME).toISOString(), ok: true });
     expect(api.state("offline")).toBe(true);
   });
 

@@ -181,7 +181,8 @@ function ignoreMissing(error: NodeJS.ErrnoException): undefined {
   throw error;
 }
 
-function describeFailure(error: unknown): FailedFile["error"] {
+/** The `error` of a refused file, as `assets add --json` prints it. */
+export function describeFailure(error: unknown): FailedFile["error"] {
   if (error instanceof AssetError) return { code: error.code, message: error.message, ...(error.limit && { limit: error.limit }) };
   const code = (error as NodeJS.ErrnoException).code;
   return { code: typeof code === "string" ? code : "error", message: error instanceof Error ? error.message : String(error) };

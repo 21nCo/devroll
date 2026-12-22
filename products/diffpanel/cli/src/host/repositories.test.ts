@@ -197,6 +197,20 @@ describe("repository folders and settings", () => {
     expect((await store.read()).autoArchiveDays).toBeNull();
   });
 
+  it("keeps the appearance: System by default, an unknown value refused on save and read as System", async () => {
+    const store = new SettingsStore(root);
+    expect((await store.read()).appearance).toBe("system");
+    await store.patch({ appearance: "dark" });
+    await store.patch({ editor: null });
+    expect((await store.read()).appearance).toBe("dark");
+    for (const bad of ["sepia", "", null, true]) {
+      expect(() => store.patch({ appearance: bad as never })).toThrow(SettingsError);
+    }
+    expect((await store.read()).appearance).toBe("dark");
+    await writeFile(store.path, JSON.stringify({ appearance: "sepia" }));
+    expect((await store.read()).appearance).toBe("system");
+  });
+
   it("falls back to the first detected editor when the saved one disappears", () => {
     const detected = (...ids: string[]) => ({ editors: ids.map((id) => ({ id })) }) as never;
     const saved = { ...emptySettings(), editor: "zed" as const };

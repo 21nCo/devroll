@@ -129,11 +129,29 @@ export interface DevControlInfo {
 
 /** One entry of the action log. */
 export interface DevControlRun {
-  /** Increases by one with each run on the page. */
+  /** Increases by one as each run finishes on the page. */
   readonly seq: number;
+  /** Increases by one as each handler run starts on the page. Older shared registries omit it. */
+  readonly startSeq?: number;
   readonly id: string;
-  /** The value the handler was called with: the run's input, or for a toggle run without input the flipped setting. */
+  /** The run's input, or for a toggle run without input the flipped setting. */
   readonly input?: JsonValue;
+  /**
+   * On a time run, the absolute clock setting the run applied before its handler ran. It is empty when the run left
+   * nothing for a replay to repeat as a time (a reset, or a freeze or unfreeze that changed nothing). Absent on other
+   * runs, and on time runs made through an older shared clock.
+   */
+  readonly appliedTime?: { readonly time?: number; readonly frozen?: boolean };
+  /**
+   * On a time run given a time, that time resolved to milliseconds since the epoch, as the run passed it to the clock
+   * (before a clock override could change it). Absent on other runs.
+   */
+  readonly resolvedTime?: number;
+  /**
+   * On a failed time run, whether its move changed the clock's setting before the handler ran. It says nothing about
+   * changes the handler made itself. Absent on other runs, and on runs from an older registry.
+   */
+  readonly clockChanged?: boolean;
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time: string;
   readonly ok: boolean;

@@ -25,7 +25,7 @@
   .panel { display: grid; gap: 7px; align-content: start; padding: 11px 13px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-surface); min-width: 0; }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 9px; align-items: start; color: var(--dp-fg); }
-  .box { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--dp-border-strong); background: var(--dp-card); color: #fff; }
+  .box { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--dp-border-strong); background: var(--dp-card); color: var(--dp-on-fill); }
   .done .box { background: var(--dp-ok); border-color: var(--dp-ok); }
   .done .text { color: var(--dp-muted); }
   .text { min-width: 0; overflow-wrap: anywhere; }

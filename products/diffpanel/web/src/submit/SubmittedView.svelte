@@ -45,11 +45,11 @@
 </section>
 
 <style>
-  .done { display: grid; gap: 10px; margin: 14px 20px; padding: 12px 14px; border: 1px solid hsl(151 40% 80%); border-radius: var(--dp-radius); background: var(--dp-ok-soft); }
+  .done { display: grid; gap: 10px; margin: 14px 20px; padding: 12px 14px; border: 1px solid var(--dp-ok-border); border-radius: var(--dp-radius); background: var(--dp-ok-soft); }
   .top { align-items: flex-start; flex-wrap: wrap; }
   .grow { display: grid; gap: 3px; }
   h2 { font-size: var(--dp-text); color: var(--dp-ok-text); }
-  .tick { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--dp-ok); color: #fff; flex: none; }
+  .tick { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--dp-ok); color: var(--dp-on-fill); flex: none; }
   ul { list-style: none; margin: 0; padding: 0; }
   .groups { display: grid; gap: 8px; }
   .head { font-size: var(--dp-text-sm); }
