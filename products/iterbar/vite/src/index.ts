@@ -84,8 +84,9 @@ function withBase(base: string, path: string): string {
  * The bar decides through its optional `holdReload(): boolean`: `true` says it is busy and has taken over the held
  * reload, which only the user starts from there. A bar without the method, any other answer, or a failure reloads.
  *
- * Nothing can stop a reload once it is let go: Vite keeps its timer to itself. The bar is not asked about another one
- * while that reload is on its way, so it never says it holds a reload that then happens.
+ * Once the bar holds a reload, one that was let go before must not happen either, wherever it has got to. While Vite's
+ * timer still runs, the browser's `navigate` event asks the bar again as the reload starts and can cancel it. After
+ * that, `window.stop()` ends the page load in flight. Nothing here guesses whether or when a reload will happen.
  */
 function reloadHold(base: string): string {
   return `// A changed .html file reloads only the pages it serves; Vite's client makes the same check after its listeners.
@@ -106,24 +107,48 @@ function hideHeldReloads() {
   }, { capture: true });
 }
 
-// How long a reload that was let go counts as on its way: Vite's 20 ms timer, then the wait for the new page. It ends
-// because the page can stay after all, when another listener or the browser's "Leave site?" prompt cancels the reload.
-const LEAVING_MS = 1000;
+// The delay of the timer Vite's client reloads on.
+const VITE_RELOAD_MS = 20;
 
 function holdReloads(hot, bar) {
-  let leaving;
-  hot.on("vite:beforeFullReload", (payload) => {
-    if (!reloadsThisPage(payload.path)) return;
-    let holds = false;
+  const navigation = window.navigation;
+  let letGo = false; // Vite may still start a reload that was let go.
+  let leaving = false; // A reload has started. It may have ended since: the page can cancel it, which costs one stop().
+  let settling; // Set just after a hold, while a timer Vite started before it can still fire.
+
+  function holds() {
     try {
       // A bar the page removed cannot offer the reload, and one without a dev server has none to hold.
-      holds = leaving === undefined && bar.isConnected && Boolean(bar.devServer) && bar.holdReload?.() === true;
+      if (!bar.isConnected || !bar.devServer || bar.holdReload?.() !== true) return false;
     } catch (error) {
       console.warn("[iterbar] The bar could not hold a reload", error);
+      return false;
     }
-    if (holds) throw held;
-    clearTimeout(leaving);
-    leaving = setTimeout(() => { leaving = undefined; }, LEAVING_MS);
+    if (leaving) window.stop();
+    letGo = leaving = false;
+    clearTimeout(settling);
+    // Vite handles one message at a time, so its timer started before this equally long one and fires first.
+    settling = setTimeout(() => { settling = undefined; }, VITE_RELOAD_MS);
+    return true;
+  }
+
+  hot.on("vite:beforeFullReload", (payload) => {
+    if (!reloadsThisPage(payload.path)) return;
+    // A browser without the Navigation API cannot cancel the reload already let go, so the bar is not asked to hold.
+    if (!navigation && letGo) return;
+    if (holds()) throw held;
+    letGo = true;
+  });
+
+  // Fires for a reload a script starts, not for the browser's own reload button.
+  navigation?.addEventListener("navigate", (event) => {
+    if (event.navigationType !== "reload") return;
+    if (settling !== undefined || (letGo && holds())) {
+      event.preventDefault();
+      return;
+    }
+    letGo = false;
+    leaving = true;
   });
 }
 `;
