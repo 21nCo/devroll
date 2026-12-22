@@ -173,13 +173,14 @@
   }
   .act:hover:not(:disabled) { border-color: var(--k); background: var(--k-soft); }
   .act.rec { border-color: var(--k); }
-  /* The text tone of each kind keeps white labels at 4.5:1 or better. */
-  .act.chosen, .act.chosen:hover:not(:disabled) { background: var(--k-text); border-color: var(--k-text); color: #fff; }
+  /* The text tone of each kind fills the button, so the on-fill label keeps 4.5:1 or better. */
+  .act.chosen, .act.chosen:hover:not(:disabled) { background: var(--k-text); border-color: var(--k-text); color: var(--dp-on-fill); }
   .act[aria-disabled="true"] { cursor: progress; }
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
-  .chosen .recmark { background: rgb(0 0 0 / .2); color: #fff; }
+  /* The kind's own fill, 20% darker: what a 20% black wash gives. */
+  .chosen .recmark { background: rgb(from var(--k-text) calc(r * .8) calc(g * .8) calc(b * .8)); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }
   .outcome { color: var(--dp-fg); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
