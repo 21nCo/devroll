@@ -1,6 +1,7 @@
 import type { EditorId, HostInfo } from "diffpanel";
 import { ApiError } from "../lib/api";
 import type { HostClient, RepositoryFolder } from "./api";
+import { AppearanceSetting } from "./appearance.svelte";
 
 /** Collapses repeated slashes and dot segments the way the daemon stores an absolute folder. */
 function normalizedFolder(folder: string) {
@@ -25,6 +26,7 @@ export class HostSession {
   folderError = $state<string | null>(null);
   /** True from the moment a folder save starts until it is resolved, including a reconciliation after a lost reply. */
   folderSaving = $state(false);
+  readonly appearance: AppearanceSetting;
 
   #editorActionError = $state<string | null>(null);
   #editorReadError = $state<string | null>(null);
@@ -39,7 +41,9 @@ export class HostSession {
   #folderVersion = 0;
 
   /** `onFolderChanged` runs once the daemon may have committed a new checkout, so open reviews check their basis again. */
-  constructor(private readonly client: HostClient, private readonly onFolderChanged: () => void = () => undefined) {}
+  constructor(private readonly client: HostClient, private readonly onFolderChanged: () => void = () => undefined) {
+    this.appearance = new AppearanceSetting(client);
+  }
 
   get canSetFolder() {
     return this.client.setFolder !== undefined;

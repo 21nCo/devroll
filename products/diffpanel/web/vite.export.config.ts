@@ -11,6 +11,8 @@ export default defineConfig({
     ssr: "src/export/render.ts",
     outDir: "dist/export",
     emptyOutDir: true,
+    // public/ belongs to the app only.
+    copyPublicDir: false,
     target: "node22",
     rollupOptions: {
       output: { entryFileNames: "render.js" },
