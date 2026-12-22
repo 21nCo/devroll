@@ -62,6 +62,10 @@ test("GitHub reporting a Depot failure is told apart from a failure on GitHub's 
   assert(!reportsDepot({ conclusion: "failure", labels: ["macos-latest"] }));
   assert(!reportsDepot({ conclusion: "cancelled", labels: ["ubuntu-latest"] }));
   assert(!reportsDepot(undefined));
+  const job = { conclusion: "failure", labels: ["ubuntu-latest"], started_at: "2026-12-23T01:00:00Z" };
+  assert(reportsDepot(job, { status: "failed", created_at: "2026-12-23T00:50:00Z" }));
+  assert(!reportsDepot(job, { status: "failed", created_at: "2026-12-23T01:10:00Z" })); // newer, still to be reported
+  assert(!reportsDepot(job, { status: "running", created_at: "2026-12-23T01:10:00Z" }));
 });
 
 test("only an open, up-to-date pull request from this repository qualifies", () => {

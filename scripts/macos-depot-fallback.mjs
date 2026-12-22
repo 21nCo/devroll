@@ -81,8 +81,12 @@ export function pullRequestProblem(pr, behind) {
   return null;
 }
 
-/** Whether GitHub's macOS job failed only because it reported a failed Depot run: it then ran on Ubuntu. */
-export const reportsDepot = (job) => job?.conclusion === "failure" && job.labels.includes("ubuntu-latest");
+/**
+ * Whether GitHub's macOS job failed only because it reported a failed Depot run: it then ran on Ubuntu. With `depot`,
+ * whether that run is the one it reported, not a newer one still to be reported.
+ */
+export const reportsDepot = (job, depot) => job?.conclusion === "failure" && job.labels.includes("ubuntu-latest") &&
+  (!depot || depot.status === "failed" && Date.parse(depot.created_at) < Date.parse(job.started_at));
 
 /** Why GitHub's macOS job doesn't call for the fallback, or null. */
 export function jobProblem(job, annotations) {
@@ -125,7 +129,7 @@ function readBudget(now = Date.now()) {
   const file = process.env.DEPOT_USAGE_TOKEN_FILE ?? join(homedir(), ".config/remote-check/depot-usage-token");
   const env = { ...process.env, DEPOT_TOKEN: readFileSync(file, "utf8").trim() };
   // The runs come first: one that ends between the reads is then counted twice, never missed.
-  const listed = depotRuns().filter((run) => run.created_at >= new Date(now).toISOString().slice(0, 7))
+  const listed = depotRuns().filter((run) => ACTIVE(run) || run.created_at >= new Date(now).toISOString().slice(0, 7))
     .map((run) => ({ ...run, attempts: attemptsOf(run) }));
   if (!call("depot", ["org", "list"], env).stdout.includes(`${DEPOT_ORGANIZATION},`)) {
     throw new Error("the Depot usage token can't be read as one of this organization");
@@ -157,10 +161,10 @@ async function main(args) {
   const forCommit = () => depotRuns("--sha", head).filter((entry) => entry.head_sha === head && entry.trigger === "workflow_dispatch")
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   let [depot] = forCommit();
-  const again = flags.has("--again") && depot?.status === "failed";
-  if (reportsDepot(job)) {
-    if (depot?.status === "failed" && !again) throw new Error("the tests failed on Depot CI and GitHub reports it; --again runs them once more");
-  } else {
+  const again = flags.has("--again") && reportsDepot(job, depot);
+  if (reportsDepot(job, depot)) {
+    if (!again) throw new Error("the tests failed on Depot CI and GitHub reports it; --again runs them once more");
+  } else if (!reportsDepot(job)) {
     const unserved = jobProblem(job, job?.conclusion === "cancelled" ? github(`check-runs/${job.id}/annotations`) : []);
     if (unserved) throw new Error(unserved);
   }
@@ -175,7 +179,14 @@ async function main(args) {
     const { run_id: id } = depotCi("dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW,
       "--ref", pr.head.ref);
     if (!id) throw new Error("Depot did not name the run it started; check https://depot.dev for it");
+    depot = { run_id: id, status: "queued" };
+  } else if (flags.has("--dry-run")) {
+    return console.log(`Would report Depot run ${depot.run_id} (${depot.status}) for ${head}.`);
+  }
+
+  if (ACTIVE(depot)) {
     // Someone else may have started a run, or pushed to the branch, since the reads above.
+    const id = depot.run_id;
     let cancel;
     try {
       depot = await until(() => depotRuns().find((entry) => entry.run_id === id));
@@ -189,10 +200,7 @@ async function main(args) {
       const cancelled = call("depot", ["ci", "cancel", id, "--org", DEPOT_ORGANIZATION]).status === 0;
       throw new Error(`Depot run ${id} was ${cancelled ? "cancelled" : "NOT cancelled, cancel it by hand"}: ${cancel}`);
     }
-  } else if (flags.has("--dry-run")) {
-    return console.log(`Would report Depot run ${depot.run_id} (${depot.status}) for ${head}.`);
   }
-
   console.log(`Depot run ${depot.run_id}: waiting for it to end.`);
   const status = call("depot", ["ci", "status", depot.run_id, "--wait", "--org", DEPOT_ORGANIZATION, "--output", "json"]);
   const result = JSON.parse(status.stdout || "{}").status;

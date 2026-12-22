@@ -52,7 +52,7 @@ jobs:
   chromium:
     name: Playwright Chromium (${{ matrix.os }})
     needs: macos-fallback
-    if: ${{ !cancelled() && (needs.macos-fallback.result == 'success' || needs.macos-fallback.result == 'skipped') }}
+    if: ${{ !cancelled() }} # with no result, or a failed lookup, macOS runs on GitHub
     strategy:
       fail-fast: false
       matrix:
