@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import {
+  DEPOT_CHECK, DEPOT_WORKFLOW, DEPOT_WORKFLOW_NAME, INCLUDED_MARGIN, INCLUDED_MINUTES, MAX_RUN_MINUTES, MONTHLY_MACOS_MINUTES,
+  budgetProblem, jobProblem, macosMinutes, pullRequestProblem,
+} from "./macos-depot-fallback.mjs";
+
+const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+const row = (minutes, attempts, extra = {}) => ({ repository: "21nCo/devroll", workflowName: DEPOT_WORKFLOW_NAME,
+  elapsedSeconds: minutes * 60, attemptCount: String(attempts), ...extra });
+const ended = (length) => Array.from({ length }, () => ({ status: "finished" }));
+const now = Date.parse("2026-12-23T00:00:00Z");
+const period = (sandboxMinutes, extra = {}) => ({ periodStart: "2026-12-01T00:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
+  sandboxMinutes: String(sandboxMinutes), ...extra });
+
+test("only this workflow's runs count, and one Depot hasn't reported counts in full", () => {
+  const usage = { workflows: [row(20, 2), row(500, 9, { workflowName: "Verify" }), row(500, 9, { repository: "21nCo/other" })], nextPageToken: "" };
+  assert.equal(macosMinutes(usage, ended(2)), 20);
+  assert.equal(macosMinutes(usage, ended(3)), 20 + MAX_RUN_MINUTES);
+  assert.equal(macosMinutes({ workflows: [] }, [{ status: "queued" }]), MAX_RUN_MINUTES);
+  // A retried run has two reported attempts; the run still going is counted all the same.
+  assert.equal(macosMinutes(usage, [{ status: "finished" }, { status: "running" }]), 20 + MAX_RUN_MINUTES);
+});
+
+test("usage that can't be read in full stops the run", () => {
+  assert.throws(() => macosMinutes({}, []), /incomplete/);
+  assert.throws(() => macosMinutes({ workflows: [], nextPageToken: "more" }, []), /incomplete/);
+  assert.throws(() => macosMinutes({ workflows: [row(1, 1, { elapsedSeconds: undefined })] }, []), /elapsed time/);
+  assert.throws(() => macosMinutes({ workflows: [] }, ended(200)), /too many/);
+  assert.throws(() => budgetProblem({ period: period("?"), macos: 0, now }), /Depot CI minutes/);
+});
+
+test("a run starts only when its longest length fits the monthly limit", () => {
+  assert.equal(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - MAX_RUN_MINUTES, now }), null);
+  assert.match(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - MAX_RUN_MINUTES + 0.1, now }), /monthly limit of 600/);
+});
+
+test("a run starts only when the included minutes cover it", () => {
+  const most = INCLUDED_MINUTES - INCLUDED_MARGIN - 200; // 15 macOS minutes at 13.3 included minutes each
+  assert.equal(budgetProblem({ period: period(most), macos: 0, now }), null);
+  assert.match(budgetProblem({ period: period(most + 1), macos: 0, now }), /could cost extra/);
+  assert.match(budgetProblem({ period: period(0, { periodEnd: "2026-12-22T00:00:00Z" }), macos: 0, now }), /billing period/);
+  assert.match(budgetProblem({ period: {}, macos: 0, now }), /billing period/);
+});
+
+test("only a macOS job GitHub never gave a runner qualifies", () => {
+  const job = { status: "completed", conclusion: "cancelled", runner_name: "", steps: [] };
+  const capacity = [{ message: "The job was not acquired by Runner of type hosted even after multiple attempts" }];
+  assert.equal(jobProblem(job, capacity), null);
+  assert.match(jobProblem(job, []), /not for lack of a runner/); // replaced by a newer push
+  assert.match(jobProblem({ ...job, conclusion: "failure" }, capacity), /ended as failure/);
+  assert.match(jobProblem({ ...job, runner_name: "GitHub Actions 1" }, capacity), /not for lack/);
+  assert.match(jobProblem({ ...job, status: "queued", conclusion: null }, []), /is queued/);
+  assert.match(jobProblem(undefined, []), /no macOS job/);
+});
+
+test("only an open, up-to-date pull request from this repository qualifies", () => {
+  const pr = { state: "open", head: { repo: { full_name: "21nCo/devroll" } } };
+  assert.equal(pullRequestProblem(pr, 0), null);
+  assert.match(pullRequestProblem(pr, 1), /behind/);
+  assert.match(pullRequestProblem(pr, undefined), /behind/);
+  assert.match(pullRequestProblem({ ...pr, state: "closed" }, 0), /not open/);
+  assert.match(pullRequestProblem({ ...pr, head: { repo: null } }, 0), /fork/);
+});
+
+test("GitHub and Depot CI run the same steps under the names the fallback looks for", async () => {
+  const github = await read(".github/workflows/iterbar-browser.yml");
+  const depot = await read(`.depot/workflows/${DEPOT_WORKFLOW}`);
+  for (const workflow of [github, depot]) assert.match(workflow, /uses: \.\/\.depot\/actions\/iterbar-browser-tests\n/);
+  assert.match(github, /^ {4}name: Playwright Chromium \(\$\{\{ matrix\.os \}\}\)$/m);
+  assert.match(github, /os: \[ubuntu-latest, macos-latest\]/);
+  assert(github.includes(`CHECK_NAME: ${DEPOT_CHECK}\n`));
+  assert.match(depot, new RegExp(`^name: ${DEPOT_WORKFLOW_NAME}$`, "m"));
+  // A trial with a local patch must not report the name the fallback looks for.
+  assert(depot.includes("name: ${{ github.event_name == 'workflow_dispatch' && 'macOS' || 'macOS (local trial)' }}\n"));
+  assert.match(depot, new RegExp(`^ {4}timeout-minutes: ${MAX_RUN_MINUTES} `, "m"));
+  assert.match(depot, /^on:\n {2}workflow_dispatch:\n\n/m); // nothing but the script's checks may start it
+});

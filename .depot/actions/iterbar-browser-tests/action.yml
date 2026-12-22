@@ -1,0 +1,75 @@
+name: Iterbar browser tests
+description: >-
+  The steps behind the Playwright Chromium checks. The GitHub workflow (.github/workflows/iterbar-browser.yml) and its
+  Depot CI fallback for macOS (.depot/workflows/iterbar-browser-macos.yml) both run this action, so they run the same
+  tests. It lives here because Depot CI reads local actions only from .depot/actions. Check out the repository first.
+
+inputs:
+  os:
+    description: The runner the check is named after, ubuntu-latest or macos-latest.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      with:
+        node-version: 22.13.0
+        package-manager-cache: false # pnpm is installed in the next step
+    - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+    - name: Install locked dependencies without lifecycle scripts
+      shell: bash
+      run: pnpm install --frozen-lockfile --ignore-scripts
+    - name: Build audited native dependencies
+      shell: bash
+      run: pnpm -r rebuild esbuild better-sqlite3
+    - name: Install Chromium
+      shell: bash
+      run: pnpm --filter @iterbar/bar exec playwright install --with-deps chromium
+    - name: Select an FFmpeg with VP9 encoding for the media capture smoke test
+      shell: bash
+      run: |
+        # Keep the FFmpeg on PATH if it provides libvpx-vp9. Otherwise install
+        # one and put a folder holding only a link to it first on PATH.
+        if [ "$RUNNER_OS" = Linux ]; then
+          installed=/usr/bin/ffmpeg
+          install='sudo apt-get update && sudo apt-get install -y ffmpeg'
+        else
+          installed="$(brew --prefix)/opt/ffmpeg/bin/ffmpeg"
+          install='HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg'
+        fi
+        node products/iterbar/examples/e2e/media/select-ffmpeg.mjs "$installed" "$install" "$RUNNER_TEMP/iterbar-ffmpeg" >> "$GITHUB_PATH"
+    - name: Run the bar's browser tests
+      env:
+        CI: "true"
+      shell: bash
+      run: pnpm --filter @iterbar/bar test:browser
+    - name: Run the example apps' browser tests (Vite plugin in dev, production builds)
+      env:
+        CI: "true"
+      shell: bash
+      run: pnpm --filter @iterbar/examples-e2e test:browser
+    - name: Verify packed React and SvelteKit browser consumers
+      if: inputs.os == 'ubuntu-latest'
+      env:
+        CI: "true"
+      shell: bash
+      run: node scripts/verify-iterbar-browser-consumer.mjs
+    - name: Test Diffpanel report navigation against the daemon
+      shell: bash
+      run: |
+        pnpm --filter @diffpanel/cli^... build
+        pnpm --filter @diffpanel/cli test:browser
+    - name: Keep the Playwright report of a failed run
+      if: failure()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: iterbar-playwright-${{ inputs.os }}
+        path: |
+          products/iterbar/bar/playwright-report
+          products/iterbar/bar/test-results
+          products/iterbar/examples/e2e/playwright-report
+          products/iterbar/examples/e2e/test-results
+          products/diffpanel/cli/test-results
+        if-no-files-found: ignore
+        retention-days: 7
