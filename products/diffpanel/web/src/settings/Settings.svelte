@@ -2,6 +2,8 @@
   import { onMount, tick } from "svelte";
   import type { DetectedEditor, EditorId } from "diffpanel";
   import Icon from "../shell/Icon.svelte";
+  import type { IconName } from "../shell/icons";
+  import { APPEARANCES, type Appearance } from "../theme/appearance";
   import type { RepositoryFolder } from "./api";
   import type { HostSession } from "./session.svelte";
 
@@ -13,6 +15,11 @@
   } = $props();
 
   const titleId = $props.id();
+  const appearances: Record<Appearance, { label: string; icon: IconName }> = {
+    system: { label: "System", icon: "monitor" },
+    light: { label: "Light", icon: "sun" },
+    dark: { label: "Dark", icon: "moon" },
+  };
   let dialog: HTMLDialogElement;
   let editing = $state<string | null>(null);
   let folder = $state("");
@@ -99,6 +106,24 @@
       <h2 class="grow" id={titleId}>Settings</h2>
       <button type="button" class="btn ghost sm" aria-label="Close Settings" onclick={() => dialog.close()}><Icon name="x" size={14} /></button>
     </header>
+
+    {#if session.appearance.canSet}
+      <section aria-label="Appearance">
+        <h3>Appearance</h3>
+        <p class="xs muted">System follows this computer's light or dark setting and changes with it.</p>
+        {#if session.appearance.error}<p role="alert" class="xs error">{session.appearance.error}</p>{/if}
+        <div class="seg" role="radiogroup" aria-label="Appearance">
+          {#each APPEARANCES as id (id)}
+            <label>
+              <input type="radio" name={`${titleId}-appearance`} value={id} checked={session.appearance.value === id}
+                onchange={() => session.appearance.set(id)} />
+              <Icon name={appearances[id].icon} size={14} />
+              {appearances[id].label}
+            </label>
+          {/each}
+        </div>
+      </section>
+    {/if}
 
     <section aria-label="Open files in">
       <div class="row">
@@ -193,6 +218,15 @@
   .editor-list label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; cursor: pointer; }
   .editor-list label .mono { grid-column: 2; }
   .editor-list input { accent-color: var(--dp-accent); }
+  .seg { display: inline-flex; justify-self: start; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
+  .seg label {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px;
+    color: var(--dp-muted); font-size: var(--dp-text-xs); white-space: nowrap; cursor: pointer;
+  }
+  .seg label:hover { color: var(--dp-strong); }
+  .seg label:has(:checked) { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
+  .seg label:has(:focus-visible) { outline: 2px solid var(--dp-accent); }
+  .seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   .empty, .editor-list label, li { padding: 7px 10px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); overflow-wrap: anywhere; }
   ul { list-style: none; padding: 0; margin: 0; }
   .repo { display: grid; gap: 2px; overflow-wrap: anywhere; }

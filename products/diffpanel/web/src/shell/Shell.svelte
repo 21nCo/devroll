@@ -597,6 +597,7 @@
 
   onMount(() => {
     void loadList();
+    void hostSession?.appearance.refresh();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
     const onpop = (event: PopStateEvent) => {
       itemReturn = event.state?.diffpanelItemReturn ?? null;
@@ -604,6 +605,7 @@
     };
     const onfocus = () => {
       void loadList();
+      void hostSession?.appearance.refresh();
       if (activeId || settingsOpen) void hostSession?.refreshHost();
       if (activeId) void hostSession?.refreshFolders();
     };
