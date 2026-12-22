@@ -24,6 +24,9 @@ const EXPIRY_CHECK_MS = 1_000;
 /**
  * Milliseconds on a clock that a wall-clock step never moves and that keeps counting while the machine is suspended.
  * `performance.now` does both except on Linux, where it stops during suspend; the system uptime there does not.
+ *
+ * On Linux `uptime()` reads the fractional `/proc/uptime`, so this clock has 10 ms steps. Only when that file cannot be
+ * read does it fall back to whole seconds, and an announcement may then expire up to a second early.
  */
 export function suspendAwareElapsed(platform: NodeJS.Platform = process.platform): number {
   return platform === "linux" ? uptime() * 1000 : performance.now();
