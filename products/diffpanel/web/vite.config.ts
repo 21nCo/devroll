@@ -23,7 +23,8 @@ export default defineConfig({
       {
         // Server-compiled components in Node.js with their styles injected, as the HTML export renders them.
         plugins: [svelte({ compilerOptions: { css: "injected" } })],
-        test: { name: "server", environment: "node", include: ["src/export/**/*.test.ts"] },
+        // The export inlines app.css, which Vitest otherwise hands back empty.
+        test: { name: "server", environment: "node", include: ["src/export/**/*.test.ts"], css: { include: /app\.css/ } },
       },
     ],
   },
