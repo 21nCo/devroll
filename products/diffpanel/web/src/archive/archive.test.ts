@@ -30,9 +30,19 @@ function reportRequest(reviewId: string, title: string, reports: string[]): Revi
   };
 }
 
+function decisionItem(id: string) {
+  return {
+    type: "decision", id, title: `Sample decision ${id}`, summary: "Sample choice.",
+    basis: [], actions: [{ id: "accept", label: "Accept" }], recommended: "accept",
+    comment: { placeholder: "", requiredFor: [] },
+  } as unknown as ReviewRequest["items"][number];
+}
+
 function stored(request: ReviewRequest, readAt?: string): StoredReview {
   const decisions = createReviewDecisions(request, "0".repeat(64));
-  const reports = request.items.map((item) => ({ itemId: item.id, ...(readAt ? { readAt } : {}) }));
+  const reports = request.items
+    .filter((item) => item.type === "report")
+    .map((item) => ({ itemId: item.id, ...(readAt ? { readAt } : {}) }));
   return { request, decisions: { ...decisions, reports } as StoredReview["decisions"], progress: [], replies: [], cursor: 0 };
 }
 
@@ -88,10 +98,45 @@ describe("archive model", () => {
     ]);
   });
 
-  it("calls a bundle with decision items a report set, done when submitted", () => {
-    const request = reportRequest("review-one", "Sample review one", ["main", "part"]);
-    const rows = archivedRows(library(), new Map([["review-one", stored(request)]]));
-    expect(rows.find((row) => row.reviewId === "review-one")).toMatchObject({ kind: "bundle", doneAt: "2026-11-02T09:00:00Z" });
+  it("calls a bundle with decision items a report set, and requires both submission and read reports for done", () => {
+    const base = reportRequest("review-one", "Sample review one", ["main", "part"]);
+    const request: ReviewRequest = { ...base, items: [decisionItem("dec-1"), ...base.items] };
+    const unread = archivedRows(library(), new Map([["review-one", stored(request)]]));
+    expect(unread.find((row) => row.reviewId === "review-one")).toMatchObject({ kind: "bundle", doneAt: null });
+    const readEarlier = archivedRows(library(), new Map([["review-one", stored(request, "2026-11-01T09:00:00Z")]]));
+    expect(readEarlier.find((row) => row.reviewId === "review-one")).toMatchObject({ kind: "bundle", doneAt: "2026-11-02T09:00:00Z" });
+    const readLater = archivedRows(library(), new Map([["review-one", stored(request, "2026-11-09T09:00:00Z")]]));
+    expect(readLater.find((row) => row.reviewId === "review-one")).toMatchObject({ kind: "bundle", doneAt: "2026-11-09T09:00:00Z" });
+  });
+
+  it("shows the later of submission and the final report read for mixed requests, or null while incomplete", () => {
+    const mixedSummary = summary("mixed-one", "Sample mixed review", {
+      decisionItems: 1,
+      submittedAt: "2026-01-10T00:00:00Z",
+      archivedAt: "2026-03-25T00:00:00Z",
+      archivedBy: "auto",
+    });
+    const base = reportRequest("mixed-one", "Sample mixed review", ["rep-1"]);
+    const request: ReviewRequest = { ...base, items: [decisionItem("dec-1"), ...base.items] };
+
+    // Submitted Jan 10, final report read Feb 20 -> Done is Feb 20 (never the archive time).
+    const readAfterSubmit = stored(request, "2026-02-20T00:00:00Z");
+    expect(archivedRows([mixedSummary], new Map([["mixed-one", readAfterSubmit]]))[0]).toMatchObject({
+      kind: "review",
+      doneAt: "2026-02-20T00:00:00Z",
+    });
+
+    // Submitted Jan 10, report read Jan 5 -> Done is Jan 10.
+    const readBeforeSubmit = stored(request, "2026-01-05T00:00:00Z");
+    expect(archivedRows([mixedSummary], new Map([["mixed-one", readBeforeSubmit]]))[0]?.doneAt).toBe("2026-01-10T00:00:00Z");
+
+    // Submitted Jan 10, report still unread -> Done is null.
+    const unreadReport = stored(request);
+    expect(archivedRows([mixedSummary], new Map([["mixed-one", unreadReport]]))[0]?.doneAt).toBeNull();
+
+    // Not submitted yet even though all reports are read -> Done is null.
+    const openMixed = { ...mixedSummary, state: "open" as const, submittedAt: null };
+    expect(archivedRows([openMixed], new Map([["mixed-one", readAfterSubmit]]))[0]?.doneAt).toBeNull();
   });
 
   it("gives a report with an unread part no done date", () => {
@@ -310,6 +355,34 @@ describe("Archive page", () => {
     currentDetail = read;
     await fireEvent.click(screen.getByRole("button", { name: "Restore Sample review one" }));
     await waitFor(() => expect(within(setRow()).getByText(formatDay("2026-11-08T09:00:00Z"))).toBeTruthy());
+  });
+
+  it("refreshes report read receipts on reload for mixed reviews even when the revision stays the same", async () => {
+    const mixedBase = reportRequest("review-one", "Sample review one", ["rep-1"]);
+    const mixedRequest: ReviewRequest = { ...mixedBase, items: [decisionItem("dec-1"), ...mixedBase.items] };
+    const unread = stored(mixedRequest);
+    const readLater = stored(mixedRequest, "2026-11-09T09:00:00Z");
+    const client = fakeClient();
+    let currentMixed = unread;
+    client.getReview.mockImplementation(async (id: string) => (id === "review-one" ? currentMixed : details[id] ?? null));
+    render(ArchivePage, { client, onopen: () => {} });
+    const reviewRow = () => within(table()).getByRole("button", { name: "Sample review one" }).closest("[role=row]") as HTMLElement;
+    await waitFor(() => expect(within(reviewRow()).getByText("—")).toBeTruthy());
+    currentMixed = readLater;
+    await fireEvent.click(screen.getByRole("button", { name: "Restore Sample report set" }));
+    await waitFor(() => expect(within(reviewRow()).getByText(formatDay("2026-11-09T09:00:00Z"))).toBeTruthy());
+  });
+
+  it("keeps compact labels and metadata cells for Kind, Done, Archived and auto on each row", async () => {
+    render(ArchivePage, { client: fakeClient(), onopen: () => {} });
+    await waitFor(() => expect(within(table()).getAllByText("Report set")).toHaveLength(1));
+    const row = within(table()).getByRole("button", { name: "Sample report one" }).closest("[role=row]") as HTMLElement;
+    const cells = within(row).getAllByRole("cell");
+    expect(cells).toHaveLength(5);
+    expect(cells[1]?.textContent?.trim()).toBe("Report");
+    expect(cells[2]?.getAttribute("data-label")).toBe("Done");
+    expect(cells[3]?.getAttribute("data-label")).toBe("Archived");
+    expect(within(cells[3]!).getByText("auto")).toBeTruthy();
   });
 
   it("keeps unresolved details out of specific kind filters while loading and retries failed details", async () => {

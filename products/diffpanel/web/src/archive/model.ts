@@ -1,3 +1,4 @@
+import { isDecisionItem } from "diffpanel";
 import type { ArchivedBy, ReviewSummary, StoredReview } from "../lib/api";
 import { formatDay } from "../lib/review";
 import { normalizeFilter } from "../lib/sidebar";
@@ -30,7 +31,7 @@ export interface ArchivedRow {
   kind: ArchivedKind;
   /** True while the detail lookup that determines the final kind is pending or failed. */
   unresolved?: boolean;
-  /** When it was done: submitted when it asks for decisions, all read otherwise; null when not known (yet). */
+  /** When it was done: submitted for decisions, last read for reports, or the later of both for mixed items; null until complete. */
   doneAt: string | null;
   archivedAt: string;
   by: ArchivedBy;
@@ -63,14 +64,44 @@ function kindOf(summary: ReviewSummary, detail: StoredReview | undefined): Archi
   return summary.decisionItems === 0 && hasReport ? "bundle" : "review";
 }
 
-/** A report or set is done when every report in it has been read; it is done at the last read. */
-function readAt(detail: StoredReview | undefined): string | null {
-  if (!detail) return null;
+function latestTimestamp(timestamps: readonly string[]): string | null {
+  let latest: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const at of timestamps) {
+    const ms = Date.parse(at);
+    if (!Number.isFinite(ms)) return null;
+    if (latest === null || ms > latestMs) {
+      latest = at;
+      latestMs = ms;
+    }
+  }
+  return latest;
+}
+
+/**
+ * When an item was done: submitted when it asks for decisions, all reports read when it holds reports, or the later
+ * of the two for mixed items. Returns null while either required part is incomplete; never uses restore time.
+ */
+function doneAt(summary: ReviewSummary, detail: StoredReview | undefined): string | null {
+  const submittedAt = summary.state === "submitted" ? summary.submittedAt : null;
+  if (!detail) return summary.decisionItems === 0 ? null : submittedAt;
+  const decides = detail.request.items.some(isDecisionItem);
   const reports = detail.request.items.filter((item) => item.type === "report");
-  const receipts = new Map((detail.decisions.reports ?? []).map((receipt) => [receipt.itemId, receipt.readAt]));
-  const times = reports.map((report) => receipts.get(report.id));
-  if (!times.length || times.some((at) => !at)) return null;
-  return (times as string[]).reduce((last, at) => (Date.parse(at) > Date.parse(last) ? at : last));
+  if (!decides && !reports.length) return null;
+  const timestamps: string[] = [];
+  if (decides) {
+    if (!submittedAt) return null;
+    timestamps.push(submittedAt);
+  }
+  if (reports.length) {
+    const receipts = new Map((detail.decisions.reports ?? []).map((receipt) => [receipt.itemId, receipt.readAt]));
+    for (const report of reports) {
+      const at = receipts.get(report.id);
+      if (!at) return null;
+      timestamps.push(at);
+    }
+  }
+  return latestTimestamp(timestamps);
 }
 
 /** The archived reviews of a listing that includes archived ones, newest archived first. */
@@ -81,7 +112,7 @@ export function archivedRows(
 ): ArchivedRow[] {
   return summaries.filter(isArchived).map((summary): ArchivedRow => {
     const raw = details.get(summary.reviewId);
-    const detail = raw && raw.request.revision === summary.revision ? raw : undefined;
+    const detail = raw?.request.revision === summary.revision ? raw : undefined;
     const allSeries = reviewSeries(summary, detail);
     const unresolved = !detail && unresolvedIds.has(summary.reviewId);
     return {
@@ -89,8 +120,7 @@ export function archivedRows(
       title: summary.title,
       kind: kindOf(summary, detail),
       ...(unresolved ? { unresolved: true } : {}),
-      // A review with decisions is done when submitted; one with only reports, when they are all read.
-      doneAt: summary.decisionItems === 0 ? readAt(detail) : summary.submittedAt,
+      doneAt: doneAt(summary, detail),
       archivedAt: summary.archivedAt,
       by: summary.archivedBy ?? "owner",
       ...(summary.series ? { series: summary.series } : {}),
@@ -115,7 +145,7 @@ export function filterRows(rows: readonly ArchivedRow[], { query = "", kind = "a
 function reviewSeries(summary: ReviewSummary, detail: StoredReview | undefined): { id: string; title: string }[] {
   const found = new Map<string, { id: string; title: string }>();
   if (summary.series) found.set(summary.series.id, summary.series);
-  if (detail && detail.request.revision === summary.revision) {
+  if (detail?.request.revision === summary.revision) {
     for (const item of detail.request.items) {
       if (item.type !== "report") continue;
       const report = item.report;
@@ -156,7 +186,12 @@ export function bannerLine(archivedAt: string, by: ArchivedBy, doneAt?: string |
     const days = Number.isFinite(archivedMs) && Number.isFinite(doneMs) && archivedMs >= doneMs
       ? Math.floor((archivedMs - doneMs) / DAY_MS)
       : null;
-    how = days !== null && days >= 1 ? ` automatically, ${days} ${days === 1 ? "day" : "days"} after it was done` : " automatically";
+    if (days !== null && days >= 1) {
+      const unit = days === 1 ? "day" : "days";
+      how = ` automatically, ${days} ${unit} after it was done`;
+    } else {
+      how = " automatically";
+    }
   }
   return `Archived ${formatDay(archivedAt)}${how}. It stays readable and exportable, and agents can still read its decisions.`;
 }

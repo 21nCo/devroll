@@ -61,6 +61,11 @@
     return { ...card, archived, ready };
   }));
   const autoCount = $derived(rows.filter((row) => row.by === "auto").length);
+  const autoArchiveHeading = $derived.by(() => {
+    if (autoArchiveDays === undefined) return "";
+    if (autoArchiveDays === null) return "Never";
+    return `After ${autoArchiveDays} days`;
+  });
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   let alive = true;
@@ -140,8 +145,9 @@
   async function loadDetails(list: readonly ReviewSummary[], generation: number) {
     const queue = list.filter((summary) => {
       const cached = details.get(summary.reviewId);
-      // Reports and report sets can be read in another tab without bumping revision.
-      return !cached || cached.request.revision !== summary.revision || summary.decisionItems === 0;
+      const hasReports = cached?.request.items.some((item) => item.type === "report") ?? false;
+      // Reports, report sets and mixed reviews can record report reads in another tab without bumping revision.
+      return !cached || cached.request.revision !== summary.revision || summary.decisionItems === 0 || hasReports;
     });
     for (const summary of queue) {
       pendingDetails.add(summary.reviewId);
@@ -153,7 +159,7 @@
         try {
           const detail = await client.getReview(summary.reviewId);
           if (!alive || generation !== loadGeneration) return;
-          if (detail && detail.request.revision === summary.revision &&
+          if (detail?.request.revision === summary.revision &&
             summaries.some((entry) => entry.reviewId === summary.reviewId && needsDetail(entry) && entry.revision === summary.revision)) {
             details.set(summary.reviewId, detail);
             void loadSeries(seriesCards(summaries, details).map((card) => card.id), generation);
@@ -329,9 +335,9 @@
               <button type="button" class="link" onclick={() => onopen(row.reviewId)}>{row.title}</button>
               {#if row.series}<span class="xs muted">{row.series.title} series</span>{/if}
             </span>
-            <span role="cell" class="xs"><span class="chip">{KIND_LABEL[row.kind]}</span></span>
-            <span role="cell" class="xs muted">{row.doneAt ? formatDay(row.doneAt) : "—"}</span>
-            <span role="cell" class="xs muted">{formatDay(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
+            <span role="cell" class="xs kind"><span class="chip">{KIND_LABEL[row.kind]}</span></span>
+            <span role="cell" class="xs muted done" data-label="Done">{row.doneAt ? formatDay(row.doneAt) : "—"}</span>
+            <span role="cell" class="xs muted arch" data-label="Archived">{formatDay(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
             <span role="cell" class="act">
               {#if client.unarchiveReview}
                 <button type="button" class="btn sm" data-restore-row aria-label="Restore {row.title}" disabled={restoring.includes(`review:${row.reviewId}`)}
@@ -354,7 +360,7 @@
     <aside class="side">
       <section class="card" aria-labelledby="archive-auto">
         <h2 class="sm" id="archive-auto"><Icon name="clock" size={14} /> Auto-archive</h2>
-        <p class="xs">{autoArchiveDays === undefined ? "" : autoArchiveDays === null ? "Never" : `After ${autoArchiveDays} days`}</p>
+        <p class="xs">{autoArchiveHeading}</p>
         <p class="xs muted">{autoArchiveLine(autoArchiveDays)}</p>
         {#if loaded}<p class="xs faint">{autoCount} archived automatically.</p>{/if}
       </section>
@@ -391,10 +397,11 @@
   .seg button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
   .seg button:hover { color: var(--dp-strong); }
   .seg button[aria-pressed="true"] { background: var(--dp-card); color: var(--dp-strong); box-shadow: 0 0 0 1px var(--dp-border); }
-  .table { border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
+  .table { position: relative; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
   .tr { display: grid; grid-template-columns: minmax(0, 1fr) 120px 70px 110px 96px; gap: 10px; align-items: center; padding: 9px 12px; border-top: 1px solid var(--dp-border); }
   .tr.th { border-top: 0; background: var(--dp-sunken); color: var(--dp-muted); font-weight: 500; padding: 6px 12px; }
   .ttl { display: grid; gap: 2px; min-width: 0; }
+  .done, .arch { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .link { padding: 0; border: 0; background: none; color: var(--dp-accent); font-size: var(--dp-text-sm); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
   .link:hover { text-decoration: underline; }
   .act { justify-self: end; }
@@ -408,7 +415,28 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   @container (max-width: 860px) {
     .cols { grid-template-columns: minmax(0, 1fr); }
-    .tr { grid-template-columns: minmax(0, 1fr) 96px; }
-    .tr > :nth-child(2), .tr > :nth-child(3), .tr > :nth-child(4) { display: none; }
+    .tr { grid-template-columns: minmax(0, 1fr) 104px 66px 112px 92px; }
+  }
+  @container (max-width: 620px) {
+    .tr.th {
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
+      clip-path: inset(50%); white-space: nowrap; padding: 0; border: 0;
+    }
+    .tr:not(.th) {
+      grid-template-columns: auto auto minmax(0, 1fr) auto;
+      gap: 6px 10px;
+      padding: 10px 12px;
+    }
+    .tr.th + .tr, .tr.th + .empty { border-top: 0; }
+    .ttl { grid-column: 1 / 4; grid-row: 1; }
+    .act { grid-column: 4; grid-row: 1; align-self: start; }
+    .kind { grid-column: 1; grid-row: 2; }
+    .done { grid-column: 2; grid-row: 2; }
+    .arch { grid-column: 3 / 5; grid-row: 2; }
+    .done::before, .arch::before { content: attr(data-label); color: var(--dp-faint); }
+  }
+  @container (max-width: 400px) {
+    .done { grid-column: 2 / 5; }
+    .arch { grid-column: 1 / 5; grid-row: 3; }
   }
 </style>
