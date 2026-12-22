@@ -14,7 +14,7 @@ function normalizedFolder(folder: string) {
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-type HostUpdate = () => Promise<{ host: HostInfo; editor: EditorId | null; warning?: string }>;
+type HostUpdate = () => Promise<{ host: HostInfo; editor?: EditorId | null; warning?: string }>;
 
 export class HostSession {
   host = $state<HostInfo | null>(null);
@@ -29,6 +29,8 @@ export class HostSession {
   #editorActionError = $state<string | null>(null);
   #editorReadError = $state<string | null>(null);
   #editorActionBusy = $state(false);
+  #preferenceKnown = false;
+  #preferenceVersion = 0;
   #pendingEditorAction: (() => void) | null = null;
   #refreshEditors = false;
   #refreshRepositories = false;
@@ -69,20 +71,47 @@ export class HostSession {
     return this.startEditorAction(async () => {
       const host = this.host;
       if (!host?.editors.some((entry) => entry.id === editor)) throw new Error("The selected editor is no longer detected.");
-      return { host, editor: (await this.client.setEditor(editor)).editor };
+      this.#preferenceVersion += 1;
+      return { host, editor: (await this.client.setEditor(editor)).editor ?? null };
     });
   }
 
   private async readEditors(scan: HostInfo | Promise<HostInfo>) {
+    const version = ++this.#preferenceVersion;
+    let scanFailed = false;
+    let readEditor: EditorId | null | undefined;
     const settings = this.client.getSettings().then(
-      ({ editor }) => ({ editor }),
+      ({ editor }) => {
+        readEditor = editor ?? null;
+        if (scanFailed) this.applyPreference(readEditor, version);
+        return { editor: readEditor };
+      },
       (error: unknown) => ({
-        editor: this.preferredEditor,
         warning: `Could not read the saved editor preference. ${message(error)}`,
       }),
     );
-    const [host, preference] = await Promise.all([scan, settings]);
-    return { host, ...preference };
+    try {
+      const [host, preference] = await Promise.all([scan, settings]);
+      return { host, ...preference };
+    } catch (error) {
+      scanFailed = true;
+      if (readEditor !== undefined) this.applyPreference(readEditor, version);
+      throw error;
+    }
+  }
+
+  private applyPreference(editor: EditorId | null, version: number) {
+    if (version !== this.#preferenceVersion) return;
+    this.preferredEditor = editor;
+    this.#preferenceKnown = true;
+    if (this.host) this.host = this.resolveHost(this.host);
+  }
+
+  private resolveHost(host: HostInfo): HostInfo {
+    // Before the first preference read succeeds, honor the scan's daemon-resolved default when it is in that scan.
+    const effective = this.#preferenceKnown ? this.preferredEditor : host.currentEditor;
+    const chosen = host.editors.find((entry) => entry.id === effective);
+    return { ...host, currentEditor: (chosen ?? host.editors[0])?.id ?? null };
   }
 
   private startEditorAction(load: HostUpdate) {
@@ -101,9 +130,11 @@ export class HostSession {
     try {
       const { host, editor, warning } = await load();
       // The daemon can rescan between requests. Use one editor list for both the picker and Open in.
-      const saved = host.editors.find((entry) => entry.id === editor);
-      this.preferredEditor = editor;
-      this.host = { ...host, currentEditor: (saved ?? host.editors[0])?.id ?? null };
+      if (editor !== undefined) {
+        this.preferredEditor = editor;
+        this.#preferenceKnown = true;
+      }
+      this.host = this.resolveHost(host);
       this.#editorReadError = warning ?? null;
     } catch (error) {
       const failure = `Could not update editors. ${message(error)}`;

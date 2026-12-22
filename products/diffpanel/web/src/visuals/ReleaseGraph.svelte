@@ -91,7 +91,7 @@
   .scroll { overflow: auto; border-radius: inherit; }
   .canvas { position: relative; background: var(--dp-card); }
   .lane { position: absolute; inset-inline: 0; border-bottom: 1px solid var(--dp-border); pointer-events: none; }
-  .lane:nth-of-type(even) { background: rgb(0 0 0 / .022); }
+  .lane:nth-of-type(even) { background: var(--dp-stripe); }
   .lane:last-child { border-bottom: 0; }
   .lane-title { position: absolute; left: 12px; width: 136px; padding-block: 10px; pointer-events: auto; }
   .edges { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
