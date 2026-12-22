@@ -1,0 +1,9 @@
+vitejs/vite this week, 7 to 13 December (example)
+Run date: 2026-12-14
+Decisions: 0 recorded, 0 open. Report-line asks: 0.
+
+vitejs/vite this week
+Report link: http://diffpanel.example.test/r/vite-week-example/r/vite-week
+PRs merged: 31
+Issues opened: 18
+Issues closed: 9
