@@ -78,8 +78,12 @@ type AssetFailure = FailedFile["error"];
 const MAX_BASE64_CHARS = Math.ceil(MAX_ASSET_BYTES / 3) * 4;
 // Allow CRLF line wrapping every 64 chars at most; reject larger raw strings before copying.
 const MAX_BASE64_RAW_CHARS = MAX_BASE64_CHARS + Math.ceil(MAX_BASE64_CHARS / 64) * 2;
-/** The stdio read buffer `diffpanel mcp` needs so a call carrying the full base64 allowance reaches `add_assets`. */
-export const MCP_MAX_MESSAGE_BYTES = MAX_BASE64_RAW_CHARS + 1024 * 1024;
+const MAX_CALL_BASE64_CHARS = MAX_BASE64_RAW_CHARS + 1024 * 1024;
+/**
+ * The stdio read buffer of `diffpanel mcp`. The SDK closes the connection above it, so it is well over the base64
+ * allowance: an oversize `add_assets` call up to this size gets `too_large` and the session stays usable.
+ */
+export const MCP_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 // A flat character class, so a multi-megabyte string is checked without backtracking; length and padding are checked apart.
 const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -100,8 +104,8 @@ function prepareAssetInputs(files: readonly AssetFileInput[]): Map<number, Buffe
       throw new DiffpanelToolError("invalid_request", `files[${index}].name must be non-blank text.`);
     }
     totalRawChars += entry.base64.length;
-    // Bounds the copies below by what one stdio message can carry; the decoded total after removing line breaks is the limit.
-    if (totalRawChars > MCP_MAX_MESSAGE_BYTES) {
+    // Bounds the copies below; the decoded total after removing line breaks is the limit.
+    if (totalRawChars > MAX_CALL_BASE64_CHARS) {
       throw new DiffpanelToolError("too_large", `Base64 payload exceeds the ${MAX_ASSET_BYTES}-byte per-call limit.`, {
         limit: { name: "maxBytes", max: MAX_ASSET_BYTES, actual: Math.floor((totalRawChars * 3) / 4) },
       });

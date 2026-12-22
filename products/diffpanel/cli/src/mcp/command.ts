@@ -6,7 +6,7 @@ import { MCP_MAX_MESSAGE_BYTES } from "./tools.js";
 /** `diffpanel mcp`: serves MCP over stdio until the client closes stdin or a stop signal arrives. */
 export async function runMcp(): Promise<void> {
   const mcp = createDiffpanelMcpServer({ home: defaultDiffpanelHome() });
-  // The SDK default (10 MiB) is smaller than the base64 of the 10 MB `add_assets` allowance.
+  // The SDK default (10 MiB) is smaller than the base64 of the 10 MB `add_assets` allowance, and going over it closes the session.
   const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: MCP_MAX_MESSAGE_BYTES });
   await new Promise<void>((done) => {
     const stop = () => {
