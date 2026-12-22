@@ -108,7 +108,8 @@
   nav a:hover { background: var(--dp-hover); text-decoration: none; }
   .dot { flex: none; width: 8px; height: 8px; border: 1.5px solid var(--k); border-radius: 50%; }
   .foot { margin-top: auto; overflow-wrap: anywhere; }
-  main { display: grid; align-content: start; gap: 28px; min-width: 0; max-width: 1100px; padding: 22px 32px 60px; }
+  /* Keep the report strip and table scroll areas inside the export column. */
+  main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 28px; min-width: 0; max-width: 1100px; padding: 22px 32px 60px; }
   .top { display: grid; gap: 6px; }
   h1 { font-size: 22px; }
   .ask { white-space: pre-line; }
