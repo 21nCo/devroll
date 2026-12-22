@@ -33,12 +33,13 @@
 
   async function run(change: Change) {
     if (busy) return;
-    const verb = archived ? "restore" : "archive";
+    const before = archived;
     failure = null;
     try {
       await onrun(change);
     } catch (error) {
-      failure = `Could not ${verb} it: ${error instanceof Error ? error.message : String(error)}`;
+      // The list can show the change went through before its reply is lost.
+      if (archived === before) failure = `Could not ${before ? "restore" : "archive"} it: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
 </script>

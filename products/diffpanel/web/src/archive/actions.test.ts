@@ -179,6 +179,44 @@ describe("Archive and Restore on a review", () => {
     expect(screen.queryByText(/Could not archive it/)).toBeNull();
   });
 
+  it("says nothing when the reply is lost after the list already shows the change", async () => {
+    const client = fakeClient();
+    const apply = client.archiveReview.getMockImplementation()!;
+    let lose!: () => void;
+    client.archiveReview.mockImplementationOnce(async (id) => {
+      await apply(id);
+      await new Promise<void>((_, reject) => { lose = () => reject(new Error("Sample lost reply")); });
+    });
+    open("/r/review-one", client);
+    await fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(banner()).toBeTruthy());
+    lose();
+    await waitFor(async () => expect((await bar()).getByRole("button", { name: "Restore" }).getAttribute("aria-disabled")).toBeNull());
+    expect(screen.queryByText(/Could not archive it/)).toBeNull();
+  });
+
+  it("sends a later restore only after a slow series archive", async () => {
+    const client = fakeClient();
+    await client.archiveReview("run-two");
+    const apply = client.archiveSeries.getMockImplementation()!;
+    let finish!: () => void;
+    client.archiveSeries.mockImplementationOnce(async (id) => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return apply(id);
+    });
+    open("/r/run-one", client);
+    await fireEvent.click(await screen.findByRole("button", { name: "Archive the Sample weekly series" }));
+    history.pushState(null, "", "/r/run-two");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() => expect(banner()).toBeTruthy());
+    await fireEvent.click(within(banner()!).getByRole("button", { name: "Restore" }));
+    expect(client.unarchiveReview).not.toHaveBeenCalled();
+    finish();
+    await waitFor(() => expect(banner()).toBeNull());
+    expect(client.unarchiveReview).toHaveBeenCalledWith("run-two");
+  });
+
   it("runs one archive or restore at a time for a review, from the header or the banner", async () => {
     const client = fakeClient();
     let finish!: () => void;
@@ -241,6 +279,34 @@ describe("Archive and Restore on a review", () => {
     open("/r/run-one", client);
     expect(await (await bar()).findByRole("button", { name: "Archive" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /series/ })).toBeNull();
+  });
+
+  it("reads the list again, once, for a newer revision that a publish restored", async () => {
+    const client = fakeClient();
+    const read = client.getReview.getMockImplementation()!;
+    open("/r/review-two", client);
+    await waitFor(() => expect(banner()).toBeTruthy());
+    const reads = client.listReviews.mock.calls.length;
+    client.getReview.mockImplementation(async (id) => {
+      const found = await read(id);
+      return found && { ...found, cursor: 1, request: { ...found.request, revision: 2 }, decisions: { ...found.decisions, revision: 2 } };
+    });
+    await client.unarchiveReview("review-two");
+    const [, , events] = client.watch.mock.calls.at(-1) as unknown as [string, number, { onevent: (event: { kind: string }) => void }];
+    events.onevent({ kind: "published" });
+    await waitFor(() => expect(banner()).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(client.listReviews.mock.calls.length).toBe(reads + 1);
+  });
+
+  it("drops an item restored elsewhere from the open Archive page", async () => {
+    const client = open("/archive");
+    const page = within(screen.getByRole("main"));
+    expect(await page.findByText("Sample review two")).toBeTruthy();
+    await waitFor(() => expect(sidebar().getByText("2 archived")).toBeTruthy());
+    await client.unarchiveReview("review-two");
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(page.queryByText("Sample review two")).toBeNull());
   });
 
   it("adds an item archived elsewhere to the open Archive page", async () => {

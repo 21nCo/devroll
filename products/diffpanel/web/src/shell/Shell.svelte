@@ -53,7 +53,7 @@
   let loadCount = 0;
   // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
   let folderGeneration = $state(0);
-  // Bumped whenever an item is archived or restored here, or the list shows one archived elsewhere, so a mounted Archive page reloads even if the caller unmounted.
+  // Bumped whenever an item is archived or restored here, or the list shows that one was elsewhere, so a mounted Archive page reloads even if the caller unmounted.
   let archiveRevision = $state(0);
   const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
   // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
@@ -172,6 +172,8 @@
      * answer. Anything carrying an older cursor is older than what the page shows, whatever order it arrived in.
      */
     cursor?: number;
+    /** The newest revision the list was read again for. */
+    listedFor?: number;
     /** The load count after the last answer without a cursor was shown; an older request cannot be ordered against it. */
     unorderedLoad?: number;
   }
@@ -214,6 +216,7 @@
       basisError = undefined;
     }
     const previous = review;
+    handOffArchiveFocus();
     review = latest;
     if (latest && exporting && exporting.review.request.reviewId === latest.request.reviewId) {
       if (latest.request.revision === exporting.review.request.revision) {
@@ -305,6 +308,12 @@
           reviewState = latest ? "ready" : "missing";
           reviewError = null;
           if (latest) openStream(target, latest.cursor);
+          // A publish can restore an archived review, or move a run to another series: the list says so. Once per revision.
+          const listed = reviews.find((entry) => entry.reviewId === target.reviewId);
+          if (latest && listed && (isArchived(listed) || listed.series) && listed.revision < latest.request.revision && latest.request.revision > (target.listedFor ?? 0)) {
+            target.listedFor = latest.request.revision;
+            void loadList();
+          }
         } catch (error) {
           if (target.closed) return false;
           failed = true;
@@ -383,6 +392,12 @@
 
   let listing: Promise<void> | null = null;
   let listAgain = false;
+  // List reads are numbered as they start: a read shows every change that finished before it started.
+  let listReads = 0;
+  let shownListRead = 0;
+  // The next read is for a change made on this page, which the Archive page already knows about.
+  let ownArchiveChange = false;
+  const archivedIds = (list: readonly ReviewSummary[]) => list.filter(isArchived).map((entry) => entry.reviewId).sort().join("\n");
   function loadList(): Promise<void> {
     if (listing) {
       listAgain = true;
@@ -391,12 +406,16 @@
     listing = (async () => {
       do {
         listAgain = false;
+        const read = ++listReads;
+        const own = ownArchiveChange;
+        ownArchiveChange = false;
         try {
           const latest = await client.listReviews({ includeArchived: true });
-          const known = new Set(reviews.filter(isArchived).map((entry) => entry.reviewId));
-          const archivedElsewhere = listLoaded && latest.some((entry) => isArchived(entry) && !known.has(entry.reviewId));
-          showReviews(latest);
-          if (archivedElsewhere) archiveRevision += 1;
+          const changedElsewhere = listLoaded && !own && archivedIds(latest) !== archivedIds(reviews);
+          handOffArchiveFocus();
+          reviews = latest;
+          shownListRead = read;
+          if (changedElsewhere) archiveRevision += 1;
           listError = null;
           listLoaded = true;
           clock = new Date();
@@ -411,10 +430,9 @@
 
   const activeSummary = $derived(reviews.find((entry) => entry.reviewId === activeId));
 
-  /** Shows a list. An archive control it takes away (the banner's, or the series button) hands its focus to the header's. */
-  function showReviews(latest: ReviewSummary[]) {
+  /** Call before an update that may take a focused archive control away (the banner's, or the series button): the header's gets its focus. */
+  function handOffArchiveFocus() {
     const held = document.activeElement?.closest("[data-archive-control]");
-    reviews = latest;
     if (held) void tick().then(() => {
       if (!held.isConnected && (!document.activeElement || document.activeElement === document.body)) {
         mainPane?.querySelector<HTMLElement>("[data-archive-toggle]")?.focus();
@@ -425,24 +443,41 @@
   /** An item was archived or restored: settles once the lists show it. */
   function archiveChanged() {
     archiveRevision += 1;
+    ownArchiveChange = true;
     return loadList();
   }
 
-  // Reviews with an archive or restore under way. The header and the banner share it, and it outlives navigation, so
-  // a slow request can never land after a later choice for the same review.
+  // Reviews with an archive or restore under way, shared by the header and the banner.
   const archiving = new SvelteSet<string>();
+  // Archives and restores go out one at a time from every screen. A series covers other reviews too, so a slow request
+  // can then never land after a later choice for any of them.
+  let archiveTurn: Promise<unknown> = Promise.resolve();
+  function inTurn<T>(change: () => Promise<T>): Promise<T> {
+    const turn = archiveTurn.then(change);
+    archiveTurn = turn.catch(() => undefined);
+    return turn;
+  }
+  const archivePageClient = $derived({
+    listReviews: client.listReviews.bind(client),
+    getReview: client.getReview.bind(client),
+    getSeries: client.getSeries?.bind(client),
+    unarchiveReview: client.unarchiveReview && ((reviewId: string) => inTurn(async () => client.unarchiveReview?.(reviewId))),
+    unarchiveSeries: client.unarchiveSeries && ((seriesId: string) => inTurn(async () => (await client.unarchiveSeries?.(seriesId)) ?? { reviewIds: [] })),
+  });
 
   /** Archives or restores from a review's screen, and settles once the lists show it. */
   async function changeArchive(reviewId: string, archive: boolean, change: () => Promise<void | { reviewIds: string[] }>) {
     if (archiving.has(reviewId)) return;
     archiving.add(reviewId);
     try {
-      const covered = new Set((await change())?.reviewIds ?? [reviewId]);
+      const covered = new Set((await inTurn(change))?.reviewIds ?? [reviewId]);
+      const before = listReads;
       await archiveChanged();
-      // The host has made the change even when the list could not be read again: show it until the next refresh.
-      if (listError) {
+      // The host has made the change even when the list could not be read since: show it until the next refresh.
+      if (shownListRead <= before) {
         const state = archive ? { archivedAt: new Date().toISOString(), archivedBy: "owner" as const } : { archivedAt: undefined, archivedBy: undefined };
-        showReviews(reviews.map((entry) => (covered.has(entry.reviewId) ? { ...entry, ...state } : entry)));
+        handOffArchiveFocus();
+        reviews = reviews.map((entry) => (covered.has(entry.reviewId) ? { ...entry, ...state } : entry));
       }
     } catch (error) {
       // The host may have made the change before the reply was lost.
@@ -821,7 +856,7 @@
     {:else if route.kind === "schema"}
       <SchemaDocs />
     {:else if route.kind === "archive"}
-      <ArchivePage {client} refresh={archiveRevision} autoArchive={hostSession?.autoArchive.days} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={(reviewId) => navigate(reviewId)} onchange={() => void archiveChanged()} />
+      <ArchivePage client={archivePageClient} refresh={archiveRevision} autoArchive={hostSession?.autoArchive.days} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={(reviewId) => navigate(reviewId)} onchange={() => void archiveChanged()} />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
