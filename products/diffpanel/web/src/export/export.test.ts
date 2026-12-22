@@ -6,6 +6,8 @@ import mondayDecisions from "../../../examples/reports/monday-decisions.json";
 import vite from "../../../examples/reports/vite-week.json";
 import { matchesFilter, sortRows, type TableBlock } from "../reports/blocks/table/model";
 import { isReportItem } from "../reports/model";
+import { dark, light, type TokenMap } from "../theme/tokens";
+import { followSystemScheme } from "./assets";
 import { exportFiles, exportScope, linkedElsewhere, type ExportInput } from "./model";
 import { renderExport } from "./render";
 
@@ -498,5 +500,46 @@ describe("revisioned file names", () => {
     expect(open(result.html).document.body.textContent).toContain(result.files.json);
     // Without the flag, the names stay as they were.
     expect(renderExport({ request: MONDAY, decisions: MONDAY_DECISIONS, exportedAt: EXPORTED_AT }).files.html).toBe("example-monday-2026-01-05.html");
+  });
+});
+
+describe("the colour schemes", () => {
+  const { html } = renderExport({ request: MONDAY, decisions: MONDAY_DECISIONS, exportedAt: EXPORTED_AT });
+  const { window } = open(html);
+
+  // jsdom rewrites the spacing inside a value.
+  const unspaced = (tokens: TokenMap) => Object.fromEntries(Object.entries(tokens).map(([name, value]) => [name, value.replace(/\s+/g, "")]));
+
+  /** The root's tokens, and its `color-scheme`, for a viewer whose system asks for this scheme. */
+  function rootStyle(scheme: "light" | "dark") {
+    const tokens: TokenMap = {};
+    let colorScheme = "";
+    const apply = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if (rule instanceof window.CSSMediaRule) {
+          if (/^\(prefers-color-scheme:\s*dark\)$/.test(rule.media.mediaText) && scheme === "dark") apply(rule.cssRules);
+        } else if (rule instanceof window.CSSStyleRule && rule.selectorText === ":root") {
+          for (const name of rule.style) if (name.startsWith("--dp-")) tokens[name] = rule.style.getPropertyValue(name);
+          colorScheme = rule.style.getPropertyValue("color-scheme") || colorScheme;
+        }
+      }
+    };
+    for (const sheet of window.document.styleSheets) apply(sheet.cssRules);
+    return { tokens: unspaced(tokens), colorScheme };
+  }
+
+  it("are both in the file, and the viewer's system setting picks one", () => {
+    expect(rootStyle("light")).toEqual({ tokens: unspaced(light), colorScheme: "light" });
+    expect(rootStyle("dark")).toEqual({ tokens: unspaced(dark), colorScheme: "dark" });
+  });
+
+  it("do not depend on the app's Appearance setting", () => {
+    expect(html).not.toContain("[data-theme");
+    expect(html).not.toContain("diffpanel:appearance");
+  });
+
+  it("follow the system in the minified stylesheet of a build too", () => {
+    expect(followSystemScheme(":root{--dp-bg:#fff}:root[data-theme=dark]{--dp-bg:#000}:root[data-theme=dark] dialog::backdrop{--dp-scrim:#000}"))
+      .toBe(":root{--dp-bg:#fff}@media (prefers-color-scheme:dark){:root{--dp-bg:#000}}@media (prefers-color-scheme:dark){:root dialog::backdrop{--dp-scrim:#000}}");
   });
 });
