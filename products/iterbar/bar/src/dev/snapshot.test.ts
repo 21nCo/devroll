@@ -175,6 +175,19 @@ describe("captureDevState", () => {
     ]);
   });
 
+  it("leaves out a failed run that changed nothing while another control moved the clock", async () => {
+    const { registry } = page();
+    let fail!: (error: Error) => void;
+    registry.register({ id: "travel", label: "Travel", kind: "time" }, () => new Promise<void>((_, reject) => {
+      fail = reject;
+    }));
+    const waiting = registry.run("travel", { frozen: false });
+    await registry.run("clock", { time: START + 3_600_000, frozen: true });
+    fail(new Error("test failure"));
+    expect(await waiting).toMatchObject({ ok: false, clockChanged: false });
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["clock"]);
+  });
+
   it("keeps a failed time run whose handler changed the clock itself", async () => {
     const { registry, clock } = page();
     registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {

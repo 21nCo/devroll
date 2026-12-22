@@ -57,6 +57,8 @@ export class DevControlsRegistry {
   #log: DevControlRun[] = [];
   #seq = 0;
   #startSeq = 0;
+  /** How many time runs have moved the clock, so a run can tell whether another one moved it meanwhile. */
+  #clockMoves = 0;
   /**
    * Per id, settles when the select or toggle runs queued so far have finished; they run one at a time, across
    * replacements of the control.
@@ -250,12 +252,14 @@ export class DevControlsRegistry {
     let entry: { -readonly [K in keyof StartedRun]: StartedRun[K] } = { seq: 0, startSeq, id, time, ok: true };
     if (argument !== undefined) entry.input = argument;
     const before = move && clockSetting(this.#devClock());
+    const movesBefore = this.#clockMoves;
     let moved = false;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       if (move?.time !== undefined) entry.resolvedTime = move.time;
       const applied = move?.move();
       moved = move !== undefined && clockSetting(this.#devClock()) !== before;
+      if (moved) this.#clockMoves += 1;
       if (applied) entry.appliedTime = Object.freeze({ ...applied });
       const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
@@ -265,7 +269,8 @@ export class DevControlsRegistry {
     } catch (error) {
       entry = { ...entry, ok: false, error: errorMessage(error) };
       // Read again: a move can throw after it changed the clock, and a handler can change the clock before it fails.
-      if (move) entry.clockChanged = moved || clockSetting(this.#devClock()) !== before;
+      // When another time run moved the clock while this one waited, the difference is that run's, not this one's.
+      if (move) entry.clockChanged = moved || (this.#clockMoves === movesBefore && clockSetting(this.#devClock()) !== before);
     }
     entry.seq = ++this.#seq;
     const frozen = Object.freeze(entry);
