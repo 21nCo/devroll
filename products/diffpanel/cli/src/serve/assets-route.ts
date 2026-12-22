@@ -18,14 +18,18 @@ export function isAssetRoute(route: string): route is AssetRoute {
   return assetRoutes.some(({ name }) => name === route);
 }
 
-// A ref is the hash of its bytes, so what one URL returns never changes.
-const CACHE_CONTROL = "private, max-age=31536000, immutable";
+// A ref is the hash of its bytes and a stored diff is never computed again, so an answer is kept. The access check
+// reads these headers, so a kept answer is only for a request that sends the same ones.
+const CACHE_HEADERS = {
+  "cache-control": "private, max-age=31536000, immutable",
+  vary: "Origin, Authorization, Sec-Fetch-Site",
+};
 
 /** Serves the images in the local library, and the stored diff of a before/after pair. The store checks every ref. */
 export async function handleAssetRoute(
   route: AssetRoute, { response, url, params, headers }: LocalRouteContext<LocalDaemonInfo>, home: string,
 ): Promise<void> {
-  const cached = { ...headers, "cache-control": CACHE_CONTROL };
+  const cached = { ...headers, ...CACHE_HEADERS };
   const store = await AssetStore.open(home);
   // The store names the file; it is read only when it really is inside the library's assets folder.
   const read = async (path: string) => {
@@ -39,7 +43,10 @@ export async function handleAssetRoute(
       if (!record) throw notFound();
       return sendBytes(response, record.type, await read(store.pathOf(record.ref)), cached);
     }
-    const diff = await store.getDiff(url.searchParams.get("before") ?? "", url.searchParams.get("after") ?? "");
+    const [before, after] = ["before", "after"].map((side) => store.get(url.searchParams.get(side) ?? ""));
+    // A diff row can outlive an image that `assets gc` removed while the diff was computed.
+    if (!before || !after) throw notFound();
+    const diff = await store.getDiff(before.ref, after.ref);
     const mask = await read(diff.maskPath);
     if (route === "library-diff-mask") return sendBytes(response, "image/png", mask, cached);
     const { beforeRef, afterRef, width, height, changedPixels, totalPixels, score } = diff;

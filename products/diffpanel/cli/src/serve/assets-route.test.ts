@@ -64,6 +64,7 @@ describe("library image routes", () => {
         expect(response.status).toBe(200);
         expect(response.headers.get("content-type")).toBe(type);
         expect(response.headers.get("cache-control")).toBe(IMMUTABLE);
+        expect(response.headers.get("vary")).toBe("Origin, Authorization, Sec-Fetch-Site");
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
         expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
       }
@@ -137,6 +138,17 @@ describe("library image routes", () => {
     await rm(store.pathOf(before));
     expect((await get(`/api/assets/${before}`)).status).toBe(404);
     expect((await pair("/api/assets/diff")).status).toBe(404);
+  });
+
+  it("answers 404 for a diff left behind by an image that was removed", async () => {
+    const racing = await AssetStore.open(home, { beforeRename: async () => { await store.remove(after); } });
+    try {
+      await racing.getDiff(before, after);
+    } finally {
+      racing.close();
+    }
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+    expect((await pair("/api/assets/diff.json")).status).toBe(404);
   });
 
   it("does not follow a link out of the assets folder", async () => {
