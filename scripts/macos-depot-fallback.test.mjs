@@ -33,9 +33,9 @@ test("usage that can't be read in full stops the run", () => {
   assert.throws(() => budgetProblem({ period: period("?"), macos: 0, now }), /Depot CI minutes/);
 });
 
-test("a run starts only when its longest length fits the monthly limit", () => {
-  assert.equal(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - MAX_RUN_MINUTES, now }), null);
-  assert.match(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - MAX_RUN_MINUTES + 0.1, now }), /monthly limit of 600/);
+test("a run starts only when two of the longest length fit the monthly limit", () => {
+  assert.equal(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - 2 * MAX_RUN_MINUTES, now }), null);
+  assert.match(budgetProblem({ period: period(0), macos: MONTHLY_MACOS_MINUTES - 2 * MAX_RUN_MINUTES + 0.1, now }), /monthly limit of 600/);
 });
 
 test("a run starts only when the included minutes cover it", () => {

@@ -62,7 +62,8 @@ export function macosMinutes(usage, runs) {
 export function budgetProblem({ period, macos, now }) {
   const start = Date.parse(period?.periodStart), end = Date.parse(period?.periodEnd);
   if (!(start <= now && now < end)) return "Depot's usage is not for the current billing period";
-  if (macos + MAX_RUN_MINUTES > MONTHLY_MACOS_MINUTES) {
+  // Room for two runs, so two people starting one at the same moment still stay within the limit.
+  if (macos + 2 * MAX_RUN_MINUTES > MONTHLY_MACOS_MINUTES) {
     return `the monthly limit of ${MONTHLY_MACOS_MINUTES} macOS minutes leaves no room for a run (${Math.ceil(macos)} counted)`;
   }
   const used = count(period.sandboxMinutes, "Depot CI minutes");
@@ -157,6 +158,7 @@ async function main(args) {
   const run = github(`actions/workflows/${GITHUB_WORKFLOW}/runs?event=pull_request&head_sha=${head}&per_page=100`).workflow_runs
     .find(({ pull_requests: pulls }) => pulls.some((pull) => pull.number === pr.number));
   if (!run) throw new Error("GitHub has no browser test run for this commit");
+  if (Date.now() - Date.parse(run.created_at) > 29 * 86_400_000) throw new Error("GitHub can't re-run a run this old; push to start a new one");
   const job = github(`actions/runs/${run.id}/jobs?per_page=100`).jobs.find(({ name }) => name === MACOS_JOB);
   const forCommit = () => depotRuns("--sha", head).filter((entry) => entry.head_sha === head && entry.trigger === "workflow_dispatch")
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -207,7 +209,7 @@ async function main(args) {
   if (result !== "finished" && result !== "failed") throw new Error(`Depot run ${depot.run_id} ended as ${result ?? "unknown"}; GitHub was not re-run`);
   const expected = result === "finished" ? ["success"] : ["failure", "timed_out"];
   const reported = await until(() => expected.includes(github(`commits/${head}/check-runs?check_name=${encodeURIComponent(DEPOT_CHECK)}&per_page=100`)
-    .check_runs.filter(({ app }) => app.slug === "depot-code-access").sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0]
+    .check_runs.filter((check) => check.app.slug === "depot-code-access" && Date.parse(check.started_at) >= Date.parse(depot.created_at)).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0]
     ?.conclusion));
   if (!reported) throw new Error(`Depot run ${depot.run_id} ended, but its check on GitHub is not ${expected[0]}; GitHub was not re-run`);
   // Re-running an old commit's run would cancel the run of a newer push.
