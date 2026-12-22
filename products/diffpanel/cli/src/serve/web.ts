@@ -28,8 +28,9 @@ async function canonical(path: string): Promise<string | null> {
 
 // Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
 // A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
-// reach files beside it; only the page scope (".") may be the web root itself.
-async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
+// reach files beside it; only the page scope (".") may be the web root itself. The image library's `assets` folder is
+// read the same way, with the Diffpanel home as the root.
+export async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
   try {
     const canonicalRoot = await canonical(root);
     if (!canonicalRoot) return null;

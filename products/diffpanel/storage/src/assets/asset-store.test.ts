@@ -6,7 +6,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AssetError, AssetStore, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
+import { AssetError, AssetStore, changedAreas, MAX_ASSET_BYTES, MAX_DIFF_PIXELS, type AssetErrorCode } from "./index.js";
 
 // A 1 x 1 lossless WebP, made by the reference encoder.
 const WEBP_1X1 = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
@@ -378,6 +378,23 @@ describe("assets store", () => {
       expect([mask.width, mask.height]).toEqual([4, 4]);
       expect([...mask.data.subarray(0, 4)]).toEqual([255, 0, 128, 255]);
       expect([...mask.data.subarray(4 * 4 * 4 - 4)]).toEqual([0, 0, 0, 0]);
+    });
+
+    it("boxes the changed areas of a mask, joining changes that are close together", async () => {
+      const paint = (points: Array<[number, number]>) => {
+        const image = PNG.sync.read(png(100, 60, [0, 0, 0, 255]));
+        for (const [x, y] of points) image.data[(y * 100 + x) * 4] = 255;
+        return PNG.sync.write(image);
+      };
+      const areasOf = async (points: Array<[number, number]>) => {
+        const [before, after] = await pair(png(100, 60, [0, 0, 0, 255]), paint(points));
+        return changedAreas(await readFile((await store.getDiff(before, after)).maskPath));
+      };
+      expect(await areasOf([])).toEqual([]);
+      // Two far apart, and one made of a diagonal pair in touching squares. The canvas edges do not wrap.
+      expect(await areasOf([[99, 0], [0, 20], [40, 40], [50, 50]])).toEqual([
+        { x: 99, y: 0, width: 1, height: 1 }, { x: 0, y: 20, width: 1, height: 1 }, { x: 40, y: 40, width: 11, height: 11 },
+      ]);
     });
 
     it("scores identical images 0 and ignores a difference within the tolerance", async () => {

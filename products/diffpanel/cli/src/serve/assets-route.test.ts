@@ -1,0 +1,150 @@
+import { mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AssetStore } from "@diffpanel/storage";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
+import { startReviewDaemon } from "./index.js";
+
+const UNKNOWN = `sha256:${"0".repeat(64)}`;
+const IMMUTABLE = "private, max-age=31536000, immutable";
+// A 1x1 lossless WebP, so a type other than PNG is served from its record.
+const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+
+describe("library image routes", () => {
+  let home: string;
+  let daemon: Awaited<ReturnType<typeof startReviewDaemon>>;
+  let store: AssetStore;
+  let before: string;
+  let after: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "diffpanel-assets-route-test-"));
+    daemon = await startReviewDaemon({ home, port: 0, assets: join(home, "web") });
+    store = await AssetStore.open(home);
+    // The third image is far enough from the first to pass the diff tolerance.
+    before = (await store.addBytes(TINY_PNGS[0]!)).asset.ref;
+    after = (await store.addBytes(TINY_PNGS[2]!)).asset.ref;
+  });
+
+  afterEach(async () => {
+    store?.close();
+    try {
+      await daemon?.close();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  const get = (path: string, headers: Record<string, string> = { authorization: `Bearer ${daemon.info.token}` }) =>
+    fetch(`${daemon.url}${path}`, { headers, signal: AbortSignal.timeout(8_000) });
+  const pair = (path: string, first = before, second = after) => get(`${path}?before=${first}&after=${second}`);
+
+  /** Sends the path as written; fetch would resolve its dot segments first. */
+  function rawStatus(path: string): Promise<number | undefined> {
+    return new Promise((resolve, reject) => {
+      const request = httpRequest({
+        host: daemon.info.host, port: daemon.info.port, path, headers: { authorization: `Bearer ${daemon.info.token}` },
+        signal: AbortSignal.timeout(8_000),
+      }, (response) => {
+        response.resume();
+        response.once("end", () => resolve(response.statusCode));
+      });
+      request.once("error", reject);
+      request.end();
+    });
+  }
+
+  it("serves an added image with its bytes, its stored type and an immutable cache", async () => {
+    const webp = (await store.addBytes(WEBP)).asset.ref;
+    for (const [ref, type, bytes] of [[before, "image/png", TINY_PNGS[0]!], [webp, "image/webp", WEBP]] as const) {
+      for (const path of [ref, encodeURIComponent(ref)]) {
+        const response = await get(`/api/assets/${path}`);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toBe(type);
+        expect(response.headers.get("cache-control")).toBe(IMMUTABLE);
+        expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
+      }
+    }
+  });
+
+  it("serves the review app's own origin and refuses a caller without the token", async () => {
+    expect((await get(`/api/assets/${before}`, { "sec-fetch-site": "same-origin" })).status).toBe(200);
+    expect((await get(`/api/assets/${before}`, {})).status).toBe(401);
+    expect((await get(`/api/assets/diff?before=${before}&after=${after}`, {})).status).toBe(401);
+  });
+
+  it("answers an unknown ref with an uncached 404", async () => {
+    const response = await get(`/api/assets/${UNKNOWN}`);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it.each([
+    ["a bare hash", "0".repeat(64), 400],
+    ["uppercase hex", `sha256:${"A".repeat(64)}`, 400],
+    ["a short hash", "sha256:00", 400],
+    ["a file name", `${UNKNOWN}.png`, 400],
+    ["bad percent encoding", "sha256:%zz", 400],
+    ["an encoded slash", "..%2fassets.sqlite", 400],
+    ["encoded dots and slashes", "%2e%2e%2f%2e%2e%2fassets.sqlite", 400],
+    ["an encoded backslash", "..%5cassets.sqlite", 400],
+    ["dot segments", "../../assets.sqlite", 404],
+    ["a nested path", `sha256/00/${"0".repeat(64)}.png`, 404],
+  ])("refuses %s", async (_name, path, status) => {
+    expect(await rawStatus(`/api/assets/${path}`)).toBe(status);
+  });
+
+  it("serves the mask, score and changed areas of a stored pair", async () => {
+    const mask = await pair("/api/assets/diff");
+    expect(mask.status).toBe(200);
+    expect(mask.headers.get("content-type")).toBe("image/png");
+    expect(mask.headers.get("cache-control")).toBe(IMMUTABLE);
+    expect(Buffer.from(await mask.arrayBuffer()).subarray(1, 4).toString()).toBe("PNG");
+    expect((await store.getDiff(before, after)).reused).toBe(true);
+
+    const changed = await pair("/api/assets/diff.json");
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("cache-control")).toBe(IMMUTABLE);
+    expect(await changed.json()).toEqual({
+      beforeRef: before, afterRef: after, width: 1, height: 1, changedPixels: 1, totalPixels: 1, score: 1,
+      areas: [{ x: 0, y: 0, width: 1, height: 1 }],
+    });
+    expect(await (await pair("/api/assets/diff.json", before, before)).json()).toMatchObject({ score: 0, areas: [] });
+  });
+
+  it.each(["/api/assets/diff", "/api/assets/diff.json"])("refuses an unknown or malformed pair at %s", async (path) => {
+    expect((await pair(path, before, UNKNOWN)).status).toBe(404);
+    expect((await pair(path, UNKNOWN, after)).status).toBe(404);
+    expect((await pair(path, before, "../assets.sqlite")).status).toBe(400);
+    expect((await get(`${path}?before=${before}`)).status).toBe(400);
+  });
+
+  it("answers 422 for a stored pair that cannot be compared", async () => {
+    // The same small file with a header that says 8000 x 8000: the store keeps it but does not diff it.
+    const large = Buffer.from(WEBP);
+    large.writeUInt32LE(7999 | (7999 << 14), 21);
+    const { ref } = (await store.addBytes(large)).asset;
+    const response = await pair("/api/assets/diff.json", ref, after);
+    expect(response.status).toBe(422);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ error: { code: "diff_too_large" } });
+  });
+
+  it("answers 404 when the file of a record is gone", async () => {
+    await rm(store.pathOf(before));
+    expect((await get(`/api/assets/${before}`)).status).toBe(404);
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+  });
+
+  it("does not follow a link out of the assets folder", async () => {
+    const outside = join(home, "outside.png");
+    await writeFile(outside, "private");
+    const file = store.pathOf(before);
+    await rename(file, `${file}.moved`);
+    await symlink(outside, file);
+    expect((await get(`/api/assets/${before}`)).status).toBe(404);
+  });
+});

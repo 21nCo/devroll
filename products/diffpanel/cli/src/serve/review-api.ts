@@ -12,6 +12,7 @@ import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { buildExport, ExportError, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
+import { assetRoutes, handleAssetRoute, isAssetRoute, type AssetRoute } from "./assets-route.js";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
@@ -28,7 +29,7 @@ const actions = [
 
 type ReviewAction = typeof actions[number];
 type ArchiveRoute = "archive-review" | "unarchive-review" | "archive-series" | "unarchive-series";
-type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | AssetRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -49,7 +50,7 @@ const router = createRouter({
       .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
     endpoint("asset", "HEAD", assetEndpoint),
-    ...hostRoutes.map(({ name, method, path }) => endpoint(name, method, path)),
+    ...[...hostRoutes, ...assetRoutes].map(({ name, method, path }) => endpoint(name, method, path)),
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
@@ -200,6 +201,7 @@ export async function handleReviewRoute(
   route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices, exports: ExportServices,
 ) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
+  if (isAssetRoute(route)) return handleAssetRoute(route, context, store.home);
   try {
     await dispatch(route, context, store, shutdown, host, exports);
   } catch (error) {
@@ -216,7 +218,7 @@ export async function handleReviewRoute(
 }
 
 async function dispatch(
-  route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
+  route: Exclude<ApiRoute, HostRoute | AssetRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
   host: HostServices, exports: ExportServices,
 ) {
   if (route === "list") {
