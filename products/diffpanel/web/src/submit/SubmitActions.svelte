@@ -208,7 +208,6 @@
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
     const { reviewId, revision } = review.request;
-    const stateAtSend = lastState;
     busy = true;
     error = null;
     conflicted = false;
@@ -231,8 +230,8 @@
       if (stillShown()) {
         error = message;
         conflicted = conflict;
-        // Only while no state change has been handled since the send: one handled already left the message alone.
-        keepThroughState = conflict && lastState === stateAtSend;
+        // Even when a state change was handled since the send: the state may change again before the reload is shown.
+        keepThroughState = conflict;
         if (failure instanceof ApiError && failure.code !== null && CONFIRMATION_CONFLICTS.has(failure.code)) {
           dismiss(true);
         }
