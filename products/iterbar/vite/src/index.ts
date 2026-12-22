@@ -76,11 +76,50 @@ function withBase(base: string, path: string): string {
 }
 
 /**
+ * The client module's part that holds a full reload while the bar is busy. Vite 7 calls each `vite:beforeFullReload`
+ * listener before it schedules the reload, and a listener that throws synchronously (a rejected promise does not count)
+ * cancels it. Vite leaves that error as an unhandled rejection, so the page's own error handling and the bar's evidence
+ * are kept from seeing this one error.
+ *
+ * The bar decides through its optional `holdReload(): boolean`: `true` says it is busy and has taken over the held
+ * reload, which only the user starts from there. A bar without the method, any other answer, or a failure reloads.
+ */
+function reloadHold(base: string): string {
+  return `// A changed .html file reloads only the pages it serves; Vite's client makes the same check after its listeners.
+function reloadsThisPage(path) {
+  if (!path?.endsWith(".html") || path === "/index.html") return true;
+  const page = decodeURI(location.pathname);
+  const file = ${JSON.stringify(base)} + path.slice(1);
+  return page === file || (page.endsWith("/") && page + "index.html" === file);
+}
+
+function holdReloads(hot, bar) {
+  const held = new Error("[iterbar] The bar is busy, so it holds this reload");
+  window.addEventListener("unhandledrejection", (event) => {
+    if (event.reason !== held) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true });
+  hot.on("vite:beforeFullReload", (payload) => {
+    let holds = false;
+    try {
+      // A bar the page removed cannot offer the reload, and one without a dev server has none to hold.
+      holds = bar.isConnected && Boolean(bar.devServer) && reloadsThisPage(payload.path) && bar.holdReload?.() === true;
+    } catch (error) {
+      console.warn("[iterbar] The bar could not hold a reload", error);
+    }
+    if (holds) throw held;
+  });
+}
+`;
+}
+
+/**
  * The client module: mounts the bar once the dev server has answered with the daemon's URL and token. `project` is the
  * project's root folder: the bar keeps its place per project and fills it into "Use with your agent".
  */
 function clientModule(
-  configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
+  base: string, configUrl: string, updatesUrl: string, project: string, commentShortcut: string | undefined, evidence: boolean | undefined,
   controls: boolean,
 ): string {
   const shortcutOption = commentShortcut === undefined ? "" : ` commentShortcut: ${JSON.stringify(commentShortcut)},`;
@@ -114,10 +153,13 @@ function devServer(about) {
   };
 }
 
+${reloadHold(base)}
 if (typeof document !== "undefined") {
   // Not awaited at the top level, so an app that imports this module never waits on it to start.
-  void readConfig().then(({ daemonUrl, token, about }) =>
-    mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption}${evidenceOption} devServer: devServer(about) }));
+  void readConfig().then(({ daemonUrl, token, about }) => {
+    const bar = mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption}${evidenceOption} devServer: devServer(about) });
+    if (import.meta.hot) holdReloads(import.meta.hot, bar);
+  });
 }
 `;
 }
@@ -300,7 +342,7 @@ export function iterbar(options: IterbarPluginOptions = {}): Plugin {
         }
         if (id === RESOLVED_CLIENT_ID) {
           return clientModule(
-            withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
+            config.base, withBase(config.base, CONFIG_PATH), withBase(config.base, UPDATES_PATH),
             resolve(config.root, options.projectRoot ?? "."), commentShortcut, evidence, controls !== null,
           );
         }
