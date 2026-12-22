@@ -8,6 +8,8 @@ import { iterbar } from "./index.js";
 
 /** Longer than the 20 ms Vite's client waits before it reloads. */
 const RELOAD_WAIT_MS = 80;
+/** Longer than a reload that was let go counts as on its way. */
+const LEAVING_WAIT_MS = 1100;
 
 type Listener = (payload: unknown) => unknown;
 
@@ -78,6 +80,7 @@ async function openPage(bar: FakeBar, pathname: string, makeHot: (context: objec
   const reload = vi.fn();
   const warn = vi.fn();
   const pageErrors: unknown[] = [];
+  const captureErrors: unknown[] = [];
   const windowListeners: { type: string; listener: (event: object) => void; capture: boolean }[] = [];
   const addEventListener = (type: string, listener: (event: object) => void, options?: { capture?: boolean }): void => {
     windowListeners.push({ type, listener, capture: options?.capture ?? false });
@@ -100,7 +103,12 @@ async function openPage(bar: FakeBar, pathname: string, makeHot: (context: objec
     URL, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => undefined,
     console: { debug: () => undefined, info: () => undefined, error: () => undefined, warn },
     document: { querySelector: () => null, querySelectorAll: () => [] }, location: { pathname, reload }, window: { addEventListener },
-    HTMLElement: class {}, fetch: () => Promise.reject(new Error("no dev server in this test")),
+    HTMLElement: class {},
+    // The page adds a capture listener of its own while the client module waits for its config.
+    fetch: () => {
+      addEventListener("unhandledrejection", (event) => captureErrors.push((event as { reason: unknown }).reason), { capture: true });
+      return Promise.reject(new Error("no dev server in this test"));
+    },
     mountIterbarBar,
   });
   const hot = makeHot(context);
@@ -109,7 +117,7 @@ async function openPage(bar: FakeBar, pathname: string, makeHot: (context: objec
   await vi.waitFor(() => expect(mountIterbarBar).toHaveBeenCalledOnce());
   await new Promise(setImmediate);
   warn.mockClear();
-  return { reload, warn, pageErrors };
+  return { reload, warn, pageErrors, captureErrors, hot };
 }
 
 /** The page with Vite's real client, which gets messages from a fake WebSocket. */
@@ -127,11 +135,12 @@ async function openVitePage(bar: FakeBar, pathname = "/app/") {
     Object.assign(context, { WebSocket: FakeWebSocket });
     return runInContext(`(() => {${asScript(viteClient)}\nreturn createHotContext("/@id/__x00__iterbar:client");})()`, context) as Hot;
   });
+  const send = (path?: string): void => receive!({ data: JSON.stringify({ type: "full-reload", path }) });
   const fullReload = async (path?: string): Promise<void> => {
-    receive!({ data: JSON.stringify({ type: "full-reload", path }) });
+    send(path);
     await new Promise((done) => setTimeout(done, RELOAD_WAIT_MS));
   };
-  return { ...page, fullReload };
+  return { ...page, hot: page.hot!, send, fullReload };
 }
 
 function fakeBar(answer: unknown) {
@@ -181,6 +190,7 @@ describe("a full reload in Vite's own client", () => {
     expect(bar.holdReload).toHaveBeenCalledTimes(2);
     expect(page.reload).not.toHaveBeenCalled();
     expect(page.pageErrors).toEqual([]);
+    expect(page.captureErrors).toEqual([]);
   });
 
   it("leaves the page's other unhandled rejections to the page", async () => {
@@ -188,6 +198,7 @@ describe("a full reload in Vite's own client", () => {
     const other = new Error("the page's own");
     void Promise.reject(other);
     await vi.waitFor(() => expect(page.pageErrors).toEqual([other]));
+    expect(page.captureErrors).toEqual([other]);
   });
 
   it("happens once the bar is idle again", async () => {
@@ -197,6 +208,45 @@ describe("a full reload in Vite's own client", () => {
     bar.holdReload.mockReturnValue(false);
     await page.fullReload();
     expect(page.reload).toHaveBeenCalledOnce();
+  });
+
+  it("is not promised to a bar that turns busy while a reload it let go is on its way", async () => {
+    const bar = fakeBar(false);
+    const page = await openVitePage(bar);
+    page.send();
+    await new Promise(setImmediate);
+    expect(bar.holdReload).toHaveBeenCalledOnce();
+    expect(page.reload).not.toHaveBeenCalled();
+    bar.holdReload.mockReturnValue(true);
+    await page.fullReload();
+    expect(bar.holdReload).toHaveBeenCalledOnce();
+    expect(page.reload).toHaveBeenCalledOnce();
+  });
+
+  it("is held again when the page stayed after a reload the bar let go", async () => {
+    const bar = fakeBar(false);
+    const page = await openVitePage(bar);
+    let cancels = true;
+    page.hot.on("vite:beforeFullReload", () => {
+      if (cancels) throw new Error("cancelled by the page");
+    });
+    await page.fullReload();
+    expect(page.reload).not.toHaveBeenCalled();
+    cancels = false;
+    bar.holdReload.mockReturnValue(true);
+    await new Promise((done) => setTimeout(done, LEAVING_WAIT_MS));
+    await page.fullReload();
+    expect(bar.holdReload).toHaveBeenCalledTimes(2);
+    expect(page.reload).not.toHaveBeenCalled();
+  });
+
+  it("is still held after a changed .html file of another page", async () => {
+    const bar = fakeBar(true);
+    const page = await openVitePage(bar);
+    page.send("/other.html");
+    await page.fullReload();
+    expect(bar.holdReload).toHaveBeenCalledOnce();
+    expect(page.reload).not.toHaveBeenCalled();
   });
 
   it("happens with a bar that has no holdReload", async () => {

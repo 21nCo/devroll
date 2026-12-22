@@ -83,6 +83,9 @@ function withBase(base: string, path: string): string {
  *
  * The bar decides through its optional `holdReload(): boolean`: `true` says it is busy and has taken over the held
  * reload, which only the user starts from there. A bar without the method, any other answer, or a failure reloads.
+ *
+ * Nothing can stop a reload once it is let go: Vite keeps its timer to itself. The bar is not asked about another one
+ * while that reload is on its way, so it never says it holds a reload that then happens.
  */
 function reloadHold(base: string): string {
   return `// A changed .html file reloads only the pages it serves; Vite's client makes the same check after its listeners.
@@ -93,22 +96,34 @@ function reloadsThisPage(path) {
   return page === file || (page.endsWith("/") && page + "index.html" === file);
 }
 
-function holdReloads(hot, bar) {
-  const held = new Error("[iterbar] The bar is busy, so it holds this reload");
+const held = new Error("[iterbar] The bar is busy, so it holds this reload");
+
+function hideHeldReloads() {
   window.addEventListener("unhandledrejection", (event) => {
     if (event.reason !== held) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, { capture: true });
+}
+
+// How long a reload that was let go counts as on its way: Vite's 20 ms timer, then the wait for the new page. It ends
+// because the page can stay after all, when another listener or the browser's "Leave site?" prompt cancels the reload.
+const LEAVING_MS = 1000;
+
+function holdReloads(hot, bar) {
+  let leaving;
   hot.on("vite:beforeFullReload", (payload) => {
+    if (!reloadsThisPage(payload.path)) return;
     let holds = false;
     try {
       // A bar the page removed cannot offer the reload, and one without a dev server has none to hold.
-      holds = bar.isConnected && Boolean(bar.devServer) && reloadsThisPage(payload.path) && bar.holdReload?.() === true;
+      holds = leaving === undefined && bar.isConnected && Boolean(bar.devServer) && bar.holdReload?.() === true;
     } catch (error) {
       console.warn("[iterbar] The bar could not hold a reload", error);
     }
     if (holds) throw held;
+    clearTimeout(leaving);
+    leaving = setTimeout(() => { leaving = undefined; }, LEAVING_MS);
   });
 }
 `;
@@ -155,6 +170,8 @@ function devServer(about) {
 
 ${reloadHold(base)}
 if (typeof document !== "undefined") {
+  // Before the config request, so listeners the page adds while it runs come after this one.
+  if (import.meta.hot) hideHeldReloads();
   // Not awaited at the top level, so an app that imports this module never waits on it to start.
   void readConfig().then(({ daemonUrl, token, about }) => {
     const bar = mountIterbarBar({ daemonUrl, token, project: ${JSON.stringify(project)},${shortcutOption}${evidenceOption} devServer: devServer(about) });
