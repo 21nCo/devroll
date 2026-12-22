@@ -28,15 +28,17 @@ function paint() {
   document.documentElement.dataset.theme = appearance === "system" ? (systemDark ? "dark" : "light") : appearance;
 }
 
-/** Shows an appearance now and, unless `keep` is false, keeps it for the next page load. */
-export function applyAppearance(appearance: Appearance, { keep = true } = {}) {
+/** Shows an appearance on the page now. */
+export function applyAppearance(appearance: Appearance) {
   current = appearance;
-  if (keep) {
-    try {
-      localStorage.setItem(STORAGE_KEY, appearance);
-    } catch { /* Storage is blocked: the host settings still hold the choice. */ }
-  }
   paint();
+}
+
+/** Keeps an appearance the host confirmed for the next page load. */
+export function keepAppearance(appearance: Appearance) {
+  try {
+    localStorage.setItem(STORAGE_KEY, appearance);
+  } catch { /* Storage is blocked: the host settings still hold the choice. */ }
 }
 
 /** Repaints when the system switches between light and dark. Returns the function that stops it. */

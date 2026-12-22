@@ -133,6 +133,34 @@ describe("the appearance setting", () => {
     expect(storedAppearance()).toBe("dark");
   });
 
+  it("leaves a newer choice another tab kept alone when the host cannot be reached", async () => {
+    const setting = new AppearanceSetting({
+      getAppearance: async () => { throw new Error("offline"); },
+      setAppearance: async () => { throw new Error("offline"); },
+    });
+    localStorage.setItem("diffpanel:appearance", "dark");
+    await setting.set("light");
+    expect(setting.value).toBe("system");
+    expect(setting.error).toBe("Could not save the appearance. offline");
+    expect(storedAppearance()).toBe("dark");
+  });
+
+  it("saves the next choice while the read after a failed save hangs, and ignores that read", async () => {
+    const read = deferred<Appearance>();
+    const setAppearance = vi.fn(async (value: Appearance) => value).mockRejectedValueOnce(new Error("offline"));
+    const setting = new AppearanceSetting({ getAppearance: () => read.promise, setAppearance });
+    const failed = setting.set("dark");
+    await vi.waitFor(() => expect(setAppearance).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    await setting.set("light");
+    expect(setAppearance).toHaveBeenLastCalledWith("light");
+    read.resolve("dark");
+    await failed;
+    expect(setting.value).toBe("light");
+    expect(theme()).toBe("light");
+    expect(setting.error).toBeNull();
+  });
+
   it("does not pretend to save on a host that answers without an appearance", async () => {
     const host = createHostClient((async () => Response.json({ editor: null })) as unknown as typeof fetch);
     const read = new AppearanceSetting(host);

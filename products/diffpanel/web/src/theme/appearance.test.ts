@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyAppearance, followSystem, readAppearance, storedAppearance } from "./appearance";
+import { applyAppearance, followSystem, keepAppearance, readAppearance, storedAppearance } from "./appearance";
 
 const web = `${import.meta.dirname}/../..`;
 const firstPaint = readFileSync(`${web}/public/assets/first-paint.js`, "utf8");
@@ -57,6 +57,7 @@ describe("appearance", () => {
       setItem: () => { throw new Error("blocked"); },
     });
     expect(storedAppearance()).toBe("system");
+    keepAppearance("dark");
     applyAppearance("dark");
     expect(theme()).toBe("dark");
     systemDark = true;
@@ -71,6 +72,7 @@ describe("first paint", () => {
     for (const appearance of ["system", "light", "dark"] as const) {
       for (const dark of [false, true]) {
         systemDark = dark;
+        keepAppearance(appearance);
         applyAppearance(appearance);
         const expected = theme();
         delete document.documentElement.dataset.theme;
