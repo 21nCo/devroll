@@ -6,31 +6,40 @@ export class AppearanceSetting {
   value = $state<Appearance>(storedAppearance());
   error = $state<string | null>(null);
 
-  #saved: Appearance = this.value;
+  // False once the host has answered without an appearance.
+  #kept = $state(true);
   #wanted: Appearance | null = null;
+  // The choice `error` is about.
+  #failed: Appearance | null = null;
+  #saved: Appearance = this.value;
   #saving = false;
+  #readAgain = false;
   // A read that started before a choice can finish after it. Only the newest may show.
   #version = 0;
 
   constructor(private readonly client: Pick<HostClient, "getAppearance" | "setAppearance">) {}
 
   get canSet() {
-    return this.client.setAppearance !== undefined;
+    return this.client.setAppearance !== undefined && this.#kept;
   }
 
   /** Picks up a choice made in another window or browser. */
   async refresh() {
-    if (!this.client.getAppearance || this.#saving) return;
+    if (!this.client.getAppearance) return;
+    if (this.#saving) {
+      this.#readAgain = true;
+      return;
+    }
     const version = ++this.#version;
-    let saved: Appearance;
+    let saved: Appearance | null;
     try {
       saved = await this.client.getAppearance();
     } catch {
       return; // Keep the last known appearance.
     }
     if (version !== this.#version) return;
-    this.#saved = saved;
-    this.#show(saved);
+    this.#confirm(saved);
+    this.#showSaved();
   }
 
   /** Saves run one at a time, so the host ends on the last choice made. */
@@ -38,32 +47,55 @@ export class AppearanceSetting {
     const save = this.client.setAppearance?.bind(this.client);
     if (!save) return;
     this.#version += 1;
-    this.error = null;
     this.#wanted = appearance;
-    this.#show(appearance);
+    this.#failed = null;
+    this.error = null;
+    this.value = appearance;
+    // Not kept for the next page load until the host has it.
+    applyAppearance(appearance, { keep: false });
     if (this.#saving) return;
     this.#saving = true;
     let failure: unknown = null;
-    while (this.#wanted !== null) {
-      const next: Appearance = this.#wanted;
-      this.#wanted = null;
-      failure = null;
-      try {
-        this.#saved = await save(next);
-      } catch (error) {
-        failure = error ?? new Error("Unknown error");
+    while (this.#wanted !== null || this.#readAgain) {
+      if (this.#wanted !== null) {
+        const next: Appearance = this.#wanted;
+        this.#wanted = null;
+        this.#failed = null;
+        this.#readAgain = false; // The reply to this save is newer than a read asked for before it.
+        try {
+          const saved = await save(next);
+          this.#confirm(saved);
+          if (saved === null) throw new Error("This host does not keep it.");
+        } catch (error) {
+          failure = error ?? new Error("Unknown error");
+          this.#failed = next;
+          // The host may have saved it before the reply was lost.
+          this.#readAgain = true;
+        }
+      } else {
+        this.#readAgain = false;
+        try {
+          if (this.client.getAppearance) this.#confirm(await this.client.getAppearance());
+        } catch { /* Keep the last known appearance. */ }
       }
     }
     this.#saving = false;
-    if (failure === null) return;
-    this.#show(this.#saved);
+    this.#showSaved();
+    if (this.#failed === null) return;
     this.error = `Could not save the appearance. ${failure instanceof Error ? failure.message : String(failure)}`;
-    // The host may have saved it before the reply was lost.
-    await this.refresh();
   }
 
-  #show(appearance: Appearance) {
-    this.value = appearance;
-    applyAppearance(appearance);
+  /** Takes the host's answer; null means it does not keep the appearance, so the page follows the system. */
+  #confirm(saved: Appearance | null) {
+    this.#kept = saved !== null;
+    this.#saved = saved ?? "system";
+    if (saved !== this.#failed) return;
+    this.#failed = null;
+    this.error = null;
+  }
+
+  #showSaved() {
+    this.value = this.#saved;
+    applyAppearance(this.#saved);
   }
 }

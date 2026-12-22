@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Appearance } from "../theme/appearance";
+import { storedAppearance, type Appearance } from "../theme/appearance";
 import { createHostClient, type HostClient } from "./api";
 import { AppearanceSetting } from "./appearance.svelte";
 import { HostSession } from "./session.svelte";
@@ -92,6 +92,58 @@ describe("the appearance setting", () => {
     await setting.set("dark");
     expect(setting.value).toBe("dark");
     expect(theme()).toBe("dark");
+    expect(setting.error).toBeNull();
+  });
+
+  it("drops the failure message once a later read shows the host has the choice", async () => {
+    let online = false;
+    const setting = new AppearanceSetting({
+      getAppearance: async () => { if (!online) throw new Error("offline"); return "dark"; },
+      setAppearance: async () => { throw new Error("connection reset"); },
+    });
+    await setting.set("dark");
+    expect(setting.error).toBe("Could not save the appearance. connection reset");
+    online = true;
+    await setting.refresh();
+    expect(setting.value).toBe("dark");
+    expect(setting.error).toBeNull();
+  });
+
+  it("reads again after a save when the window was focused during it", async () => {
+    const reply = deferred<Appearance>();
+    const setting = new AppearanceSetting({ getAppearance: async () => "dark", setAppearance: () => reply.promise });
+    const saving = setting.set("light");
+    await setting.refresh();
+    expect(theme()).toBe("light");
+    reply.resolve("light");
+    await saving;
+    // Another window saved Dark in the meantime.
+    expect(setting.value).toBe("dark");
+    expect(theme()).toBe("dark");
+  });
+
+  it("keeps a choice for the next page load only once the host has it", async () => {
+    const reply = deferred<Appearance>();
+    const setting = new AppearanceSetting({ setAppearance: () => reply.promise });
+    const saving = setting.set("dark");
+    expect(theme()).toBe("dark");
+    expect(storedAppearance()).toBe("system");
+    reply.resolve("dark");
+    await saving;
+    expect(storedAppearance()).toBe("dark");
+  });
+
+  it("does not pretend to save on a host that answers without an appearance", async () => {
+    const host = createHostClient((async () => Response.json({ editor: null })) as unknown as typeof fetch);
+    const read = new AppearanceSetting(host);
+    await read.refresh();
+    expect(read.canSet).toBe(false);
+    const saved = new AppearanceSetting(host);
+    await saved.set("dark");
+    expect(saved.canSet).toBe(false);
+    expect(saved.value).toBe("system");
+    expect(theme()).toBe("light");
+    expect(storedAppearance()).toBe("system");
   });
 });
 

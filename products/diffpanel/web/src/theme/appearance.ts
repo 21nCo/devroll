@@ -11,7 +11,7 @@ export function readAppearance(value: unknown): Appearance {
   return APPEARANCES.find((appearance) => appearance === value) ?? "system";
 }
 
-/** This browser's copy of the last appearance the page showed. */
+/** This browser's copy of the last appearance the host confirmed. */
 export function storedAppearance(): Appearance {
   try {
     return readAppearance(localStorage.getItem(STORAGE_KEY));
@@ -28,12 +28,14 @@ function paint() {
   document.documentElement.dataset.theme = appearance === "system" ? (systemDark ? "dark" : "light") : appearance;
 }
 
-/** Shows an appearance now and keeps it for the next page load. */
-export function applyAppearance(appearance: Appearance) {
+/** Shows an appearance now and, unless `keep` is false, keeps it for the next page load. */
+export function applyAppearance(appearance: Appearance, { keep = true } = {}) {
   current = appearance;
-  try {
-    localStorage.setItem(STORAGE_KEY, appearance);
-  } catch { /* Storage is blocked: the host settings still hold the choice. */ }
+  if (keep) {
+    try {
+      localStorage.setItem(STORAGE_KEY, appearance);
+    } catch { /* Storage is blocked: the host settings still hold the choice. */ }
+  }
   paint();
 }
 

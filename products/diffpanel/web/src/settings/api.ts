@@ -17,9 +17,9 @@ export interface HostClient {
   getSettings(): Promise<EditorSettings>;
   rescan(): Promise<HostInfo>;
   setEditor(editor: EditorId): Promise<EditorSettings>;
-  /** Both absent when the host does not keep the appearance, in which case Settings leaves it out. */
-  getAppearance?(): Promise<Appearance>;
-  setAppearance?(appearance: Appearance): Promise<Appearance>;
+  /** Both absent, or answering null, when the host does not keep the appearance. Settings then leaves it out. */
+  getAppearance?(): Promise<Appearance | null>;
+  setAppearance?(appearance: Appearance): Promise<Appearance | null>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
   /** Absent when the host cannot change checkouts, in which case Settings only lists them. */
   setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
@@ -34,7 +34,9 @@ export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(
     return await response.json() as T;
   }
 
-  const appearanceOf = (settings: { appearance?: unknown }) => readAppearance(settings.appearance);
+  // A daemon still running from before an upgrade answers without the field.
+  const appearanceOf = (settings: { appearance?: unknown }) =>
+    settings.appearance === undefined ? null : readAppearance(settings.appearance);
 
   return {
     getHost: () => request("/api/host"),
