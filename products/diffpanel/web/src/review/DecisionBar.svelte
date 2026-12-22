@@ -179,8 +179,7 @@
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
-  /* The kind's own fill, 20% darker: what a 20% black wash gives. */
-  .chosen .recmark { background: rgb(from var(--k-text) calc(r * .8) calc(g * .8) calc(b * .8)); color: var(--dp-on-fill); }
+  .chosen .recmark { background: var(--k-wash); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }
   .outcome { color: var(--dp-fg); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
