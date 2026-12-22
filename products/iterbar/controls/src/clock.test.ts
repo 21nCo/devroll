@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { APPLY_CONTROL_TIME } from "./clock.js";
 import {
   createDevControlsRegistry,
   DevClock,
@@ -439,6 +440,156 @@ describe("the time control", () => {
     expect(error).toMatchObject({ code: "invalid_input", message: expect.stringMatching(message) });
     expect(handler).not.toHaveBeenCalled();
     expect(api.log()).toEqual([]);
+    expect(clock.state()).toEqual({ time: START, offset: 0, frozen: false });
+  });
+
+  it("records the time a run applied before a listener moves the clock again", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const stop = clock.onChange(() => {
+      stop();
+      clock.reset();
+    });
+    const time = START + HOUR;
+    const run = await api.run("clock", { time, frozen: true });
+    expect(run.appliedTime).toEqual({ time, frozen: true });
+    expect(clock.now()).toBe(START);
+  });
+
+  it("delivers the applied time before a listener's reentrant reset", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.onChange(({ frozen }) => {
+      if (frozen) clock.reset();
+    });
+    const changes: Array<[number, boolean]> = [];
+    clock.onChange(({ time, frozen }) => changes.push([time, frozen]));
+    const time = START + HOUR;
+    const run = await api.run("clock", { time, frozen: true });
+    expect(changes).toEqual([[time, true], [START, false]]);
+    expect(run.appliedTime).toEqual({ time, frozen: true });
+  });
+
+  it("keeps the original input when an older clock cannot report the applied state", async () => {
+    const { clock, registry, api } = setup();
+    Object.defineProperty(clock, APPLY_CONTROL_TIME, { value: undefined });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.onChange(({ frozen }) => {
+      if (frozen) clock.reset();
+    });
+    const input = { time: START + HOUR, frozen: true };
+    const run = await api.run("clock", input);
+    expect(run).toMatchObject({ ok: true, input });
+    expect(run.appliedTime).toBeUndefined();
+    expect(clock.now()).toBe(START);
+  });
+
+  it("records the time a run passed the clock, resolved and before a clock override changes it", async () => {
+    class ShiftedClock extends DevClock {
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        super.setTime(Number(time) + HOUR);
+      }
+    }
+    const clock = new ShiftedClock({ realNow: () => START });
+    Object.defineProperty(clock, APPLY_CONTROL_TIME, { value: undefined });
+    const registry = createDevControlsRegistry({ clock, now: () => START });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const at17 = new Date(START).setHours(17, 0, 0, 0);
+    const bare = await registry.api.run("clock", "17:00");
+    expect(bare).toMatchObject({ ok: true, input: "17:00", resolvedTime: at17 });
+    const both = await registry.api.run("clock", { time: START, frozen: true });
+    expect(both).toMatchObject({ ok: true, resolvedTime: START });
+    const freeze = await registry.api.run("clock", { frozen: false });
+    const reset = await registry.api.run("clock");
+    expect([freeze.resolvedTime, reset.resolvedTime]).toEqual([undefined, undefined]);
+  });
+
+  it("records the exact time a move to a time set, even when the real time moves on between clock readings", async () => {
+    let real = START;
+    const clock = new DevClock({ realNow: () => real++ });
+    const registry = createDevControlsRegistry({ clock, now: () => START });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const time = START + HOUR;
+    const run = await registry.api.run("clock", { time, frozen: false });
+    expect(run.appliedTime).toEqual({ time, frozen: false });
+  });
+
+  it("records an unfreeze at the time the clock was frozen at", async () => {
+    let real = START;
+    const clock = new DevClock({ realNow: () => real++ });
+    const registry = createDevControlsRegistry({ clock, now: () => START });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.update({ time: START + HOUR, frozen: true });
+    const run = await registry.api.run("clock", { frozen: false });
+    expect(run.appliedTime).toEqual({ time: START + HOUR, frozen: false });
+  });
+
+  it("records nothing to replay for a reset or for a freeze or unfreeze that changes nothing", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const changed = vi.fn();
+    clock.onChange(changed);
+    const unfreeze = await api.run("clock", { frozen: false });
+    expect(unfreeze).toMatchObject({ ok: true, input: { frozen: false }, appliedTime: {} });
+    expect(changed).not.toHaveBeenCalled();
+    const reset = await api.run("clock");
+    expect(reset.appliedTime).toEqual({});
+    clock.update({ time: START + HOUR, frozen: true });
+    changed.mockClear();
+    const freeze = await api.run("clock", { frozen: true });
+    expect(freeze.appliedTime).toEqual({});
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("does not take a listener's clock change for the time the control applied", async () => {
+    const { clock, registry, api } = setup();
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    clock.setTime(START + HOUR);
+    clock.onChange(() => {
+      clock.setTime(START + 2 * HOUR);
+    });
+    const run = await api.run("clock");
+    expect(run.appliedTime).toEqual({});
+    expect(clock.now()).toBe(START + 2 * HOUR);
+  });
+
+  it("calls an injected clock's own setTime, update and reset", async () => {
+    const calls: string[] = [];
+    class AppClock extends DevClock {
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        calls.push("setTime");
+        super.setTime(time);
+      }
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        calls.push("update");
+        super.update(changes);
+      }
+      override reset(): void {
+        calls.push("reset");
+        super.reset();
+      }
+    }
+    const clock = new AppClock();
+    const registry = createDevControlsRegistry({ clock, now: () => START });
+    registry.register({ id: "clock", label: "App time", kind: "time" });
+    const time = START + HOUR;
+    const bare = await registry.api.run("clock", time);
+    const both = await registry.api.run("clock", { time, frozen: true });
+    await registry.api.run("clock");
+    expect(calls).toEqual(["setTime", "update", "update", "reset"]);
+    expect(bare.appliedTime).toEqual({ time, frozen: false });
+    expect(both.appliedTime).toEqual({ time, frozen: true });
+  });
+
+  it("can reset the clock with a bound event listener", () => {
+    const { clock } = setup();
+    clock.setTime(START + HOUR);
+    clock.freeze();
+    const changed = vi.fn();
+    clock.onChange(changed);
+    const reset = clock.reset.bind(clock);
+    Reflect.apply(reset, undefined, [new Event("click")]);
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ time: START, offset: 0, frozen: false });
     expect(clock.state()).toEqual({ time: START, offset: 0, frozen: false });
   });
 

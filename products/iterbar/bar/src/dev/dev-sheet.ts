@@ -34,9 +34,13 @@ export interface DevControlBoundsView {
 /** A control run's action log entry. */
 export interface DevControlRunView {
   readonly seq: number;
+  readonly startSeq?: number;
   readonly id: string;
   /** The value the handler was called with. */
   readonly input?: unknown;
+  readonly appliedTime?: { readonly time?: number; readonly frozen?: boolean };
+  readonly resolvedTime?: number;
+  readonly clockChanged?: boolean;
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time?: string;
   readonly ok: boolean;

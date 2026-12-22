@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
-  import type { DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
+  import type { ArchiveClient, DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
   import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
@@ -15,6 +15,7 @@
   import ExportSheet from "../export/sheet/ExportSheet.svelte";
   import type { ExportChoice } from "../export/sheet/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
+  import ArchivePage from "../archive/ArchivePage.svelte";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
   import SubmittedView from "../submit/SubmittedView.svelte";
@@ -27,7 +28,7 @@
   const RETRY_MAX_MS = 30_000;
 
   let { client, now, hostClient, editorBridge }: {
-    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient>;
+    client: ReviewClient & Partial<DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient & ArchiveClient>;
     now?: Date;
     hostClient?: HostClient;
     editorBridge?: EditorBridge;
@@ -46,6 +47,8 @@
   let loadCount = 0;
   // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
   let folderGeneration = $state(0);
+  // Bumped whenever an Archive page completes a restore, so a remounted Archive page reloads even if the caller unmounted.
+  let archiveRevision = $state(0);
   const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
   // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
   // check at the new generation before a decision can be written. This outlives navigation and covers a save whose
@@ -175,13 +178,54 @@
       shown.submittedAt === checked.submittedAt && matchesStale(shown.stale, checked.stale);
   }
 
+  function refreshPinnedExport(target: Active, pinnedRevision: number) {
+    void client.getReview(target.reviewId, pinnedRevision).then((updated) => {
+      if (!target.closed && updated && exporting &&
+        updated.request.reviewId === target.reviewId &&
+        updated.request.revision === pinnedRevision &&
+        exporting.review.request.reviewId === target.reviewId &&
+        exporting.review.request.revision === pinnedRevision &&
+        updated.cursor >= exporting.review.cursor) {
+        exporting = {
+          ...exporting,
+          review: {
+            ...exporting.review,
+            backup: updated.backup,
+            lastExport: updated.lastExport,
+            exports: updated.exports,
+            cursor: updated.cursor,
+          },
+        };
+      }
+    }).catch(() => undefined);
+  }
+
   /** Shows a snapshot, dropping details and unchecked reasons that belong to a different one. */
   function showSnapshot(latest: StoredReview | null) {
     if (!review || !latest || !matchesBasisSnapshot(latest.decisions, review.decisions)) {
       basisCheck = undefined;
       basisError = undefined;
     }
+    const previous = review;
     review = latest;
+    if (latest && exporting && exporting.review.request.reviewId === latest.request.reviewId) {
+      if (latest.request.revision === exporting.review.request.revision) {
+        if (latest.cursor >= exporting.review.cursor) {
+          exporting = {
+            ...exporting,
+            review: {
+              ...exporting.review,
+              backup: latest.backup,
+              lastExport: latest.lastExport,
+              exports: latest.exports,
+              cursor: latest.cursor,
+            },
+          };
+        }
+      } else if (previous?.request.revision === exporting.review.request.revision && active) {
+        refreshPinnedExport(active, exporting.review.request.revision);
+      }
+    }
   }
 
   /** Gives a guarded Submit's check precedence over an in-flight re-check of the same snapshot. */
@@ -293,6 +337,13 @@
       onevent(event) {
         if (!target.retryingOlderSnapshot) reload(target);
         if (event.kind === "submitted" || event.kind === "reopened") void loadList();
+        const pinned = exporting;
+        if (pinned &&
+          (event.kind === "backup_status" || event.kind === "export_ready") &&
+          event.revision === pinned.review.request.revision &&
+          pinned.review.request.revision !== review?.request.revision) {
+          refreshPinnedExport(target, pinned.review.request.revision);
+        }
       },
       onstatus(status) {
         if (target.closed) return;
@@ -549,6 +600,7 @@
 
   onMount(() => {
     void loadList();
+    void hostSession?.appearance.refresh();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
     const onpop = (event: PopStateEvent) => {
       itemReturn = event.state?.diffpanelItemReturn ?? null;
@@ -556,6 +608,7 @@
     };
     const onfocus = () => {
       void loadList();
+      void hostSession?.appearance.refresh();
       if (activeId || settingsOpen) void hostSession?.refreshHost();
       if (activeId) void hostSession?.refreshFolders();
     };
@@ -566,6 +619,10 @@
         stream = "connecting";
       } else {
         reload();
+        if (exporting && exporting.review.request.reviewId === active.reviewId &&
+          exporting.review.request.revision !== review?.request.revision) {
+          refreshPinnedExport(active, exporting.review.request.revision);
+        }
         void loadList();
       }
     };
@@ -670,7 +727,16 @@
               onexport={client.writeExport && ((opener) => openExport("report", opener))} />
           {/key}
           {#if exporting && client.writeExport}
-            <ExportSheet review={exporting.review} client={{ writeExport: client.writeExport.bind(client) }} reportId={exporting.reportId} initial={exporting.initial} onclose={closeExport} />
+            <ExportSheet
+              review={exporting.review}
+              client={{ writeExport: client.writeExport.bind(client) }}
+              reportId={exporting.reportId}
+              initial={exporting.initial}
+              backup={shown.request.revision === exporting.review.request.revision ? (shown.backup ?? null) : (exporting.review.backup ?? null)}
+              lastExport={shown.request.revision === exporting.review.request.revision ? (shown.lastExport ?? null) : (exporting.review.lastExport ?? null)}
+              exports={shown.request.revision === exporting.review.request.revision ? shown.exports : exporting.review.exports}
+              onclose={closeExport}
+            />
           {/if}
           {#if json}<JsonDrawer review={shown} onclose={() => (json = false)} />{/if}
         </div>
@@ -683,6 +749,8 @@
       {/if}
     {:else if route.kind === "schema"}
       <SchemaDocs />
+    {:else if route.kind === "archive"}
+      <ArchivePage {client} refresh={archiveRevision} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={navigate} onchange={() => { archiveRevision += 1; void loadList(); }} />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>

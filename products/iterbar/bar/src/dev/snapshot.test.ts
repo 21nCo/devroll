@@ -117,6 +117,111 @@ describe("captureDevState", () => {
     expect(snapshot.actions.map(({ id }) => id)).toEqual(["travel", "slow.clock", "seed"]);
   });
 
+  it.each([false, true])("keeps a time run from becoming a replacement action (failed=%s)", async (failed) => {
+    const { registry } = page();
+    registry.register({ id: "replaceable", label: "Clock", kind: "time" }, () => {
+      if (failed) throw new Error("test failure");
+    });
+    const run = await registry.run("replaceable", { time: START + 3_600_000, frozen: true });
+    expect(run.ok).toBe(!failed);
+    registry.register({ id: "replaceable", label: "Seed", kind: "action" }, () => {});
+    expect(captureDevState(api(registry))!.actions).toEqual([]);
+  });
+
+  it("keeps a clock move whose control has unregistered, and the actions that read the moved clock", async () => {
+    const { registry } = page();
+    const unregister = registry.register({ id: "travel", label: "Travel", kind: "time" });
+    await registry.run("travel", { time: START + 3_600_000, frozen: true });
+    await registry.run("seed", { count: 1 });
+    unregister();
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["travel", "seed"]);
+  });
+
+  it("replays a reset as a reset and a no-op freeze with its input, not as a time", async () => {
+    const { registry } = page();
+    await registry.run("clock", { time: START + 3_600_000, frozen: false });
+    await registry.run("clock", { frozen: false });
+    await registry.run("clock");
+    const { actions } = captureDevState(api(registry))!;
+    expect(actions.map(({ id, input }) => [id, input])).toEqual([
+      ["clock", { time: START + 3_600_000, frozen: false }],
+      ["clock", { frozen: false }],
+      ["clock", undefined],
+    ]);
+  });
+
+  it.each([false, true])("gives a failed time run of a removed control a slot only when it changed the clock (reset=%s)", async (reset) => {
+    const { registry, clock } = page();
+    const unregister = registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    const input = reset ? undefined : { frozen: false };
+    for (let count = 1; count <= DEV_STATE_ACTION_LIMIT - 1; count += 1) await registry.run("seed", { count });
+    clock.update({ time: START + 3_600_000, frozen: true });
+    expect(await registry.run("travel", input)).toMatchObject({ ok: false, clockChanged: true });
+    // The clock is as asked now, so these runs change nothing.
+    for (let count = 0; count < 3; count += 1) {
+      expect(await registry.run("travel", input)).toMatchObject({ ok: false, clockChanged: false });
+    }
+    unregister();
+
+    const { actions } = captureDevState(api(registry))!;
+    expect(actions.map(({ id, input: given }) => [id, given])).toEqual([
+      ...Array.from({ length: DEV_STATE_ACTION_LIMIT - 1 }, (_, index) => ["seed", { count: index + 1 }]),
+      ["travel", input],
+    ]);
+  });
+
+  it("leaves out a removed control's failed run that changed nothing while another control moved the clock", async () => {
+    const { registry } = page();
+    let fail!: (error: Error) => void;
+    const unregister = registry.register({ id: "travel", label: "Travel", kind: "time" }, () => new Promise<void>((_, reject) => {
+      fail = reject;
+    }));
+    const waiting = registry.run("travel", { frozen: false });
+    await registry.run("clock", { time: START + 3_600_000, frozen: true });
+    fail(new Error("test failure"));
+    expect(await waiting).toMatchObject({ ok: false, clockChanged: false });
+    unregister();
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["clock"]);
+  });
+
+  it("keeps a failed time run whose handler moved the clock, also when another control moved it before the failure", async () => {
+    const { registry, clock } = page();
+    let fail!: (error: Error) => void;
+    registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      clock.setTime(START + 3_600_000);
+      return new Promise<void>((_, reject) => {
+        fail = reject;
+      });
+    });
+    const waiting = registry.run("travel", { frozen: false });
+    await registry.run("seed");
+    await registry.run("clock", START + 7_200_000);
+    fail(new Error("test failure"));
+    expect((await waiting).ok).toBe(false);
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["travel", "seed", "clock"]);
+  });
+
+  it("keeps a failed run of a time control from an older registry, which does not say whether the clock changed", async () => {
+    const { registry } = page();
+    registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    const { seq, id, time, ok } = await registry.run("travel", "17:00");
+    const older = { list: () => registry.list(), log: () => [{ seq, id, time, ok, input: "17:00" }] } as unknown as DevControlsPageApi;
+    // Its time of day is carried as it was typed.
+    expect(captureDevState(older)!.actions.map((action) => [action.id, action.input])).toEqual([["travel", "17:00"]]);
+  });
+
+  it("keeps a reset from becoming a replacement action", async () => {
+    const { registry } = page();
+    registry.register({ id: "replaceable", label: "Clock", kind: "time" });
+    await registry.run("replaceable");
+    registry.register({ id: "replaceable", label: "Seed", kind: "action" }, () => {});
+    expect(captureDevState(api(registry))!.actions).toEqual([]);
+  });
+
   it("holds states and inputs only: no handler code, no page data and no oversized values", async () => {
     const { registry } = page();
     const big = "x".repeat(MAX_DEV_STATE_VALUE_BYTES + 10);
@@ -159,6 +264,305 @@ describe("replaying a snapshot", () => {
       expect(run.ok, action.id).toBe(true);
     }
   }
+
+  it("replays actions at their own clock time when a second time control only has a failed run that changed nothing", async () => {
+    function setup(fails: boolean) {
+      const clock = new DevClock({ realNow: () => START });
+      const registry = createDevControlsRegistry({ now: () => START, clock });
+      const seededAt: number[] = [];
+      registry.register({ id: "seed", label: "Seed", kind: "action" }, () => {
+        seededAt.push(clock.now());
+      });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+        if (fails) throw new Error("test failure");
+      });
+      return { registry, seededAt };
+    }
+
+    const source = setup(true);
+    await source.registry.run("seed");
+    await source.registry.run("clock", { time: START + 3_600_000, frozen: true });
+    expect(await source.registry.run("travel", { frozen: true })).toMatchObject({ ok: false, clockChanged: false });
+    const snapshot = captureDevState(api(source.registry))!;
+
+    const fresh = setup(false);
+    // As the skill says: a time control without a run in the actions is first set to the snapshot's clock.
+    for (const { id, kind, state } of snapshot.controls) {
+      if (kind !== "time" || snapshot.actions.some((action) => action.id === id)) continue;
+      const { time, frozen } = state as { time: number; frozen: boolean };
+      await fresh.registry.run(id, { time, frozen });
+    }
+    await replay(fresh.registry, snapshot);
+    expect(source.seededAt).toEqual([START]);
+    expect(fresh.seededAt).toEqual(source.seededAt);
+  });
+
+  it("replays same-millisecond runs in start order when a clock handler finishes last", async () => {
+    function setup() {
+      const clock = new DevClock({ realNow: () => START });
+      const registry = createDevControlsRegistry({ now: () => START, clock });
+      const seededAt: number[] = [];
+      registry.register({ id: "seed", label: "Seed", kind: "action" }, () => {
+        seededAt.push(clock.now());
+      });
+      return { registry, seededAt };
+    }
+
+    const source = setup();
+    let finishClock!: () => void;
+    source.registry.register({ id: "clock", label: "Clock", kind: "time" }, () => new Promise<void>((resolve) => {
+      finishClock = resolve;
+    }));
+    const target = START + 3_600_000;
+    const move = source.registry.run("clock", { time: target, frozen: true });
+    await source.registry.run("seed");
+    finishClock();
+    await move;
+
+    expect(source.registry.log().map(({ id, seq, startSeq }) => [id, seq, startSeq]))
+      .toEqual([["seed", 1, 2], ["clock", 2, 1]]);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ id, at }) => [id, at])).toEqual([
+      ["clock", new Date(START).toISOString()],
+      ["seed", new Date(START).toISOString()],
+    ]);
+
+    const fresh = setup();
+    fresh.registry.register({ id: "clock", label: "Clock", kind: "time" });
+    await replay(fresh.registry, snapshot);
+    expect(source.seededAt).toEqual([target]);
+    expect(fresh.seededAt).toEqual(source.seededAt);
+  });
+
+  it.each([false, true])("replays a time of day on a later date with frozen=%s", async (frozen) => {
+    function setup(realTime: number) {
+      const clock = new DevClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    if (frozen) source.clock.freeze();
+    const run = await source.registry.run("clock", "17:00");
+    const target = new Date(START).setHours(17, 0, 0, 0);
+    expect(run.input).toBe("17:00");
+    expect(source.clock.now()).toBe(target);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions[0]!.input).toEqual(target);
+
+    // The app sets its clock up the same way on the fresh page.
+    const fresh = setup(START + 86_400_000);
+    if (frozen) fresh.clock.freeze();
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.state()).toMatchObject({ time: target, frozen });
+  });
+
+  it("preserves setTime dispatch on replay for bare time moves when running or after a logged freeze", async () => {
+    class SyncedClock extends DevClock {
+      readonly synced: Array<[number, boolean]> = [];
+      readonly ops: string[] = [];
+
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        this.ops.push("setTime");
+        super.setTime(time);
+        this.synced.push([this.now(), this.state().frozen]);
+      }
+
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        this.ops.push("update");
+        super.update(changes);
+      }
+
+      override reset(): void {
+        this.ops.push("reset");
+        super.reset();
+      }
+    }
+
+    function setup(realTime: number) {
+      let tick = 0;
+      const clock = new SyncedClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime + 1000 * tick++, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    await source.registry.run("clock", "17:00");
+    await source.registry.run("clock", { frozen: true });
+    await source.registry.run("clock", "18:00");
+    await source.registry.run("clock");
+    await source.registry.run("clock", "19:00");
+
+    const at17 = new Date(START).setHours(17, 0, 0, 0);
+    const at18 = new Date(START).setHours(18, 0, 0, 0);
+    const at19 = new Date(START).setHours(19, 0, 0, 0);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([
+      at17,
+      { frozen: true },
+      at18,
+      undefined,
+      at19,
+    ]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.ops).toEqual(source.clock.ops);
+    expect(fresh.clock.synced).toEqual([[at17, false], [at18, true], [at19, false]]);
+    expect(fresh.clock.state()).toMatchObject({ time: at19, frozen: false });
+  });
+
+  it.each([false, true])("replays a bare move through a setTime override exactly once when the app starts frozen=%s", async (startsFrozen) => {
+    const HOUR = 3_600_000;
+    /** An app clock whose setTime moves every target an hour on, and records each call. */
+    class ShiftedClock extends DevClock {
+      readonly calls: Array<[string, unknown]> = [];
+
+      override setTime(time: Parameters<DevClock["setTime"]>[0]): void {
+        this.calls.push(["setTime", time]);
+        super.setTime(Number(time) + HOUR);
+      }
+
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        this.calls.push(["update", changes]);
+        super.update(changes);
+      }
+    }
+
+    function setup(realTime: number) {
+      const clock = new ShiftedClock({ realNow: () => realTime });
+      if (startsFrozen) clock.freeze();
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    const target = START + 2 * HOUR;
+    await source.registry.run("clock", target);
+    expect(source.clock.state()).toMatchObject({ time: target + HOUR, frozen: startsFrozen });
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([target]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.calls).toEqual(source.clock.calls);
+    expect(fresh.clock.state()).toMatchObject({ time: target + HOUR, frozen: startsFrozen });
+  });
+
+  it("replays an object move with its time resolved and its other settings as given", async () => {
+    function setup(realTime: number) {
+      const clock = new DevClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    await source.registry.run("clock", { time: "17:00", frozen: true });
+    const target = new Date(START).setHours(17, 0, 0, 0);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([{ time: target, frozen: true }]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.state()).toMatchObject({ time: target, frozen: true });
+  });
+
+  it("replays a reset through a reset override even when it calls super.update", async () => {
+    const BASELINE = Date.parse("2026-10-15T09:00:00.000Z");
+    /** An app clock whose reset restores an app-specific baseline through super.update and syncs state. */
+    class BaselineClock extends DevClock {
+      readonly calls: Array<[string, unknown]> = [];
+      resets = 0;
+
+      override reset(): void {
+        this.calls.push(["reset", undefined]);
+        this.resets += 1;
+        super.update({ time: BASELINE, frozen: false });
+      }
+
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        this.calls.push(["update", changes]);
+        super.update(changes);
+      }
+    }
+
+    function setup(realTime: number) {
+      let tick = 0;
+      const clock = new BaselineClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime + 1000 * tick++, clock });
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      return { clock, registry };
+    }
+
+    const source = setup(START);
+    await source.registry.run("clock", "17:00");
+    const resetRun = await source.registry.run("clock");
+    expect(resetRun.appliedTime).toEqual({ time: BASELINE, frozen: false });
+    const at17 = new Date(START).setHours(17, 0, 0, 0);
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ input }) => input)).toEqual([at17, undefined]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.calls).toEqual(source.clock.calls);
+    expect(fresh.clock.resets).toBe(1);
+    expect(fresh.clock.state()).toMatchObject({ time: BASELINE, frozen: false });
+  });
+
+  it("replays freeze-only and unfreeze-only runs without injecting a target time", async () => {
+    const HOUR = 3_600_000;
+    /** An app clock whose update override shifts explicit target times but leaves freeze-only calls alone. */
+    class TargetShiftingClock extends DevClock {
+      readonly calls: Array<[string, unknown]> = [];
+
+      override update(changes: Parameters<DevClock["update"]>[0]): void {
+        this.calls.push(["update", changes]);
+        super.update(changes.time === undefined ? changes : { ...changes, time: Number(changes.time) + HOUR });
+      }
+    }
+
+    function setup(realTime: number) {
+      let tick = 0;
+      const clock = new TargetShiftingClock({ realNow: () => realTime });
+      const registry = createDevControlsRegistry({ now: () => realTime + 1000 * tick++, clock });
+      const seededAt: number[] = [];
+      registry.register({ id: "clock", label: "Clock", kind: "time" });
+      registry.register({ id: "seed", label: "Seed", kind: "action" }, () => {
+        seededAt.push(clock.now());
+      });
+      return { clock, registry, seededAt };
+    }
+
+    const source = setup(START);
+    const target = START + 2 * HOUR;
+    await source.registry.run("clock", { time: target, frozen: false });
+    const freezeRun = await source.registry.run("clock", { frozen: true });
+    await source.registry.run("seed");
+    const unfreezeRun = await source.registry.run("clock", { frozen: false });
+    await source.registry.run("seed");
+    expect(freezeRun.appliedTime).toEqual({ time: target + HOUR, frozen: true });
+    expect(unfreezeRun.appliedTime).toEqual({ time: target + HOUR, frozen: false });
+
+    const snapshot = captureDevState(api(source.registry))!;
+    expect(snapshot.actions.map(({ id, input }) => [id, input])).toEqual([
+      ["clock", { time: target, frozen: false }],
+      ["clock", { frozen: true }],
+      ["seed", undefined],
+      ["clock", { frozen: false }],
+      ["seed", undefined],
+    ]);
+
+    const fresh = setup(START + 86_400_000);
+    await replay(fresh.registry, snapshot);
+    expect(fresh.clock.calls).toEqual(source.clock.calls);
+    expect(fresh.seededAt).toEqual(source.seededAt);
+    expect(fresh.clock.state()).toMatchObject({ time: target + HOUR, frozen: false });
+  });
 
   it("reaches the same control states on a fresh page", async () => {
     const before = page();

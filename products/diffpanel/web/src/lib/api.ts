@@ -1,6 +1,9 @@
 import type { ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
 import type { ReviewBasisCheck } from "../stale/model";
 
+/** Who archived a review: the owner, or the auto-archive pass. */
+export type ArchivedBy = "owner" | "auto";
+
 /** One row of GET /api/reviews. */
 export interface ReviewSummary {
   reviewId: string;
@@ -14,6 +17,9 @@ export interface ReviewSummary {
   /** The series of the review's first report instance and that instance's date. Absent from an older daemon. */
   series?: { id: string; title: string };
   instanceDate?: string;
+  /** Set while the review is archived. Only listed when the list asks for archived reviews. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
   url: string;
   apiUrl: string;
 }
@@ -31,12 +37,49 @@ export interface ReviewReply {
   createdAt: string;
 }
 
+export type BackupStep = "uploading" | "uploaded" | "summary_written" | "failed";
+export type BackupFailedStage = "upload" | "summary";
+
+export interface BackupStatus {
+  revision: number;
+  step: BackupStep;
+  note?: string;
+  url?: string;
+  failedStage?: BackupFailedStage;
+  exportSequence?: number;
+  updatedAt: string;
+  sequence?: number;
+}
+
+export type ExportReadyScope = { kind: "review" } | { kind: "report"; itemId: string };
+
+export interface ExportReadyPaths {
+  html: string;
+  json: string;
+}
+
+export interface LastExport {
+  revision: number;
+  scope: ExportReadyScope;
+  paths: ExportReadyPaths;
+  exportedAt: string;
+  sequence: number;
+  sourceSubmitSequence?: number | null;
+  backup?: BackupStatus | null;
+}
+
 /** GET /api/reviews/<reviewId>. */
 export interface StoredReview {
   request: ReviewRequest;
   decisions: ReviewDecisions;
   progress: ReviewProgress[];
   replies: ReviewReply[];
+  /** Latest backup status recorded for this revision, or null before any backup step. Absent from an older daemon. */
+  backup?: BackupStatus | null;
+  /** Latest export recorded for this revision, or null before any export. Absent from an older daemon. */
+  lastExport?: LastExport | null;
+  /** Latest export recorded per scope (`review` and exported reports) for this revision. Absent from an older daemon. */
+  exports?: LastExport[];
   /** The last event recorded for this review; the event stream resumes after it. */
   cursor: number;
 }
@@ -52,6 +95,8 @@ export type ReviewEvent = {
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths }
+  | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string }
   | ({ kind: "progress" } & ReviewProgress)
   | ({ kind: "reply" } & ReviewReply)
   | ReportReceiptEvent
@@ -64,6 +109,9 @@ export interface SeriesInstance {
   title: string;
   /** YYYY-MM-DD. */
   date: string;
+  /** Set while the review holding this instance is archived. */
+  archivedAt?: string;
+  archivedBy?: ArchivedBy;
 }
 
 /** GET /api/series/<seriesId>: the library's instances of the series, newest first. */
@@ -110,9 +158,10 @@ export async function apiFailure(response: Response): Promise<ApiError> {
 
 
 export interface ReviewClient {
-  listReviews(): Promise<ReviewSummary[]>;
-  /** The review, or null when the daemon has no review with this ID. */
-  getReview(reviewId: string): Promise<StoredReview | null>;
+  /** The reviews, newest first. Archived reviews are left out unless asked for. */
+  listReviews(options?: { includeArchived?: boolean }): Promise<ReviewSummary[]>;
+  /** The review (or a specific revision of it), or null when the daemon has no matching review. */
+  getReview(reviewId: string, revision?: number): Promise<StoredReview | null>;
   /** Streams the review's events after `cursor`. Returns a function that closes the stream. */
   watch(reviewId: string, cursor: number, handlers: {
     onevent: (event: ReviewEvent) => void;
@@ -175,12 +224,20 @@ export function exportUrl(reviewId: string, revision: number, format: "html" | "
   return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 
+export interface ArchiveClient {
+  archiveReview(reviewId: string): Promise<void>;
+  unarchiveReview(reviewId: string): Promise<void>;
+  /** Archives or restores every run of a series; answers the reviews it covers. */
+  archiveSeries(seriesId: string): Promise<{ reviewIds: string[] }>;
+  unarchiveSeries(seriesId: string): Promise<{ reviewIds: string[] }>;
+}
+
 type EventSourceFactory = (url: string) => EventSource;
 
 export function createReviewClient(
   fetcher: typeof fetch = (input, init) => fetch(input, init),
   openEvents: EventSourceFactory = (url) => new EventSource(url),
-): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient {
+): ReviewClient & DecisionClient & ReportClient & StaleClient & ExportClient & SeriesClient & ArchiveClient {
   function get(path: string): Promise<Response> {
     return fetcher(path, { headers: { accept: "application/json" }, cache: "no-store" });
   }
@@ -190,8 +247,8 @@ export function createReviewClient(
     return await response.json() as T;
   }
 
-  async function postReview(reviewId: string, action: string, body: object): Promise<Response> {
-    const response = await fetcher(`/api/reviews/${apiReviewSegment(reviewId)}/${action}`, {
+  async function post(path: string, body: object): Promise<Response> {
+    const response = await fetcher(path, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -201,12 +258,22 @@ export function createReviewClient(
     return response;
   }
 
+  function postReview(reviewId: string, action: string, body: object): Promise<Response> {
+    return post(`/api/reviews/${apiReviewSegment(reviewId)}/${action}`, body);
+  }
+
+  async function postSeries(seriesId: string, action: string): Promise<{ reviewIds: string[] }> {
+    const { reviewIds } = await (await post(`/api/series/${apiReviewSegment(seriesId)}/${action}`, {})).json() as { reviewIds: string[] };
+    return { reviewIds };
+  }
+
   return {
-    async listReviews() {
-      return readJson<ReviewSummary[]>(await get("/api/reviews"));
+    async listReviews({ includeArchived = false } = {}) {
+      return readJson<ReviewSummary[]>(await get(includeArchived ? "/api/reviews?includeArchived=true" : "/api/reviews"));
     },
-    async getReview(reviewId) {
-      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}`);
+    async getReview(reviewId, revision) {
+      const query = revision === undefined ? "" : `?revision=${revision}`;
+      const response = await get(`/api/reviews/${apiReviewSegment(reviewId)}${query}`);
       return response.status === 404 ? null : readJson<StoredReview>(response);
     },
     async getSeries(seriesId) {
@@ -247,5 +314,13 @@ export function createReviewClient(
     async requestRefresh(reviewId, revision, itemId) {
       await postReview(reviewId, "refresh", { revision, itemId });
     },
+    async archiveReview(reviewId) {
+      await postReview(reviewId, "archive", {});
+    },
+    async unarchiveReview(reviewId) {
+      await postReview(reviewId, "unarchive", {});
+    },
+    archiveSeries: (seriesId) => postSeries(seriesId, "archive"),
+    unarchiveSeries: (seriesId) => postSeries(seriesId, "unarchive"),
   };
 }

@@ -1,0 +1,19 @@
+{
+  "notion": {
+    "dataSourceId": "00000000-0000-4000-8000-000000000001",
+    "filesProperty": "Files"
+  },
+  "diffpanelOrigin": "http://diffpanel.example.test",
+  "event": {
+    "kind": "export_ready",
+    "sequence": 12,
+    "createdAt": "2026-12-20T09:21:00.100Z",
+    "reviewId": "example-monday-2026-01-05",
+    "revision": 1,
+    "scope": { "kind": "review" },
+    "paths": {
+      "html": "/example/exports/example-monday-2026-01-05-r1.html",
+      "json": "/example/exports/example-monday-2026-01-05-r1.json"
+    }
+  }
+}

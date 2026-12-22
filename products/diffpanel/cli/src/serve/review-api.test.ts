@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore, type ReviewEvent, type StoredDecisionReview } from "@diffpanel/storage/reviews";
 import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
 
 const reviewId = "rollout/phase #2";
 const reviewerPath = `/r/${encodeURIComponent(reviewId)}`;
@@ -462,6 +464,26 @@ describe("Diffpanel review HTTP contract", () => {
     expect((await call("/api/settings", {}, false)).status).toBe(401);
   });
 
+  it("saves the appearance across a daemon restart, defaults to system and refuses an unknown value", async () => {
+    const put = (body: unknown) => call("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const appearance = async () => ((await (await call("/api/settings")).json()) as { appearance: string }).appearance;
+    expect(await appearance()).toBe("system");
+    for (const value of ["light", "system", "dark"]) {
+      const saved = await put({ appearance: value });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ appearance: value });
+      expect(await appearance()).toBe(value);
+    }
+    for (const value of ["sepia", "Dark", "", null, 1, {}]) {
+      expect((await put({ appearance: value })).status, JSON.stringify(value)).toBe(400);
+    }
+    // Other settings leave it alone.
+    expect((await put({ editor: null })).status).toBe(200);
+    await daemon.close();
+    await startOnEphemeralPort();
+    expect(await appearance()).toBe("dark");
+  });
+
   it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));
@@ -739,6 +761,16 @@ describe("Diffpanel review HTTP contract", () => {
     expect(json.status).toBe(200);
     expect(json.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expect(await json.json()).toEqual({ schema: "diffpanel.review/1" });
+  });
+
+  it("serves the archive page", async () => {
+    const build = join(home, "web");
+    await mkdir(build, { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Archive shell</title>");
+    const page = await raw("/archive", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Archive shell");
+    expect((await call("/archive/", { headers: { "sec-fetch-site": "same-origin" } }, false)).status).toBe(404);
   });
 
   it("refuses an assets directory that resolves to the web root", async () => {
@@ -1183,6 +1215,74 @@ describe("Diffpanel review HTTP contract", () => {
     await expectMissing(join(home, "daemon.json"));
     await expectLifetimeLockReleased(home);
     await expectEmptyReviewDaemonAfterRestart();
+  });
+
+  it("refuses publish with asset_missing and JSON paths when screenshot refs are absent, and publishes once added", async () => {
+    const withShots = (shots: Array<{ id: string; before: string | null; after: string | null }>) => {
+      const req = fixture();
+      req.items[0] = {
+        ...req.items[0]!,
+        evidence: [{
+          type: "screenshots",
+          id: "ui",
+          title: "UI changes",
+          for: { items: ["hunk-1"] },
+          shots: shots.map(({ id, before, after }) => ({
+            id, label: `Shot ${id}`, viewport: { width: 1280, height: 800 }, before, after,
+          })),
+        }],
+      };
+      return req;
+    };
+
+    const missingOne = `sha256:${"e".repeat(64)}`;
+    const missingTwo = `sha256:${"f".repeat(64)}`;
+    const single = await post(collection, withShots([{ id: "one", before: missingOne, after: null }]));
+    expect(single.status).toBe(400);
+    expect(await single.json()).toEqual({
+      schemaVersion: 1,
+      error: {
+        code: "asset_missing",
+        message: "Missing library assets: $.items[0].evidence[0].shots[0].before",
+        paths: ["$.items[0].evidence[0].shots[0].before"],
+      },
+    });
+
+    const both = await post(collection, withShots([{ id: "pair", before: missingOne, after: missingTwo }]));
+    expect(both.status).toBe(400);
+    expect(await both.json()).toMatchObject({
+      schemaVersion: 1,
+      error: {
+        code: "asset_missing",
+        paths: [
+          "$.items[0].evidence[0].shots[0].before",
+          "$.items[0].evidence[0].shots[0].after",
+        ],
+      },
+    });
+
+    const assets = await AssetStore.open(home);
+    let beforeRef: string;
+    let afterRef: string;
+    try {
+      beforeRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+      afterRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
+    } finally {
+      assets.close();
+    }
+
+    const okResponse = await post(collection, withShots([{ id: "pair", before: beforeRef, after: afterRef }]));
+    expect(okResponse.status).toBe(200);
+
+    // Reads never re-check the asset library.
+    const cleanup = await AssetStore.open(home);
+    try {
+      await cleanup.remove(beforeRef);
+    } finally {
+      cleanup.close();
+    }
+    const readBack = await call(review);
+    expect(readBack.status).toBe(200);
   });
 });
 

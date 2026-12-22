@@ -59,7 +59,7 @@
 /*
  * Dark: the Graphite palette, neutral near-black with the highest contrast; added and removed diff lines carry a
  * 3px coloured bar at the line start. The same tokens as light, so every surface follows once `data-theme="dark"`
- * is set on the root (nothing sets it yet). Values are named for the @21n/theme roles they stand in for, so they
+ * is set on the root (see theme/appearance.ts). Values are named for the @21n/theme roles they stand in for, so they
  * can point at UIfn's scheme variables if Diffpanel adopts them.
  */
 :root[data-theme="dark"] {
@@ -110,6 +110,10 @@
   --dp-shadow-up: 0 -10px 16px -12px rgb(0 0 0 / .6);
   --dp-drop: 0 2px 6px rgb(0 0 0 / .5);
 }
+
+/* Pre-2024 browsers do not inherit custom properties into ::backdrop, so mirror --dp-scrim directly. */
+dialog::backdrop { --dp-scrim: rgb(15 20 30 / .28); }
+:root[data-theme="dark"] dialog::backdrop { --dp-scrim: rgb(0 0 0 / .55); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -170,4 +174,6 @@ code, pre { font-family: var(--dp-mono); font-size: 12px; }
 .k-custom { --k: var(--dp-warn); --k-soft: var(--dp-warn-soft); --k-text: var(--dp-warn-text); }
 .k-open { --k: var(--dp-border-strong); --k-soft: var(--dp-card); --k-text: var(--dp-muted); }
 .k-stale { --k: var(--dp-warn); --k-soft: var(--dp-warn-soft); --k-text: var(--dp-warn-text); }
+/* Darkening wash for a badge sitting on a filled decision button. */
+.k-accept, .k-reject, .k-later, .k-custom { --k-wash: rgb(0 0 0 / .2); }
 .icon { flex: none; }
