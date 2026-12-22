@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDiffpanelMcpServer } from "../mcp/server.js";
 import { startReviewDaemon } from "../serve/index.js";
 
@@ -182,6 +182,137 @@ describe("resuming a review after an interruption", () => {
     const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
     expect(replay.events).toMatchObject([{ kind: "decided", itemId: "nightly" }]);
     expect(replay.cursor).not.toBe(saved);
+  });
+
+  interface Call { name: string; result: Body }
+
+  /** Records what an agent called and what it got back, in order. */
+  function recorded(agent: Session): { agent: Session; calls: Call[] } {
+    const calls: Call[] = [];
+    return { calls, agent: async (name, args) => {
+      const result = await agent(name, args);
+      calls.push({ name, result });
+      return result;
+    } };
+  }
+
+  const position = ({ decisions: { revision, state, decisions } }: Body) => JSON.stringify({ revision, state, decisions });
+
+  /** The skill's rule: a replay is complete once a wait times out with the same decisions as the read before it. */
+  function workBeforeReplay(calls: Call[]): string[] {
+    const early: string[] = [];
+    let complete = false;
+    let previous: string | undefined;
+    for (const { name, result } of calls) {
+      if (name === "mark_working" || name === "mark_applied") {
+        if (!complete) early.push(name);
+      } else {
+        const current = position(result);
+        complete = name === "wait_for_decisions" && result.outcome === "timeout" && current === previous;
+        previous = current;
+      }
+    }
+    return early;
+  }
+
+  /** A ran and was applied, then the owner chose B offline, and chose A again after the first replay batch. */
+  async function changedTwice(startAfterFirstBatch: boolean): Promise<{ calls: Call[]; batches: Body[] }> {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    const saved = (await first("wait_for_decisions", { reviewId })).cursor;
+    await first("mark_applied", { reviewId, itemId: "nightly" });
+    await owner("change", { itemId: "nightly", actionId: "later" });
+
+    const { agent, calls } = recorded(await session());
+    expectDecision(await agent("get_decisions", { reviewId }), "later");
+    const batches = [await agent("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 })];
+    if (startAfterFirstBatch) await agent("mark_working", { reviewId, itemId: "nightly", note: "Postponing the export." });
+    await owner("change", { itemId: "nightly", actionId: "move" });
+    while (batches.at(-1)!.outcome === "events") {
+      batches.push(await agent("wait_for_decisions", { reviewId, cursor: batches.at(-1)!.cursor, timeoutSeconds: 1 }));
+    }
+    // A already ran, so the agent records it without running it again.
+    expectDecision(await agent("get_decisions", { reviewId }), "move");
+    batches.push(await agent("wait_for_decisions", { reviewId, cursor: batches.at(-1)!.cursor, timeoutSeconds: 1 }));
+    await applyAndCheck(agent);
+    return { calls, batches };
+  }
+
+  it("replays a second batch before any work, so a superseded action never starts", async () => {
+    const { calls, batches } = await changedTwice(false);
+    expect(batches.map(({ outcome }) => outcome)).toEqual(["events", "events", "timeout", "timeout"]);
+    expect(batches.slice(0, 2).map(({ events }) => events)).toMatchObject([
+      [{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }],
+      [{ kind: "changed", itemId: "nightly", decision: { actionId: "move" } }],
+    ]);
+    expect(workBeforeReplay(calls)).toEqual([]);
+    expect(calls.map(({ name }) => name)).not.toContain("mark_working");
+  });
+
+  it("rejects a transcript that starts the corrective move before the second batch", async () => {
+    const { calls } = await changedTwice(true);
+    expect(workBeforeReplay(calls)).toEqual(["mark_working"]);
+  });
+
+  it("does not take a timeout as a complete replay when its snapshot is newer than its events", async () => {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    await first("mark_applied", { reviewId, itemId: "nightly" });
+    const saved = (await first("wait_for_decisions", { reviewId })).cursor;
+
+    const second = await session();
+    const before = await second("get_decisions", { reviewId });
+    expectDecision(before, "move");
+
+    // The owner clears the applied item and submits after the wait stops listening and before it reads its snapshot.
+    const realFetch = globalThis.fetch;
+    let listening = false;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("/events?")) listening = true;
+      else if (listening) {
+        listening = false;
+        await owner("clear", { itemId: "nightly" });
+        await owner("submit", {});
+      }
+      return realFetch(input, init);
+    });
+    let raced: Body;
+    try {
+      raced = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(raced).toMatchObject({ outcome: "timeout", events: [], cursor: saved, decisions: { state: "submitted", decisions: [] } });
+    expect(position(raced)).not.toBe(position(before));
+
+    // The same cursor still holds the events, and only the call after them completes the replay.
+    const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
+    expect(replay.events.map(({ kind }: Body) => kind)).toEqual(["cleared", "submitted"]);
+    const last = await second("wait_for_decisions", { reviewId, cursor: replay.cursor, timeoutSeconds: 1 });
+    expect(last.outcome).toBe("timeout");
+    expect(position(last)).toBe(position(replay));
+  });
+
+  it("tells agents when a replay is complete and how unverified work is held and released", () => {
+    const steps = [
+      /A `timeout` covers only what you read before that call/,
+      /The replay is complete only when a call times out with the same `revision`, `state` and decisions \(including each `decidedAt`\) as your read before it/,
+      /if anything differs, call again with the same cursor/,
+      /If you cannot verify what it did, report that where the ask lives and hold the item as unverified \(item 2 of the list below\), even when the decision is now cleared/,
+      /Rule out or reconcile the effects of every other action first, both before you finish partial work and before you record the current action as applied\. Take the first of these that applies:/,
+      /An item held as unverified is released when the owner changes the decision or answers where the ask lives with what the earlier work did, or when new evidence lets you verify it/,
+      /repeat this check, using the answer as evidence; a changed decision alone does not verify the earlier work/,
+      /read the review once more with `get_decisions`, and replay from your cursor until the replay is complete \(section 3\)/,
+      /complete the replay between that read and the post/,
+    ];
+    for (const step of steps) expect(skill).toMatch(step);
+    // The choices are taken in order: the two about other actions come before the two that finish or record the current one.
+    const choices = ["If you cannot verify the result, or cannot rule out", "If the effects of an earlier action are present", "If the current action already succeeded", "If only part of it is done", "If you can verify that no action has run"]
+      .map((text) => skill.indexOf(text));
+    expect(choices).not.toContain(-1);
+    expect(choices).toEqual([...choices].sort((a, b) => a - b));
   });
 
   it("tells agents the resume steps the transcripts above follow", () => {
