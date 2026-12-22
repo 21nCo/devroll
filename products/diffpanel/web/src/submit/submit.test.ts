@@ -555,6 +555,26 @@ describe("review client", () => {
   });
 });
 
+/** This tab's Submit is still unanswered when another tab's submit streams in; `refuse` answers it. */
+async function submittedElsewhereFirst() {
+  const daemon = fakeDaemon();
+  daemon.decide("one", "ship");
+  await open(daemon);
+  await fireEvent.click(submitButton());
+  let refuse!: () => void;
+  vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+    refuse = () => reject(new ApiError(409, "Already submitted", "review_submitted"));
+  }));
+  await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(refuse).toBeTypeOf("function"));
+  const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
+  if (!result.ok) throw new Error(result.reason);
+  vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions, cursor: 3 });
+  daemon.progress({ itemId: "two", status: "working", note: null });
+  await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+  return { daemon, refuse };
+}
+
 describe("confirmed plans, refusal timing and confirmation focus", () => {
   it("closes Accept the rest on plan_changed, reloads, keeps the refusal and accepts the reconfirmed plan", async () => {
     const daemon = fakeDaemon({ stale: ["three"] });
@@ -836,21 +856,7 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
   });
 
   it("shows another tab's submit refusal when the submitted state streams in first and clears it on a later reopen", async () => {
-    const daemon = fakeDaemon();
-    daemon.decide("one", "ship");
-    await open(daemon);
-    await fireEvent.click(submitButton());
-    let refuse!: () => void;
-    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
-      refuse = () => reject(new ApiError(409, "Already submitted", "review_submitted"));
-    }));
-    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
-    await waitFor(() => expect(refuse).toBeTypeOf("function"));
-    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
-    if (!result.ok) throw new Error(result.reason);
-    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions, cursor: 3 });
-    daemon.progress({ itemId: "two", status: "working", note: null });
-    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    const { daemon, refuse } = await submittedElsewhereFirst();
     refuse();
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The review changed before this was saved"));
     // Another tab reopens later: the old refusal no longer applies.
@@ -861,21 +867,7 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
   });
 
   it("keeps the refusal when another tab reopens before its reload reads the review", async () => {
-    const daemon = fakeDaemon();
-    daemon.decide("one", "ship");
-    await open(daemon);
-    await fireEvent.click(submitButton());
-    let refuse!: () => void;
-    vi.mocked(daemon.client.applyDecision).mockImplementationOnce(() => new Promise((_resolve, reject) => {
-      refuse = () => reject(new ApiError(409, "Already submitted", "review_submitted"));
-    }));
-    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
-    await waitFor(() => expect(refuse).toBeTypeOf("function"));
-    const result = reduceReviewDecisions(daemon.current.request, daemon.current.decisions, { type: "submit", submittedAt: DECIDED });
-    if (!result.ok) throw new Error(result.reason);
-    vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, decisions: result.decisions, cursor: 3 });
-    daemon.progress({ itemId: "two", status: "working", note: null });
-    await waitFor(() => expect(screen.getByTestId("submitted-view")).toBeTruthy());
+    const { daemon, refuse } = await submittedElsewhereFirst();
     vi.mocked(daemon.client.getReview).mockResolvedValue({ ...daemon.current, cursor: 4 });
     refuse();
     await waitFor(() => expect(screen.queryByTestId("submitted-view")).toBeNull());
