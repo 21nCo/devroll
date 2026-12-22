@@ -700,6 +700,75 @@ describe("review loading", () => {
     expect(comment.value).toBe("A draft about the sample.");
   });
 
+  describe("focus while a newer revision loads", () => {
+    /** Renders the routed review with one decision, then lists revision 4 while its load is still pending. */
+    async function behind(focusFirst: () => Promise<void> | void) {
+      history.replaceState(null, "", reviewPath("open-newer"));
+      const older = stored(["one"]);
+      const fake = fakeClient(older);
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(3));
+      render(Shell, { client: { ...fake.client, applyDecision: vi.fn(async () => older.decisions) }, now: NOW });
+      await screen.findByRole("textbox", { name: "Comment for the agent" });
+      await focusFirst();
+      let finish!: (value: StoredReview) => void;
+      let fail!: (reason: Error) => void;
+      vi.mocked(fake.client.getReview).mockReturnValueOnce(new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+      vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
+      window.dispatchEvent(new Event("focus"));
+      await screen.findByText("Loading the newer review revision…");
+      const newer = revised(["one"], { title: "Approve the revised sample plan" });
+      return { finish: async () => { finish(newer); await screen.findByRole("heading", { name: newer.request.title }); }, fail };
+    }
+    const notice = () => screen.getByRole("group", { name: "Review update" });
+
+    it("stays on the notice when the load fails", async () => {
+      const { fail } = await behind(async () => {
+        await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+        await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
+      });
+      await waitFor(() => expect(document.activeElement).toBe(notice()));
+
+      fail(new Error("Sample snapshot failure"));
+      await screen.findByText(/Could not load the newer revision: Sample snapshot failure/);
+      expect(document.activeElement).toBe(notice());
+    });
+
+    it("returns to the main action when the focused control closed", async () => {
+      const { finish } = await behind(async () => {
+        await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+      });
+      await waitFor(() => expect(document.activeElement).toBe(notice()));
+      await finish();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Submit 1" })));
+    });
+
+    it("returns to the comment the reader was writing", async () => {
+      const comment = () => screen.getByRole("textbox", { name: "Comment for the agent" });
+      const { finish } = await behind(() => comment().focus());
+      await waitFor(() => expect(document.activeElement).toBe(notice()));
+      await finish();
+      await waitFor(() => expect(document.activeElement).toBe(comment()));
+    });
+
+    it("leaves focus where the reader moved it meanwhile", async () => {
+      const { finish } = await behind(() => screen.getByRole("textbox", { name: "Comment for the agent" }).focus());
+      await waitFor(() => expect(document.activeElement).toBe(notice()));
+      const filter = screen.getByRole("textbox", { name: "Filter reviews" });
+      filter.focus();
+      await finish();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(document.activeElement).toBe(filter);
+    });
+
+    it("does not take focus from the sidebar", async () => {
+      const { finish } = await behind(() => screen.getByRole("textbox", { name: "Filter reviews" }).focus());
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter reviews" }));
+      await finish();
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter reviews" }));
+    });
+  });
+
   it("backs off to 30 seconds across successful snapshots until a stream goes live", async () => {
     await underFakeTimers(stored(), async (fake) => {
       for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
@@ -790,6 +859,44 @@ describe("review loading", () => {
     window.dispatchEvent(new Event("focus"));
     await screen.findByText(/Nothing is waiting for you/);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  /** Renders the list at `/` as loaded with `listed`, then fails its next refresh. */
+  async function failedRefresh(listed: ReviewSummary[]) {
+    const fake = fakeClient(stored());
+    vi.mocked(fake.client.listReviews).mockResolvedValue(listed);
+    render(Shell, { client: fake.client, now: NOW });
+    const sidebar = within(screen.getByRole("complementary", { name: "Reviews" }));
+    await sidebar.findByText(/waiting · reviews/);
+    vi.mocked(fake.client.listReviews).mockRejectedValueOnce(new Error("Sample list failure"));
+    window.dispatchEvent(new Event("focus"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Sample list failure");
+    return sidebar;
+  }
+
+  it("stops saying nothing is waiting when a refresh fails after an empty list, until one succeeds", async () => {
+    const sidebar = await failedRefresh([]);
+    expect(sidebar.getByText("Review list unavailable.")).toBeTruthy();
+    expect(sidebar.queryByText("Nothing waiting for you.")).toBeNull();
+    expect(sidebar.queryByText(/waiting · reviews/)).toBeNull();
+    expect(screen.getByText("The review list could not be refreshed.")).toBeTruthy();
+    expect(screen.queryByText(/Nothing is waiting for you/)).toBeNull();
+
+    window.dispatchEvent(new Event("focus"));
+    await sidebar.findByText("Nothing waiting for you.");
+    expect(sidebar.queryByText("Review list unavailable.")).toBeNull();
+    expect(screen.getByText(/Nothing is waiting for you/)).toBeTruthy();
+  });
+
+  it("keeps the reviews it has when a refresh fails", async () => {
+    const sidebar = await failedRefresh(SUMMARIES);
+    expect(sidebar.getByText("Approve the sample rollout plan")).toBeTruthy();
+    expect(sidebar.getByText("Rename the sample flag")).toBeTruthy();
+    expect(sidebar.queryByText("Review list unavailable.")).toBeNull();
+    expect(sidebar.getByText(/2 waiting · reviews/)).toBeTruthy();
+    await fireEvent.input(sidebar.getByRole("textbox", { name: "Filter reviews" }), { target: { value: "no such review" } });
+    expect(sidebar.queryByText("Review list unavailable.")).toBeNull();
+    expect(sidebar.getAllByText("No match.")).toHaveLength(2);
   });
 });
 

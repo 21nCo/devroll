@@ -119,7 +119,9 @@
     const opener = exporting?.opener;
     exporting = null;
     void tick().then(() => {
-      if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+      if (!opener?.isConnected || !focusOnBody()) return;
+      if (reviewBehindList) holdFocus(opener);
+      else opener.focus();
     });
   }
 
@@ -141,6 +143,46 @@
     return listed !== undefined && listed.revision > request.revision;
   }
   const reviewBehindList = $derived(review !== null && behindList(review));
+
+  let catchUpNotice = $state<HTMLElement | null>(null);
+  let reviewPane = $state<HTMLElement | null>(null);
+  let submitActions = $state<SubmitActions>();
+  /** What had focus before the catch-up notice took it. */
+  let heldFocus: HTMLElement | null = null;
+  const focusOnBody = () => !document.activeElement || document.activeElement === document.body;
+
+  /** Moves focus to the catch-up notice, to go back to `from` once the newer snapshot shows. */
+  function holdFocus(from: HTMLElement) {
+    heldFocus = from;
+    catchUpNotice?.focus({ preventScroll: true });
+  }
+
+  // The review is inert until a newer listed revision loads. A reader whose focus was in it, or in a confirmation
+  // that closes with it, waits on the notice, then returns to the same control or else the bar's main action.
+  // This reads focus before the page updates, because the update is what loses it.
+  let wasBehind = false;
+  $effect.pre(() => {
+    const behind = reviewBehindList;
+    if (behind === wasBehind) return;
+    wasBehind = behind;
+    const focused = document.activeElement;
+    if (behind) {
+      if (focused instanceof HTMLElement && focused !== document.body) void tick().then(() => {
+        // An open sheet outside the review, the sidebar or another control the reader moved to keeps focus.
+        if (reviewBehindList && (focusOnBody() || reviewPane?.contains(document.activeElement))) holdFocus(focused);
+      });
+      return;
+    }
+    const from = heldFocus;
+    heldFocus = null;
+    if (!from || focused !== catchUpNotice) return;
+    void tick().then(() => {
+      if (reviewBehindList || !reviewPane || !focusOnBody()) return;
+      if (from.isConnected) from.focus({ preventScroll: true });
+      // The control may be gone or disabled in the newer revision.
+      void submitActions?.refocus();
+    });
+  });
 
   interface Retry {
     timer: ReturnType<typeof setTimeout> | null;
@@ -679,7 +721,7 @@
 </script>
 
 <div class="app">
-  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
+  <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={listError !== null}
     schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
@@ -689,7 +731,7 @@
       {#if reviewState === "ready" && review?.request.reviewId === route.reviewId}
         {@const shown = review}
         {#if reviewBehindList}
-          <div class="catch-up">
+          <div class="catch-up" role="group" aria-label="Review update" tabindex="-1" bind:this={catchUpNotice}>
             {#if reviewError}
               <p class="notice xs" role="alert">Could not load the newer revision: {reviewError}</p>
             {:else}
@@ -698,11 +740,11 @@
           </div>
         {/if}
         <!-- Keep the editor and its draft comments mounted until the newer snapshot arrives. -->
-        <div class:behind={reviewBehindList} inert={reviewBehindList}>
+        <div class:behind={reviewBehindList} inert={reviewBehindList} bind:this={reviewPane}>
           <ReviewHeader review={shown} {stream} bind:barHeight>
             {#snippet actions()}
               {#key shown.request.reviewId}
-                <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
+                <SubmitActions bind:this={submitActions} review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
                   revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()} />
               {/key}
             {/snippet}
@@ -754,7 +796,7 @@
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
-        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
+        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : listError ? "The review list could not be refreshed." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
       </div>
     {:else}
       <div class="empty"><h1>Page not found</h1><p class="muted sm"><a href="/" onclick={(event) => { event.preventDefault(); navigate(null); }}>Open the review list</a></p></div>
@@ -774,5 +816,8 @@
   .empty { display: grid; gap: 6px; padding: 48px 20px; max-width: 560px; }
   .notice { margin: 8px 20px 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   .catch-up { position: sticky; top: 0; height: 0; display: flow-root; }
+  /* The wrapper has no height, so the notice inside it shows the ring. */
+  .catch-up:focus { outline: none; }
+  .catch-up:focus-visible .notice { outline: 2px solid var(--dp-accent); outline-offset: 2px; }
   .behind { visibility: hidden; }
 </style>

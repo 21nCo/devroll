@@ -91,8 +91,10 @@
   }
 
   /** After a re-render, gives focus to the bar's main action when the focused control went away with it. */
-  async function refocus() {
+  export async function refocus() {
     await tick();
+    // The review is inert while a newer revision loads, and the shell's catch-up notice holds focus.
+    if (revisionPending) return;
     if (document.activeElement && document.activeElement !== document.body) return;
     const target = [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();

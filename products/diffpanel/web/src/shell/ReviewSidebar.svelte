@@ -14,7 +14,7 @@
     now?: Date;
     /** The list has not loaded yet: show no counts or empty states. */
     loading?: boolean;
-    /** The initial list request failed. */
+    /** The last list request failed: rows it loaded before stay, but an empty section no longer means there is nothing. */
     unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
@@ -64,6 +64,9 @@
   ]);
   const waiting = $derived(all.open.length);
   const filtering = $derived(!!filter.trim());
+  const submittedCount = $derived(all.submitted.length + all.older.reduce((n, fold) => n + fold.reviews.length, 0));
+  /** Whether a section's count can be shown: a zero is only known from a list that loaded. */
+  const known = (count: number) => count > 0 || (!loading && !unavailable);
 
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
   // here. A filter opens the folds it matches until the reader closes one; a new filter starts open again.
@@ -162,11 +165,11 @@
     </label>
     <nav class="lists" aria-label="Reviews">
       <section aria-label="Needs you">
-        <h2 class="sechead xs"><span>Needs you</span>{#if !loading}<span class="faint">{groups.open.length}</span>{/if}</h2>
+        <h2 class="sechead xs"><span>Needs you</span>{#if known(waiting)}<span class="faint">{groups.open.length}</span>{/if}</h2>
         {#each groups.open as review (review.reviewId)}
           {@render row(review)}
         {:else}
-          <p class="empty xs faint">{unavailable ? "Review list unavailable." : loading ? "Loading…" : filtering ? "No match." : "Nothing waiting for you."}</p>
+          <p class="empty xs faint">{known(waiting) ? (filtering ? "No match." : "Nothing waiting for you.") : unavailable ? "Review list unavailable." : "Loading…"}</p>
         {/each}
       </section>
       <!-- Reports have nothing to decide, so the section shows only while there is one to read. -->
@@ -179,7 +182,7 @@
         </section>
       {/if}
       <section aria-label="Submitted">
-        <h2 class="sechead xs"><span>Submitted</span>{#if !loading}<span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span>{/if}</h2>
+        <h2 class="sechead xs"><span>Submitted</span>{#if known(submittedCount)}<span class="faint">{groups.submitted.length + groups.older.reduce((n, fold) => n + fold.reviews.length, 0)}</span>{/if}</h2>
         {#each groups.submitted as review (review.reviewId)}
           {@render row(review)}
         {/each}
@@ -191,7 +194,7 @@
             {/each}
           </details>
         {/each}
-        {#if !loading && !groups.submitted.length && !groups.older.length}
+        {#if known(submittedCount) && !groups.submitted.length && !groups.older.length}
           <p class="empty xs faint">{filtering ? "No match." : "Submitted reviews move here, newest first. Older ones fold by month."}</p>
         {/if}
       </section>
@@ -209,7 +212,7 @@
         <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
       </button>
     {/if}
-    {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
+    {#if !collapsed && known(waiting)}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
 
