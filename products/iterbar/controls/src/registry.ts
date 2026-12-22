@@ -57,8 +57,6 @@ export class DevControlsRegistry {
   #log: DevControlRun[] = [];
   #seq = 0;
   #startSeq = 0;
-  /** How many time runs have moved the clock, so a run can tell whether another one moved it meanwhile. */
-  #clockMoves = 0;
   /**
    * Per id, settles when the select or toggle runs queued so far have finished; they run one at a time, across
    * replacements of the control.
@@ -251,16 +249,20 @@ export class DevControlsRegistry {
     const time = new Date(this.#now()).toISOString();
     let entry: { -readonly [K in keyof StartedRun]: StartedRun[K] } = { seq: 0, startSeq, id, time, ok: true };
     if (argument !== undefined) entry.input = argument;
-    const before = move && clockSetting(this.#devClock());
-    const movesBefore = this.#clockMoves;
-    let moved = false;
+    let clockChanged = false;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       if (move?.time !== undefined) entry.resolvedTime = move.time;
-      const applied = move?.move();
-      moved = move !== undefined && clockSetting(this.#devClock()) !== before;
-      if (moved) this.#clockMoves += 1;
-      if (applied) entry.appliedTime = Object.freeze({ ...applied });
+      if (move) {
+        const before = clockSetting(this.#devClock());
+        try {
+          const applied = move.move();
+          if (applied) entry.appliedTime = Object.freeze({ ...applied });
+        } finally {
+          // Read before the handler runs, so a change is this move's own; a clock override can throw after it made one.
+          clockChanged = clockSetting(this.#devClock()) !== before;
+        }
+      }
       const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
       if (STATEFUL_KINDS.has(definition.kind)) this.#commit(definition, argument!);
@@ -268,9 +270,7 @@ export class DevControlsRegistry {
       if (result !== undefined) entry.result = result;
     } catch (error) {
       entry = { ...entry, ok: false, error: errorMessage(error) };
-      // Read again: a move can throw after it changed the clock, and a handler can change the clock before it fails.
-      // When another time run moved the clock while this one waited, the difference is that run's, not this one's.
-      if (move) entry.clockChanged = moved || (this.#clockMoves === movesBefore && clockSetting(this.#devClock()) !== before);
+      if (move) entry.clockChanged = clockChanged;
     }
     entry.seq = ++this.#seq;
     const frozen = Object.freeze(entry);
@@ -545,10 +545,17 @@ function thaw(value: JsonValue | undefined): JsonValue | undefined {
   return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
-/** What a time run can change on the clock: the frozen time, or while it runs its offset from the real time. */
-function clockSetting(clock: DevClock): string {
-  const { time, offset, frozen } = clock.state();
-  return frozen ? `frozen:${time}` : `running:${offset}`;
+/**
+ * What a time run can change on the clock: the frozen time, or while it runs its offset from the real time. `undefined`
+ * for a clock whose state cannot be read, which must not stop the run.
+ */
+function clockSetting(clock: DevClock): string | undefined {
+  try {
+    const { time, offset, frozen } = clock.state();
+    return frozen ? `frozen:${time}` : `running:${offset}`;
+  } catch {
+    return undefined;
+  }
 }
 
 function errorMessage(error: unknown): string {

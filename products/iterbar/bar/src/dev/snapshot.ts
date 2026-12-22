@@ -82,19 +82,20 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     const views = api.list();
     if (views.length === 0) return undefined;
     const controls = views.slice(0, DEV_STATE_CONTROL_LIMIT).map(control).filter((each): each is DevStateControl => each !== null);
-    // A failed run is left out before the limit below, so it cannot push out a run that replay needs. The exception is a
-    // failed time run that changed the clock: the registry moves the clock before it calls the handler, so the clock
-    // stays moved when the handler throws. An older registry does not say whether the clock changed, so its failed runs
-    // of a time control are kept.
+    // A failed run changed nothing and would fail again on replay, so it is left out before the limit below, except a time
+    // run: the registry moves the clock before it calls the handler, so the clock stays moved when the handler throws.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
     const kept = api.log().filter((run) => {
-      if (!run.ok && run.clockChanged === false) return false;
       const kind = kinds.get(run.id);
+      // Every run of a time control on the page is kept, even a failed one that changed nothing: its handler can have
+      // moved the clock, and a time control without a run here is set to the final clock before the actions replay.
       if (kind === "time") return true;
       // A clock move stays in the history when its control has unregistered since (the actions after it read the moved
-      // clock), but not when another kind of control has registered under its id: that run is not a time move now.
-      const timed = run.appliedTime !== undefined || run.resolvedTime !== undefined;
-      return kind === undefined ? run.ok || timed : run.ok && !timed;
+      // clock). A failed run of such a control that moved nothing is left out, so it cannot take the place of a run that
+      // replay needs. An older registry does not say whether the clock changed, so its failed run is left out too.
+      if (kind === undefined) return run.ok || run.clockChanged === true;
+      // When another kind of control has registered under the id, a time run is not a time move now.
+      return run.ok && run.appliedTime === undefined && run.resolvedTime === undefined;
     });
     // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
     // The snapshot requires a start timestamp even when a sequence is available.
