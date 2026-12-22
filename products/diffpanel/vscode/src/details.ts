@@ -21,11 +21,15 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.onDidDispose(() => {
-      if (this.view === view) this.view = undefined;
-    });
     this.library = undefined;
     this.allowLibrary(view.webview);
+    const homeChanges = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("diffpanel.home")) this.allowLibrary(view.webview);
+    });
+    view.onDidDispose(() => {
+      homeChanges.dispose();
+      if (this.view === view) this.view = undefined;
+    });
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown }) => {
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.

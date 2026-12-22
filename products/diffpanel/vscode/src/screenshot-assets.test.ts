@@ -8,12 +8,22 @@ import type * as vscode from "vscode";
 import { DetailsProvider } from "./details.js";
 import { screenshotLibrary, screenshotUri, screenshotUris } from "./screenshot-assets.js";
 
-const settings = vi.hoisted(() => ({ home: "" }));
+const settings = vi.hoisted(() => ({
+  home: "",
+  listeners: new Set<(event: { affectsConfiguration: (section: string) => boolean }) => void>(),
+}));
 vi.mock("vscode", () => {
   const file = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
   return {
     Uri: { file, joinPath: (base: { fsPath: string }, ...parts: string[]) => file([base.fsPath, ...parts].join("/")) },
-    workspace: { getConfiguration: () => ({ get: () => settings.home }), workspaceFolders: undefined },
+    workspace: {
+      getConfiguration: () => ({ get: () => settings.home }),
+      workspaceFolders: undefined,
+      onDidChangeConfiguration: (listener: Parameters<typeof settings.listeners.add>[0]) => {
+        settings.listeners.add(listener);
+        return { dispose: () => settings.listeners.delete(listener) };
+      },
+    },
   };
 });
 
@@ -33,7 +43,10 @@ beforeEach(() => {
   settings.home = home;
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  settings.listeners.clear();
+  rmSync(root, { recursive: true, force: true });
+});
 
 function put(path: string): string {
   mkdirSync(dirname(path), { recursive: true });
@@ -80,6 +93,13 @@ describe("screenshot refs", () => {
     expect(screenshotUri(webview, library, REF)).toBeNull();
   });
 
+  it("skips an image whose folder is a file and still resolves the others", () => {
+    const path = put(imagePath(HEX));
+    const blocked = "cd".repeat(32);
+    put(join(library, "sha256", "cd"));
+    expect(screenshotUris(webview, library, [`sha256:${blocked}`, REF])).toEqual({ [REF]: `file:///webview${path}` });
+  });
+
   it("refuses a folder link that leads out of the library", () => {
     put(join(root, "outside", `${HEX}.png`));
     mkdirSync(join(library, "sha256"));
@@ -119,10 +139,14 @@ describe("details panel", () => {
 
   it("replaces the library root when the home setting changes, and sends the selection again when the page is ready", () => {
     const { provider, view, messages, receive, optionsSet } = openPanel();
-    settings.home = join(root, "other-home");
     provider.show(fakeSelection);
-    expect(roots(view)).toEqual(["/fake-extension/dist", join(root, "other-home", "assets")]);
+    const otherLibrary = join(root, "other-home", "assets");
+    const path = put(join(otherLibrary, "sha256", HEX.slice(0, 2), `${HEX}.png`));
+    changeHome(join(root, "other-home"));
+    expect(roots(view)).toEqual(["/fake-extension/dist", otherLibrary]);
     expect(optionsSet()).toBe(2);
+    receive({ type: "resolveImages", refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` } });
 
     messages.length = 0;
     receive({ type: "ready" });
@@ -133,14 +157,20 @@ describe("details panel", () => {
     const { provider, messages, dispose, optionsSet } = openPanel();
     dispose();
     messages.length = 0;
-    settings.home = join(root, "other-home");
+    changeHome(join(root, "other-home"));
     provider.show(fakeSelection);
+    expect(settings.listeners.size).toBe(0);
     expect(optionsSet()).toBe(1);
     expect(messages).toEqual([]);
   });
 });
 
 const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as unknown as StoredRun };
+
+function changeHome(home: string): void {
+  settings.home = home;
+  for (const listener of settings.listeners) listener({ affectsConfiguration: (section) => section === "diffpanel.home" });
+}
 
 function openPanel() {
   const messages: unknown[] = [];

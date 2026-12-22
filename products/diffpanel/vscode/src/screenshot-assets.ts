@@ -25,7 +25,7 @@ export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, lib
   if (!hex) return null;
   for (const extension of EXTENSIONS) {
     const path = join(library, "sha256", hex.slice(0, 2), `${hex}.${extension}`);
-    if (realPath(path) === path && isFile(path)) return webview.asWebviewUri(vscode.Uri.file(path));
+    if (isUnlinkedFile(path)) return webview.asWebviewUri(vscode.Uri.file(path));
   }
   return null;
 }
@@ -48,6 +48,11 @@ function realPath(path: string): string | null {
   }
 }
 
-function isFile(path: string): boolean {
-  return lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+/** Whether a regular file is at exactly this path, with no link on the way. */
+function isUnlinkedFile(path: string): boolean {
+  try {
+    return realpathSync(path) === path && lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
