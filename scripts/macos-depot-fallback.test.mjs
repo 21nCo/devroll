@@ -47,14 +47,28 @@ test("a run starts only when the included minutes cover it", () => {
 });
 
 test("only a macOS job GitHub never gave a runner qualifies", () => {
-  const job = { status: "completed", conclusion: "cancelled", runner_name: "", steps: [] };
+  const job = { status: "completed", conclusion: "cancelled", runner_name: "", steps: [], labels: ["macos-latest"],
+    created_at: "2026-12-22T09:00:00Z", completed_at: "2026-12-22T09:05:00Z" };
   const capacity = [{ message: "The job was not acquired by Runner of type hosted even after multiple attempts" }];
   assert.equal(jobProblem(job, capacity), null);
   assert.match(jobProblem(job, []), /not for lack of a runner/); // replaced by a newer push
   assert.match(jobProblem({ ...job, conclusion: "failure" }, capacity), /ended as failure/);
   assert.match(jobProblem({ ...job, runner_name: "GitHub Actions 1" }, capacity), /not for lack/);
-  assert.match(jobProblem({ ...job, status: "queued", conclusion: null }, []), /is queued/);
   assert.match(jobProblem(undefined, []), /no macOS job/);
+});
+
+test("a macOS job qualifies after 15 minutes in GitHub's queue, and still does once it is cancelled", () => {
+  const job = { status: "queued", conclusion: null, runner_name: null, steps: [], labels: ["macos-latest"],
+    created_at: "2026-12-22T09:00:00Z", completed_at: null };
+  const at = (time) => Date.parse(`2026-12-22T${time}Z`);
+  assert.equal(jobProblem(job, [], at("09:15:00")), null);
+  assert.match(jobProblem(job, [], at("09:14:59")), /hasn't been queued for 15 minutes/);
+  assert.match(jobProblem({ ...job, labels: ["ubuntu-latest"] }, [], at("09:30:00")), /hasn't been queued/); // reports Depot
+  assert.match(jobProblem({ ...job, status: "in_progress", runner_name: "GitHub Actions 1" }, [], at("09:30:00")), /in_progress/);
+  const cancelled = { ...job, status: "completed", conclusion: "cancelled", completed_at: "2026-12-22T09:16:00Z" };
+  assert.equal(jobProblem(cancelled, [], at("10:00:00")), null);
+  assert.match(jobProblem({ ...cancelled, completed_at: "2026-12-22T09:10:00Z" }, [], at("10:00:00")), /not for lack/);
+  assert.match(jobProblem({ ...cancelled, runner_name: "GitHub Actions 1", steps: [{}] }, [], at("10:00:00")), /not for lack/);
 });
 
 test("GitHub reporting a Depot failure is told apart from a failure on GitHub's own macOS runner", () => {

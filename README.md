@@ -39,14 +39,14 @@ To run one package's tests from a fresh checkout, let turbo build what they impo
 
 ### When GitHub has no macOS runner
 
-GitHub sometimes cancels the **Playwright Chromium (macos-latest)** check because no macOS runner was free. A maintainer can then run the same tests on Depot CI for an open, up-to-date pull request, and the check reports their result:
+GitHub sometimes cancels the **Playwright Chromium (macos-latest)** check because no macOS runner was free, or leaves it queued for a long time. Once it is cancelled for that reason, or has been queued for 15 minutes, a maintainer can run the same tests on Depot CI for an open, up-to-date pull request, and the check reports their result:
 
 ```bash
 node scripts/macos-depot-fallback.mjs <pull request> --dry-run   # what it would do
 node scripts/macos-depot-fallback.mjs <pull request>
 ```
 
-Before each run the script checks that this workflow stays within 600 macOS minutes a month and that the run fits in Depot's included minutes. Those checks are in the script only. Starting or retrying **Iterbar browser tests on Depot CI** from the Depot dashboard or with `depot ci` skips them and can cost money, so always use the script. Runs started another way still count towards the limit afterwards.
+If GitHub's run is still queued, the script cancels it first. Before each run the script checks that this workflow stays within 600 macOS minutes a month and that the run fits in Depot's included minutes. Those checks are in the script only. Starting or retrying **Iterbar browser tests on Depot CI** from the Depot dashboard or with `depot ci` skips them and can cost money, so always use the script. Runs started another way still count towards the limit afterwards.
 
 ## Publishing packages
 

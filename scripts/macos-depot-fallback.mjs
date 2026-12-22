@@ -1,10 +1,12 @@
-// Runs the required macOS browser tests on Depot CI when GitHub cancelled the job for lack of a macOS runner.
+// Runs the required macOS browser tests on Depot CI when GitHub has no macOS runner for the job: it cancelled the job for
+// that reason, or the job has been queued for 15 minutes.
 //
 //   node scripts/macos-depot-fallback.mjs <pull request> [--dry-run] [--again]
 //
-// It starts .depot/workflows/iterbar-browser-macos.yml on the pull request's branch, waits for it, then re-runs the
-// GitHub workflow, whose "Playwright Chromium (macos-latest)" job reports Depot's result for that commit. Interrupted?
-// Run it again: it picks up the Depot run it started. --again starts a new Depot run after a failed one.
+// It cancels GitHub's run if the job is still queued, starts .depot/workflows/iterbar-browser-macos.yml on the pull
+// request's commit, waits for it, then re-runs the GitHub workflow, whose "Playwright Chromium (macos-latest)" job
+// reports Depot's result for that commit. Interrupted? Run it again: it picks up the Depot run it started. --again
+// starts a new Depot run after a failed one.
 //
 // It starts nothing unless the run fits both limits below. It needs `gh` and `depot` signed in, and a read-only Depot
 // organization token in DEPOT_USAGE_TOKEN_FILE (default ~/.config/remote-check/depot-usage-token).
@@ -35,6 +37,9 @@ export const INCLUDED_MINUTES = 20_000;
 export const INCLUDED_PER_MACOS_MINUTE = 0.08 / 0.006;
 /** Included minutes kept free for other Depot CI runs that Depot's usage doesn't show yet. */
 export const INCLUDED_MARGIN = 2_000;
+
+/** How long GitHub's macOS job may wait for a runner before Depot takes over. */
+export const MAX_QUEUED_MINUTES = 15;
 
 const MAX_LISTED = 200;
 const count = (value, what) => {
@@ -91,11 +96,16 @@ export const reportsDepot = (job, depot) => job?.conclusion === "failure" && job
   (!depot || depot.status === "failed" && Date.parse(depot.created_at) < Date.parse(job.started_at));
 
 /** Why GitHub's macOS job doesn't call for the fallback, or null. */
-export function jobProblem(job, annotations) {
+export function jobProblem(job, annotations, now) {
   if (!job) return "GitHub has no macOS job for this commit";
+  const unassigned = !job.runner_name && !job.steps?.length;
+  // Also true once this script has cancelled the job, so an interrupted start can be continued.
+  const waited = unassigned && job.labels.includes("macos-latest") &&
+    (job.completed_at ? Date.parse(job.completed_at) : now) - Date.parse(job.created_at) >= MAX_QUEUED_MINUTES * 60_000;
+  if (job.status === "queued") return waited ? null : `GitHub's macOS job hasn't been queued for ${MAX_QUEUED_MINUTES} minutes`;
   if (job.status !== "completed") return `GitHub's macOS job is ${job.status}`;
-  const unserved = job.conclusion === "cancelled" && !job.runner_name && !job.steps?.length &&
-    annotations.some(({ message }) => /not acquired by Runner of type hosted/i.test(message ?? ""));
+  const unserved = job.conclusion === "cancelled" && unassigned &&
+    (waited || annotations.some(({ message }) => /not acquired by Runner of type hosted/i.test(message ?? "")));
   return unserved ? null : `GitHub's macOS job ended as ${job.conclusion}, not for lack of a runner`;
 }
 
@@ -169,6 +179,16 @@ async function dispatch(head) {
   }
 }
 
+/** Cancels GitHub's run whose macOS `job` is queued, unless a runner has just taken the job. */
+async function cancelQueued(run, job) {
+  const taken = jobProblem(github(`actions/jobs/${job.id}`), [], Date.now());
+  if (taken) throw new Error(taken);
+  const cancelled = call("gh", ["run", "cancel", String(run.id), "--repo", REPOSITORY]);
+  if (cancelled.status !== 0) throw new Error(`gh run cancel failed: ${cancelled.stderr.trim()}`);
+  console.log(`Cancelled GitHub's run ${run.id}. If this script stops before Depot reports, run it again or re-run that run on GitHub.`);
+  if (!await until(() => github(`actions/runs/${run.id}`).status === "completed")) throw new Error("GitHub is still cancelling its run");
+}
+
 async function main(args) {
   const flags = new Set(args.filter((arg) => arg.startsWith("--")));
   const [number, ...rest] = args.filter((arg) => !arg.startsWith("--"));
@@ -197,21 +217,25 @@ async function main(args) {
   if (reportsDepot(job, depot)) {
     if (!again) throw new Error("the tests failed on Depot CI and GitHub reports it; --again runs them once more");
   } else if (!reportsDepot(job)) {
-    const unserved = jobProblem(job, job?.conclusion === "cancelled" ? github(`check-runs/${job.id}/annotations`) : []);
+    const unserved = jobProblem(job, job?.conclusion === "cancelled" ? github(`check-runs/${job.id}/annotations`) : [], Date.now());
     if (unserved) throw new Error(unserved);
   }
-  if (run.status !== "completed") throw new Error("the GitHub run is still going; its re-run has to wait for it");
+  const queued = job.status === "queued";
+  if (run.status !== "completed" && !queued) throw new Error("the GitHub run is still going; its re-run has to wait for it");
 
-  if (!depot || again || depot.status === "cancelled") {
+  const start = !depot || again || depot.status === "cancelled";
+  const first = queued ? `cancel GitHub's run ${run.id} and ` : "";
+  if (start) {
     const budget = readBudget();
     console.log(`Depot CI this month: ${Math.ceil(budget.macos)} of ${MONTHLY_MACOS_MINUTES} macOS minutes counted, ` +
       `${budget.period.sandboxMinutes} of ${INCLUDED_MINUTES} included minutes used.`);
     if (budget.problem) throw new Error(budget.problem);
-    if (flags.has("--dry-run")) return console.log(`Would run the macOS tests on Depot CI for ${head}.`);
-    depot = await dispatch(head);
+    if (flags.has("--dry-run")) return console.log(`Would ${first}run the macOS tests on Depot CI for ${head}.`);
   } else if (flags.has("--dry-run")) {
-    return console.log(`Would report Depot run ${depot.run_id} (${depot.status}) for ${head}.`);
+    return console.log(`Would ${first}report Depot run ${depot.run_id} (${depot.status}) for ${head}.`);
   }
+  if (queued) await cancelQueued(run, job);
+  if (start) depot = await dispatch(head);
 
   if (ACTIVE(depot)) {
     // Someone else may have started a run since the reads above.
