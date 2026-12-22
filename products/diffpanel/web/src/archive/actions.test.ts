@@ -168,6 +168,90 @@ describe("Archive and Restore on a review", () => {
     expect(banner()).toBeNull();
     expect(sidebar().getByText("Sample review one")).toBeTruthy();
   });
+
+  it("drops a failure once the list shows the change went through", async () => {
+    const client = fakeClient();
+    const apply = client.archiveReview.getMockImplementation()!;
+    client.archiveReview.mockImplementationOnce(async (id) => { await apply(id); throw new Error("Sample lost reply"); });
+    open("/r/review-one", client);
+    await fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(banner()).toBeTruthy());
+    expect(screen.queryByText(/Could not archive it/)).toBeNull();
+  });
+
+  it("runs one archive or restore at a time for a review, from the header or the banner", async () => {
+    const client = fakeClient();
+    let finish!: () => void;
+    client.unarchiveReview.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }));
+    open("/r/review-two", client);
+    await fireEvent.click(await (await bar()).findByRole("button", { name: "Restore" }));
+    const other = within(banner()!).getByRole("button", { name: "Restoring…" });
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    await fireEvent.click(other);
+    expect(client.unarchiveReview).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(within(banner()!).getByRole("button", { name: "Restore" }).getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it.each([
+    ["review-one", "Archive", true],
+    ["review-two", "Restore", false],
+    ["run-one", "Archive the Sample weekly series", true],
+  ])("shows the change on %s when the list cannot be read again after %s", async (id, name, archived) => {
+    const client = open(`/r/${id}`);
+    const button = await (await bar()).findByRole("button", { name });
+    client.listReviews.mockRejectedValueOnce(new Error("Sample outage"));
+    await fireEvent.click(button);
+    await waitFor(() => expect(banner() !== null).toBe(archived));
+    expect((await bar()).getByRole("button", { name: archived ? "Restore" : "Archive" })).toBeTruthy();
+    if (id === "run-one") expect(sidebar().queryByText("Sample run two")).toBeNull();
+  });
+
+  it("keeps focus on the banner's Restore when it fails", async () => {
+    const client = fakeClient();
+    client.unarchiveReview.mockRejectedValueOnce(new Error("Sample failure"));
+    open("/r/review-two", client);
+    await waitFor(() => expect(banner()).toBeTruthy());
+    const restore = within(banner()!).getByRole("button", { name: "Restore" });
+    restore.focus();
+    await fireEvent.click(restore);
+    expect((await screen.findByRole("alert")).textContent).toContain("Sample failure");
+    expect(document.activeElement).toBe(restore);
+    expect((restore as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("moves focus to the header when a restore in another window takes the banner away", async () => {
+    const client = open("/r/review-two");
+    await waitFor(() => expect(banner()).toBeTruthy());
+    within(banner()!).getByRole("button", { name: "Restore" }).focus();
+    await client.unarchiveReview("review-two");
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(banner()).toBeNull());
+    const archive = (await bar()).getByRole("button", { name: "Archive" });
+    await waitFor(() => expect(document.activeElement).toBe(archive));
+  });
+
+  it("offers the listed series only for the listed revision", async () => {
+    const client = fakeClient();
+    const read = client.getReview.getMockImplementation()!;
+    client.getReview.mockImplementation(async (id) => {
+      const found = await read(id);
+      return found && { ...found, request: { ...found.request, revision: 2 }, decisions: { ...found.decisions, revision: 2 } };
+    });
+    open("/r/run-one", client);
+    expect(await (await bar()).findByRole("button", { name: "Archive" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /series/ })).toBeNull();
+  });
+
+  it("adds an item archived elsewhere to the open Archive page", async () => {
+    const client = open("/archive");
+    const page = within(screen.getByRole("main"));
+    expect(await page.findByText("Sample review two")).toBeTruthy();
+    await waitFor(() => expect(sidebar().getByText("2 archived")).toBeTruthy());
+    await client.archiveReview("review-one");
+    window.dispatchEvent(new Event("focus"));
+    expect(await page.findByText("Sample review one")).toBeTruthy();
+  });
 });
 
 describe("the auto-archive setting", () => {
@@ -210,6 +294,28 @@ describe("the auto-archive setting", () => {
     await setting.set(14);
     expect(setting.days).toBe(30);
     expect(setting.error).toContain("Sample failure");
+  });
+
+  it("drops the failure message once a later read shows the host has the choice", async () => {
+    let online = false;
+    const setting = new AutoArchiveSetting({
+      getAutoArchive: async () => { if (!online) throw new Error("Sample outage"); return null; },
+      setAutoArchive: async () => { throw new Error("Sample lost reply"); },
+    });
+    await setting.set(null);
+    expect(setting.error).toBe("Could not save the auto-archive choice. Sample lost reply");
+    online = true;
+    await setting.refresh();
+    expect(setting.days).toBeNull();
+    expect(setting.error).toBeNull();
+  });
+
+  it("asks the host again when Settings opens after a first read that failed", async () => {
+    const host = fakeHost();
+    host.getAutoArchive.mockRejectedValueOnce(new Error("Sample outage"));
+    open("/", fakeClient(), host);
+    await fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("radiogroup", { name: "Archive done items after", hidden: true })).toBeTruthy();
   });
 
   it("saves one choice at a time and ends on the last one", async () => {

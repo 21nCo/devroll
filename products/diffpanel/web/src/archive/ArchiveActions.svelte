@@ -1,57 +1,55 @@
 <!-- Archive or restore the review on screen; a run of a series can archive its whole series. -->
 <script lang="ts">
-  import { onMount, tick } from "svelte";
   import type { ArchiveClient, ReviewSummary } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
 
-  let { summary, client, onchange }: {
+  /** A series answers the reviews it covered. */
+  type Change = () => Promise<void | { reviewIds: string[] }>;
+
+  let { summary, revision, client, busy = false, onrun }: {
     /** The listed review: its archived state and its series. */
     summary: ReviewSummary;
+    /** The revision on screen. The listed series belongs to the listed revision, so it is offered only when they match. */
+    revision: number;
     client: Partial<ArchiveClient>;
-    /** Runs after a change, and settles once the lists show it. */
-    onchange: () => Promise<void>;
+    /** An archive or restore of this review is under way, from here or from its banner. */
+    busy?: boolean;
+    /** Runs a change, and settles once the lists show it. */
+    onrun: (change: Change) => Promise<void>;
   } = $props();
 
   const archived = $derived(summary.archivedAt !== undefined);
-  const series = $derived(summary.series);
+  const series = $derived(summary.revision === revision ? summary.series : undefined);
   const toggle = $derived((archived ? client.unarchiveReview : client.archiveReview)?.bind(client));
   const archiveSeries = $derived(client.archiveSeries?.bind(client));
 
-  let busy = $state(false);
   let failure = $state<string | null>(null);
-  let toggleButton: HTMLButtonElement | undefined = $state();
-  let alive = true;
 
-  onMount(() => () => {
-    alive = false;
+  // A failure describes the state it was pressed in: a later archive or restore, from anywhere, settles it.
+  $effect(() => {
+    void archived;
+    failure = null;
   });
 
-  async function run(change: () => Promise<unknown>) {
+  async function run(change: Change) {
     if (busy) return;
     const verb = archived ? "restore" : "archive";
-    busy = true;
     failure = null;
     try {
-      await change();
-      await onchange();
-      // The series button goes away once its run is archived.
-      await tick();
-      if (alive && (!document.activeElement || document.activeElement === document.body)) toggleButton?.focus();
+      await onrun(change);
     } catch (error) {
       failure = `Could not ${verb} it: ${error instanceof Error ? error.message : String(error)}`;
-    } finally {
-      busy = false;
     }
   }
 </script>
 
 {#if toggle}
-  <button type="button" class="btn sm" class:ghost={!archived} data-archive-toggle bind:this={toggleButton} aria-disabled={busy || undefined} onclick={() => run(() => toggle(summary.reviewId))}>
+  <button type="button" class="btn sm" class:ghost={!archived} data-archive-toggle data-archive-control aria-disabled={busy || undefined} onclick={() => run(() => toggle(summary.reviewId))}>
     <Icon name={archived ? "restore" : "archive"} size={13} /> {archived ? "Restore" : "Archive"}
   </button>
 {/if}
 {#if series && !archived && archiveSeries}
-  <button type="button" class="btn ghost sm series" aria-disabled={busy || undefined} onclick={() => run(() => archiveSeries(series.id))}>
+  <button type="button" class="btn ghost sm series" data-archive-control aria-disabled={busy || undefined} onclick={() => run(() => archiveSeries(series.id))}>
     <Icon name="loop" size={13} /> Archive the {series.title} series
   </button>
 {/if}
