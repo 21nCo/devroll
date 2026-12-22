@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { defaultDiffpanelHome, type StoredRun } from "@diffpanel/storage";
+import { defaultDiffpanelHome } from "@diffpanel/storage";
 import * as vscode from "vscode";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
@@ -30,14 +30,12 @@ export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, lib
   return null;
 }
 
-/** The webview URI of every image the run's chapters name, by ref. A ref that does not resolve is left out. */
-export function screenshotUris(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, run: StoredRun): Record<string, string> {
-  const refs = new Set((run.review?.chapters ?? []).flatMap((chapter) =>
-    (chapter.visuals ?? []).flatMap((block) => block.shots.flatMap(({ before, after }) => [before, after]))));
+/** The webview URIs of the refs a webview asked for, by ref. Anything that does not resolve is left out. */
+export function screenshotUris(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, refs: unknown): Record<string, string> {
   const uris: Record<string, string> = {};
-  for (const ref of refs) {
-    const uri = ref && screenshotUri(webview, library, ref);
-    if (ref && uri) uris[ref] = uri.toString();
+  for (const ref of Array.isArray(refs) ? refs : []) {
+    const uri = typeof ref === "string" ? screenshotUri(webview, library, ref) : null;
+    if (uri) uris[ref] = uri.toString();
   }
   return uris;
 }

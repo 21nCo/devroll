@@ -21,10 +21,18 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    view.onDidDispose(() => {
+      if (this.view === view) this.view = undefined;
+    });
     this.library = undefined;
     this.allowLibrary(view.webview);
     view.webview.html = this.html(view.webview);
-    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string }) => {
+    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown }) => {
+      // The page asks for the selection once it listens, so one sent while it was loading is not lost.
+      if (message.type === "ready") this.pushSelection();
+      if (message.type === "resolveImages" && this.library) {
+        void view.webview.postMessage({ type: "images", images: screenshotUris(view.webview, this.library, message.refs) });
+      }
       if (message.type === "openDiagram" && typeof message.runId === "string" && message.runId === this.selection?.run.summary.runId
         && (message.chapterId === undefined || typeof message.chapterId === "string")) {
         void this.onOpenDiagram(message.runId, message.chapterId).catch((error: unknown) => {
@@ -47,29 +55,25 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   private pushSelection(): void {
     if (!this.view) return;
-    const { webview } = this.view;
-    const library = this.allowLibrary(webview);
-    const images = this.selection ? screenshotUris(webview, library, this.selection.run) : {};
-    void webview.postMessage({ type: "selection", payload: this.selection ?? null, images });
+    this.allowLibrary(this.view.webview);
+    void this.view.webview.postMessage({ type: "selection", payload: this.selection ?? null });
   }
 
   /**
    * Lets the webview load files from the extension's `dist` and the image library, and nothing else. The options are
    * set again only when the library moved (the `diffpanel.home` setting changed), because setting them reloads the page.
    */
-  private allowLibrary(webview: vscode.Webview): string {
+  private allowLibrary(webview: vscode.Webview): void {
     const library = screenshotLibrary(
       vscode.workspace.getConfiguration("diffpanel").get<string>("home", ""),
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.extensionUri.fsPath,
     );
-    if (library !== this.library) {
-      this.library = library;
-      webview.options = {
-        enableScripts: true,
-        localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist"), vscode.Uri.file(library)],
-      };
-    }
-    return library;
+    if (library === this.library) return;
+    this.library = library;
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist"), vscode.Uri.file(library)],
+    };
   }
 
   private html(webview: vscode.Webview): string {

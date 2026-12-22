@@ -18,7 +18,6 @@ vi.mock("vscode", () => {
 });
 
 const HEX = "ab".repeat(32);
-const OTHER_HEX = "cd".repeat(32);
 const REF = `sha256:${HEX}`;
 const webview = { asWebviewUri: (uri: vscode.Uri) => Uri.file(`/webview${uri.fsPath}`) };
 
@@ -95,62 +94,77 @@ describe("screenshot refs", () => {
     expect(screenshotUri(webview, library, REF)).toBeNull();
   });
 
-  it("maps the refs a run's chapters name and leaves out those that do not resolve", () => {
+  it("maps the refs asked for and leaves out those that do not resolve", () => {
     const path = put(imagePath(HEX));
-    expect(screenshotUris(webview, library, fakeRun())).toEqual({ [REF]: `file:///webview${path}` });
-    expect(screenshotUris(webview, library, { ...fakeRun(), review: null })).toEqual({});
+    expect(screenshotUris(webview, library, [REF, `sha256:${"cd".repeat(32)}`, "sha256:../../secret", 7, null])).toEqual({ [REF]: `file:///webview${path}` });
+    expect(screenshotUris(webview, library, REF)).toEqual({});
   });
 });
 
 describe("details panel", () => {
-  it("allows only the extension's dist and the image library, and sends image URIs with the selection", () => {
-    const path = put(imagePath(HEX));
-    const { provider, view, messages, optionsSet } = openPanel();
-
+  it("allows only the extension's dist and the image library", () => {
+    const { provider, view, optionsSet } = openPanel();
     expect(roots(view)).toEqual(["/fake-extension/dist", library]);
     expect(view.webview.html).toContain("default-src 'none'; img-src fake-csp-source; style-src");
-
-    const run = fakeRun();
-    provider.show({ run });
-    expect(messages.at(-1)).toEqual({ type: "selection", payload: { run }, images: { [REF]: `file:///webview${path}` } });
+    provider.show(fakeSelection);
     expect(optionsSet()).toBe(1);
   });
 
-  it("replaces the library root when the home setting changes", () => {
-    const { provider, view, optionsSet } = openPanel();
+  it("answers the page with the URIs of the images it asks for", () => {
+    const path = put(imagePath(HEX));
+    const { messages, receive } = openPanel();
+    receive({ type: "resolveImages", refs: [REF, "sha256:../../secret"] });
+    expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` } });
+  });
+
+  it("replaces the library root when the home setting changes, and sends the selection again when the page is ready", () => {
+    const { provider, view, messages, receive, optionsSet } = openPanel();
     settings.home = join(root, "other-home");
-    provider.show({ run: fakeRun() });
+    provider.show(fakeSelection);
     expect(roots(view)).toEqual(["/fake-extension/dist", join(root, "other-home", "assets")]);
     expect(optionsSet()).toBe(2);
+
+    messages.length = 0;
+    receive({ type: "ready" });
+    expect(messages).toEqual([{ type: "selection", payload: fakeSelection }]);
+  });
+
+  it("leaves a disposed view alone", () => {
+    const { provider, messages, dispose, optionsSet } = openPanel();
+    dispose();
+    messages.length = 0;
+    settings.home = join(root, "other-home");
+    provider.show(fakeSelection);
+    expect(optionsSet()).toBe(1);
+    expect(messages).toEqual([]);
   });
 });
+
+const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as unknown as StoredRun };
 
 function openPanel() {
   const messages: unknown[] = [];
   let options: vscode.WebviewOptions = {};
   let count = 0;
+  let receive: (message: unknown) => void = () => {};
+  let dispose = () => {};
   const view = {
+    onDidDispose: (listener: () => void) => { dispose = listener; },
     webview: {
       ...webview,
       cspSource: "fake-csp-source",
       html: "",
       get options() { return options; },
       set options(value) { options = value; count += 1; },
-      onDidReceiveMessage: () => undefined,
+      onDidReceiveMessage: (listener: (message: unknown) => void) => { receive = listener; },
       postMessage: async (message: unknown) => messages.push(message),
     },
   } as unknown as vscode.WebviewView;
   const provider = new DetailsProvider(Uri.file("/fake-extension"), async () => {}, async () => {});
   provider.resolveWebviewView(view);
-  return { provider, view, messages, optionsSet: () => count };
+  return { provider, view, messages, receive, dispose, optionsSet: () => count };
 }
 
 function roots(view: vscode.WebviewView): string[] {
   return (view.webview.options.localResourceRoots ?? []).map((uri) => uri.fsPath);
-}
-
-function fakeRun(): StoredRun {
-  const shot = { id: "fake-shot", label: "Fake", viewport: { width: 1, height: 1 }, before: null, after: REF };
-  const visuals = [{ type: "screenshots", id: "fake", title: "Fake", for: { items: ["fake-item"] }, shots: [shot, { ...shot, id: "missing", before: `sha256:${OTHER_HEX}` }] }];
-  return { review: { chapters: [{ id: "fake-chapter", visuals }, { id: "no-visuals" }] } } as unknown as StoredRun;
 }
