@@ -948,6 +948,23 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("does not pull focus back from another control when a delayed Accept-the-rest succeeds", async () => {
+    const daemon = fakeDaemon();
+    await open(daemon);
+    await fireEvent.click(restButton());
+    const release = holdNextAnswer(daemon);
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    const elsewhere = screen.getByRole("button", { name: "JSON" });
+    elsewhere.focus();
+    release();
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accept the rest as recommended" })).toBeNull());
+    // Let any focus move that follows the closing render happen before checking.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(elsewhere);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps a reopened Accept-the-rest popover open when an earlier delayed answer arrives", async () => {
     const daemon = fakeDaemon();
     await open(daemon);

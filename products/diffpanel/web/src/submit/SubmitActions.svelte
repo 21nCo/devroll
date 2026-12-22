@@ -271,7 +271,8 @@
   async function acceptRest() {
     if (checkingBasis) return;
     await send({ type: "accept-rest", confirmedItemIds: [...confirmedItemIds] }, () => {
-      if (confirmRest) void closeRest();
+      // The owner may have moved focus while the write was pending: only focus that fell to the page is restored.
+      if (confirmRest) dismiss(false, restButton);
     });
   }
 
