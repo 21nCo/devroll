@@ -31,7 +31,10 @@ export interface ArchivedRow {
   kind: ArchivedKind;
   /** True while the detail lookup that determines the final kind is pending or failed. */
   unresolved?: boolean;
-  /** When it was done: submitted for decisions, last read for reports, or the later of both for mixed items; null until complete. */
+  /** True once a matching detail says which decisions and reports the item holds; until then doneAt is provisional. */
+  detailed: boolean;
+  /** When it was done: submitted for decisions, last read for reports, or the later of both for mixed items; null until complete.
+   *  Without a detail it is the submission alone, so show it only when `detailed`. */
   doneAt: string | null;
   archivedAt: string;
   by: ArchivedBy;
@@ -120,6 +123,7 @@ export function archivedRows(
       title: summary.title,
       kind: kindOf(summary, detail),
       ...(unresolved ? { unresolved: true } : {}),
+      detailed: detail !== undefined,
       doneAt: doneAt(summary, detail),
       archivedAt: summary.archivedAt,
       by: summary.archivedBy ?? "owner",

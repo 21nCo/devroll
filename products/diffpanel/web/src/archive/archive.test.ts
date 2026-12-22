@@ -373,6 +373,50 @@ describe("Archive page", () => {
     await waitFor(() => expect(within(reviewRow()).getByText(formatDay("2026-11-09T09:00:00Z"))).toBeTruthy());
   });
 
+  it.each([
+    { name: "unread", readAt: undefined, done: "—" },
+    { name: "read after submission", readAt: "2026-11-09T09:00:00Z", done: formatDay("2026-11-09T09:00:00Z") },
+  ])("shows no Done date for a mixed review until its detail loads, with its report $name", async ({ readAt, done }) => {
+    const base = reportRequest("mixed-one", "Sample mixed review", ["rep-1"]);
+    const detail = stored({ ...base, items: [decisionItem("dec-1"), ...base.items] }, readAt);
+    let failDetail!: (error: Error) => void;
+    const getReview = vi.fn<(id: string) => Promise<StoredReview | null>>()
+      .mockImplementationOnce(() => new Promise((_, reject) => { failDetail = reject; }))
+      .mockResolvedValue(detail);
+    const client = {
+      listReviews: vi.fn(async () => [summary("mixed-one", "Sample mixed review", { archivedAt: "2026-12-11T09:00:00Z", archivedBy: "owner" })]),
+      getReview,
+    };
+    render(ArchivePage, { client, onopen: () => {} });
+    const doneCell = () => within(table()).getByRole("button", { name: "Sample mixed review" })
+      .closest("[role=row]")!.querySelector("[data-label=Done]")!.textContent;
+    await waitFor(() => expect(getReview).toHaveBeenCalledTimes(1));
+    expect(doneCell()).toBe("—");
+    failDetail(new Error("Detail timeout"));
+    const retry = await screen.findByRole("button", { name: "Retry details" });
+    expect(doneCell()).toBe("—");
+    await fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry details" })).toBeNull());
+    expect(doneCell()).toBe(done);
+  });
+
+  it.each([
+    { name: "is missing", revision: null },
+    { name: "is on another revision", revision: 2 },
+  ])("shows no Done date when the detail $name", async ({ revision }) => {
+    const request = reportRequest("mixed-one", "Sample mixed review", ["rep-1"]);
+    const getReview = vi.fn(async () => (revision === null ? null : stored({ ...request, revision }, "2026-11-09T09:00:00Z")));
+    const client = {
+      listReviews: vi.fn(async () => [summary("mixed-one", "Sample mixed review", { archivedAt: "2026-12-11T09:00:00Z", archivedBy: "owner" })]),
+      getReview,
+    };
+    render(ArchivePage, { client, onopen: () => {} });
+    await waitFor(() => expect(getReview).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(within(table()).queryByText(formatDay("2026-11-02T09:00:00Z"))).toBeNull();
+    expect(within(table()).getByText("—")).toBeTruthy();
+  });
+
   it("keeps compact labels and metadata cells for Kind, Done, Archived and auto on each row", async () => {
     render(ArchivePage, { client: fakeClient(), onopen: () => {} });
     await waitFor(() => expect(within(table()).getAllByText("Report set")).toHaveLength(1));

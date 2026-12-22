@@ -336,7 +336,7 @@
               {#if row.series}<span class="xs muted">{row.series.title} series</span>{/if}
             </span>
             <span role="cell" class="xs kind"><span class="chip">{KIND_LABEL[row.kind]}</span></span>
-            <span role="cell" class="xs muted done" data-label="Done">{row.doneAt ? formatDay(row.doneAt) : "—"}</span>
+            <span role="cell" class="xs muted done" data-label="Done">{row.detailed && row.doneAt ? formatDay(row.doneAt) : "—"}</span>
             <span role="cell" class="xs muted arch" data-label="Archived">{formatDay(row.archivedAt)} {#if row.by === "auto"}<span class="chip info">auto</span>{/if}</span>
             <span role="cell" class="act">
               {#if client.unarchiveReview}
