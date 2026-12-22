@@ -208,7 +208,7 @@
 </div>
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 40; background: rgb(15 20 30 / .28); }
+  .scrim { position: fixed; inset: 0; z-index: 40; background: var(--dp-scrim); }
   .sheet {
     position: fixed; z-index: 41; top: 10vh; left: 50%; transform: translateX(-50%); width: min(580px, calc(100vw - 32px));
     max-height: 80vh; overflow: auto; display: grid; gap: 12px; padding: 18px 20px; border-radius: 12px; background: var(--dp-card); box-shadow: var(--dp-shadow);

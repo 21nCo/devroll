@@ -45,7 +45,7 @@
   .name { color: var(--dp-strong); }
   .at { position: absolute; top: 50%; margin-top: -8px; display: inline-flex; align-items: center; gap: 5px; transform: translateX(-8px); white-space: nowrap; }
   .at.flip { flex-direction: row-reverse; transform: translateX(calc(8px - 100%)); }
-  .pin { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: #fff; background: var(--dp-ok); }
+  .pin { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dp-on-fill); background: var(--dp-ok); }
   .runs > :global(.s-partial .pin) { background: var(--dp-warn); }
   .runs > :global(.s-failed .pin) { background: var(--dp-danger); }
   .runs > :global(.s-held .pin) { background: var(--dp-later); }
