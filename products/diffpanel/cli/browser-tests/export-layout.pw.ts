@@ -68,7 +68,8 @@ for (const [width, height] of [[1440, 1000], [1920, 1080]] as const) {
     const lastCell = scrollBox.getByRole("cell", { name: "+4 runs", exact: true });
     await expect(lastCell).not.toBeInViewport();
     await scrollBox.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
-    await expect(lastCell).toBeInViewport({ ratio: 1 });
+    // Scroll positions are whole pixels, so a fractional table width can leave a sliver of the cell hidden.
+    await expect(lastCell).toBeInViewport({ ratio: 0.99 });
     expect(await scrollBox.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
     expect(await documentFits()).toBe(true);
   });
