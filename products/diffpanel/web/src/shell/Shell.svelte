@@ -4,7 +4,7 @@
   import { isDecisionItem, type ReviewDecisions } from "diffpanel";
   import type { ArchiveClient, DecisionAnswer, DecisionClient, ExportClient, ReportClient, ReviewClient, ReviewSummary, SeriesClient, SeriesInstance, StaleClient, StoredReview, StreamStatus } from "../lib/api";
   import { isConflict } from "../lib/api";
-  import { parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
+  import { ARCHIVE_PATH, parseRoute, reviewPath, SCHEMA_PATH, type ItemDestination, type Route } from "../lib/route";
   import { setHostTools, type EditorBridge } from "../open-in/model";
   import type { HostClient } from "../settings/api";
   import { citedRepositories } from "../settings/repositories";
@@ -15,7 +15,11 @@
   import ExportSheet from "../export/sheet/ExportSheet.svelte";
   import type { ExportChoice } from "../export/sheet/model";
   import SchemaDocs from "../schema-docs/SchemaDocs.svelte";
+  import ArchiveActions from "../archive/ArchiveActions.svelte";
+  import ArchivedBanner from "../archive/ArchivedBanner.svelte";
   import ArchivePage from "../archive/ArchivePage.svelte";
+  import { doneAt } from "../archive/model";
+  import { isArchived } from "../lib/sidebar";
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
   import SubmittedView from "../submit/SubmittedView.svelte";
@@ -47,7 +51,7 @@
   let loadCount = 0;
   // Each time the daemon may have taken a new checkout, a basis result from an earlier checkout becomes outdated.
   let folderGeneration = $state(0);
-  // Bumped whenever an Archive page completes a restore, so a remounted Archive page reloads even if the caller unmounted.
+  // Bumped whenever an item is archived or restored, so a mounted Archive page reloads even if the caller unmounted.
   let archiveRevision = $state(0);
   const answeredAt = new WeakMap<object, { target: Active | null; load: number; folderGeneration: number }>();
   // The checkout generation each review last completed a basis check for. After a folder save, a review waits for a
@@ -93,6 +97,7 @@
   // Opening a series instance goes to another review: `fromReview` and `title` then name the report left behind.
   type ItemReturn = { itemId: string; steps: number; fromReview?: string; title?: string };
   let itemReturn = $state<ItemReturn | null>(history.state?.diffpanelItemReturn ?? null);
+  // Archived reviews are listed too: the sidebar counts them and leaves them out of its groups.
   let reviews = $state<ReviewSummary[]>([]);
   let listLoaded = $state(false);
   let listError = $state<string | null>(null);
@@ -385,7 +390,7 @@
       do {
         listAgain = false;
         try {
-          reviews = await client.listReviews();
+          reviews = await client.listReviews({ includeArchived: true });
           listError = null;
           listLoaded = true;
           clock = new Date();
@@ -396,6 +401,24 @@
       } while (listAgain);
     })().finally(() => (listing = null));
     return listing;
+  }
+
+  const activeSummary = $derived(reviews.find((entry) => entry.reviewId === activeId));
+
+  /** An item was archived or restored: settles once the lists show it. */
+  function archiveChanged() {
+    archiveRevision += 1;
+    return loadList();
+  }
+
+  async function restoreFromBanner(reviewId: string) {
+    await client.unarchiveReview?.(reviewId);
+    await archiveChanged();
+    await tick();
+    // The banner went away with its button.
+    if (activeId === reviewId && (!document.activeElement || document.activeElement === document.body)) {
+      mainPane?.querySelector<HTMLElement>("[data-archive-toggle]")?.focus();
+    }
   }
 
   /** Changing or clearing a decision deletes the item's agent progress in storage: the shown copy drops it with the decision. */
@@ -545,8 +568,8 @@
     route = next;
   }
 
-  /** Opens a review, the list (null) or the schema page. */
-  function navigate(reviewId: string | null, schema = false) {
+  /** Opens a review, the list (null), or the page at `page`. */
+  function navigate(reviewId: string | null, page?: typeof SCHEMA_PATH | typeof ARCHIVE_PATH) {
     // Refresh the current review in place, keeping the selected item and its history.
     if (route.kind === "review" && route.reviewId === reviewId) {
       const path = reviewPath(route.reviewId, route.item);
@@ -556,11 +579,11 @@
       reload();
       return;
     }
-    const path = schema ? SCHEMA_PATH : reviewId === null ? "/" : reviewPath(reviewId);
+    const path = page ?? (reviewId === null ? "/" : reviewPath(reviewId));
     if (location.pathname + location.hash !== path) history.pushState(null, "", path);
     itemReturn = null;
     // The sidebar schema link opens the top, including when a reader is at a schema section.
-    showRoute(parseRoute(path), schema);
+    showRoute(parseRoute(path), page === SCHEMA_PATH);
   }
 
   function openItem(destination: ItemDestination, from: string | null, linked: boolean) {
@@ -601,6 +624,7 @@
   onMount(() => {
     void loadList();
     void hostSession?.appearance.refresh();
+    void hostSession?.autoArchive.refresh();
     const timer = setInterval(() => void loadList(), LIST_REFRESH_MS);
     const onpop = (event: PopStateEvent) => {
       itemReturn = event.state?.diffpanelItemReturn ?? null;
@@ -609,6 +633,7 @@
     const onfocus = () => {
       void loadList();
       void hostSession?.appearance.refresh();
+      void hostSession?.autoArchive.refresh();
       if (activeId || settingsOpen) void hostSession?.refreshHost();
       if (activeId) void hostSession?.refreshFolders();
     };
@@ -680,7 +705,8 @@
 
 <div class="app">
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
-    schemaOpen={route.kind === "schema"} onopen={navigate} onschema={() => navigate(null, true)} onsettings={hostSession ? openSettings : undefined} />
+    schemaOpen={route.kind === "schema"} archiveOpen={route.kind === "archive"} autoArchiveDays={hostSession?.autoArchive.days}
+    onopen={(reviewId) => navigate(reviewId)} onschema={() => navigate(null, SCHEMA_PATH)} onarchive={() => navigate(null, ARCHIVE_PATH)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
@@ -699,11 +725,22 @@
         {/if}
         <!-- Keep the editor and its draft comments mounted until the newer snapshot arrives. -->
         <div class:behind={reviewBehindList} inert={reviewBehindList}>
+          {#if activeSummary && isArchived(activeSummary) && client.unarchiveReview}
+            {#key shown.request.reviewId}
+              <ArchivedBanner archivedAt={activeSummary.archivedAt} archivedBy={activeSummary.archivedBy ?? "owner"}
+                doneAt={activeSummary.revision === shown.request.revision ? doneAt(activeSummary, shown) : null}
+                onrestore={() => restoreFromBanner(shown.request.reviewId)} />
+            {/key}
+          {/if}
           <ReviewHeader review={shown} {stream} bind:barHeight>
             {#snippet actions()}
               {#key shown.request.reviewId}
                 <SubmitActions review={shown} client={standaloneReport(shown.request) && shown.decisions.state === "open" ? undefined : decisions} checkingBasis={decisionsWaitForBasis} folderSaving={Boolean(hostSession?.folderSaving)} onrecheck={client.recheck && openWithBases ? recheck : undefined}
-                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()} />
+                  revisionPending={reviewBehindList} {json} {submitting} {reportWriting} onjson={() => (json = !json)} onexport={client.writeExport && ((opener) => openExport("review", opener))} onupdate={applied} onreload={() => reload()}>
+                  {#snippet leading()}
+                    {#if activeSummary}<ArchiveActions summary={activeSummary} {client} onchange={archiveChanged} />{/if}
+                  {/snippet}
+                </SubmitActions>
               {/key}
             {/snippet}
           </ReviewHeader>
@@ -750,11 +787,11 @@
     {:else if route.kind === "schema"}
       <SchemaDocs />
     {:else if route.kind === "archive"}
-      <ArchivePage {client} refresh={archiveRevision} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={navigate} onchange={() => { archiveRevision += 1; void loadList(); }} />
+      <ArchivePage {client} refresh={archiveRevision} autoArchive={hostSession?.autoArchive.days} loadSettings={hostClient && (() => hostClient.getSettings())} onopen={(reviewId) => navigate(reviewId)} onchange={() => void archiveChanged()} />
     {:else if route.kind === "home"}
       <div class="empty">
         <h1>Reviews</h1>
-        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
+        <p class="muted sm">{!listLoaded ? (listError ? "The review list is not available yet." : "Loading…") : reviews.some((r) => !isArchived(r) && r.state === "open" && r.decisionItems !== 0) ? "Pick a review from the list." : "Nothing is waiting for you. Agents post reviews here over MCP."}</p>
       </div>
     {:else}
       <div class="empty"><h1>Page not found</h1><p class="muted sm"><a href="/" onclick={(event) => { event.preventDefault(); navigate(null); }}>Open the review list</a></p></div>

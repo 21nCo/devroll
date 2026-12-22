@@ -1,7 +1,7 @@
 import { isDecisionItem } from "diffpanel";
 import type { ArchivedBy, ReviewSummary, StoredReview } from "../lib/api";
 import { formatDay } from "../lib/review";
-import { normalizeFilter } from "../lib/sidebar";
+import { isArchived, normalizeFilter } from "../lib/sidebar";
 import { standaloneReport } from "../reports/standalone/model";
 
 const DAY_MS = 86_400_000;
@@ -50,8 +50,6 @@ export interface SeriesCard {
   archived: number;
 }
 
-const isArchived = (summary: ReviewSummary): summary is ReviewSummary & { archivedAt: string } => typeof summary.archivedAt === "string";
-
 /** An archived review's detail tells a review, a report and a report set apart. */
 export const needsDetail = isArchived;
 
@@ -85,7 +83,7 @@ function latestTimestamp(timestamps: readonly string[]): string | null {
  * When an item was done: submitted when it asks for decisions, all reports read when it holds reports, or the later
  * of the two for mixed items. Returns null while either required part is incomplete; never uses restore time.
  */
-function doneAt(summary: ReviewSummary, detail: StoredReview | undefined): string | null {
+export function doneAt(summary: ReviewSummary, detail: StoredReview | undefined): string | null {
   const submittedAt = summary.state === "submitted" ? summary.submittedAt : null;
   if (!detail) return summary.decisionItems === 0 ? null : submittedAt;
   const decides = detail.request.items.some(isDecisionItem);

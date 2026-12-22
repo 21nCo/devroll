@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import type { DecisionAnswer, DecisionClient, ReviewChange, StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onexport, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, leading, onjson, onexport, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
@@ -19,6 +19,8 @@
     json: boolean;
     submitting?: boolean;
     reportWriting?: boolean;
+    /** Actions shown before these in the bar. */
+    leading?: Snippet;
     onjson: () => void;
     /** Absent when this page cannot export: no Export button shows. */
     onexport?: (opener: HTMLElement) => void;
@@ -242,6 +244,7 @@
 <svelte:window onclick={onwindowclick} onkeydowncapture={onwindowkeydown} />
 
 <div class="actions">
+  {@render leading?.()}
   <button type="button" class="btn ghost sm" bind:this={jsonButton} data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>
