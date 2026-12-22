@@ -154,7 +154,14 @@ async function dispatch(head) {
     if (created.object.sha !== head) throw new Error(`${ref} is not on ${head}`);
     const { run_id: id } = depotCi("dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW, "--ref", ref);
     if (!id) throw new Error("Depot did not name the run it started; check https://depot.dev for it");
-    await until(() => depotRuns().some((entry) => entry.run_id === id));
+    // A failed read here must not hide the run from the caller, which checks it and cancels it if it can't.
+    await until(() => {
+      try {
+        return depotRuns().some((entry) => entry.run_id === id);
+      } catch {
+        return false;
+      }
+    });
     return { run_id: id, status: "queued" };
   } finally {
     const removed = call("gh", ["api", "-X", "DELETE", `repos/${REPOSITORY}/git/${ref}`]);
