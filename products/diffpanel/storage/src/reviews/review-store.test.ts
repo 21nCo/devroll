@@ -1,10 +1,12 @@
-import { access, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { hashReviewSnapshot, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
+import { hashReviewSnapshot, type ReviewDecisionItem, type ReviewRequest, type ReviewRequestItem } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReviewStore, type StoredDecisionOperation } from "./index.js";
+import { AssetStore } from "../assets/asset-store.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
+import { ReviewStore, ReviewStoreError, type StoredDecisionOperation } from "./index.js";
 
 const reviewId = "release-checklist";
 const time = "2026-04-01T09:30:00Z";
@@ -396,5 +398,123 @@ describe("ReviewStore", () => {
     await expect(db.listEvents(reviewId, -1)).rejects.toMatchObject({ code: "invalid-input" });
     expect(await db.listEvents(reviewId)).toEqual([]);
     await expect(access(join(home, "diffpanel.sqlite3"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  function requestWithScreenshots(shots: Array<{ id: string; before: string | null; after: string | null }>, revision = 1): ReviewRequest {
+    const decision = item("docs") as ReviewDecisionItem;
+    return request(revision, [{
+      ...decision,
+      evidence: [{
+        type: "screenshots" as const,
+        id: "ui-diff",
+        title: "Before and after",
+        for: { items: ["hunk-1"] },
+        shots: shots.map(({ id, before, after }) => ({
+          id,
+          label: `Shot ${id}`,
+          viewport: { width: 1280, height: 800 },
+          before,
+          after,
+        })),
+      }],
+    }]);
+  }
+
+  it("refuses to publish when one or more screenshot refs are missing, naming every JSON path", async () => {
+    const db = await reopen();
+    const missingA = `sha256:${"a".repeat(64)}`;
+    const missingB = `sha256:${"b".repeat(64)}`;
+
+    const single = await db.publish(requestWithScreenshots([{ id: "one", before: missingA, after: null }])).catch((error: unknown) => error);
+    expect(single).toBeInstanceOf(ReviewStoreError);
+    expect(single).toMatchObject({
+      code: "asset_missing",
+      paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
+    expect(await db.getReview(reviewId)).toBeNull();
+    // Refusing a publish with no assets library leaves assets.sqlite uncreated.
+    await expect(access(join(home, "assets.sqlite"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const assets = await AssetStore.open(home);
+    let storedRef: string;
+    try {
+      storedRef = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+    } finally {
+      assets.close();
+    }
+
+    const both = await db.publish(requestWithScreenshots([
+      { id: "first", before: storedRef, after: missingA },
+      { id: "second", before: missingB, after: storedRef },
+    ])).catch((error: unknown) => error);
+    expect(both).toBeInstanceOf(ReviewStoreError);
+    expect(both).toMatchObject({
+      code: "asset_missing",
+      paths: [
+        "$.items[0].evidence[0].shots[0].after",
+        "$.items[0].evidence[0].shots[1].before",
+      ],
+    });
+    expect(await db.getReview(reviewId)).toBeNull();
+  });
+
+  it("publishes when every screenshot ref is in the library, and never rechecks on reads", async () => {
+    const db = await reopen();
+    const assets = await AssetStore.open(home);
+    let beforeRef: string;
+    let afterRef: string;
+    try {
+      beforeRef = (await assets.addBytes(TINY_PNGS[1]!)).asset.ref;
+      afterRef = (await assets.addBytes(TINY_PNGS[2]!)).asset.ref;
+    } finally {
+      assets.close();
+    }
+
+    const published = await db.publish(requestWithScreenshots([{ id: "desktop", before: beforeRef, after: afterRef }]));
+    expect(published).toMatchObject({ reviewId, revision: 1 });
+
+    // Even if an image is later removed from the asset store, reads still succeed.
+    const cleanup = await AssetStore.open(home);
+    try {
+      await cleanup.remove(beforeRef);
+    } finally {
+      cleanup.close();
+    }
+    expect((await db.getReview(reviewId))?.request.reviewId).toBe(reviewId);
+    expect(await db.listReviews()).toHaveLength(1);
+
+    // A retry of the stored revision gets its receipt back; only a new revision checks the library again.
+    const shots = [{ id: "desktop", before: beforeRef, after: afterRef }];
+    await expect(db.publish(requestWithScreenshots(shots))).resolves.toEqual(published);
+    await expect(db.publish(requestWithScreenshots(shots, 2))).rejects.toMatchObject({
+      code: "asset_missing", paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
+  });
+
+  it("answers a revision that is not newer, or a submitted review, with its own error before checking the library", async () => {
+    const db = await reopen();
+    await db.publish(request(2));
+    const missing = [{ id: "one", before: `sha256:${"d".repeat(64)}`, after: null }];
+    await expect(db.publish(requestWithScreenshots(missing, 1))).rejects.toMatchObject({ code: "invalid-revision" });
+    await db.applyDecision(reviewId, 2, { type: "accept-rest", decidedAt: time });
+    await db.applyDecision(reviewId, 2, { type: "submit", submittedAt: time });
+    await expect(db.publish(requestWithScreenshots(missing, 3))).rejects.toMatchObject({ code: "review-submitted" });
+  });
+
+  it("names a ref as missing when its image folder has been replaced by a file", async () => {
+    const db = await reopen();
+    const assets = await AssetStore.open(home);
+    let ref: string;
+    try {
+      ref = (await assets.addBytes(TINY_PNGS[0]!)).asset.ref;
+      const folder = dirname(assets.pathOf(ref));
+      await rm(folder, { recursive: true });
+      await writeFile(folder, "");
+    } finally {
+      assets.close();
+    }
+    await expect(db.publish(requestWithScreenshots([{ id: "one", before: ref, after: null }]))).rejects.toMatchObject({
+      code: "asset_missing", paths: ["$.items[0].evidence[0].shots[0].before"],
+    });
   });
 });
