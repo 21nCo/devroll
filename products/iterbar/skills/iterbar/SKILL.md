@@ -107,8 +107,8 @@ step 1 and step 7 say.
    snapshot, with the snapshot's state (`{ time, frozen }` for a time control); then
    `run_control` each action in order with its `input` (a time run whose handler failed may fail again: the clock still
    moves, so go on); then `run_control` any of those controls whose state still differs. Skip value controls, which are
-   read-only, and any value shown as `{ "iterbar.truncated": true }`. A time input given as a time of day or a relative
-   time resolves against the dev clock at replay, so the dates can differ from the user's.
+   read-only, and any value shown as `{ "iterbar.truncated": true }`. Older comments can hold a time input as a time of
+   day (`"17:00"`): it is read on the dev clock's date at replay, so the date can differ from the user's.
 3. `set_status` to `working`, with `expectedStatus` the status you last read, before you change code.
 4. Make the change. Keep it scoped to what the comment asks.
 5. Right before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply
