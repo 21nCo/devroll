@@ -2,7 +2,7 @@ import {
   DEV_STATE_ACTION_LIMIT, DEV_STATE_CONTROL_LIMIT, devStateActionSchema, devStateClockSchema, devStateControlSchema,
   devStateSchema, type DevState, type DevStateAction, type DevStateClock, type DevStateControl,
 } from "@iterbar/core";
-import type { DevControlsPageApi, DevControlView } from "./dev-sheet.js";
+import type { DevControlRunView, DevControlsPageApi, DevControlView } from "./dev-sheet.js";
 
 /**
  * Largest serialized control state or action input a snapshot carries. A larger one is replaced by the marker agent
@@ -44,6 +44,27 @@ function clock(controls: readonly DevControlView[]): DevStateClock | undefined {
   return undefined;
 }
 
+/**
+ * The input that replays `run`: a time run given a time (which may name a time of day) replays the absolute time it
+ * passed the clock, in the input's own shape, so replay makes the same clock call (a bare time stays a `setTime`) and a
+ * clock override sees the same argument. A reset, freeze or unfreeze alone replays its own input, so replay calls
+ * `reset` or `update({ frozen })` as the source run did, while the clock setting it applied stays on the run log
+ * (`appliedTime`). Any other run replays its input.
+ *
+ * Older saved times are not converted: a run from an older registry has no `resolvedTime`, and a snapshot saved before
+ * this holds the input as it was typed. Absolute times (milliseconds, or a date-time that names its zone) still replay
+ * exactly. A time of day such as `"17:00"` is read on the dev clock's date at replay, so it can land on another day than
+ * the user saw, and a date-time without a zone is read in the replaying page's time zone.
+ */
+function replayInput(run: DevControlRunView): unknown {
+  const { input, resolvedTime } = run;
+  if (typeof resolvedTime === "number" && Number.isFinite(resolvedTime)) {
+    if (typeof input === "string" || typeof input === "number") return resolvedTime;
+    if (typeof input === "object" && input !== null && !Array.isArray(input)) return { ...input, time: resolvedTime };
+  }
+  return input;
+}
+
 export interface DevStateOptions {
   /** Whether the run with this action log `seq` was asked for by an agent through the daemon. */
   readonly ranByAgent?: (seq: number) => boolean;
@@ -61,18 +82,32 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     const views = api.list();
     if (views.length === 0) return undefined;
     const controls = views.slice(0, DEV_STATE_CONTROL_LIMIT).map(control).filter((each): each is DevStateControl => each !== null);
-    // A failed run changed nothing and would fail again on replay, so it is left out, except a time run: the registry
-    // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
+    // A failed run changed nothing and would fail again on replay, so it is left out before the limit below, except a time
+    // run: the registry moves the clock before it calls the handler, so the clock stays moved when the handler throws.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
-    const kept = api.log().filter((run) => run.ok || kinds.get(run.id) === "time");
-    // The log is in the order runs finished; replay follows the order they started (a stable sort keeps ties in log order).
-    // A run without a valid start time cannot be placed, and the snapshot could not say when it ran, so it is left out.
-    const started = kept.map((run, index) => ({ run, index, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))
-      .filter(({ at }) => !Number.isNaN(at))
-      .sort((left, right) => left.at - right.at || left.index - right.index)
-      .map(({ run }) => run);
-    const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap((run): DevStateAction[] => {
-      const input = run.input === undefined ? undefined : jsonValue(run.input);
+    const kept = api.log().filter((run) => {
+      const kind = kinds.get(run.id);
+      // Every run of a time control on the page is kept, even a failed one that changed nothing: its handler can have
+      // moved the clock, and a time control without a run here is set to the final clock before the actions replay.
+      if (kind === "time") return true;
+      // A clock move stays in the history when its control has unregistered since (the actions after it read the moved
+      // clock). A failed run of such a control that moved nothing is left out, so it cannot take the place of a run that
+      // replay needs. An older registry does not say whether the clock changed, so its failed run is left out too.
+      if (kind === undefined) return run.ok || run.clockChanged === true;
+      // When another kind of control has registered under the id, a time run is not a time move now.
+      return run.ok && run.appliedTime === undefined && run.resolvedTime === undefined;
+    });
+    // Replay follows start order. Older registries only expose timestamps, so fall back to a stable timestamp sort.
+    // The snapshot requires a start timestamp even when a sequence is available.
+    const started = kept.map((run) => ({ run, at: typeof run.time === "string" ? Date.parse(run.time) : Number.NaN }))
+      .filter(({ at }) => !Number.isNaN(at));
+    if (started.every(({ run }) => Number.isSafeInteger(run.startSeq))) {
+      started.sort((left, right) => left.run.startSeq! - right.run.startSeq!);
+    } else {
+      started.sort((left, right) => left.at - right.at);
+    }
+    const actions = started.slice(-DEV_STATE_ACTION_LIMIT).flatMap(({ run }): DevStateAction[] => {
+      const input = jsonValue(replayInput(run));
       const parsed = devStateActionSchema.safeParse({
         id: run.id,
         ...(input === undefined ? {} : { input }),

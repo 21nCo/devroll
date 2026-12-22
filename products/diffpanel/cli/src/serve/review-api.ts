@@ -233,6 +233,13 @@ export async function handleReviewRoute(
   try {
     await dispatch(route, context, store, shutdown, host, exports);
   } catch (error) {
+    if (error instanceof ReviewStoreError && error.code === "asset_missing") {
+      sendJson(context.response, 400, {
+        schemaVersion: 1,
+        error: { code: "asset_missing", message: error.message, paths: error.paths ?? [] },
+      }, context.headers);
+      return;
+    }
     if (error instanceof ReviewStoreError || error instanceof ExportError) throw reviewError(error.code, error.message);
     throw error;
   }

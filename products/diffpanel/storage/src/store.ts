@@ -15,6 +15,7 @@ import { createRunId, sha256 } from "diffpanel/node";
 import { formatGenerationInput } from "@diffpanel/generation";
 import type { CapturedReview } from "@diffpanel/git";
 import { defaultDiffpanelHome } from "./paths.js";
+import { findMissingAssetPaths, MissingAssetError, screenshotRefsInGeneratedReview } from "./missing-assets.js";
 import type {
   ListRunsOptions,
   OpenStoreOptions,
@@ -233,6 +234,8 @@ export class DiffpanelStore {
     const run = await this.getRun(runId);
     await this.assertManifestBlobIntegrity(run.manifest);
     const review = assertGeneratedReview(run.manifest, reviewInput);
+    const missing = await findMissingAssetPaths(this.home, screenshotRefsInGeneratedReview(review));
+    if (missing.length > 0) throw new MissingAssetError(missing);
     const reviewPath = join(this.runsPath, runId, "review.json");
     await atomicWrite(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
     const publishedAt = new Date().toISOString();
