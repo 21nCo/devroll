@@ -59,7 +59,7 @@
 /*
  * Dark: the Graphite palette, neutral near-black with the highest contrast; added and removed diff lines carry a
  * 3px coloured bar at the line start. The same tokens as light, so every surface follows once `data-theme="dark"`
- * is set on the root (nothing sets it yet). Values are named for the @21n/theme roles they stand in for, so they
+ * is set on the root (see theme/appearance.ts). Values are named for the @21n/theme roles they stand in for, so they
  * can point at UIfn's scheme variables if Diffpanel adopts them.
  */
 :root[data-theme="dark"] {
