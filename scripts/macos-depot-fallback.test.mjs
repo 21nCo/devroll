@@ -3,13 +3,13 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   DEPOT_CHECK, DEPOT_WORKFLOW, DEPOT_WORKFLOW_NAME, INCLUDED_MARGIN, INCLUDED_MINUTES, MAX_RUN_MINUTES, MONTHLY_MACOS_MINUTES,
-  budgetProblem, jobProblem, macosMinutes, pullRequestProblem,
+  budgetProblem, jobProblem, macosMinutes, pullRequestProblem, reportsDepot,
 } from "./macos-depot-fallback.mjs";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const row = (minutes, attempts, extra = {}) => ({ repository: "21nCo/devroll", workflowName: DEPOT_WORKFLOW_NAME,
   elapsedSeconds: minutes * 60, attemptCount: String(attempts), ...extra });
-const ended = (length) => Array.from({ length }, () => ({ status: "finished" }));
+const ended = (length) => Array.from({ length }, () => ({ status: "finished", attempts: 1 }));
 const now = Date.parse("2026-12-23T00:00:00Z");
 const period = (sandboxMinutes, extra = {}) => ({ periodStart: "2026-12-01T00:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
   sandboxMinutes: String(sandboxMinutes), ...extra });
@@ -18,9 +18,11 @@ test("only this workflow's runs count, and one Depot hasn't reported counts in f
   const usage = { workflows: [row(20, 2), row(500, 9, { workflowName: "Verify" }), row(500, 9, { repository: "21nCo/other" })], nextPageToken: "" };
   assert.equal(macosMinutes(usage, ended(2)), 20);
   assert.equal(macosMinutes(usage, ended(3)), 20 + MAX_RUN_MINUTES);
-  assert.equal(macosMinutes({ workflows: [] }, [{ status: "queued" }]), MAX_RUN_MINUTES);
-  // A retried run has two reported attempts; the run still going is counted all the same.
-  assert.equal(macosMinutes(usage, [{ status: "finished" }, { status: "running" }]), 20 + MAX_RUN_MINUTES);
+  assert.equal(macosMinutes({ workflows: [] }, [{ status: "queued", attempts: 0 }]), MAX_RUN_MINUTES);
+  // A retried run has two reported attempts, which must not hide another run.
+  for (const status of ["finished", "running"]) {
+    assert.equal(macosMinutes(usage, [{ status: "finished", attempts: 2 }, { status, attempts: 1 }]), 20 + MAX_RUN_MINUTES);
+  }
 });
 
 test("usage that can't be read in full stops the run", () => {
@@ -53,6 +55,13 @@ test("only a macOS job GitHub never gave a runner qualifies", () => {
   assert.match(jobProblem({ ...job, runner_name: "GitHub Actions 1" }, capacity), /not for lack/);
   assert.match(jobProblem({ ...job, status: "queued", conclusion: null }, []), /is queued/);
   assert.match(jobProblem(undefined, []), /no macOS job/);
+});
+
+test("GitHub reporting a Depot failure is told apart from a failure on GitHub's own macOS runner", () => {
+  assert(reportsDepot({ conclusion: "failure", labels: ["ubuntu-latest"] }));
+  assert(!reportsDepot({ conclusion: "failure", labels: ["macos-latest"] }));
+  assert(!reportsDepot({ conclusion: "cancelled", labels: ["ubuntu-latest"] }));
+  assert(!reportsDepot(undefined));
 });
 
 test("only an open, up-to-date pull request from this repository qualifies", () => {

@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REPOSITORY = "21nCo/devroll";
+const DEPOT_ORGANIZATION = "g1lj9jmwqj"; // 21n, whose included minutes are checked
 const GITHUB_WORKFLOW = "iterbar-browser.yml";
 const MACOS_JOB = "Playwright Chromium (macos-latest)";
 export const DEPOT_WORKFLOW = "iterbar-browser-macos.yml";
@@ -32,7 +33,7 @@ export const INCLUDED_MINUTES = 20_000;
 /** Included minutes one macOS minute uses: $0.08 against $0.006 (depot.dev/docs/ci/overview). */
 export const INCLUDED_PER_MACOS_MINUTE = 0.08 / 0.006;
 /** Included minutes kept free for other Depot CI runs that Depot's usage doesn't show yet. */
-export const INCLUDED_MARGIN = 1_000;
+export const INCLUDED_MARGIN = 2_000;
 
 const MAX_LISTED = 200;
 const count = (value, what) => {
@@ -44,15 +45,16 @@ const ACTIVE = (run) => !["finished", "failed", "cancelled"].includes(run.status
 
 /**
  * macOS minutes to count for the month. `usage` is Depot's `usage breakdown` by workflow and `runs` every run of this
- * workflow this month. Usage arrives late, so each run it doesn't cover yet counts as a full-length run.
+ * workflow this month, each with its number of `attempts`. Usage counts attempts and arrives late, so each attempt it
+ * doesn't cover yet counts as a full-length run.
  */
 export function macosMinutes(usage, runs) {
   if (!Array.isArray(usage?.workflows) || usage.nextPageToken) throw new Error("Depot's usage by workflow is incomplete");
   if (runs.length >= MAX_LISTED) throw new Error("there are too many Depot runs this month to count");
   const rows = usage.workflows.filter((row) => row.repository === REPOSITORY && row.workflowName === DEPOT_WORKFLOW_NAME);
   const reported = rows.reduce((sum, row) => sum + count(row.elapsedSeconds, "elapsed time"), 0) / 60;
-  const attempts = rows.reduce((sum, row) => sum + count(row.attemptCount, "attempt count"), 0);
-  const uncounted = Math.max(runs.length - attempts, runs.filter(ACTIVE).length);
+  const covered = rows.reduce((sum, row) => sum + count(row.attemptCount, "attempt count"), 0);
+  const uncounted = Math.max(runs.reduce((sum, run) => sum + Math.max(run.attempts, 1), 0) - covered, runs.filter(ACTIVE).length);
   return reported + uncounted * MAX_RUN_MINUTES;
 }
 
@@ -78,6 +80,9 @@ export function pullRequestProblem(pr, behind) {
   if (behind !== 0) return "the branch is behind its base; update it first, which also starts a new GitHub run";
   return null;
 }
+
+/** Whether GitHub's macOS job failed only because it reported a failed Depot run: it then ran on Ubuntu. */
+export const reportsDepot = (job) => job?.conclusion === "failure" && job.labels.includes("ubuntu-latest");
 
 /** Why GitHub's macOS job doesn't call for the fallback, or null. */
 export function jobProblem(job, annotations) {
@@ -110,19 +115,25 @@ async function until(read) {
 }
 
 const github = (path) => json("gh", ["api", `repos/${REPOSITORY}/${path}`]);
-const depotRuns = (...filter) => json("depot", ["ci", "workflow", "list", "--repo", REPOSITORY, "--name", DEPOT_WORKFLOW_NAME,
-  "-n", String(MAX_LISTED), ...filter, "--output", "json"]) ?? [];
+const depotCi = (...args) => json("depot", ["ci", ...args, "--org", DEPOT_ORGANIZATION, "--output", "json"]);
+const depotRuns = (...filter) => (depotCi("workflow", "list", "--repo", REPOSITORY, "--name", DEPOT_WORKFLOW_NAME,
+  "-n", String(MAX_LISTED), ...filter) ?? []).filter(({ name }) => name === DEPOT_WORKFLOW_NAME);
+const attemptsOf = (run) => depotCi("status", run.run_id).workflows.flatMap(({ jobs }) => jobs ?? [])
+  .reduce((sum, job) => sum + (job.attempts?.length ?? 0), 0);
 
 function readBudget(now = Date.now()) {
   const file = process.env.DEPOT_USAGE_TOKEN_FILE ?? join(homedir(), ".config/remote-check/depot-usage-token");
   const env = { ...process.env, DEPOT_TOKEN: readFileSync(file, "utf8").trim() };
   // The runs come first: one that ends between the reads is then counted twice, never missed.
-  const listed = depotRuns();
+  const listed = depotRuns().filter((run) => run.created_at >= new Date(now).toISOString().slice(0, 7))
+    .map((run) => ({ ...run, attempts: attemptsOf(run) }));
+  if (!call("depot", ["org", "list"], env).stdout.includes(`${DEPOT_ORGANIZATION},`)) {
+    throw new Error("the Depot usage token can't be read as one of this organization");
+  }
   const period = json("depot", ["usage", "current", "--output", "json"], env);
   const usage = json("depot", ["usage", "breakdown", "--product", "depot-ci", "--group-by", "workflow", "--repo", REPOSITORY,
-    "--start", period.periodStart, "--page-size", "500", "--output", "json"], env);
-  const runs = listed.filter((run) => !(Date.parse(run.created_at) < Date.parse(period.periodStart)));
-  const macos = macosMinutes(usage, runs);
+    "--page-size", "500", "--output", "json"], env);
+  const macos = macosMinutes(usage, listed);
   return { macos, period, problem: budgetProblem({ period, macos, now }) };
 }
 
@@ -136,17 +147,23 @@ async function main(args) {
   const head = pr.head.sha;
   const problem = pullRequestProblem(pr, github(`compare/${encodeURIComponent(pr.base.ref)}...${head}?per_page=1`).behind_by);
   if (problem) throw new Error(problem);
-  const run = github(`actions/workflows/${GITHUB_WORKFLOW}/runs?event=pull_request&head_sha=${head}&per_page=1`).workflow_runs[0];
+  // The dispatch runs the branch's copy of the Depot workflow, whose time limit the budget relies on.
+  const workflowAt = (ref) => github(`contents/.depot/workflows/${DEPOT_WORKFLOW}?ref=${encodeURIComponent(ref)}`).sha;
+  if (workflowAt(head) !== workflowAt(pr.base.ref)) throw new Error(`the branch changes ${DEPOT_WORKFLOW}; its macOS tests run on GitHub only`);
+  const run = github(`actions/workflows/${GITHUB_WORKFLOW}/runs?event=pull_request&head_sha=${head}&per_page=100`).workflow_runs
+    .find(({ pull_requests: pulls }) => pulls.some((pull) => pull.number === pr.number));
   if (!run) throw new Error("GitHub has no browser test run for this commit");
   const job = github(`actions/runs/${run.id}/jobs?per_page=100`).jobs.find(({ name }) => name === MACOS_JOB);
   const forCommit = () => depotRuns("--sha", head).filter((entry) => entry.head_sha === head && entry.trigger === "workflow_dispatch")
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   let [depot] = forCommit();
-  const again = flags.has("--again") && depot && !ACTIVE(depot) && depot.status !== "finished";
-  // --again follows a failed Depot run, which GitHub's job has already reported as its own failure.
-  const unserved = again && job?.conclusion === "failure" ? null
-    : jobProblem(job, job?.conclusion === "cancelled" ? github(`check-runs/${job.id}/annotations`) : []);
-  if (unserved) throw new Error(unserved);
+  const again = flags.has("--again") && depot?.status === "failed";
+  if (reportsDepot(job)) {
+    if (depot?.status === "failed" && !again) throw new Error("the tests failed on Depot CI and GitHub reports it; --again runs them once more");
+  } else {
+    const unserved = jobProblem(job, job?.conclusion === "cancelled" ? github(`check-runs/${job.id}/annotations`) : []);
+    if (unserved) throw new Error(unserved);
+  }
   if (run.status !== "completed") throw new Error("the GitHub run is still going; its re-run has to wait for it");
 
   if (!depot || again || depot.status === "cancelled") {
@@ -155,8 +172,8 @@ async function main(args) {
       `${budget.period.sandboxMinutes} of ${INCLUDED_MINUTES} included minutes used.`);
     if (budget.problem) throw new Error(budget.problem);
     if (flags.has("--dry-run")) return console.log(`Would run the macOS tests on Depot CI for ${head}.`);
-    const { run_id: id } = json("depot", ["ci", "dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW,
-      "--ref", pr.head.ref, "--output", "json"]);
+    const { run_id: id } = depotCi("dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW,
+      "--ref", pr.head.ref);
     if (!id) throw new Error("Depot did not name the run it started; check https://depot.dev for it");
     // Someone else may have started a run, or pushed to the branch, since the reads above.
     let cancel;
@@ -169,7 +186,7 @@ async function main(args) {
       cancel = error.message;
     }
     if (cancel) {
-      const cancelled = call("depot", ["ci", "cancel", id]).status === 0;
+      const cancelled = call("depot", ["ci", "cancel", id, "--org", DEPOT_ORGANIZATION]).status === 0;
       throw new Error(`Depot run ${id} was ${cancelled ? "cancelled" : "NOT cancelled, cancel it by hand"}: ${cancel}`);
     }
   } else if (flags.has("--dry-run")) {
@@ -177,14 +194,17 @@ async function main(args) {
   }
 
   console.log(`Depot run ${depot.run_id}: waiting for it to end.`);
-  const status = call("depot", ["ci", "status", depot.run_id, "--wait", "--output", "json"]);
+  const status = call("depot", ["ci", "status", depot.run_id, "--wait", "--org", DEPOT_ORGANIZATION, "--output", "json"]);
   const result = JSON.parse(status.stdout || "{}").status;
   if (result !== "finished" && result !== "failed") throw new Error(`Depot run ${depot.run_id} ended as ${result ?? "unknown"}; GitHub was not re-run`);
-  const expected = result === "finished" ? "success" : "failure";
-  const reported = await until(() => github(`commits/${head}/check-runs?check_name=${encodeURIComponent(DEPOT_CHECK)}&per_page=100`)
+  const expected = result === "finished" ? ["success"] : ["failure", "timed_out"];
+  const reported = await until(() => expected.includes(github(`commits/${head}/check-runs?check_name=${encodeURIComponent(DEPOT_CHECK)}&per_page=100`)
     .check_runs.filter(({ app }) => app.slug === "depot-code-access").sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0]
-    ?.conclusion === expected);
-  if (!reported) throw new Error(`Depot run ${depot.run_id} ended, but its check on GitHub is not ${expected}; GitHub was not re-run`);
+    ?.conclusion));
+  if (!reported) throw new Error(`Depot run ${depot.run_id} ended, but its check on GitHub is not ${expected[0]}; GitHub was not re-run`);
+  // Re-running an old commit's run would cancel the run of a newer push.
+  const live = github(`pulls/${number}`);
+  if (live.state !== "open" || live.head.sha !== head) throw new Error("the pull request moved on; GitHub was not re-run");
   const rerun = call("gh", ["run", "rerun", String(run.id), "--repo", REPOSITORY]);
   if (rerun.status !== 0) throw new Error(`gh run rerun failed: ${rerun.stderr.trim()}`);
   console.log(`Depot run ${depot.run_id} ${result === "finished" ? "passed" : "failed"}. GitHub's run ${run.id} was re-run to report it.`);
