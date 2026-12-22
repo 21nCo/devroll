@@ -215,7 +215,7 @@
     {/if}
     {#if appearance?.canSet}
       <div class="appear"><AppearanceControl {appearance} compact vertical={collapsed} /></div>
-      {#if appearance.error && !collapsed}<p role="alert" class="xs error">{appearance.error}</p>{/if}
+      {#if appearance.error}<p role="alert" class="xs error" class:unseen={collapsed}>{appearance.error}</p>{/if}
     {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
@@ -266,5 +266,7 @@
   .appear { display: flex; padding: 6px 8px 0; }
   .collapsed .appear { justify-content: center; padding-inline: 0; }
   .error { padding: 4px 8px 0; margin: 0; color: var(--dp-danger-text); overflow-wrap: anywhere; }
+  /* The rail has no room for the message, so it is only announced there. */
+  .unseen { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .hint { padding: 4px 8px 0; margin: 0; }
 </style>

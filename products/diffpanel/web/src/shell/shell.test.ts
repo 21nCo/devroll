@@ -191,6 +191,7 @@ describe("the theme switch in the sidebar", () => {
       expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual(["System", "Light", "Dark"]);
       expect(radios.map((radio) => radio.closest("label")!.title)).toEqual(["System", "Light", "Dark"]);
       // Native radios in one group: Tab reaches the current choice and the arrow keys move it.
+      expect(radios[0]?.name).toBeTruthy();
       expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
       for (const radio of radios) {
         expect(radio.tabIndex).toBe(0);
@@ -212,6 +213,16 @@ describe("the theme switch in the sidebar", () => {
     await fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not save the appearance. disk full");
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "Light" }).checked).toBe(true);
+  });
+
+  it("still announces a failed save on the rail", async () => {
+    render(ReviewSidebar, {
+      reviews: SUMMARIES, now: NOW, onopen: vi.fn(),
+      appearance: setting({ setAppearance: async () => { throw new Error("disk full"); } }),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the review list" }));
+    await fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not save the appearance. disk full");
   });
 
   it("is left out when the host does not keep the appearance", () => {
