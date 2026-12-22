@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionClient, ReviewClient, ReviewEvent, ReviewSummary, StoredReview, StreamStatus } from "../lib/api";
 import { createReviewClient } from "../lib/api";
 import { parseRoute, reviewPath } from "../lib/route";
+import { AppearanceSetting } from "../settings/appearance.svelte";
+import type { Appearance } from "../theme/appearance";
 import ReviewHeader from "./ReviewHeader.svelte";
 import ReviewSidebar from "./ReviewSidebar.svelte";
 import Shell from "./Shell.svelte";
@@ -174,6 +176,47 @@ describe("sidebar", () => {
     expect(row.getAttribute("href")).toBe("/r/open-older");
     await fireEvent.click(row);
     expect(onopen).toHaveBeenCalledWith("open-older");
+  });
+});
+
+describe("the theme switch in the sidebar", () => {
+  const setting = (client: ConstructorParameters<typeof AppearanceSetting>[0]) => new AppearanceSetting(client);
+  beforeEach(() => localStorage.clear());
+
+  it("names each choice, shows it as a tooltip and keeps it in the tab order, also on the rail", async () => {
+    const appearance = setting({ setAppearance: async (value) => value });
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, appearance, onopen: vi.fn() });
+    const check = () => {
+      const radios = within(screen.getByRole("radiogroup", { name: "Appearance" })).getAllByRole<HTMLInputElement>("radio");
+      expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual(["System", "Light", "Dark"]);
+      expect(radios.map((radio) => radio.closest("label")!.title)).toEqual(["System", "Light", "Dark"]);
+      // Native radios in one group: Tab reaches the current choice and the arrow keys move it.
+      expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
+      for (const radio of radios) {
+        expect(radio.tabIndex).toBe(0);
+        radio.focus();
+        expect(document.activeElement).toBe(radio);
+      }
+    };
+    check();
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the review list" }));
+    check();
+    await fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    expect(appearance.value).toBe("dark");
+  });
+
+  it("returns to the saved choice and says so when a save fails", async () => {
+    const appearance = setting({ getAppearance: async () => "light", setAppearance: async () => { throw new Error("disk full"); } });
+    await appearance.refresh();
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, appearance, onopen: vi.fn() });
+    await fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not save the appearance. disk full");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Light" }).checked).toBe(true);
+  });
+
+  it("is left out when the host does not keep the appearance", () => {
+    render(ReviewSidebar, { reviews: SUMMARIES, now: NOW, appearance: setting({}), onopen: vi.fn() });
+    expect(screen.queryByRole("radiogroup", { name: "Appearance" })).toBeNull();
   });
 });
 
@@ -371,6 +414,36 @@ describe("shell", () => {
     appearance = "light";
     await fireEvent.focus(window);
     await waitFor(() => expect(theme()).toBe("light"));
+  });
+
+  it("keeps the sidebar's theme switch and Settings on the same choice", async () => {
+    // jsdom has no modal dialogs.
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+    const never = () => new Promise<never>(() => undefined);
+    const setAppearance = vi.fn(async (value: Appearance) => value);
+    render(Shell, {
+      client: fakeClient(stored()).client, now: NOW,
+      hostClient: {
+        getHost: never, getSettings: never, rescan: never, setEditor: never, getRepositories: never,
+        getAppearance: async () => "dark", setAppearance,
+      },
+    });
+    const sidebar = within(screen.getByRole("complementary", { name: "Reviews" }));
+    const checked = (scope: Pick<typeof sidebar, "getAllByRole">) =>
+      scope.getAllByRole<HTMLInputElement>("radio", { hidden: true }).filter((radio) => radio.checked).map((radio) => radio.value);
+    await waitFor(() => expect(checked(sidebar)).toEqual(["dark"]));
+    await fireEvent.click(sidebar.getByRole("button", { name: "Settings" }));
+    const settings = within(within(screen.getByRole("dialog", { hidden: true })).getByRole("radiogroup", { name: "Appearance", hidden: true }));
+    expect(checked(settings)).toEqual(["dark"]);
+
+    await fireEvent.click(sidebar.getByRole("radio", { name: "Light" }));
+    expect(setAppearance).toHaveBeenLastCalledWith("light");
+    await waitFor(() => expect(checked(settings)).toEqual(["light"]));
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await fireEvent.click(settings.getByRole("radio", { name: "System", hidden: true }));
+    expect(setAppearance).toHaveBeenLastCalledWith("system");
+    await waitFor(() => expect(checked(sidebar)).toEqual(["system"]));
   });
 
   it("opens the routed review and updates the progress from a streamed event", async () => {

@@ -6,9 +6,11 @@
   import { formatInstanceDate } from "../reports/series/model";
   import { isReportSummary } from "../reports/standalone/model";
   import { onMount, tick } from "svelte";
+  import type { AppearanceSetting } from "../settings/appearance.svelte";
+  import AppearanceControl from "../settings/AppearanceControl.svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema, onsettings }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, appearance, onopen, onschema, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
@@ -18,6 +20,8 @@
     unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
+    /** The setting Settings changes too. */
+    appearance?: AppearanceSetting;
     onopen: (reviewId: string | null) => void;
     onschema?: () => void;
     onsettings?: (event: MouseEvent) => void;
@@ -209,6 +213,10 @@
         <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
       </button>
     {/if}
+    {#if appearance?.canSet}
+      <div class="appear"><AppearanceControl {appearance} compact vertical={collapsed} /></div>
+      {#if appearance.error && !collapsed}<p role="alert" class="xs error">{appearance.error}</p>{/if}
+    {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
@@ -255,5 +263,8 @@
   .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
   .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }
+  .appear { display: flex; padding: 6px 8px 0; }
+  .collapsed .appear { justify-content: center; padding-inline: 0; }
+  .error { padding: 4px 8px 0; margin: 0; color: var(--dp-danger-text); overflow-wrap: anywhere; }
   .hint { padding: 4px 8px 0; margin: 0; }
 </style>
