@@ -49,7 +49,12 @@ function clock(controls: readonly DevControlView[]): DevStateClock | undefined {
  * passed the clock, in the input's own shape, so replay makes the same clock call (a bare time stays a `setTime`) and a
  * clock override sees the same argument. A reset, freeze or unfreeze alone replays its own input, so replay calls
  * `reset` or `update({ frozen })` as the source run did, while the clock setting it applied stays on the run log
- * (`appliedTime`). Any other run, and a run from an older registry, replays its input.
+ * (`appliedTime`). Any other run replays its input.
+ *
+ * Older saved times are not converted: a run from an older registry has no `resolvedTime`, and a snapshot saved before
+ * this holds the input as it was typed. Absolute times (milliseconds, or a date-time that names its zone) still replay
+ * exactly. A time of day such as `"17:00"` is read on the dev clock's date at replay, so it can land on another day than
+ * the user saw, and a date-time without a zone is read in the replaying page's time zone.
  */
 function replayInput(run: DevControlRunView): unknown {
   const { input, resolvedTime } = run;
@@ -77,10 +82,13 @@ export function captureDevState(api: DevControlsPageApi | null, options: DevStat
     const views = api.list();
     if (views.length === 0) return undefined;
     const controls = views.slice(0, DEV_STATE_CONTROL_LIMIT).map(control).filter((each): each is DevStateControl => each !== null);
-    // A failed run changed nothing and would fail again on replay, so it is left out, except a time run: the registry
-    // moves the clock before it calls the handler, so the clock stays moved when the handler throws.
+    // A failed run is left out before the limit below, so it cannot push out a run that replay needs. The exception is a
+    // failed time run that changed the clock: the registry moves the clock before it calls the handler, so the clock
+    // stays moved when the handler throws. An older registry does not say whether the clock changed, so its failed runs
+    // of a time control are kept.
     const kinds = new Map(views.map((view) => [view.id, view.kind]));
     const kept = api.log().filter((run) => {
+      if (!run.ok && run.clockChanged === false) return false;
       const kind = kinds.get(run.id);
       if (kind === "time") return true;
       // A clock move stays in the history when its control has unregistered since (the actions after it read the moved

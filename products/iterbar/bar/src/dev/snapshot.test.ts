@@ -150,6 +150,52 @@ describe("captureDevState", () => {
     ]);
   });
 
+  it.each([
+    ["registered", false], ["registered", true], ["unregistered", false], ["unregistered", true],
+  ] as const)("gives a failed time run a slot only when it changed the clock (control %s, reset=%s)", async (control, reset) => {
+    const { registry, clock } = page();
+    const unregister = registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    const input = reset ? undefined : { frozen: false };
+    // The running clock at the real time is already as asked, so these runs change nothing.
+    for (let count = 0; count < 3; count += 1) {
+      expect(await registry.run("travel", input)).toMatchObject({ ok: false, clockChanged: false });
+    }
+    for (let count = 1; count <= DEV_STATE_ACTION_LIMIT - 1; count += 1) await registry.run("seed", { count });
+    clock.update({ time: START + 3_600_000, frozen: true });
+    expect(await registry.run("travel", input)).toMatchObject({ ok: false, clockChanged: true });
+    for (let count = 0; count < 3; count += 1) await registry.run("travel", input);
+    if (control === "unregistered") unregister();
+
+    const { actions } = captureDevState(api(registry))!;
+    expect(actions.map(({ id, input: given }) => [id, given])).toEqual([
+      ...Array.from({ length: DEV_STATE_ACTION_LIMIT - 1 }, (_, index) => ["seed", { count: index + 1 }]),
+      ["travel", input],
+    ]);
+  });
+
+  it("keeps a failed time run whose handler changed the clock itself", async () => {
+    const { registry, clock } = page();
+    registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      clock.setTime(START + 3_600_000);
+      throw new Error("test failure");
+    });
+    expect(await registry.run("travel", { frozen: false })).toMatchObject({ ok: false, clockChanged: true });
+    expect(captureDevState(api(registry))!.actions.map(({ id }) => id)).toEqual(["travel"]);
+  });
+
+  it("keeps a failed run of a time control from an older registry, which does not say whether the clock changed", async () => {
+    const { registry } = page();
+    registry.register({ id: "travel", label: "Travel", kind: "time" }, () => {
+      throw new Error("test failure");
+    });
+    const { seq, id, time, ok } = await registry.run("travel", "17:00");
+    const older = { list: () => registry.list(), log: () => [{ seq, id, time, ok, input: "17:00" }] } as unknown as DevControlsPageApi;
+    // Its time of day is carried as it was typed.
+    expect(captureDevState(older)!.actions.map((action) => [action.id, action.input])).toEqual([["travel", "17:00"]]);
+  });
+
   it("keeps a reset from becoming a replacement action", async () => {
     const { registry } = page();
     registry.register({ id: "replaceable", label: "Clock", kind: "time" });

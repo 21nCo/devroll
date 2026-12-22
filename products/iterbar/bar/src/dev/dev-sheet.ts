@@ -40,6 +40,7 @@ export interface DevControlRunView {
   readonly input?: unknown;
   readonly appliedTime?: { readonly time?: number; readonly frozen?: boolean };
   readonly resolvedTime?: number;
+  readonly clockChanged?: boolean;
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time?: string;
   readonly ok: boolean;

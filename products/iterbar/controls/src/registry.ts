@@ -249,10 +249,13 @@ export class DevControlsRegistry {
     const time = new Date(this.#now()).toISOString();
     let entry: { -readonly [K in keyof StartedRun]: StartedRun[K] } = { seq: 0, startSeq, id, time, ok: true };
     if (argument !== undefined) entry.input = argument;
+    const before = move && clockSetting(this.#devClock());
+    let moved = false;
     try {
       // The handler gets its own copy: the log keeps the input it was called with, whatever the handler does to it.
       if (move?.time !== undefined) entry.resolvedTime = move.time;
       const applied = move?.move();
+      moved = move !== undefined && clockSetting(this.#devClock()) !== before;
       if (applied) entry.appliedTime = Object.freeze({ ...applied });
       const handlerArgument = move ? new Date(this.#devClock().now()).toISOString() : thaw(argument);
       const returned: unknown = await (record.handler as (value: JsonValue | undefined) => unknown)(handlerArgument);
@@ -261,6 +264,8 @@ export class DevControlsRegistry {
       if (result !== undefined) entry.result = result;
     } catch (error) {
       entry = { ...entry, ok: false, error: errorMessage(error) };
+      // Read again: a move can throw after it changed the clock, and a handler can change the clock before it fails.
+      if (move) entry.clockChanged = moved || clockSetting(this.#devClock()) !== before;
     }
     entry.seq = ++this.#seq;
     const frozen = Object.freeze(entry);
@@ -533,6 +538,12 @@ function takes(definition: ValidDefinition, value: unknown): boolean {
 /** A mutable copy of a frozen JSON value, for a handler to keep or change. */
 function thaw(value: JsonValue | undefined): JsonValue | undefined {
   return value === undefined || value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value)) as JsonValue;
+}
+
+/** What a time run can change on the clock: the frozen time, or while it runs its offset from the real time. */
+function clockSetting(clock: DevClock): string {
+  const { time, offset, frozen } = clock.state();
+  return frozen ? `frozen:${time}` : `running:${offset}`;
 }
 
 function errorMessage(error: unknown): string {

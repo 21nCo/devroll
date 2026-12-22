@@ -147,6 +147,11 @@ export interface DevControlRun {
    * (before a clock override could change it). Absent on other runs.
    */
   readonly resolvedTime?: number;
+  /**
+   * On a failed time run, whether the clock's setting changed while it ran; `false` means a replay has nothing to
+   * repeat. Absent on other runs, and on runs from an older registry.
+   */
+  readonly clockChanged?: boolean;
   /** When the run started, as an ISO 8601 timestamp. */
   readonly time: string;
   readonly ok: boolean;
