@@ -162,6 +162,8 @@ async function main(args) {
   const job = github(`actions/runs/${run.id}/jobs?per_page=100`).jobs.find(({ name }) => name === MACOS_JOB);
   const forCommit = () => depotRuns("--sha", head).filter((entry) => entry.head_sha === head && entry.trigger === "workflow_dispatch")
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const tag = `macos-fallback-${head}`;
+  const untag = () => call("gh", ["api", "-X", "DELETE", `repos/${REPOSITORY}/git/refs/tags/${tag}`]);
   let [depot] = forCommit();
   const again = flags.has("--again") && reportsDepot(job, depot);
   if (reportsDepot(job, depot)) {
@@ -178,8 +180,10 @@ async function main(args) {
       `${budget.period.sandboxMinutes} of ${INCLUDED_MINUTES} included minutes used.`);
     if (budget.problem) throw new Error(budget.problem);
     if (flags.has("--dry-run")) return console.log(`Would run the macOS tests on Depot CI for ${head}.`);
-    const { run_id: id } = depotCi("dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW,
-      "--ref", pr.head.ref);
+    // Depot starts from a branch or tag. A tag on the commit checked above keeps a later push from changing what runs.
+    call("gh", ["api", `repos/${REPOSITORY}/git/refs`, "-f", `ref=refs/tags/${tag}`, "-f", `sha=${head}`]);
+    if (github(`git/ref/tags/${tag}`).object.sha !== head) throw new Error(`the tag ${tag} is not on ${head}`);
+    const { run_id: id } = depotCi("dispatch", "--repo", REPOSITORY, "--workflow", DEPOT_WORKFLOW, "--ref", tag);
     if (!id) throw new Error("Depot did not name the run it started; check https://depot.dev for it");
     depot = { run_id: id, status: "queued" };
   } else if (flags.has("--dry-run")) {
@@ -187,18 +191,19 @@ async function main(args) {
   }
 
   if (ACTIVE(depot)) {
-    // Someone else may have started a run, or pushed to the branch, since the reads above.
+    // Someone else may have started a run since the reads above.
     const id = depot.run_id;
     let cancel;
     try {
       depot = await until(() => depotRuns().find((entry) => entry.run_id === id));
       if (!depot) cancel = "Depot doesn't list it";
-      else if (depot.head_sha !== head) cancel = "the branch moved";
+      else if (depot.head_sha !== head) cancel = "it is for another commit";
       else if (readBudget().macos > MONTHLY_MACOS_MINUTES) cancel = "another run took the last of the monthly limit";
     } catch (error) {
       cancel = error.message;
     }
     if (cancel) {
+      untag();
       const cancelled = call("depot", ["ci", "cancel", id, "--org", DEPOT_ORGANIZATION]).status === 0;
       throw new Error(`Depot run ${id} was ${cancelled ? "cancelled" : "NOT cancelled, cancel it by hand"}: ${cancel}`);
     }
@@ -207,6 +212,7 @@ async function main(args) {
   const status = call("depot", ["ci", "status", depot.run_id, "--wait", "--org", DEPOT_ORGANIZATION, "--output", "json"]);
   const result = JSON.parse(status.stdout || "{}").status;
   if (result !== "finished" && result !== "failed") throw new Error(`Depot run ${depot.run_id} ended as ${result ?? "unknown"}; GitHub was not re-run`);
+  untag(); // only this script uses it
   const expected = result === "finished" ? ["success"] : ["failure", "timed_out"];
   const reported = await until(() => expected.includes(github(`commits/${head}/check-runs?check_name=${encodeURIComponent(DEPOT_CHECK)}&per_page=100`)
     .check_runs.filter((check) => check.app.slug === "depot-code-access" && Date.parse(check.started_at) >= Date.parse(depot.created_at)).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0]
