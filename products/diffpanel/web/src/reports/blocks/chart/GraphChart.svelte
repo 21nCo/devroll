@@ -85,8 +85,8 @@
 <style>
   .graph { position: relative; }
   .edges { position: absolute; inset: 0; overflow: visible; }
-  .edge { fill: none; stroke: var(--dp-border-strong); stroke-width: 1.4; }
-  .head { fill: var(--dp-border-strong); }
+  .edge { fill: none; stroke: var(--dp-faint); stroke-width: 1.4; }
+  .head { fill: var(--dp-faint); }
   .box { position: absolute; display: grid; align-content: center; gap: 1px; padding: 0 10px; border: 1px solid var(--dp-border-strong); border-radius: 8px; background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
   .box b { font-weight: 500; }
   .graph :global(a.node) { color: inherit; text-decoration: none; }
