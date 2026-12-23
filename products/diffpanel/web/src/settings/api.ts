@@ -10,6 +10,8 @@ export interface RepositoryFolder {
 
 interface EditorSettings {
   editor: EditorId | null;
+  /** Days after which done items archive, or null for Never. Absent from an older daemon. */
+  autoArchiveDays?: number | null;
 }
 
 export interface HostClient {

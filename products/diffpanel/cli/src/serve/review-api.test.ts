@@ -763,6 +763,16 @@ describe("Diffpanel review HTTP contract", () => {
     expect(await json.json()).toEqual({ schema: "diffpanel.review/1" });
   });
 
+  it("serves the archive page", async () => {
+    const build = join(home, "web");
+    await mkdir(build, { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Archive shell</title>");
+    const page = await raw("/archive", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Archive shell");
+    expect((await call("/archive/", { headers: { "sec-fetch-site": "same-origin" } }, false)).status).toBe(404);
+  });
+
   it("refuses an assets directory that resolves to the web root", async () => {
     const build = join(home, "web");
     const pageHeaders = { "sec-fetch-site": "same-origin" };

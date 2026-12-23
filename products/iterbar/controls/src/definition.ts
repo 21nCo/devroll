@@ -45,14 +45,14 @@ export interface ActionControlDefinition extends DevControlDefinitionBase {
   readonly kind: "action";
 }
 
-/** Chooses one of `options`; its state is the chosen option's id, `initial` (default: the first option) until a run. */
+/** Chooses one of `options`. Its state is the chosen option's id, starting at `initial` or the first option. */
 export interface SelectControlDefinition extends DevControlDefinitionBase {
   readonly kind: "select";
   readonly options: readonly DevControlOption[];
   readonly initial?: string;
 }
 
-/** On or off; its state is the boolean, `initial` (default `false`) until a run. A run without input flips it. */
+/** On or off. Its boolean state starts at `initial` or `false`. A run without input flips it. */
 export interface ToggleControlDefinition extends DevControlDefinitionBase {
   readonly kind: "toggle";
   readonly initial?: boolean;

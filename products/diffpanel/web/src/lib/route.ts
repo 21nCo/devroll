@@ -3,10 +3,12 @@ export interface ItemDestination {
   anchor?: string;
 }
 
-export type Route = { kind: "home" } | { kind: "schema" } | { kind: "review"; reviewId: string; item?: ItemDestination } | { kind: "unknown" };
+export type Route = { kind: "home" } | { kind: "schema" } | { kind: "archive" } | { kind: "review"; reviewId: string; item?: ItemDestination } | { kind: "unknown" };
 
 /** The report schema docs page. */
 export const SCHEMA_PATH = "/schema";
+/** The Archive page. */
+export const ARCHIVE_PATH = "/archive";
 const MAX_ITEM_PATH_BYTES = 8 * 1024;
 const ROUTE_PATTERN = /^\/r\/([^/]+)(?:\/r\/([^/]+)(?:\/a\/([^/]+))?)?$/;
 
@@ -46,6 +48,7 @@ export function reviewPath(reviewId: string, item?: ItemDestination): string {
 export function parseRoute(pathname: string, hash = ""): Route {
   if (pathname === "/") return { kind: "home" };
   if (pathname === SCHEMA_PATH) return { kind: "schema" };
+  if (pathname === ARCHIVE_PATH) return { kind: "archive" };
   const match = ROUTE_PATTERN.exec(pathname);
   if (!match) return { kind: "unknown" };
   const [, review, item, anchor] = match;
