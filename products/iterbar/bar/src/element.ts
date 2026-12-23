@@ -1383,7 +1383,10 @@ export class IterbarBarElement extends ElementBase {
       const now = current.get(draft.id);
       if (edit?.id === draft.id && now?.text !== draft.text) this.#keepEdit(draft, edit.text);
       if (!now) this.#withdrawDraft(draft);
-      else this.#takeOver(draft, now);
+      else {
+        if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
+        this.#takeOver(draft, now);
+      }
     }
     // The other tab's changes are stored already; only a kept edit is new.
     if (edit) this.#saveDrafts();

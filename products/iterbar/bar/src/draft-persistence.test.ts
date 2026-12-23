@@ -423,15 +423,24 @@ describe("the bar's tray", () => {
     expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
   });
 
-  it("does not drop kept text another tab has edited since", () => {
+  it.each([
+    ["text", "", { text: "Kept and edited elsewhere" }],
+    ["text, with this editor blank", "blank", { text: "Kept and edited elsewhere" }],
+    ["evidence", "", { attemptId: "attempt-elsewhere" }],
+  ])("does not drop a kept draft another tab has changed since (%s)", (_name, blank, change) => {
     seed(stored("save"));
     const bar = mount();
     startEdit(bar, "Typed here");
     otherTab(stored("save", { text: "Edited elsewhere" }));
     const [first, kept] = entries();
-    otherTab(first!, { ...kept!, text: "Kept and edited elsewhere" });
+    if (blank) {
+      const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
+      area.value = "";
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    otherTab(first!, { ...kept!, ...change });
     click(bar, "[data-role=draft-cancel]");
-    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Kept and edited elsewhere"]);
+    expect(entries()).toMatchObject([{ text: "Edited elsewhere" }, { text: "Typed here", ...change }]);
   });
 
   it("sends the later drafts of a batch as another tab left them", async () => {
