@@ -365,6 +365,94 @@ describe("the bar's tray", () => {
     expect(posts.map((post) => post.draft.text)).toEqual(["Fake text of lead"]);
   });
 
+  /** Opens the first draft's editor and, with `text`, types it. */
+  function startEdit(bar: IterbarBarElement, text?: string): HTMLTextAreaElement {
+    click(bar, "[data-role=draft-edit]");
+    const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
+    if (text !== undefined) {
+      area.value = text;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return area;
+  }
+
+  it("shows another tab's edit in an open editor that was not typed in", () => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar);
+    otherTab(stored("save", { text: "Edited elsewhere" }));
+    expect((all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement).value).toBe("Edited elsewhere");
+    click(bar, "[data-role=draft-save]");
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+  });
+
+  it.each([
+    ["edited", true, [stored("save", { text: "Edited elsewhere" })], ["Edited elsewhere", "Typed here, and on"]],
+    ["edited, before this tab is told,", false, [stored("save", { text: "Edited elsewhere" })], ["Edited elsewhere", "Typed here, and on"]],
+    ["removed", true, [], ["Typed here, and on"]],
+  ])("keeps what is typed as a draft of its own when another tab %s the draft", (_name, told, theirs, expected) => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Typed here");
+    if (told) otherTab(...theirs);
+    else {
+      const other = new DraftStore(PROJECT);
+      other.load(100);
+      other.save(theirs);
+    }
+    const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
+    expect(area.value).toBe("Typed here");
+    area.value = "Typed here, and on";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    click(bar, "[data-role=draft-save]");
+    expect(texts(bar)).toEqual(expected);
+    expect(entries().map((entry) => entry.text)).toEqual(expected);
+    expect(new Set(entries().map((entry) => entry.attemptId)).size).toBe(expected.length);
+  });
+
+  it.each(["the Cancel button", "Escape"])("drops the kept text when the edit is cancelled with %s", (way) => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Typed here");
+    otherTab(stored("save", { text: "Edited elsewhere" }));
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Typed here"]);
+    if (way === "Escape") {
+      all(bar, "[data-role=draft-text]")[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    } else click(bar, "[data-role=draft-cancel]");
+    expect(texts(bar)).toEqual(["Edited elsewhere"]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+  });
+
+  it("does not drop kept text another tab has edited since", () => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Typed here");
+    otherTab(stored("save", { text: "Edited elsewhere" }));
+    const [first, kept] = entries();
+    otherTab(first!, { ...kept!, text: "Kept and edited elsewhere" });
+    click(bar, "[data-role=draft-cancel]");
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Kept and edited elsewhere"]);
+  });
+
+  it("sends the later drafts of a batch as another tab left them", async () => {
+    seed(stored("save"), stored("lead"), stored("gone"));
+    const bar = mount();
+    let answer = () => {};
+    const post = vi.mocked(DaemonConnection.prototype.sendFeedback).getMockImplementation()!;
+    vi.mocked(DaemonConnection.prototype.sendFeedback).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return post(...args);
+    });
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
+    otherTab(stored("save"), stored("gone", { text: "Edited elsewhere" }));
+    answer();
+    await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+    expect(posts.map((each) => [each.draft.text, each.draft.batchSize])).toEqual([["Fake text of save", 3], ["Edited elsewhere", 2]]);
+    expect(all(bar, "[data-role=drafts-error]")[0]!.hidden).toBe(true);
+    expect(storedIds()).toEqual([]);
+  });
+
   it("holds a draft once when the project it moves to already has it", () => {
     seed(stored("save"));
     new DraftStore("/fake/other").save([stored("save")]);
