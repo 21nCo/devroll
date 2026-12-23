@@ -1,6 +1,7 @@
 // Reads the `--dp-*` tokens out of app.css, as the tests in this folder check them. Parsing the stylesheet (not
 // importing values from a second place) keeps app.css the one source of colour.
 import { readFileSync } from "node:fs";
+import { parseCss } from "svelte/compiler";
 
 export type TokenMap = Record<string, string>;
 
@@ -45,32 +46,39 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
-// A semicolon inside a quoted string belongs to the value, and so does any escaped character, such as a quote.
-const DECLARATION = /(--dp-[\w-]+)\s*:\s*((?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\\[^]|[^;"'\\])+)(?:;|$)/g;
+// A trailing `!important`. An escaped `\!` is ordinary text of the value.
+const IMPORTANT = /^((?:\\[^]|[^\\])*?)!\s*important$/i;
 
 /**
- * The `--dp-*` declarations in a rule body; the last may omit its semicolon. The last declaration of a token wins,
- * except that one marked `!important` beats any without it. The marker is not part of the value.
+ * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
+ * marked `!important` beats any without it. The marker is not part of the value. A declaration the parser cannot
+ * separate, such as one after a doubled semicolon, throws.
  */
-export function parseDeclarations(body: string): TokenMap {
+export function parseDeclarations(...bodies: string[]): TokenMap {
   const tokens: TokenMap = {};
   const important = new Set<string>();
-  for (const [, name, raw] of body.matchAll(DECLARATION)) {
-    const value = raw!.replace(/!\s*important\s*$/i, "");
-    if (value !== raw) important.add(name!);
-    else if (important.has(name!)) continue;
-    tokens[name!] = value.trim();
+  for (const rule of parseCss(bodies.map((body) => `x{${body}}`).join("\n")).children) {
+    for (const node of rule.type === "Rule" ? rule.block.children : []) {
+      if (node.type !== "Declaration") continue;
+      const { property, value } = node;
+      if (!/^[\w-]+$/.test(property)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
+      if (!property.startsWith("--dp-")) continue;
+      const marked = value.match(IMPORTANT);
+      if (marked) important.add(property);
+      else if (important.has(property)) continue;
+      tokens[property] = (marked ? marked[1]! : value).trim();
+    }
   }
   return tokens;
 }
 
 /**
- * The `--dp-*` declarations of every rule with one of these selectors, read as one body so priority holds across them.
+ * The `--dp-*` declarations of every rule with one of these selectors, read together so priority holds across them.
  * List the selectors from least to most specific, so that a later one wins at equal priority.
  */
 export function declarations(selectors: string | readonly string[], from = rules): TokenMap {
   const bodies = [selectors].flat().flatMap((selector) => from.filter((rule) => rule.selector === selector).map((rule) => rule.body));
-  return parseDeclarations(bodies.join(";"));
+  return parseDeclarations(...bodies);
 }
 
 const LIGHT = ":root";

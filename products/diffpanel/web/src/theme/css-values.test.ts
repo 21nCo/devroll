@@ -45,6 +45,20 @@ describe("CSS values read as a browser reads them", () => {
     });
   });
 
+  it("does not read a token out of another declaration's quoted value", () => {
+    expect(parseDeclarations(`--other: "--dp-a: bogus !important; text"; --dp-a: serif;`)).toEqual({ "--dp-a": "serif" });
+  });
+
+  it("does not read an escaped bang as the !important marker", () => {
+    expect(parseDeclarations(String.raw`--dp-a: Acme\!important; --dp-a: serif`)).toEqual({ "--dp-a": "serif" });
+    expect(parseDeclarations(String.raw`--dp-a: Acme\!important`)).toEqual({ "--dp-a": String.raw`Acme\!important` });
+    expect(parseDeclarations(String.raw`--dp-a: Acme\\!important; --dp-a: serif`)).toEqual({ "--dp-a": String.raw`Acme\\` });
+  });
+
+  it("refuses a declaration it cannot separate instead of skipping it", () => {
+    expect(() => parseDeclarations("--dp-a: 1;; --dp-a: 2")).toThrow("Cannot read the declaration");
+  });
+
   it("still refuses a negative channel", () => {
     expect(() => onBlack("rgb(-1 0 0)")).toThrow("Cannot read the colour");
     expect(() => onBlack("hsl(0 -10% 50%)")).toThrow("Cannot read the colour");
