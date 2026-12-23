@@ -115,6 +115,9 @@ export interface DiffView {
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
 const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$/;
+const MAIL_HEADER = /^(?:From|Date|Subject|To|Cc|Message-ID|In-Reply-To|References): /i;
+/** Git's own metadata rows, matched closely enough to leave out message prose such as "rename the helper". */
+const GIT_METADATA = /^(?:(?:dis)?similarity index \d+%$|(?:rename|copy) (?:from|to) |(?:old|new|new file|deleted file) mode \d{6}$|index [0-9a-f]+\.\.[0-9a-f]+|Binary files )/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
@@ -213,6 +216,65 @@ function hasFileNames(lines: readonly string[], index: number, end: number): boo
   return index + 1 < end && !!lines[index]?.startsWith("--- ") && !!lines[index + 1]?.startsWith("+++ ");
 }
 
+function startsFilePatch(lines: readonly string[], index: number, end: number): boolean {
+  return index + 2 < end && hasFileNames(lines, index, end) && HUNK.test(lines[index + 2]!);
+}
+
+/** Whether an envelope-like line belongs to the message of an excerpt that starts at its Subject line. */
+function isQuotedEnvelope(lines: readonly string[], start: number, index: number): boolean {
+  if (!lines[start]!.startsWith("Subject:") || MAIL_HEADER.test(lines[index + 1] ?? "")) return false;
+  for (let before = start + 1; before < index; before += 1) {
+    const line = lines[before]!;
+    if (/^(?:@@|diff )/.test(line) || GIT_METADATA.test(line) || hasFileNames(lines, before, index)) return false;
+  }
+  let patchFollows = false;
+  for (let after = index + 1; after < lines.length && !FORMAT_PATCH_FROM.test(lines[after]!); after += 1) {
+    if (lines[after]!.startsWith("diff --git ")) return false;
+    patchFollows ||= startsFilePatch(lines, after, lines.length);
+  }
+  return patchFollows;
+}
+
+/**
+ * The first hunk of a Subject-only excerpt. A hunk header quoted in the message is skipped when real file headers
+ * follow it, unless the lines between can be the hunk's own edits.
+ */
+function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): number {
+  if (hasFileNames(lines, hunk - 2, end)) return hunk;
+  let oldLeft = 0;
+  let newLeft = 0;
+  let edited = false;
+  let prose = false;
+  for (let index = hunk; index < end; index += 1) {
+    const line = lines[index]!;
+    if (startsFilePatch(lines, index, end)) {
+      // The two header lines can instead be the last deletion and addition of a real hunk.
+      const completesHunk = oldLeft === 1 && newLeft === 1;
+      const quoted = edited ? prose && (oldLeft > 0 || newLeft > 0) : prose || !completesHunk;
+      return quoted ? index + 2 : hunk;
+    }
+    if (line.startsWith("@@")) {
+      const counts = HUNK.exec(line);
+      if (edited || !counts) return hunk;
+      oldLeft = Number(counts[1] ?? 1);
+      newLeft = Number(counts[3] ?? 1);
+    } else if (FILE_HEADER.test(line)) {
+      if (edited) return hunk;
+      prose = true;
+    } else if (/^[+-]/.test(line) && line !== "---") {
+      edited = true;
+      if (line.startsWith("+")) newLeft -= 1;
+      else oldLeft -= 1;
+    } else if (!line.startsWith("\\")) {
+      // Hunk rows start with a space or are blank, so other text and the mail's "---" line belong to the message.
+      prose ||= line !== "" && !line.startsWith(" ");
+      oldLeft -= 1;
+      newLeft -= 1;
+    }
+  }
+  return hunk;
+}
+
 /** Finds the start of one mail message's patch, including mode changes with no hunk. */
 function mailBodyStart(lines: readonly string[], start: number, end: number, hasMailEnvelope: boolean): number {
   let fileNames: number | undefined;
@@ -232,13 +294,19 @@ function readDiffBody(
   const subjectExcerpt = all[start]?.startsWith("Subject:");
   let firstHunk = start;
   while (firstHunk < end && !all[firstHunk]!.startsWith("@@")) firstHunk += 1;
+  if (subjectExcerpt && firstHunk < end) firstHunk = firstSubjectHunk(all, firstHunk, end);
+  // Rows before this one are headers or message text. Without a hunk, a Subject-only message ends at Git's metadata.
+  let patchStart = firstHunk < end ? firstHunk : start;
+  if (subjectExcerpt && firstHunk === end) {
+    const metadata = all.findIndex((text, index) => index > start && index < end && GIT_METADATA.test(text));
+    if (metadata >= 0) patchStart = metadata;
+  }
   let last = end - 1;
   while (last >= start && all[last] === "") last -= 1;
   // Require a version footer for raw excerpts. A lone "--" can still be a deletion after a short hunk.
-  const signed = !subjectExcerpt && (hasMailEnvelope || firstHunk < end) && last > start
+  const signed = (subjectExcerpt || hasMailEnvelope || firstHunk < end) && last > start
     && /^-- ?$/.test(all[last - 1]!) && GIT_VERSION.test(all[last]!);
-  const bodyEnd = signed ? last - 1 : end;
-
+  const bodyEnd = signed && !subjectExcerpt ? last - 1 : end;
 
   // Lines left in the current hunk: null outside a hunk, Infinity when the header gave no counts.
   let oldLeft: number | null = null;
@@ -248,7 +316,7 @@ function readDiffBody(
   const classify = (text: string, index: number): DiffLineKind => {
     const afterOld = afterOldHeader;
     afterOldHeader = false;
-    if (text.startsWith("@@")) {
+    if (text.startsWith("@@") && index >= firstHunk) {
       const counts = HUNK.exec(text);
       oldLeft = counts ? Number(counts[1] ?? 1) : Infinity;
       newLeft = counts ? Number(counts[3] ?? 1) : Infinity;
@@ -289,8 +357,10 @@ function readDiffBody(
         return "meta";
       }
       if (text.startsWith("+++ ") && afterOld) return "meta";
-      if ((firstHunk < end && index < firstHunk) || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
-      if (subjectExcerpt && firstHunk < end && /^-- ?$/.test(text)) return "meta";
+      if (index < patchStart || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
+      // A bare "--" that ends the excerpt after a hunk is a deleted "-" line, not a separator.
+      const deletedDash = text === "--" && index === end - 1 && oldLeft !== null;
+      if (subjectExcerpt && patchStart > start && /^-- ?$/.test(text) && !deletedDash) return "meta";
     }
     if (text.startsWith("+")) {
       if (newLeft !== null) newLeft -= 1;
@@ -309,6 +379,8 @@ function readDiffBody(
     const text = all[index]!;
     // Git also emits this exact separator for a custom signature made solely of blank lines.
     if (hasMailEnvelope && text === "-- " && !inHunk()) break;
+    // In an open hunk of a Subject-only excerpt, the same two lines can still be content.
+    if (subjectExcerpt && signed && index === last - 1 && !inHunk()) break;
     emit(classify(text, index), text);
   }
 }
@@ -338,10 +410,12 @@ export function diffView(patch: string, limit = MAX_DIFF_LINES, path?: string): 
   };
   let start = 0;
   for (let end = 1; end <= all.length; end += 1) {
-    if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!))) continue;
+    if (end < all.length && (!mail || !FORMAT_PATCH_FROM.test(all[end]!) || isQuotedEnvelope(all, start, end))) continue;
     const hasMailEnvelope = FORMAT_PATCH_FROM.test(all[start]!);
     const body = mail ? mailBodyStart(all, start, end, hasMailEnvelope) : start;
     readDiffBody(all, body, end, hasMailEnvelope, nav, emit);
+    // A message's rename or copy never names a file in the next message.
+    Object.assign(nav, { awaitingHeader: false, gitPaths: undefined, movedTo: null, fileMatch: null } satisfies Partial<DiffNavigation>);
     start = end;
   }
   const fallback = nav.fileCount <= 1 && (!nav.hasFileHeader || nav.targetPath === undefined) ? nav.firstLine : null;

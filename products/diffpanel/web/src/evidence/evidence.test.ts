@@ -512,4 +512,94 @@ describe("evidence model edge cases", () => {
     expect(view.lines.slice(-2)).toEqual([{ kind: "meta", text: "-- " }, { kind: "add", text: "+tail" }]);
     expect([view.additions, view.removals]).toEqual([2, 1]);
   });
+
+  describe("Subject-only excerpts and mail boundaries", () => {
+    const ENVELOPE = `From ${COMMIT} Mon Sep 17 00:00:00 2001`;
+    const FILE = ["--- a/f", "+++ b/f"];
+    const EDIT = ["@@ -1 +1 @@", "-a", "+b"];
+    const EDIT_KINDS = ["meta", "meta", "hunk", "remove", "add"];
+    const meta = (count: number) => Array<string>(count).fill("meta");
+    const read = (...patch: string[]) => {
+      const view = diffView(patch.join("\n"));
+      return { kinds: view.lines.map(({ kind }) => kind), texts: view.lines.map(({ text }) => text), counts: [view.additions, view.removals] };
+    };
+
+    it("keeps an envelope-like line in the message from splitting the excerpt", () => {
+      const patch = ["Subject: sample", "", "- bullet", ENVELOPE, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(4), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("still splits a Subject-prefixed first message from the real mail after it", () => {
+      const next = [ENVELOPE, "From: Sample <sample@example.test>", "Subject: next", "", "- bullet", ...FILE, ...EDIT];
+      const view = read("Subject: sample", "", ...FILE, ...EDIT, "", ...next);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "context", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([2, 2]);
+      const cover = read("Subject: cover", "", "Intro", ...next);
+      expect(cover.texts).toEqual(["Subject: cover", "", "Intro", ...FILE, ...EDIT]);
+      expect(cover.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["a blank line", [""]],
+      ["prose", ["is where the old file broke.", ""]],
+      ["prose and a bullet", ["is where the old file broke:", "- bullet"]],
+      ["another quoted header", ["", "@@ -20,3 +20,3 @@", ""]],
+    ])("reads the real file headers after a quoted hunk header and %s", (_name, between) => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", ...between, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(3 + between.length), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f").openLine).toBe(1);
+    });
+
+    it("keeps header-like edits that complete a hunk before the next hunk", () => {
+      const view = read("Subject: sample", "", "@@ -1,2 +1,2 @@", "", "--- old", "+++ new", "@@ -10 +10 @@", "-a", "+b");
+      expect(view.kinds).toEqual(["meta", "meta", "hunk", "context", "remove", "add", "hunk", "remove", "add"]);
+      expect(view.counts).toEqual([2, 2]);
+    });
+
+    it("leaves out the version footer of a Subject-only excerpt", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT];
+      const view = read(...patch, "-- ", "2.43.0", "", "");
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("does not count message bullets in a Subject-only excerpt with only metadata", () => {
+      const patch = ["Subject: sample", "", "- bullet", "similarity index 100%", "rename from old.ts", "rename to new.ts"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual(meta(6));
+      expect(view.counts).toEqual([0, 0]);
+      expect(read(...patch, "-- ", "2.43.0")).toEqual(view);
+    });
+
+    it("counts a final bare '--' in a Subject-only excerpt as a deleted line", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT, "--"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "remove"]);
+      expect(view.counts).toEqual([1, 2]);
+    });
+
+    it.each(["rename", "copy"])("does not carry a hunkless %s into the next mail message", (verb) => {
+      const first = ["diff --git a/original.txt b/renamed.txt", "similarity index 100%", `${verb} from original.txt`, `${verb} to renamed.txt`];
+      const second = ["--- old/actual.txt\t2026-01-01", "+++ new/actual.txt\t2026-01-02", "@@ -42 +42 @@", "-a", "+b"];
+      const patch = [
+        ENVELOPE, "Subject: [PATCH 1/2] First", "", ...first, "-- ", "2.43.0", "",
+        ENVELOPE, "Subject: [PATCH 2/2] Second", "", ...second, "-- ", "2.43.0", "",
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual([...first, ...second]);
+      expect(view.kinds).toEqual([...meta(4), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      const openLine = (path: string) => diffView(patch.join("\n"), MAX_DIFF_LINES, path).openLine;
+      expect([openLine("new/actual.txt"), openLine("renamed.txt")]).toEqual([42, 1]);
+    });
+  });
 });
