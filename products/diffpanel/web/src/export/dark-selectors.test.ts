@@ -12,15 +12,24 @@ const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
 /** The attribute name as HTML matches it. The parser decodes `\2d ` in a name but keeps the backslash of `\-`. */
 const attributeName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase();
 
-/** Whether any selector in the list tests the `data-theme` attribute, also inside `:is(...)` or `:not(...)`. */
+const simpleSelectors = (list: AST.CSS.SelectorList) =>
+  list.children.flatMap((selector) => selector.children.flatMap((part) => part.selectors));
+
+/** The lists inside `:is(...)`, `:not(...)` and the like. */
+const innerLists = (list: AST.CSS.SelectorList) =>
+  simpleSelectors(list).flatMap((simple) =>
+    simple.type === "PseudoClassSelector" && simple.args !== null ? [simple.args] : [],
+  );
+
+/** Whether any selector in the list tests the `data-theme` attribute, at any depth. */
 const readsTheme = (list: AST.CSS.SelectorList): boolean =>
-  list.children
-    .flatMap((selector) => selector.children.flatMap((part) => part.selectors))
-    .some((simple) =>
-      simple.type === "AttributeSelector"
-        ? attributeName(simple.name) === "data-theme"
-        : simple.type === "PseudoClassSelector" && simple.args !== null && readsTheme(simple.args),
-    );
+  simpleSelectors(list).some(
+    (simple) => simple.type === "AttributeSelector" && attributeName(simple.name) === "data-theme",
+  ) || innerLists(list).some(readsTheme);
+
+/** Whether `data-theme` is read from a list of several selectors, at any depth: the rewrite's match starts inside `:is(` too. */
+const listsTheme = (list: AST.CSS.SelectorList): boolean =>
+  (list.children.length > 1 && readsTheme(list)) || innerLists(list).some(listsTheme);
 
 /** The selector lists of the top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
 const themeLists = (css: string) =>
@@ -32,7 +41,7 @@ const themeSelectors = (css: string) => themeLists(css).map(({ start, end }) => 
 
 const listedThemeSelectors = (css: string) =>
   themeLists(css)
-    .filter((list) => list.children.length > 1)
+    .filter(listsTheme)
     .map(({ start, end }) => css.slice(start, end));
 
 describe("top-level dark rules in app.css", () => {
@@ -45,6 +54,9 @@ describe("top-level dark rules in app.css", () => {
     ':root[data\\2d theme="dark"], .x',
     ':root[DATA-THEME="dark"], .x',
     '.x\\", :root[data-theme="dark"]',
+    ':is(:root[data-theme="dark"], .x)',
+    ':is(.x, :root[data-theme="dark"]) .y',
+    ':is(:where(:root[data-theme="dark"], .x))',
   ])("reports the selector list %j", (selector) => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
@@ -53,6 +65,7 @@ describe("top-level dark rules in app.css", () => {
     ':root[data-theme="dark"]',
     ':root[data-theme="dark"] :is(.a, .b)',
     ':root[data-theme="dark"] [title="a, b"]',
+    ':root[data-theme="dark"]:not(.a, .b)',
     ".a, .b",
     ".data-theme-label, .b",
     "[data-theme-mode], .b",
