@@ -1,35 +1,39 @@
 // `followSystemScheme` moves each dark rule under the viewer's system setting without splitting selector lists, so a
 // dark rule in app.css has to stand alone: in a list it would be dropped from an export or pull its neighbours along.
 import { readFileSync } from "node:fs";
+import { parseCss, type AST } from "svelte/compiler";
 import { describe, expect, it } from "vitest";
-import { topLevelRules } from "../theme/tokens";
 
 // Read from disk: vitest hands CSS imports back empty, even with `?raw`.
 const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
 
-const themeSelectors = (css: string) =>
-  topLevelRules(css.replace(/\/\*[\s\S]*?\*\//g, ""))
-    .map((rule) => rule.selector)
-    .filter((selector) => selector.includes("data-theme"));
+/** Whether any selector in the list tests the `data-theme` attribute, also inside `:is(...)` or `:not(...)`. */
+const readsTheme = (list: AST.CSS.SelectorList): boolean =>
+  list.children
+    .flatMap((selector) => selector.children.flatMap((part) => part.selectors))
+    .some((simple) =>
+      simple.type === "AttributeSelector"
+        ? simple.name === "data-theme"
+        : simple.type === "PseudoClassSelector" && simple.args !== null && readsTheme(simple.args),
+    );
 
-/** Whether a selector has a comma outside quotes, `[...]` and `(...)`; `:is(.a, .b)` is one selector. */
-function isList(selector: string): boolean {
-  let depth = 0;
-  for (const [token] of selector.matchAll(/"[^"]*"|'[^']*'|[()[\],]/g)) {
-    if (token === "(" || token === "[") depth++;
-    else if (token === ")" || token === "]") depth--;
-    else if (token === "," && depth === 0) return true;
-  }
-  return false;
-}
+/** The selector lists of the top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
+const themeLists = (css: string) =>
+  parseCss(css).children.flatMap((rule) => (rule.type === "Rule" && readsTheme(rule.prelude) ? [rule.prelude] : []));
 
-const listedThemeSelectors = (css: string) => themeSelectors(css).filter(isList);
+const themeSelectors = (css: string) => themeLists(css).map(({ start, end }) => css.slice(start, end));
+
+const listedThemeSelectors = (css: string) =>
+  themeLists(css)
+    .filter((list) => list.children.length > 1)
+    .map(({ start, end }) => css.slice(start, end));
 
 describe("dark rules in app.css", () => {
   it.each([
     '.a, :root[data-theme="dark"]',
     ':root[data-theme="dark"], .x',
     ':root[data-theme="dark"] :is(.a, .b),\n.x',
+    '.x\\(, :root[data-theme="dark"]',
   ])("reports the selector list %j", (selector) => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
@@ -39,8 +43,15 @@ describe("dark rules in app.css", () => {
     ':root[data-theme="dark"] :is(.a, .b)',
     ':root[data-theme="dark"] [title="a, b"]',
     ".a, .b",
+    ".data-theme-label, .b",
+    "[data-theme-mode], .b",
   ])("accepts %j", (selector) => {
     expect(listedThemeSelectors(`/* one, two */ ${selector} { color: inherit }`)).toEqual([]);
+  });
+
+  it("reports a list whose rule has CSS nested in its body", () => {
+    const selector = ':root[data-theme="dark"], .x';
+    expect(listedThemeSelectors(`${selector} { & > .y { color: inherit } }`)).toEqual([selector]);
   });
 
   it("each stand alone, so an export can move them", () => {
