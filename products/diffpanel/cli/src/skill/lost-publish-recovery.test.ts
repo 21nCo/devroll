@@ -146,8 +146,8 @@ describe("recovering a publish whose response was lost", () => {
   });
 
   /** The agent's step 5: the owner's pair and a fresh get_decisions must equal the pair noted in step 1. */
-  async function confirmed(noted: Body): Promise<boolean> {
-    const shown = (await page()).decisions;
+  async function confirmed(noted: Body, ownerPair?: Body): Promise<boolean> {
+    const shown = ownerPair ?? (await page()).decisions;
     const fresh = (await ok("get_decisions", { reviewId })).decisions;
     return [shown, fresh].every((read) => read.revision === noted.revision && read.snapshot === noted.snapshot);
   }
@@ -169,9 +169,14 @@ describe("recovering a publish whose response was lost", () => {
     const noted = (await ok("get_decisions", { reviewId })).decisions;
     const kept = await ok("wait_for_decisions", { reviewId });
     await owner("refresh", { itemId: null });
+    // The owner reads a matching revision 1 pair, and revision 2 lands before the agent's fresh read.
+    const ownerPair = (await page()).decisions;
+    expect(ownerPair).toMatchObject({ revision: noted.revision, snapshot: noted.snapshot });
     await ok("publish_review", { request: intended(2, "Move the job after the freeze.") });
-    expect(await confirmed(noted)).toBe(false);
-    // The refresh event is still queued behind the cursor; the agent does not read it until the pair matches again.
+    // Only the fresh get_decisions differs from the noted pair, and that alone holds the replay.
+    expect(await confirmed(noted, ownerPair)).toBe(false);
+    // The noted pair can no longer match, so the agent reconciles instead of replaying from the kept cursor.
+    // This read is the test's own probe, not an agent step: the held refresh is still queued behind that cursor.
     expect((await ok("get_decisions", { reviewId })).decisions.revision).toBe(2);
     expect((await ok("wait_for_decisions", { reviewId, cursor: kept.cursor, timeoutSeconds: 5 })).events)
       .toMatchObject([{ kind: "refresh_requested" }]);
@@ -198,10 +203,15 @@ describe("recovering a publish whose response was lost", () => {
     expect(skill).toMatch(/gives the revision and snapshot they read, and a fresh `get_decisions` returns that same pair, all equal to the pair you noted in step 1/);
     expect(skill).toMatch(/hold every decision and refresh/);
     expect(skill).toMatch(/for a later revision keep the cursor you already hold/);
-    expect(skill).toMatch(/post the link where the ask lives as in step 2/);
+    expect(skill).toMatch(/post the link where the ask lives as in section 2, items 2-3, /);
     expect(skill).toMatch(/including a `submitted` review, since the owner may have acted before your cursor/);
     expect(skill).toMatch(/delivers `refresh_requested` events that arrived on hold/);
     expect(skill).toMatch(/use a neutral status line unless the request details are authorized for that place/);
-    expect(skill).toMatch(/restate in the private channel any item they asked to refresh before then/);
+    expect(skill).toMatch(/Only when step 3 of this list captured an initial cursor \(a first publish\), ask the owner to restate in the private channel any item they asked to refresh before then/);
+    expect(skill).toMatch(/A cursor you already held for a later revision replays every request after it, so do not ask for those again, and still handle any refresh request from an earlier return that is still pending/);
+    expect(skill).toMatch(/do the same if step 3 captured one for a later revision because you held none/);
+    expect(skill).toMatch(/keep the cursor you already hold, or do as for a first publish if you hold none/);
+    expect(skill).toMatch(/returns as section 3 describes, including a `submitted` review/);
+    expect(skill).toMatch(/If any pair differs, or the owner says the request does not match or does not confirm, hold every decision and refresh/);
   });
 });
