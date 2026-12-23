@@ -118,6 +118,9 @@ const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:
 const MAIL_HEADER = /^(?:From|Date|Subject|To|Cc|Message-ID|In-Reply-To|References): /i;
 /** Git's own metadata rows, matched closely enough to leave out message prose such as "rename the helper". */
 const GIT_METADATA = /^(?:(?:dis)?similarity index \d+%$|(?:rename|copy) (?:from|to) |(?:old|new|new file|deleted file) mode \d{6}$|index [0-9a-f]+\.\.[0-9a-f]+|Binary files )/;
+const MAIL_FIELD = /^[\w-]+:(?: |$)/;
+const FOLDED_FIELD = /^[ \t]+\S/;
+const DIFFSTAT_ROW = /^ .+ \| +(?:\d+(?: [+-]+)?|Bin(?: .*)?)$/;
 const DIFFSTAT_TOTAL = /^ \d+ files? changed(?:,|$)/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
@@ -221,9 +224,27 @@ function startsFilePatch(lines: readonly string[], index: number, end: number): 
   return index + 2 < end && hasFileNames(lines, index, end) && HUNK.test(lines[index + 2]!);
 }
 
+/** Whether header fields with a sender, subject or other mail field start here. MIME fields can come first. */
+function hasMailHeaders(lines: readonly string[], index: number): boolean {
+  if (!MAIL_FIELD.test(lines[index] ?? "")) return false;
+  for (let at = index; at < lines.length && (MAIL_FIELD.test(lines[at]!) || FOLDED_FIELD.test(lines[at]!)); at += 1) {
+    if (MAIL_HEADER.test(lines[at]!)) return true;
+  }
+  return false;
+}
+
+/** Git's file summary after a mail separator: one row per file, the total, any mode rows, then a blank line. */
+function hasFileSummary(lines: readonly string[], index: number): boolean {
+  let at = index;
+  while (DIFFSTAT_ROW.test(lines[at] ?? "")) at += 1;
+  if (at === index || !DIFFSTAT_TOTAL.test(lines[at] ?? "")) return false;
+  while (lines[at]?.startsWith(" ")) at += 1;
+  return lines[at] === "";
+}
+
 /** Whether an envelope-like line belongs to the message of an excerpt that starts at its Subject line. */
 function isQuotedEnvelope(lines: readonly string[], start: number, index: number): boolean {
-  if (!lines[start]!.startsWith("Subject:") || MAIL_HEADER.test(lines[index + 1] ?? "")) return false;
+  if (!lines[start]!.startsWith("Subject:") || hasMailHeaders(lines, index + 1)) return false;
   for (let before = start + 1; before < index; before += 1) {
     const line = lines[before]!;
     if (/^(?:@@|diff )/.test(line) || GIT_METADATA.test(line) || hasFileNames(lines, before, index)) return false;
@@ -283,7 +304,8 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       const row = line === "" || line.startsWith(" ");
       prose ||= !row;
       if (line === "---") dashes += 1;
-      else if (!row || DIFFSTAT_TOTAL.test(line)) onlyRows = false;
+      // A lone row that resembles the summary's total can be the hunk's own context.
+      if (line === "---" ? hasFileSummary(lines, index + 1) : !row) onlyRows = false;
       oldLeft -= 1;
       newLeft -= 1;
     }

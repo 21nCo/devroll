@@ -543,6 +543,25 @@ describe("evidence model edge cases", () => {
     });
 
     it.each([
+      ["a MIME header", ["MIME-Version: 1.0"]],
+      ["a folded header", ["X-Sample: one", " two", "Content-Type: text/plain"]],
+    ])("splits at a mail envelope followed by %s before From and Subject", (_name, headers) => {
+      const next = [ENVELOPE, ...headers, "From: Sample <sample@example.test>", "Subject: next", "", "- bullet", ...FILE, ...EDIT];
+      const view = read("Subject: cover", "", "Intro", ...next);
+      expect(view.texts).toEqual(["Subject: cover", "", "Intro", ...FILE, ...EDIT]);
+      expect(view.kinds).toEqual([...["context", "context", "context"], ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("keeps an envelope-like line followed by a labelled message line from splitting the excerpt", () => {
+      const patch = ["Subject: sample", "", "- bullet", ENVELOPE, "Note: quoted above", "", ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(6), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it.each([
       ["a blank line", [""]],
       ["prose", ["is where the old file broke.", ""]],
       ["prose and a bullet", ["is where the old file broke:", "- bullet"]],
@@ -568,6 +587,9 @@ describe("evidence model edge cases", () => {
       ["among other edits", ["@@ -1,3 +1,2 @@", "-a", "---", "+b", "--- old", "+++ new"], ["hunk", "remove", "remove", "add", "remove", "add"], [3, 4]],
       ["before a blank line", ["@@ -1 +0,0 @@", "---", "", ...FILE], ["hunk", "remove", "context", "meta", "meta"], [1, 2]],
       ["before a diff line", ["@@ -1 +0,0 @@", "---", "diff -ru a/f b/f", ...FILE], ["hunk", "remove", "meta", "meta", "meta"], [1, 2]],
+      ["before a row like a file summary total", ["@@ -4,2 +4 @@", "---", " 1 file changed", ...FILE], ["hunk", "remove", "context", "meta", "meta"], [1, 2]],
+      ["before a row like a full summary total", ["@@ -4,3 +4,2 @@", "---", " 1 file changed, 1 insertion(+)", "", ...FILE], ["hunk", "remove", "context", "context", "meta", "meta"], [1, 2]],
+      ["before rows like a file summary", ["@@ -4,3 +4,2 @@", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", ...FILE], ["hunk", "remove", "context", "context", "meta", "meta"], [1, 2]],
       ["in two hunks", ["@@ -1 +0,0 @@", "---", "@@ -5 +3,0 @@", "---", ...FILE], ["hunk", "remove", "hunk", "remove", "meta", "meta"], [1, 3]],
     ])("counts a deleted '--' line that fits a first hunk without file headers, %s", (_name, body, kinds, counts) => {
       const patch = ["Subject: sample", "", ...body, "@@ -10 +9 @@", "-a", "+b"];
