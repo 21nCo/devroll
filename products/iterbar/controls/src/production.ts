@@ -78,12 +78,15 @@ function unknown(id: string): DevControlError {
   return new DevControlError("unknown_control", `No Iterbar dev control ${JSON.stringify(String(id))} is registered (dev controls are left out of production builds)`);
 }
 
-/** In production, a registry that keeps nothing: it lists no controls, and every run or state read is of an unknown control. */
+/** In production, a registry that keeps nothing: it lists no controls, and every run or state access is of an unknown control. */
 export class DevControlsRegistry {
   readonly register: import("./registry.js").DevControlsRegistry["register"] = () => unregistered;
   readonly list: () => DevControlInfo[] = () => [];
   readonly run: (id: string, input?: JsonValue) => Promise<DevControlRun> = (id) => Promise.reject(unknown(id));
   readonly state: (id: string) => JsonValue = (id) => {
+    throw unknown(id);
+  };
+  readonly setState: import("./registry.js").DevControlsRegistry["setState"] = (id) => {
     throw unknown(id);
   };
 

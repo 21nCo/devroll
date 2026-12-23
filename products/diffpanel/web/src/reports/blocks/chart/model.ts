@@ -90,6 +90,12 @@ export function lineRange(chart: ChartOf<"line">): { min: number; max: number } 
   return { min, max };
 }
 
+/** The space left of a line chart's drawing area, so the longest of its axis numbers, up to 31 characters, shows in full. */
+export function lineLeft(ticks: readonly number[]): number {
+  const longest = Math.max(...ticks.map((value) => fmt(value).length));
+  return longest <= 5 ? 34 : Math.min(200, 10 + 6 * longest);
+}
+
 /** Minutes since midnight of an `HH:MM` time. */
 export const minutes = (time: string): number => {
   const [hours, mins] = time.split(":").map(Number);

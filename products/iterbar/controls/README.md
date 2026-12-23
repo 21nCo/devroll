@@ -195,6 +195,23 @@ first use if the page has no slots yet):
   `groups` first, then the others in the order they were registered.
 - `shortcut()`: the Dev sheet's key combination from the config, or `null`.
 
+### Sync state from the page
+
+When the page changes a setting itself, for example after a URL change, use
+`getDevControlsRegistry().setState("session.role", "viewer")` to update a
+registered select, or pass `true` or `false` for a toggle. Each changed value
+is visible immediately and publishes one snapshot with the full control
+definition. Setting the current value publishes nothing. The setter never
+calls a handler or adds a log entry. Runs still apply their state when their
+handlers finish successfully.
+
+The setter throws `unknown_control` for an unregistered id, `invalid_option`
+for an undeclared select option, and `invalid_input` for other control kinds
+or invalid toggle values. Call it from dev-only code after registration. If a
+bundle with an older `@iterbar/controls` created the page's registry first, the
+page keeps that one registry and the setter throws `not_runnable`: use one
+version of `@iterbar/controls` in every bundle.
+
 ## The project config
 
 Presets, group order and the shortcut come from the project's config, which
