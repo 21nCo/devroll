@@ -45,6 +45,9 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
+// A semicolon inside a quoted string belongs to the value.
+const DECLARATION = /(--dp-[\w-]+)\s*:\s*((?:"[^"]*"|'[^']*'|[^;"'])+)(?:;|$)/g;
+
 /**
  * The `--dp-*` declarations in a rule body; the last may omit its semicolon. The last declaration of a token wins,
  * except that one marked `!important` beats any without it. The marker is not part of the value.
@@ -52,7 +55,7 @@ const rules = topLevelRules(appCss);
 export function parseDeclarations(body: string): TokenMap {
   const tokens: TokenMap = {};
   const important = new Set<string>();
-  for (const [, name, raw] of body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+)(?:;|$)/g)) {
+  for (const [, name, raw] of body.matchAll(DECLARATION)) {
     const value = raw!.replace(/!\s*important\s*$/i, "");
     if (value !== raw) important.add(name!);
     else if (important.has(name!)) continue;
@@ -61,12 +64,19 @@ export function parseDeclarations(body: string): TokenMap {
   return tokens;
 }
 
-/** The `--dp-*` declarations of every rule with this selector, read as one body so priority holds across them. */
-export function declarations(selector: string, from = rules): TokenMap {
-  return parseDeclarations(from.filter((rule) => rule.selector === selector).map((rule) => rule.body).join(";"));
+/**
+ * The `--dp-*` declarations of every rule with one of these selectors, read as one body so priority holds across them.
+ * List the selectors from least to most specific, so that a later one wins at equal priority.
+ */
+export function declarations(selectors: string | readonly string[], from = rules): TokenMap {
+  const bodies = [selectors].flat().flatMap((selector) => from.filter((rule) => rule.selector === selector).map((rule) => rule.body));
+  return parseDeclarations(bodies.join(";"));
 }
 
-export const light: TokenMap = declarations(":root");
-/** The dark scheme as the page sees it: light, with the dark block's values on top. */
-export const darkOnly: TokenMap = declarations(':root[data-theme="dark"]');
-export const dark: TokenMap = { ...light, ...darkOnly };
+const LIGHT = ":root";
+const DARK = ':root[data-theme="dark"]';
+
+export const light: TokenMap = declarations(LIGHT);
+export const darkOnly: TokenMap = declarations(DARK);
+/** The dark scheme as the page sees it: both rules match, so the dark block wins except over a light `!important`. */
+export const dark: TokenMap = declarations([LIGHT, DARK]);

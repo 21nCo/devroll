@@ -26,6 +26,18 @@ describe("CSS values read as a browser reads them", () => {
     expect(declarations(":root", topLevelRules(css))).toEqual({ "--dp-a": "1", "--dp-b": "2" });
   });
 
+  it("lets a light !important declaration win over a plain dark one", () => {
+    const css = ':root[data-theme="dark"] { --dp-a: 2; --dp-b: 2; --dp-c: 2 !important } :root { --dp-a: 1 !important; --dp-b: 1; --dp-c: 1 !important }';
+    expect(declarations([":root", ':root[data-theme="dark"]'], topLevelRules(css))).toEqual({ "--dp-a": "1", "--dp-b": "2", "--dp-c": "2" });
+  });
+
+  it("does not read !important or a semicolon inside a quoted value as CSS syntax", () => {
+    expect(parseDeclarations(`--dp-a: "x !important; y"; --dp-a: serif; --dp-b: 'x; y !important'`)).toEqual({
+      "--dp-a": "serif",
+      "--dp-b": "'x; y !important'",
+    });
+  });
+
   it("still refuses a negative channel", () => {
     expect(() => onBlack("rgb(-1 0 0)")).toThrow("Cannot read the colour");
     expect(() => onBlack("hsl(0 -10% 50%)")).toThrow("Cannot read the colour");
