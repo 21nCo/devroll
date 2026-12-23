@@ -567,12 +567,31 @@ describe("evidence model edge cases", () => {
       ["prose and a bullet", ["is where the old file broke:", "- bullet"]],
       ["another quoted header", ["", "@@ -20,3 +20,3 @@", ""]],
     ])("reads the real file headers after a quoted hunk header and %s", (_name, between) => {
-      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", ...between, ...FILE, ...EDIT];
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", ...between, ...FILE, "@@ -7 +7 @@", "-a", "+b"];
       const view = read(...patch);
       expect(view.texts).toEqual(patch);
       expect(view.kinds).toEqual([...meta(3 + between.length), ...EDIT_KINDS]);
       expect(view.counts).toEqual([1, 1]);
-      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f").openLine).toBe(1);
+      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f").openLine).toBe(7);
+    });
+
+    it("keeps header-like edits that complete a hunk after an earlier header and message text", () => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", "example location", "@@ -1,2 +1,2 @@", "-a", "+b", "--- old", "+++ new", "@@ -10 +10 @@", "-c", "+d"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), "hunk", "context", "hunk", "remove", "add", "remove", "add", "hunk", "remove", "add"]);
+      expect(view.counts).toEqual([3, 3]);
+    });
+
+    it.each([
+      ["with text of its own", ["@@ -20,3 +20,3 @@", "- bullet", "more text"]],
+      ["with only a bullet", ["@@ -20,3 +20,3 @@", "- bullet", ""]],
+    ])("reads the real file headers after message text and a second quoted header %s", (_name, second) => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", "example location", ...second, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(7), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
     });
 
     it("keeps header-like edits that complete a hunk before the next hunk", () => {

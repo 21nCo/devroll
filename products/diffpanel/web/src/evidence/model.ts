@@ -266,7 +266,9 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
   let oldLeft = 0;
   let newLeft = 0;
   let edited = false;
+  // Message text after any header so far, and after the latest one only.
   let prose = false;
+  let ownProse = false;
   // A "---" row is the mail's separator or a deleted "--" line. It is a deletion when the declared counts then fit.
   let dashes = 0;
   let onlyRows = true;
@@ -281,7 +283,9 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       if (dashesFit(1)) return hunk;
       // The two header lines can instead be the last deletion and addition of a real hunk.
       const completesHunk = oldLeft === 1 && newLeft === 1;
-      const quoted = edited ? prose && (oldLeft > 0 || newLeft > 0) : prose || !completesHunk;
+      const quoted = edited
+        ? (oldLeft > 0 || newLeft > 0) && (ownProse || (prose && !completesHunk))
+        : prose || !completesHunk;
       return quoted ? index + 2 : hunk;
     }
     if (line.startsWith("@@")) {
@@ -289,11 +293,12 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       if (edited || !counts) return hunk;
       oldLeft = Number(counts[1] ?? 1);
       newLeft = Number(counts[3] ?? 1);
+      ownProse = false;
       dashes = 0;
       onlyRows = true;
     } else if (FILE_HEADER.test(line)) {
       if (edited) return hunk;
-      prose = true;
+      prose = ownProse = true;
       onlyRows = false;
     } else if (/^[+-]/.test(line) && line !== "---") {
       edited = true;
@@ -302,7 +307,7 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
     } else if (!line.startsWith("\\")) {
       // Hunk rows start with a space or are blank, so other text and the mail's "---" line belong to the message.
       const row = line === "" || line.startsWith(" ");
-      prose ||= !row;
+      if (!row) prose = ownProse = true;
       if (line === "---") dashes += 1;
       // A lone row that resembles the summary's total can be the hunk's own context.
       if (line === "---" ? hasFileSummary(lines, index + 1) : !row) onlyRows = false;
