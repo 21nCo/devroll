@@ -109,6 +109,12 @@ rather than `event.target` (the bar itself).
 - **Comment mode**: the Comment button or the [configured shortcut](#layout-keyboard-and-styling)
   (**C** by default outside text fields) sets `commentMode` and dispatches
   the `iterbar-comment-mode` event (bubbling and composed).
+- **Composer**: a comment being written survives a page reload in its tab,
+  with its element and the evidence choice, kept as drafts are. A comment
+  whose send was cut short by a reload or failed on a daemon error stays in
+  the composer as unsent, with **Retry**: it carries the same attempt id, so
+  a daemon that already has the comment does not file it twice. Changing the
+  comment makes it a new one.
 - **Draft tray**: comments picked and written but kept in the browser until
   **Send all** posts them, in order, as one batch. Drafts survive a page
   reload: they are kept in `localStorage`, per project and page origin, for up
