@@ -8,12 +8,13 @@ interface Colour {
 
 const NUM = String.raw`(\d+(?:\.\d+)?|\.\d+)`;
 
+// Values above a channel's range clamp to it, as CSS does; a form outside these patterns throws.
 function parseColour(value: string): Colour {
   const hsl = value.match(new RegExp(String.raw`^hsl\(\s*${NUM}\s+${NUM}%\s+${NUM}%(?:\s*/\s*${NUM})?\s*\)$`));
   if (hsl) {
     const h = Number(hsl[1]) / 360;
-    const s = Number(hsl[2]) / 100;
-    const l = Number(hsl[3]) / 100;
+    const s = Math.min(Number(hsl[2]), 100) / 100;
+    const l = Math.min(Number(hsl[3]), 100) / 100;
     const channel = (n: number) => {
       const k = (n + h * 12) % 12;
       return (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
@@ -21,7 +22,10 @@ function parseColour(value: string): Colour {
     return { rgb: [channel(0), channel(8), channel(4)], alpha: hsl[4] ? Math.min(Number(hsl[4]), 1) : 1 };
   }
   const rgb = value.match(new RegExp(String.raw`^rgb\(\s*${NUM}\s+${NUM}\s+${NUM}(?:\s*/\s*${NUM})?\s*\)$`));
-  if (rgb) return { rgb: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] ? Math.min(Number(rgb[4]), 1) : 1 };
+  if (rgb) {
+    const channel = (v: string | undefined) => Math.min(Number(v), 255);
+    return { rgb: [channel(rgb[1]), channel(rgb[2]), channel(rgb[3])], alpha: rgb[4] ? Math.min(Number(rgb[4]), 1) : 1 };
+  }
   if (value === "#fff") return { rgb: [255, 255, 255], alpha: 1 };
   throw new Error(`Cannot read the colour ${value}`);
 }
