@@ -10,7 +10,8 @@ const bar = (page: Page, selector: string) => page.locator("iterbar-bar").locato
 
 test("a comment survives a reload while it is composed and while it is sent, and its retry files it once", async ({ page }) => {
   const app = APPS[0]!;
-  const text = "Example comment kept across reloads";
+  // The app's store keeps earlier runs' comments.
+  const text = `Example comment kept across reloads ${Date.now()}`;
   const dev = await startVite(app, "dev");
   try {
     await page.goto(`${dev.origin}/`);
