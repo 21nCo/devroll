@@ -410,6 +410,30 @@ describe("the bar's tray", () => {
     expect(new Set(entries().map((entry) => entry.attemptId)).size).toBe(expected.length);
   });
 
+  it.each(["the Cancel button", "Escape"])("drops the kept text when the edit is cancelled with %s", (way) => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Typed here");
+    otherTab(stored("save", { text: "Edited elsewhere" }));
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Typed here"]);
+    if (way === "Escape") {
+      all(bar, "[data-role=draft-text]")[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    } else click(bar, "[data-role=draft-cancel]");
+    expect(texts(bar)).toEqual(["Edited elsewhere"]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+  });
+
+  it("does not drop kept text another tab has edited since", () => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Typed here");
+    otherTab(stored("save", { text: "Edited elsewhere" }));
+    const [first, kept] = entries();
+    otherTab(first!, { ...kept!, text: "Kept and edited elsewhere" });
+    click(bar, "[data-role=draft-cancel]");
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Kept and edited elsewhere"]);
+  });
+
   it("sends the later drafts of a batch as another tab left them", async () => {
     seed(stored("save"), stored("lead"), stored("gone"));
     const bar = mount();

@@ -2509,7 +2509,11 @@ export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBa
   // project, with their evidence only if the bar records it (so evidence comes first).
   const existing = document.querySelector(BAR_TAG);
   if (existing && options.evidence !== undefined) existing.evidence = options.evidence;
-  if (existing && options.project !== undefined) existing.project = options.project;
+  if (existing && options.project !== undefined) {
+    // The upgrade applies the attribute too, over the property.
+    if (existing.hasAttribute("project")) existing.setAttribute("project", options.project ?? "");
+    existing.project = options.project;
+  }
   defineIterbarBar();
   const bar = existing ?? document.createElement(BAR_TAG);
   if (options.evidence !== undefined) bar.evidence = options.evidence;
