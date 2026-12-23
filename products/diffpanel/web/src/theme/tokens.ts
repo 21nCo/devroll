@@ -52,19 +52,24 @@ const IMPORTANT = /^((?:\\[^]|[^\\])*?)!\s*important$/i;
 // A property name, which CSS lets contain any non-ASCII character. An escaped name is refused, not decoded: it could spell a token.
 const PROPERTY = /^[\w\-\u{80}-\u{10ffff}]+$/u;
 
+// What may follow a whole name. The parser also ends a name at other Unicode spaces, such as U+1680, which CSS keeps in it.
+const NAME_END = /^[ \t\r\n\f]*:/;
+
 /**
  * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
  * marked `!important` beats any without it. The marker is not part of the value. A declaration the parser cannot
- * separate, such as one after a doubled semicolon, throws.
+ * separate, such as one after a doubled semicolon, or whose name it cuts short, throws.
  */
 export function parseDeclarations(...bodies: string[]): TokenMap {
   const tokens: TokenMap = {};
   const important = new Set<string>();
-  for (const rule of parseCss(bodies.map((body) => `x{${body}}`).join("\n")).children) {
+  const css = bodies.map((body) => `x{${body}}`).join("\n");
+  for (const rule of parseCss(css).children) {
     for (const node of rule.type === "Rule" ? rule.block.children : []) {
       if (node.type !== "Declaration") continue;
       const { property, value } = node;
-      if (!PROPERTY.test(property)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
+      const whole = PROPERTY.test(property) && NAME_END.test(css.slice(node.start + property.length, node.end));
+      if (!whole) throw new Error(`Cannot read the declaration ${property}: ${value}`);
       if (!property.startsWith("--dp-")) continue;
       const marked = value.match(IMPORTANT);
       if (marked) important.add(property);

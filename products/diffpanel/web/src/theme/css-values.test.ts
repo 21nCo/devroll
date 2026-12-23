@@ -63,6 +63,12 @@ describe("CSS values read as a browser reads them", () => {
     expect(() => parseDeclarations(String.raw`--\64p-a: 1`)).toThrow("Cannot read the declaration");
   });
 
+  it("refuses a name the parser cuts short at a Unicode space instead of reading the shorter token", () => {
+    expect(() => parseDeclarations("--dp-a: red; --dp-a\u1680: blue !important; --dp-a: green")).toThrow("Cannot read the declaration");
+    expect(() => parseDeclarations("--dp-é\u1680: blue")).toThrow("Cannot read the declaration");
+    expect(parseDeclarations("--dp-a : 1; --dp-b\t\r\n: 2")).toEqual({ "--dp-a": "1", "--dp-b": "2" });
+  });
+
   it("refuses a declaration it cannot separate instead of skipping it", () => {
     expect(() => parseDeclarations("--dp-a: 1;; --dp-a: 2")).toThrow("Cannot read the declaration");
   });
