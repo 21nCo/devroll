@@ -356,6 +356,23 @@ describe("shell", () => {
       .toBe("vscode://file/test/demo/src/main.ts:5");
   });
 
+  it("shows the host's appearance on load and picks up a change when the window is focused", async () => {
+    let appearance: "light" | "dark" = "dark";
+    const never = () => new Promise<never>(() => undefined);
+    render(Shell, {
+      client: fakeClient(stored()).client, now: NOW,
+      hostClient: {
+        getHost: never, getSettings: never, rescan: never, setEditor: never, getRepositories: never,
+        getAppearance: async () => appearance, setAppearance: async (value) => value,
+      },
+    });
+    const theme = () => document.documentElement.dataset.theme;
+    await waitFor(() => expect(theme()).toBe("dark"));
+    appearance = "light";
+    await fireEvent.focus(window);
+    await waitFor(() => expect(theme()).toBe("light"));
+  });
+
   it("opens the routed review and updates the progress from a streamed event", async () => {
     history.replaceState(null, "", reviewPath("open-newer"));
     const fake = fakeClient(stored(["one"], { cursor: 7 }));

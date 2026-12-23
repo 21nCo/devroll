@@ -102,3 +102,24 @@ test("opens on a link into a folded section", async ({ page }) => {
   await expect(page.locator("#r-worker-review--slow-run")).toBeInViewport();
   await expect(page.locator("#r-worker-review--slow-run")).toBeFocused();
 });
+
+test("follows the system's light or dark setting, live, with the network blocked", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const opened = await openExport(page, EXAMPLES[0]![1]);
+  const colours = () => page.evaluate(() => ({
+    scheme: getComputedStyle(document.documentElement).colorScheme,
+    background: getComputedStyle(document.body).backgroundColor,
+    text: getComputedStyle(document.body).color,
+  }));
+  const light = await colours();
+  expect(light).toMatchObject({ scheme: "light", background: "rgb(252, 252, 252)" });
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await colours();
+  expect(dark).toMatchObject({ scheme: "dark", background: "rgb(17, 17, 19)" });
+  expect(dark.text).not.toBe(light.text);
+
+  await page.emulateMedia({ colorScheme: "light" });
+  expect(await colours()).toEqual(light);
+  expect(opened.requests).toEqual([]);
+});

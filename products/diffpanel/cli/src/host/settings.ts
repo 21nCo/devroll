@@ -6,6 +6,14 @@ import { AUTO_ARCHIVE_DAYS, type AutoArchiveDays } from "@diffpanel/storage/revi
 
 export const SETTINGS_KIND = "diffpanel.settings/1";
 
+/** The web app's colour scheme. `system` follows the computer's light or dark setting. */
+export const APPEARANCES = ["system", "light", "dark"] as const;
+export type Appearance = (typeof APPEARANCES)[number];
+
+export function isAppearance(value: unknown): value is Appearance {
+  return (APPEARANCES as readonly unknown[]).includes(value);
+}
+
 export interface HostSettings {
   kind: typeof SETTINGS_KIND;
   /** The owner's default editor, saved by id. */
@@ -18,6 +26,7 @@ export interface HostSettings {
   known: string[];
   /** Archive finished reviews and reports after this many days; null is Never. */
   autoArchiveDays: AutoArchiveDays | null;
+  appearance: Appearance;
 }
 
 export const DEFAULT_AUTO_ARCHIVE_DAYS: AutoArchiveDays = 30;
@@ -37,7 +46,10 @@ export class SettingsError extends Error {
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export function emptySettings(): HostSettings {
-  return { kind: SETTINGS_KIND, editor: null, roots: [], folders: {}, known: [], autoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS };
+  return {
+    kind: SETTINGS_KIND, editor: null, roots: [], folders: {}, known: [],
+    autoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS, appearance: "system",
+  };
 }
 
 export function isRepositoryName(value: unknown): value is string {
@@ -63,6 +75,7 @@ function sanitize(value: unknown): HostSettings {
   }
   // A missing or unknown value keeps the default; only an explicit null means Never.
   if (isAutoArchiveDays(stored.autoArchiveDays)) settings.autoArchiveDays = stored.autoArchiveDays;
+  if (isAppearance(stored.appearance)) settings.appearance = stored.appearance;
   if (Array.isArray(stored.roots)) {
     for (const root of stored.roots) {
       try {
@@ -100,6 +113,7 @@ export interface SettingsPatch {
   editor?: EditorId | null;
   roots?: string[];
   autoArchiveDays?: AutoArchiveDays | null;
+  appearance?: Appearance;
 }
 
 /** `settings.json` in the Diffpanel data directory. Reads the file on every call, so a restart changes nothing. */
@@ -147,11 +161,14 @@ export class SettingsStore {
     }
     const days = patch.autoArchiveDays;
     if (days !== undefined && !isAutoArchiveDays(days)) throw new SettingsError("Auto-archive must be 14, 30 or 90 days, or never");
+    const appearance = patch.appearance;
+    if (appearance !== undefined && !isAppearance(appearance)) throw new SettingsError("Appearance must be system, light or dark");
     const roots = patch.roots?.map((root) => absoluteFolder(root, "root"));
     return this.update((settings) => {
       if (editor !== undefined) settings.editor = editor;
       if (roots) settings.roots = [...new Set(roots)];
       if (days !== undefined) settings.autoArchiveDays = days;
+      if (appearance !== undefined) settings.appearance = appearance;
     });
   }
 

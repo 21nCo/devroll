@@ -464,6 +464,26 @@ describe("Diffpanel review HTTP contract", () => {
     expect((await call("/api/settings", {}, false)).status).toBe(401);
   });
 
+  it("saves the appearance across a daemon restart, defaults to system and refuses an unknown value", async () => {
+    const put = (body: unknown) => call("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const appearance = async () => ((await (await call("/api/settings")).json()) as { appearance: string }).appearance;
+    expect(await appearance()).toBe("system");
+    for (const value of ["light", "system", "dark"]) {
+      const saved = await put({ appearance: value });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ appearance: value });
+      expect(await appearance()).toBe(value);
+    }
+    for (const value of ["sepia", "Dark", "", null, 1, {}]) {
+      expect((await put({ appearance: value })).status, JSON.stringify(value)).toBe(400);
+    }
+    // Other settings leave it alone.
+    expect((await put({ editor: null })).status).toBe(200);
+    await daemon.close();
+    await startOnEphemeralPort();
+    expect(await appearance()).toBe("dark");
+  });
+
   it("re-checks git bases on request and before submit, and reports newly stale items", async () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));
@@ -741,6 +761,16 @@ describe("Diffpanel review HTTP contract", () => {
     expect(json.status).toBe(200);
     expect(json.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expect(await json.json()).toEqual({ schema: "diffpanel.review/1" });
+  });
+
+  it("serves the archive page", async () => {
+    const build = join(home, "web");
+    await mkdir(build, { recursive: true });
+    await writeFile(join(build, "index.html"), "<title>Archive shell</title>");
+    const page = await raw("/archive", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Archive shell");
+    expect((await call("/archive/", { headers: { "sec-fetch-site": "same-origin" } }, false)).status).toBe(404);
   });
 
   it("refuses an assets directory that resolves to the web root", async () => {
