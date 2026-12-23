@@ -45,8 +45,8 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
-// A semicolon inside a quoted string belongs to the value.
-const DECLARATION = /(--dp-[\w-]+)\s*:\s*((?:"[^"]*"|'[^']*'|[^;"'])+)(?:;|$)/g;
+// A semicolon inside a quoted string belongs to the value, and so does any escaped character, such as a quote.
+const DECLARATION = /(--dp-[\w-]+)\s*:\s*((?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\\[^]|[^;"'\\])+)(?:;|$)/g;
 
 /**
  * The `--dp-*` declarations in a rule body; the last may omit its semicolon. The last declaration of a token wins,

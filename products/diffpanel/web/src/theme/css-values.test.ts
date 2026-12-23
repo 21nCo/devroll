@@ -38,6 +38,13 @@ describe("CSS values read as a browser reads them", () => {
     });
   });
 
+  it("reads past an escaped quote inside a quoted value", () => {
+    expect(parseDeclarations(String.raw`--dp-a: "x\"; y !important"; --dp-a: serif; --dp-b: "x\"; y"`)).toEqual({
+      "--dp-a": "serif",
+      "--dp-b": String.raw`"x\"; y"`,
+    });
+  });
+
   it("still refuses a negative channel", () => {
     expect(() => onBlack("rgb(-1 0 0)")).toThrow("Cannot read the colour");
     expect(() => onBlack("hsl(0 -10% 50%)")).toThrow("Cannot read the colour");
