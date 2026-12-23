@@ -13,68 +13,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # When GitHub has no macOS runner it cancels the macOS job. scripts/macos-depot-fallback.mjs then runs the same tests
+  # on Depot CI for the same commit and re-runs this workflow, and this job finds Depot's result for the macOS job to
+  # report. Only a re-run looks, so a first attempt doesn't wait for this job.
+  macos-fallback:
+    name: macOS fallback result
+    if: github.event_name == 'pull_request' && github.run_attempt != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+    outputs:
+      conclusion: ${{ steps.depot.outputs.conclusion }}
+      url: ${{ steps.depot.outputs.url }}
+    steps:
+      - name: Look for a Depot CI result for this commit
+        id: depot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_NAME: Iterbar browser tests on Depot CI / macOS
+        run: |
+          # Depot tests the branch's own commit and this workflow tests its merge into main. The result counts only
+          # when both hold the same files, which is so when the branch is up to date.
+          tree() { gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha; }
+          merge_tree=$(tree "$GITHUB_SHA")
+          head_tree=$(tree "$HEAD_SHA")
+          if [ "$merge_tree" != "$head_tree" ]; then
+            echo "The branch is behind its base: macOS runs on GitHub."
+            exit 0
+          fi
+          gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" -f check_name="$CHECK_NAME" -f per_page=100 \
+            --jq '[.check_runs[] | select(.app.slug == "depot-code-access"
+                and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))]
+              | sort_by(.started_at) | last | select(.) | "conclusion=\(.conclusion)\nurl=\(.html_url)"' >> "$GITHUB_OUTPUT"
+
   chromium:
     name: Playwright Chromium (${{ matrix.os }})
+    needs: macos-fallback
+    if: ${{ !cancelled() }} # with no result, or a failed lookup, macOS runs on GitHub
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.macos-fallback.outputs.conclusion && 'ubuntu-latest' || matrix.os }}
+    env:
+      DEPOT_CONCLUSION: ${{ matrix.os == 'macos-latest' && needs.macos-fallback.outputs.conclusion || '' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Report the Depot CI result for this commit
+        if: env.DEPOT_CONCLUSION != ''
+        env:
+          DEPOT_URL: ${{ needs.macos-fallback.outputs.url }}
+        run: |
+          echo "The macOS tests ran on Depot CI: $DEPOT_CONCLUSION ($DEPOT_URL)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$DEPOT_CONCLUSION" = success
+      - if: env.DEPOT_CONCLUSION == ''
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - if: env.DEPOT_CONCLUSION == ''
+        uses: ./.depot/actions/iterbar-browser-tests
         with:
-          node-version: 22.13.0
-          package-manager-cache: false # pnpm is installed in the next step
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
-      - name: Install locked dependencies without lifecycle scripts
-        run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Build audited native dependencies
-        run: pnpm -r rebuild esbuild better-sqlite3
-      - name: Install Chromium
-        run: pnpm --filter @iterbar/bar exec playwright install --with-deps chromium
-      - name: Select an FFmpeg with VP9 encoding for the media capture smoke test
-        run: |
-          # Keep the FFmpeg on PATH if it provides libvpx-vp9. Otherwise install
-          # one and put a folder holding only a link to it first on PATH.
-          if [ "$RUNNER_OS" = Linux ]; then
-            installed=/usr/bin/ffmpeg
-            install='sudo apt-get update && sudo apt-get install -y ffmpeg'
-          else
-            installed="$(brew --prefix)/opt/ffmpeg/bin/ffmpeg"
-            install='HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg'
-          fi
-          node products/iterbar/examples/e2e/media/select-ffmpeg.mjs "$installed" "$install" "$RUNNER_TEMP/iterbar-ffmpeg" >> "$GITHUB_PATH"
-      - name: Run the bar's browser tests
-        env:
-          CI: "true"
-        run: pnpm --filter @iterbar/bar test:browser
-      - name: Run the example apps' browser tests (Vite plugin in dev, production builds)
-        env:
-          CI: "true"
-        run: pnpm --filter @iterbar/examples-e2e test:browser
-      - name: Verify packed React and SvelteKit browser consumers
-        if: matrix.os == 'ubuntu-latest'
-        env:
-          CI: "true"
-        run: node scripts/verify-iterbar-browser-consumer.mjs
-      - name: Test Diffpanel report navigation against the daemon
-        run: |
-          pnpm --filter @diffpanel/cli^... build
-          pnpm --filter @diffpanel/cli test:browser
-      - name: Keep the Playwright report of a failed run
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: iterbar-playwright-${{ matrix.os }}
-          path: |
-            products/iterbar/bar/playwright-report
-            products/iterbar/bar/test-results
-            products/iterbar/examples/e2e/playwright-report
-            products/iterbar/examples/e2e/test-results
-            products/diffpanel/cli/test-results
-          if-no-files-found: ignore
-          retention-days: 7
+          os: ${{ matrix.os }}
