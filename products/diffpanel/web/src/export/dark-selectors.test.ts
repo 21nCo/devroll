@@ -12,10 +12,20 @@ const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
 /** The attribute name as HTML matches it. The parser decodes `\2d ` in a name but keeps the backslash of `\-`. */
 const attributeName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase();
 
-/** Fills quoted strings with underscores, at the same length, because the parser rejects a quoted argument such as `:lang("en")`. */
-const maskStrings = (css: string) =>
-  css.replace(/\/\*[\s\S]*?\*\/|\\.|(["'])(?:\\[\s\S]|(?!\1).)*\1/g, (match, quote?: string) =>
-    quote ? "_".repeat(match.length) : match,
+/**
+ * Rewrites, at the same length, valid CSS that the parser rejects or shifts, so its offsets still fit the original text:
+ * a leading byte-order mark becomes a space, quoted strings become underscores (for `:lang("en")`), and an attribute's
+ * namespace prefix is blanked (`[*|href]`, `[|href]`) or, when it has a name, joined to the attribute name (`[svg|href]`).
+ */
+const maskForParser = (css: string) =>
+  css.replace(
+    /^\uFEFF|\/\*[\s\S]*?\*\/|\\.|(["'])(?:\\[\s\S]|(?!\1).)*\1|\[\s*([^\s"'=\]|]*)\|(?!=)/g,
+    (match, quote?: string, namespace?: string) => {
+      if (match === "\uFEFF") return " ";
+      if (quote) return "_".repeat(match.length);
+      if (namespace === undefined) return match;
+      return namespace === "" || namespace === "*" ? "[".padEnd(match.length) : `${match.slice(0, -1)}_`;
+    },
   );
 
 /** Whether any selector in the list tests the `data-theme` attribute, also inside `:is(...)` or `:not(...)`. */
@@ -30,7 +40,7 @@ const readsTheme = (list: AST.CSS.SelectorList): boolean =>
 
 /** The selector lists of the top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
 const themeLists = (css: string) =>
-  parseCss(maskStrings(css)).children.flatMap((rule) =>
+  parseCss(maskForParser(css)).children.flatMap((rule) =>
     rule.type === "Rule" && readsTheme(rule.prelude) ? [rule.prelude] : [],
   );
 
@@ -51,6 +61,8 @@ describe("top-level dark rules in app.css", () => {
     ':root[data\\2d theme="dark"], .x',
     ':root[DATA-THEME="dark"], .x',
     '.x\\", :root[data-theme="dark"]',
+    ':root[*|data-theme="dark"], .x',
+    ':root[|data-theme="dark"], .x',
   ])("reports the selector list %j", (selector) => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
@@ -62,6 +74,7 @@ describe("top-level dark rules in app.css", () => {
     ".a, .b",
     ".data-theme-label, .b",
     "[data-theme-mode], .b",
+    "[svg|data-theme], .b",
   ])("accepts %j", (selector) => {
     expect(listedThemeSelectors(`/* one, two */ ${selector} { color: inherit }`)).toEqual([]);
   });
@@ -75,6 +88,18 @@ describe("top-level dark rules in app.css", () => {
     const selector = ':root[data-theme="dark"], .x';
     const before = `/* don't */ :lang("en", 'de') { hyphens: auto }`;
     expect(listedThemeSelectors(`${before} ${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it.each(["[*|href]", "[|href]", "[svg|href]", '[lang|="en"]'])("reads past the attribute selector %j", (before) => {
+    const selector = ':root[data-theme="dark"], .x';
+    const css = `${before} { color: inherit } ${selector} { color: inherit }`;
+    expect(listedThemeSelectors(css)).toEqual([selector]);
+  });
+
+  it("reports the same text when the stylesheet starts with a byte-order mark", () => {
+    const selector = ':root[data-theme="dark"], .x';
+    expect(listedThemeSelectors(`\uFEFF${selector} { color: inherit }`)).toEqual([selector]);
+    expect(themeSelectors(`\uFEFF${appCss}`)).toEqual(themeSelectors(appCss));
   });
 
   it("each stand alone, so an export can move them", () => {
