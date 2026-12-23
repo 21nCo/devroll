@@ -10,15 +10,17 @@ const bar = (page: Page, selector: string) => page.locator("iterbar-bar").locato
 
 test("a comment survives a reload while it is composed and while it is sent, and its retry files it once", async ({ page }) => {
   const app = APPS[0]!;
-  // The app's store keeps earlier runs' comments.
+  // Told apart from what a failed run left in the app's store.
   const text = `Example comment kept across reloads ${Date.now()}`;
   const dev = await startVite(app, "dev");
   try {
     await page.goto(`${dev.origin}/`);
     await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
     const info = parseMessage(daemonInfoSchema, JSON.parse(await readFile(iterbarPaths(await projectRoot(app)).daemonFile, "utf8")), "daemon info");
+    const daemon = (path: string, method = "GET") =>
+      fetch(`http://${info.host}:${info.port}${path}`, { method, headers: { authorization: bearerAuthorization(info.token) } });
     const filed = async () => {
-      const response = await fetch(`http://${info.host}:${info.port}/feedback`, { headers: { authorization: bearerAuthorization(info.token) } });
+      const response = await daemon("/feedback");
       return parseMessage(feedbackListResponseSchema, await response.json(), "feedback list").items.filter((item) => item.text === text);
     };
     const composer = bar(page, "[data-section=composer]");
@@ -59,6 +61,9 @@ test("a comment survives a reload while it is composed and while it is sent, and
     await page.reload();
     await expect(bar(page, "[data-role=status]")).toHaveText("Connected", { timeout: 20_000 });
     await expect(composer).toBeHidden();
+
+    // The app's store outlives the test, and other tests expect it without this comment.
+    for (const { id } of await filed()) expect((await daemon(`/feedback/${id}`, "DELETE")).ok).toBe(true);
   } finally {
     await dev.stop();
   }
