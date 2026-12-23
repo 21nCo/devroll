@@ -772,6 +772,111 @@ describe("iterbar check: React", () => {
     ]);
   });
 
+  it.each([
+    { scenario: "uses the enclosing package", owner: true, failure: null },
+    { scenario: "fails closed without an enclosing manifest", owner: false, failure: "whose package.json cannot be read" },
+    { scenario: "fails closed on an invalid nested manifest", owner: true, vendorManifest: "{", failure: "whose package.json cannot be read" },
+    { scenario: "still follows bundled imports", owner: true, vendorImport: 'import "@iterbar/react";\n', failure: "which loads @iterbar/react" },
+    { scenario: "fails closed on a runtime import", owner: true, external: true, failure: "whose package.json cannot be read" },
+  ])("$scenario for a nested node_modules file", async ({ owner, vendorManifest, vendorImport, external, failure }) => {
+    const directory = "src/node_modules/ds";
+    const vendor = `${directory}/lib/node_modules/@scope/theme`;
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      [`${directory}/lib/index.js`]: 'export { tone } from "./node_modules/@scope/theme/index.js";\n',
+      [`${vendor}/index.js`]: `${vendorImport ?? ""}export const tone = "warm";\n`,
+      ...(owner ? { [`${directory}/package.json`]: JSON.stringify({ name: "ds", type: "module" }) } : {}),
+      ...(vendorManifest === undefined ? {} : { [`${vendor}/package.json`]: vendorManifest }),
+    });
+    const config = {
+      resolve: { alias: { ds: join(root, directory, "lib/index.js") } },
+      build: external ? { ...BUILD, rollupOptions: { external: [...BUILD.rollupOptions.external, /[\\/]@scope[\\/]theme[\\/]/] } } : BUILD,
+    };
+    const result = await check("react", [iterbar()], config);
+    expect(result.passed).toBe(failure === null);
+    expect(found(result)).toEqual(failure === null ? [] : [{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: `the module imports ds, ${failure}, so its Variants cannot be checked`,
+    }]);
+  });
+
+  it("fails closed on a virtual module under a nested node_modules directory that does not exist", async () => {
+    const directory = "src/node_modules/ds";
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      [`${directory}/package.json`]: JSON.stringify({ name: "ds", type: "module" }),
+      [`${directory}/lib/index.js`]: 'export { tone } from "virtual-theme";\n',
+    });
+    const virtualId = join(root, directory, "lib/node_modules/theme/virtual.js");
+    const virtualTheme: PluginOption = {
+      name: "virtual-theme",
+      enforce: "pre",
+      resolveId: (source) => source === "virtual-theme" ? virtualId : null,
+      load: (id) => id === virtualId ? 'export const tone = "warm";\n' : null,
+    };
+    const result = await check("react", [iterbar(), virtualTheme], { resolve: { alias: { ds: join(root, directory, "lib/index.js") } }, build: BUILD });
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: "the module imports ds, whose package.json cannot be read, so its Variants cannot be checked",
+    }]);
+  });
+
+  it("names the nested package of an external import of a manifestless vendored file", async () => {
+    const vendor = "src/node_modules/ds/lib/node_modules/@scope/theme";
+    await write({
+      ...reactApp('import { tone } from "ds/lib/node_modules/@scope/theme/index.js";\nexport const App = () => <p>{tone}</p>;\n'),
+      "src/node_modules/ds/package.json": JSON.stringify({ name: "ds", type: "module" }),
+      [`${vendor}/index.js`]: 'export const tone = "warm";\n',
+    });
+    // A plugin that leaves the file external by its absolute path.
+    const external: PluginOption = {
+      name: "external-theme",
+      enforce: "pre",
+      resolveId: (source) => source.endsWith("@scope/theme/index.js") ? { id: join(root, vendor, "index.js"), external: true } : null,
+    };
+    const result = await check("react", [iterbar(), external]);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: "the module imports @scope/theme, whose package.json cannot be read, so its Variants cannot be checked",
+    }]);
+  });
+
+  it("fails closed on a malformed, dangling, or Iterbar-named subdirectory manifest inside a manifestless vendored package", async () => {
+    const directory = "src/node_modules/ds";
+    const vendor = `${directory}/lib/node_modules/@scope/theme`;
+    const config = { resolve: { alias: { ds: join(root, directory, "lib/index.js") } }, build: BUILD };
+    const expected = [{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: "the module imports ds, whose package.json cannot be read, so its Variants cannot be checked",
+    }];
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      [`${directory}/package.json`]: JSON.stringify({ name: "ds", type: "module" }),
+      [`${directory}/lib/index.js`]: 'export { tone } from "./node_modules/@scope/theme/dist/sub/index.js";\n',
+      [`${vendor}/dist/sub/index.js`]: 'export const tone = "warm";\n',
+      [`${vendor}/dist/package.json`]: JSON.stringify({ type: "module" }),
+    });
+    expect(await check("react", [iterbar()], config)).toMatchObject({ passed: true, leftovers: [] });
+
+    await write({ [`${vendor}/dist/package.json`]: "{" });
+    const malformed = await check("react", [iterbar()], config);
+    expect(malformed.passed).toBe(false);
+    expect(found(malformed)).toEqual(expected);
+
+    await write({ [`${vendor}/dist/package.json`]: JSON.stringify({ name: "@iterbar/react" }) });
+    const iterbarNamed = await check("react", [iterbar()], config);
+    expect(iterbarNamed.passed).toBe(false);
+    expect(found(iterbarNamed)).toEqual(expected);
+
+    await rm(join(root, vendor, "dist/package.json"));
+    await symlink(join(root, vendor, "dist/missing.json"), join(root, vendor, "dist/package.json"));
+    const dangling = await check("react", [iterbar()], config);
+    expect(dangling.passed).toBe(false);
+    expect(found(dangling)).toEqual(expected);
+  });
+
   it("passes a single-variant slot next to external dependencies that load neither package", async () => {
     await write(reactApp(`${REACT_HEADER}import { tone } from "ds";\n`
       + "export const App = () => <Variants slot=\"pricing\" default=\"a\" variants={{ a: A }} />;\nexport const label = tone;\n"));
