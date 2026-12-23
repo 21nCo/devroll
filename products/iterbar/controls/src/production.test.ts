@@ -77,6 +77,12 @@ describe("the production module", () => {
     expect(PAGE_API_GLOBAL in globalThis).toBe(false);
   });
 
+  it("refuses a state update for a control stripped from production", () => {
+    const registry = production.getDevControlsRegistry();
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => {});
+    expect(() => registry.setState("offline", true)).toThrow(expect.objectContaining({ code: "unknown_control" }));
+  });
+
   it("never contains the registry's marker, which the development registry carries", () => {
     // The production module's own sources: itself and the modules it imports.
     for (const file of ["production.ts", "definition.ts", "json.ts", "clock.ts", "presets.ts"]) {

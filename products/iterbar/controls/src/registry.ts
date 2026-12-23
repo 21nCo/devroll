@@ -153,6 +153,26 @@ export class DevControlsRegistry {
     return this.#stateOf(this.#record(id));
   }
 
+  /**
+   * Sets a select's or toggle's state immediately, without invoking its handler or adding a run to the log.
+   * Subscribers receive one snapshot per change. A toggle needs an explicit boolean.
+   */
+  setState(id: string, value: JsonValue): void {
+    const record = this.#record(id);
+    const { definition } = record;
+    const state = checkedInput(id, value);
+    if (definition.kind === "select") {
+      assertSelectOption(definition, state);
+    } else if (definition.kind !== "toggle") {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": only select and toggle states can be set directly`);
+    } else if (typeof state !== "boolean") {
+      throw new DevControlError("invalid_input", `Iterbar dev control "${id}" takes true or false when setting state`);
+    }
+    if (record.state === state) return;
+    record.state = state;
+    this.#notify();
+  }
+
   log(): DevControlRun[] {
     return [...this.#log];
   }
@@ -160,21 +180,12 @@ export class DevControlsRegistry {
   async run(id: string, input?: JsonValue): Promise<DevControlRun> {
     const record = this.#record(id);
     const { definition } = record;
-    const frozenInput = input === undefined ? undefined : frozenJsonCopy(input);
-    if (input !== undefined && frozenInput === undefined) {
-      throw new DevControlError("invalid_input", `Iterbar dev control "${id}": input must be JSON`);
-    }
+    const frozenInput = checkedInput(id, input);
     switch (definition.kind) {
       case "value":
         throw new DevControlError("not_runnable", `Iterbar dev control "${id}" is a read-only value and cannot run`);
       case "select":
-        if (typeof input !== "string" || !definition.options!.some((option) => option.id === input)) {
-          throw new DevControlError(
-            "invalid_option",
-            `Iterbar dev control "${id}" has no option ${JSON.stringify(frozenInput ?? null)}; `
-            + `its options are ${definition.options!.map((option) => option.id).join(", ")}`,
-          );
-        }
+        assertSelectOption(definition, frozenInput);
         break;
       case "toggle":
         if (input !== undefined && typeof input !== "boolean") {
@@ -478,7 +489,8 @@ const SHARED_REGISTRY = Symbol.for(DEV_CONTROLS_REGISTRY_MARKER);
 export function getDevControlsRegistry(): DevControlsRegistry {
   const holder = globalThis as Record<symbol, unknown>;
   const existing = holder[SHARED_REGISTRY];
-  if (existing instanceof DevControlsRegistry || isRegistryLike(existing)) return existing as DevControlsRegistry;
+  if (existing instanceof DevControlsRegistry) return existing;
+  if (isRegistryLike(existing)) return withStateSetter(existing);
   const registry = new DevControlsRegistry();
   Object.defineProperty(holder, SHARED_REGISTRY, { value: registry, configurable: true, enumerable: false });
   getVariantsRegistry();
@@ -528,6 +540,24 @@ function keptState(previous: { kind: DevControlKind; state: JsonValue } | Contro
 /** The kinds whose state is the value their last run applied. */
 const STATEFUL_KINDS: ReadonlySet<DevControlKind> = new Set(["select", "toggle", "number", "date"]);
 
+function checkedInput(id: string, input: JsonValue | undefined): JsonValue | undefined {
+  if (input === undefined) return undefined;
+  const frozen = frozenJsonCopy(input);
+  if (frozen === undefined) {
+    throw new DevControlError("invalid_input", `Iterbar dev control "${id}": input must be JSON`);
+  }
+  return frozen;
+}
+
+function assertSelectOption(definition: ValidDefinition, input: JsonValue | undefined): asserts input is string {
+  if (takes(definition, input)) return;
+  throw new DevControlError(
+    "invalid_option",
+    `Iterbar dev control "${definition.id}" has no option ${JSON.stringify(input ?? null)}; `
+    + `its options are ${definition.options!.map((option) => option.id).join(", ")}`,
+  );
+}
+
 /** Why a number or date control refuses `input`, or `null` when it takes it. */
 function inputProblem(definition: ValidDefinition, input: JsonValue | undefined): string | null {
   return definition.kind === "number" ? numberProblem(definition.bounds!, input) : dateProblem(definition.bounds!, input);
@@ -575,7 +605,45 @@ function callSafely(stop: () => void): void {
   }
 }
 
-function isRegistryLike(value: unknown): boolean {
+/** Each older registry's view with `setState`, so the mismatch warning shows once and callers get one object. */
+const olderRegistryViews = new WeakMap<object, DevControlsRegistry>();
+
+/**
+ * An older copy of this package may own the page's registry and lack `setState`. Its controls and subscribers stay on
+ * that one registry; `setState` then refuses with a `not_runnable` error naming the mismatch instead of a `TypeError`.
+ * A registry that cannot take the method (frozen or sealed) is reached through a view that adds it.
+ */
+function withStateSetter(existing: object): DevControlsRegistry {
+  const registry = existing as DevControlsRegistry;
+  if (typeof (registry as Partial<DevControlsRegistry>).setState === "function") return registry;
+  const known = olderRegistryViews.get(existing);
+  if (known) return known;
+  console.warn("Iterbar: the page's dev controls registry comes from an older @iterbar/controls without setState; use one version of @iterbar/controls in every bundle.");
+  const setState: DevControlsRegistry["setState"] = (id) => {
+    throw new DevControlError(
+      "not_runnable",
+      `Iterbar dev control ${JSON.stringify(String(id))}: the page's dev controls registry comes from an older @iterbar/controls that cannot set state; use one version of @iterbar/controls in every bundle`,
+    );
+  };
+  let view = registry;
+  if (Object.isExtensible(registry)) {
+    Object.defineProperty(registry, "setState", { value: setState, configurable: true, enumerable: false, writable: false });
+  } else {
+    // A separate target: a frozen registry's own properties would bind the proxy to return them unchanged.
+    view = new Proxy(Object.create(null) as DevControlsRegistry, {
+      get(_view, key) {
+        if (key === "setState") return setState;
+        const value: unknown = Reflect.get(registry, key, registry);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(registry) : value;
+      },
+      has: (_view, key) => key === "setState" || Reflect.has(registry, key),
+    });
+  }
+  olderRegistryViews.set(existing, view);
+  return view;
+}
+
+function isRegistryLike(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<Record<keyof DevControlsRegistry, unknown>>;
   return typeof candidate.register === "function" && typeof candidate.run === "function"
