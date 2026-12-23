@@ -118,6 +118,7 @@ const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:
 const MAIL_HEADER = /^(?:From|Date|Subject|To|Cc|Message-ID|In-Reply-To|References): /i;
 /** Git's own metadata rows, matched closely enough to leave out message prose such as "rename the helper". */
 const GIT_METADATA = /^(?:(?:dis)?similarity index \d+%$|(?:rename|copy) (?:from|to) |(?:old|new|new file|deleted file) mode \d{6}$|index [0-9a-f]+\.\.[0-9a-f]+|Binary files )/;
+const DIFFSTAT_TOTAL = /^ \d+ files? changed(?:,|$)/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
@@ -245,9 +246,18 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
   let newLeft = 0;
   let edited = false;
   let prose = false;
+  // A "---" row is the mail's separator or a deleted "--" line. It is a deletion when the declared counts then fit.
+  let dashes = 0;
+  let onlyRows = true;
+  const dashesFit = (left: number) => dashes > 0 && onlyRows && oldLeft === left && newLeft + dashes === left;
   for (let index = hunk; index < end; index += 1) {
     const line = lines[index]!;
+    if (dashesFit(0)) {
+      if (line === "") continue;
+      if (line.startsWith("@@") || FILE_HEADER.test(line) || hasFileNames(lines, index, end)) return hunk;
+    }
     if (startsFilePatch(lines, index, end)) {
+      if (dashesFit(1)) return hunk;
       // The two header lines can instead be the last deletion and addition of a real hunk.
       const completesHunk = oldLeft === 1 && newLeft === 1;
       const quoted = edited ? prose && (oldLeft > 0 || newLeft > 0) : prose || !completesHunk;
@@ -258,16 +268,22 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       if (edited || !counts) return hunk;
       oldLeft = Number(counts[1] ?? 1);
       newLeft = Number(counts[3] ?? 1);
+      dashes = 0;
+      onlyRows = true;
     } else if (FILE_HEADER.test(line)) {
       if (edited) return hunk;
       prose = true;
+      onlyRows = false;
     } else if (/^[+-]/.test(line) && line !== "---") {
       edited = true;
       if (line.startsWith("+")) newLeft -= 1;
       else oldLeft -= 1;
     } else if (!line.startsWith("\\")) {
       // Hunk rows start with a space or are blank, so other text and the mail's "---" line belong to the message.
-      prose ||= line !== "" && !line.startsWith(" ");
+      const row = line === "" || line.startsWith(" ");
+      prose ||= !row;
+      if (line === "---") dashes += 1;
+      else if (!row || DIFFSTAT_TOTAL.test(line)) onlyRows = false;
       oldLeft -= 1;
       newLeft -= 1;
     }

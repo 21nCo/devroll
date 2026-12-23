@@ -562,6 +562,29 @@ describe("evidence model edge cases", () => {
       expect(view.counts).toEqual([2, 2]);
     });
 
+    it.each([
+      ["before header-like edits", ["@@ -1,2 +1 @@", "---", "--- old", "+++ new"], ["hunk", "remove", "remove", "add"], [2, 3]],
+      ["between context rows", ["@@ -5,3 +5,2 @@", " a", "---", " b", ...FILE], ["hunk", "context", "remove", "context", "meta", "meta"], [1, 2]],
+      ["among other edits", ["@@ -1,3 +1,2 @@", "-a", "---", "+b", "--- old", "+++ new"], ["hunk", "remove", "remove", "add", "remove", "add"], [3, 4]],
+      ["before a blank line", ["@@ -1 +0,0 @@", "---", "", ...FILE], ["hunk", "remove", "context", "meta", "meta"], [1, 2]],
+      ["before a diff line", ["@@ -1 +0,0 @@", "---", "diff -ru a/f b/f", ...FILE], ["hunk", "remove", "meta", "meta", "meta"], [1, 2]],
+      ["in two hunks", ["@@ -1 +0,0 @@", "---", "@@ -5 +3,0 @@", "---", ...FILE], ["hunk", "remove", "hunk", "remove", "meta", "meta"], [1, 3]],
+    ])("counts a deleted '--' line that fits a first hunk without file headers, %s", (_name, body, kinds, counts) => {
+      const patch = ["Subject: sample", "", ...body, "@@ -10 +9 @@", "-a", "+b"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...kinds, "hunk", "remove", "add"]);
+      expect(view.counts).toEqual(counts);
+    });
+
+    it.each(["@@ -12,3 +12,3 @@", "@@ -12,6 +12,5 @@", "@@ -12,5 +12,4 @@"])("reads the mail separator and file summary after a quoted %s as message text", (quoted) => {
+      const patch = ["Subject: sample", "", quoted, "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", "", ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(8), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
     it("leaves out the version footer of a Subject-only excerpt", () => {
       const patch = ["Subject: sample", "", ...FILE, ...EDIT];
       const view = read(...patch, "-- ", "2.43.0", "", "");
