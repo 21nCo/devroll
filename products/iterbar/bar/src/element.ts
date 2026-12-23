@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { DraftStore, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { ComposerStore, DraftStore, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -241,8 +241,9 @@ const ElementBase: typeof HTMLElement = (globalThis as { HTMLElement?: typeof HT
   ?? (class {} as unknown as typeof HTMLElement);
 
 /** A picked element, described when it was picked so the comment matches what the user saw. */
-interface Pick {
-  readonly element: Element;
+interface DraftPick {
+  /** `null` for one restored after a reload whose element was not found (the pins find a restored draft's by its target). */
+  element: Element | null;
   readonly target: FeedbackTarget | null;
   readonly label: TargetLabel;
   /** The page URL as slot reports file it, or `null` for a page the contract cannot name (such as `file:`). */
@@ -259,9 +260,28 @@ interface Pick {
   readonly withdraw: AbortController;
 }
 
-/** A draft's pick; `element` is `null` for a draft restored after a reload, which the pins find by its target. */
-interface DraftPick extends Omit<Pick, "element"> {
-  readonly element: Element | null;
+/** The pick the composer is open on. */
+interface Pick extends DraftPick {
+  /** Sent with the comment as it is now, so a retry of a send that got no answer files it once; a change makes a new one. */
+  attemptId: string;
+  /** It was sent as it is now, and is not known to have arrived. */
+  tried: boolean;
+  /** Restored after a reload: its element is looked for again whenever the page changes. */
+  readonly restored: boolean;
+}
+
+/** The pick of a stored comment. What was taken at the pick is gone with the page it was made in. */
+function restoredPick(stored: StoredDraft): DraftPick {
+  return {
+    element: null,
+    target: stored.target,
+    label: labelTarget(stored.target) ?? { name: "Element", source: null, sourcePath: null, selector: null },
+    pageUrl: stored.pageUrl,
+    activeVariants: stored.activeVariants,
+    devState: undefined,
+    screenshot: Promise.resolve({ ok: false, reason: RESTORED_SCREENSHOT_REASON }),
+    withdraw: new AbortController(),
+  };
 }
 
 /** A comment in the draft tray, kept until Send all and stored in the browser; its batch fields are described on {@link BatchDraft}. */
@@ -405,6 +425,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #composer = new Composer({
     onSend: (text) => void this.#send(text),
     onDraft: (text) => this.#addDraft(text),
+    onChange: () => this.#composerChanged(),
     onCancel: () => this.#cancelPick(),
     recentEvidence: () => pageEvidence().recentCount(),
   });
@@ -422,6 +443,8 @@ export class IterbarBarElement extends ElementBase {
   #drafts: Draft[] = [];
   /** Where the tray is stored; `null` until the bar is first in the document. */
   #draftStore: DraftStore | null = null;
+  /** Where the composer's comment is stored; `null` until the bar is first in the document. */
+  #composerStore: ComposerStore | null = null;
   /** The properties set before the bar was upgraded have been applied, so its drafts can be restored. */
   #ready = false;
   /** The store of the project the bar had before, until the tray has been stored with the current one. */
@@ -579,6 +602,7 @@ export class IterbarBarElement extends ElementBase {
         this.#openPanel("drafts", false);
       },
       onDraftElements: () => this.#refreshDraftEvidence(),
+      onResolve: () => this.#findRestoredPick(),
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
     this.#picker = new ElementPicker({
@@ -688,7 +712,10 @@ export class IterbarBarElement extends ElementBase {
       this.#state = readStoredState(this.#project);
       this.#threads.filter = this.#state.filter;
       this.#applyState();
-      if (this.#ready) this.#restoreDrafts();
+      if (this.#ready) {
+        this.#restoreDrafts();
+        this.#restoreComposer();
+      }
     }
   }
 
@@ -742,6 +769,7 @@ export class IterbarBarElement extends ElementBase {
       draft.evidence = false;
     }
     this.#saveDrafts();
+    if (!this.#sendingPick) this.#composerChanged();
     // In place: a draft being edited keeps its editor.
     this.#refreshDraftEvidence();
   }
@@ -866,6 +894,7 @@ export class IterbarBarElement extends ElementBase {
     this.#slots.attach();
     this.#dev.attach();
     this.#pins.update(this.#threads.threads);
+    this.#restoreComposer();
     this.#reconnect();
   }
 
@@ -1034,12 +1063,91 @@ export class IterbarBarElement extends ElementBase {
         ? captureScreenshot(element, this, this.#renderSlot, withdraw.signal)
         : Promise.resolve({ ok: false, reason: "Screenshots are turned off in Iterbar's settings." }),
       withdraw,
+      attemptId: localId("attempt"),
+      tried: false,
+      restored: false,
     };
-    this.#composer.show(this.#pick.label);
+    this.#openComposer(this.#pick);
+    this.#saveComposer();
+    return true;
+  }
+
+  #openComposer(pick: Pick): void {
+    this.#composer.show(pick.label);
     this.#placeComposer();
     this.#followComposer(true);
     this.#applyAwake();
-    return true;
+  }
+
+  /** Stores the composer's comment as it is now, or that there is none. */
+  #saveComposer(): void {
+    const pick = this.#pick;
+    const { text } = this.#composer;
+    this.#composerStore?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
+      text, attemptId: pick.attemptId, evidence: this.#composer.evidence.attached, target: pick.target, pageUrl: pick.pageUrl,
+      activeVariants: pick.activeVariants, ...(pick.tried ? { sending: true } : {}),
+    } : null, () => localId("composer"));
+  }
+
+  /** The user changed the comment: after a failed send it is another one, not a retry. */
+  #composerChanged(): void {
+    const pick = this.#pick;
+    if (pick?.tried) {
+      pick.attemptId = localId("attempt");
+      pick.tried = false;
+      this.#composer.retry = false;
+    }
+    this.#saveComposer();
+  }
+
+  /**
+   * Opens the composer as it was when the page reloaded, in comment mode and on the same element, once for each project
+   * the bar is given. A comment that was being sent says it is unsent, and offers a retry.
+   */
+  #restoreComposer(): void {
+    const previous = this.#composerStore;
+    if (previous && previous.project === this.#project) return;
+    const store = new ComposerStore(this.#project);
+    this.#composerStore = store;
+    if (this.#pick) {
+      this.#saveComposer();
+      previous?.save(null, () => localId("composer"));
+      return;
+    }
+    const stored = store.load();
+    if (!stored) return;
+    const evidence = stored.evidence && this.#evidence;
+    const pick: Pick = {
+      ...restoredPick(stored),
+      // Without its evidence it is a new attempt, as for a draft.
+      attemptId: stored.evidence && !evidence ? localId("attempt") : stored.attemptId,
+      tried: stored.sending === true,
+      restored: true,
+    };
+    this.commentMode = true;
+    this.#pick = pick;
+    this.#openComposer(pick);
+    // The box is ticked for each new comment, also while evidence is off and the box hidden.
+    this.#composer.restore(stored.text, evidence || !this.#evidence);
+    if (pick.tried) {
+      this.#composer.retry = true;
+      this.#composer.showError("Unsent: the page reloaded before the daemon confirmed this comment. Press Retry to send it again.");
+    }
+    this.#composer.elementMissing = true;
+    this.#findRestoredPick();
+    this.#saveComposer();
+  }
+
+  /** Points the composer at a restored pick's element, once the page has it and again when the page replaces it. */
+  #findRestoredPick(): void {
+    const pick = this.#pick;
+    if (!pick?.restored) return;
+    const element = this.#pins.findRecorded({ target: pick.target, pageUrl: pick.pageUrl!, activeVariants: [...pick.activeVariants] });
+    if (element === pick.element) return;
+    pick.element = element;
+    this.#composer.elementMissing = element === null;
+    this.#picker.showPicked(element);
+    this.#queuePlaceComposer();
   }
 
   /**
@@ -1081,6 +1189,7 @@ export class IterbarBarElement extends ElementBase {
   #closeComposer(): void {
     const focused = this.#root.activeElement;
     this.#composer.close();
+    this.#saveComposer();
     this.#followComposer(false);
     this.#setVisiblePanel(this.#shownPanel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
@@ -1095,7 +1204,7 @@ export class IterbarBarElement extends ElementBase {
   #placeComposer(): void {
     const pick = this.#pick;
     if (!pick || !this.#composer.open) return;
-    const rect = pick.element.isConnected ? pick.element.getBoundingClientRect() : null;
+    const rect = pick.element?.isConnected ? pick.element.getBoundingClientRect() : null;
     // The visual viewport is what the user sees: it leaves out scrollbars, is not scaled by a page zoom, and when
     // pinch-zoomed is a panned part of the layout viewport that rectangles and fixed positions are measured in. So
     // placement happens in its coordinates and is translated back.
@@ -1203,6 +1312,9 @@ export class IterbarBarElement extends ElementBase {
       return;
     }
     this.#sendingPick = pick;
+    // Stored as being sent, so a reload from here on brings it back as unsent.
+    pick.tried = true;
+    this.#saveComposer();
     this.#composer.setBusy(true);
     // The evidence window is anchored now, when the comment is sent, and closes a few seconds later.
     const evidence = this.#composer.evidence.attached ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal }) : null;
@@ -1219,14 +1331,17 @@ export class IterbarBarElement extends ElementBase {
       this.#composer.evidence.setCollecting(false);
       this.#postingPick = pick;
       this.#composer.setBusy(true, false);
-      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, snapshot, null),
+      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, snapshot, null, pick.attemptId),
         screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
       this.#postingPick = null;
       if (this.#connection === connection) this.#threads.merge(feedback);
       this.#announce("Comment sent.");
       this.#finishPick(pick);
     } catch (error) {
-      if (this.#pick === pick) this.#composer.showError((error as Error).message);
+      if (this.#pick === pick) {
+        this.#composer.showError((error as Error).message);
+        this.#composer.retry = true;
+      }
     } finally {
       if (evidence && this.#sendEvidence === evidence) this.#sendEvidence = null;
       if (this.#postingPick === pick) this.#postingPick = null;
@@ -1410,16 +1525,7 @@ export class IterbarBarElement extends ElementBase {
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
       attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
-      pick: {
-        element: null,
-        target: stored.target,
-        label: labelTarget(stored.target) ?? { name: "Element", source: null, sourcePath: null, selector: null },
-        pageUrl: stored.pageUrl,
-        activeVariants: stored.activeVariants,
-        devState: undefined,
-        screenshot: Promise.resolve({ ok: false, reason: RESTORED_SCREENSHOT_REASON }),
-        withdraw: new AbortController(),
-      },
+      pick: restoredPick(stored),
       text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
     }));

@@ -3,6 +3,12 @@ import { feedbackDraftSchema, idSchema, safeParseMessage, SCHEMA_VERSION, type A
 /** Local storage key, per origin, holding the draft tray; a bar given a project adds the project (see {@link draftsStorageKey}). */
 export const DRAFTS_STORAGE_KEY = "iterbar:drafts";
 
+/** Local storage key, per origin, holding the comment each tab's composer has open; with a project, it is added as for drafts. */
+export const COMPOSER_STORAGE_KEY = "iterbar:composer";
+
+/** Most open comments stored for an origin: those of closed tabs stay until they expire. */
+const MAX_STORED_COMPOSERS = 100;
+
 /** Stored drafts older than this are dropped when they are read. */
 export const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -27,6 +33,8 @@ export interface StoredDraft {
   readonly target: FeedbackTarget | null;
   readonly pageUrl: string;
   readonly activeVariants: readonly ActiveVariant[];
+  /** A composer's comment that was being sent, with no answer yet. */
+  readonly sending?: true;
 }
 
 interface Entry {
@@ -38,7 +46,7 @@ interface Entry {
 /** Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. */
 function parseEntry(value: unknown, now: number): Entry | null {
   if (typeof value !== "object" || value === null) return null;
-  const { id, text, attemptId, evidence, target, pageUrl, activeVariants, createdAt } = value as Record<string, unknown>;
+  const { id, text, attemptId, evidence, target, pageUrl, activeVariants, sending, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
@@ -51,6 +59,7 @@ function parseEntry(value: unknown, now: number): Entry | null {
   return {
     draft: {
       id: id as string, text: data.text, attemptId, evidence, target: data.target, pageUrl: data.pageUrl, activeVariants: data.activeVariants,
+      ...(sending === true ? { sending } : {}),
     },
     createdAt,
   };
@@ -158,5 +167,50 @@ export class DraftStore {
     // No room for what is new: the drafts that left the tray still go, which only makes the list shorter.
     if (stored !== null) writeEntries(this.#key, kept);
     return false;
+  }
+}
+
+/**
+ * The comment one tab has open in its composer, so it survives a reload. Tabs share local storage, so each has its own
+ * entry, under an id the tab keeps in session storage: a reload brings back this tab's comment, not another one's.
+ */
+export class ComposerStore {
+  readonly project: string | null;
+  readonly #key: string;
+
+  constructor(project: string | null) {
+    this.project = project;
+    this.#key = project ? `${COMPOSER_STORAGE_KEY}:${project}` : COMPOSER_STORAGE_KEY;
+  }
+
+  load(): StoredDraft | null {
+    const id = this.#tab();
+    return (id !== null && readEntries(this.#key)?.find(({ draft }) => draft.id === id)?.draft) || null;
+  }
+
+  /** Stores what the composer holds in place of what it held before; `null` once it is sent, moved to the tray or cancelled. */
+  save(comment: Omit<StoredDraft, "id"> | null, newId: () => string): void {
+    let id = this.#tab();
+    if (comment === null && id === null) return;
+    const others = (readEntries(this.#key) ?? []).filter(({ draft }) => draft.id !== id);
+    if (comment === null) {
+      writeEntries(this.#key, others);
+      return;
+    }
+    try {
+      if (id === null) sessionStorage.setItem(this.#key, id = newId());
+    } catch {
+      // Without session storage the tab could not find its comment again.
+      return;
+    }
+    writeEntries(this.#key, [...others.slice(1 - MAX_STORED_COMPOSERS), { draft: { id, ...comment }, createdAt: Date.now() }]);
+  }
+
+  #tab(): string | null {
+    try {
+      return sessionStorage.getItem(this.#key);
+    } catch {
+      return null;
+    }
   }
 }
