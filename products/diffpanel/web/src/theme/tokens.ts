@@ -45,20 +45,25 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
-/** The `--dp-*` declarations in a rule body; the last may omit its semicolon. */
+/**
+ * The `--dp-*` declarations in a rule body; the last may omit its semicolon. The last declaration of a token wins,
+ * except that one marked `!important` beats any without it. The marker is not part of the value.
+ */
 export function parseDeclarations(body: string): TokenMap {
   const tokens: TokenMap = {};
-  for (const [, name, value] of body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+)(?:;|$)/g)) tokens[name!] = value!.trim();
+  const important = new Set<string>();
+  for (const [, name, raw] of body.matchAll(/(--dp-[\w-]+)\s*:\s*([^;]+)(?:;|$)/g)) {
+    const value = raw!.replace(/!\s*important\s*$/i, "");
+    if (value !== raw) important.add(name!);
+    else if (important.has(name!)) continue;
+    tokens[name!] = value.trim();
+  }
   return tokens;
 }
 
-function declarations(selector: string): TokenMap {
-  const tokens: TokenMap = {};
-  for (const rule of rules) {
-    if (rule.selector !== selector) continue;
-    Object.assign(tokens, parseDeclarations(rule.body));
-  }
-  return tokens;
+/** The `--dp-*` declarations of every rule with this selector, read as one body so priority holds across them. */
+export function declarations(selector: string, from = rules): TokenMap {
+  return parseDeclarations(from.filter((rule) => rule.selector === selector).map((rule) => rule.body).join(";"));
 }
 
 export const light: TokenMap = declarations(":root");
