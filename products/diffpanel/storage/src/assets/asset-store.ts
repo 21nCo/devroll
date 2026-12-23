@@ -368,6 +368,8 @@ export class AssetStore {
     // A link in place of the folder is not followed: the files behind it are not the library's.
     if (!(await lstat(directory).catch(() => null))?.isDirectory()) return;
     for (const name of await readdir(directory)) {
+      // Only the names this store stages under, so nothing else is removed if `assets` itself points somewhere else.
+      if (!name.endsWith(".partial")) continue;
       const path = join(directory, name);
       const info = await stat(path).catch(() => null);
       if (info && Date.now() - info.mtimeMs > STALE_TEMP_MS) await rm(path, { force: true });

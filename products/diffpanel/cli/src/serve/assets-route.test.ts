@@ -222,4 +222,27 @@ describe("library image routes", () => {
     expect((await get(`/api/assets/${before}`)).status).toBe(404);
     expect((await pair("/api/assets/diff")).status).toBe(404);
   });
+
+  it("answers 404 for an image that links to itself", async () => {
+    const file = store.pathOf(before);
+    await rm(file);
+    await symlink(file, file);
+    expect((await get(`/api/assets/${before}`)).status).toBe(404);
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+  });
+
+  it("removes only its own staging files when it cleans up a library that was moved", async () => {
+    const moved = join(home, "moved");
+    store.close();
+    await rename(join(home, "assets"), moved);
+    await symlink(moved, join(home, "assets"));
+    const kept = join(moved, "tmp", "notes.txt");
+    const staged = join(moved, "tmp", "crashed.partial");
+    for (const path of [kept, staged]) {
+      await writeFile(path, "private");
+      await utimes(path, new Date(0), new Date(0));
+    }
+    store = await AssetStore.open(home);
+    expect(await readdir(join(moved, "tmp"))).toEqual(["notes.txt"]);
+  });
 });
