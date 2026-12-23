@@ -843,6 +843,21 @@ describe("iterbar check: React", () => {
     }]);
   });
 
+  it("fails closed on an external package whose main is a manifestless vendored file", async () => {
+    const main = "lib/node_modules/@scope/theme/index.js";
+    await write({
+      ...reactApp('import { tone } from "ds";\nexport const App = () => <p>{tone}</p>;\n'),
+      "src/node_modules/ds/package.json": JSON.stringify({ name: "ds", type: "module", main }),
+      [`src/node_modules/ds/${main}`]: 'import "@iterbar/react";\nexport const tone = "warm";\n',
+    });
+    const result = await check("react", [iterbar()], EXTERNAL_DS);
+    expect(result.passed).toBe(false);
+    expect(found(result)).toEqual([{
+      file: "src/App.tsx", line: 1, slot: null, variants: null,
+      reason: "the module imports ds, whose package.json cannot be read, so its Variants cannot be checked",
+    }]);
+  });
+
   it("fails closed on a malformed, dangling, or Iterbar-named subdirectory manifest inside a manifestless vendored package", async () => {
     const directory = "src/node_modules/ds";
     const vendor = `${directory}/lib/node_modules/@scope/theme`;
