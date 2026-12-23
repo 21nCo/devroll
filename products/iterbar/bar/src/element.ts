@@ -422,6 +422,10 @@ export class IterbarBarElement extends ElementBase {
   #drafts: Draft[] = [];
   /** Where the tray is stored; `null` until the bar is first in the document. */
   #draftStore: DraftStore | null = null;
+  /** The properties set before the bar was upgraded have been applied, so its drafts can be restored. */
+  #ready = false;
+  /** The store of the project the bar had before, until the tray has been stored with the current one. */
+  #movingFrom: DraftStore | null = null;
   /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
@@ -684,7 +688,7 @@ export class IterbarBarElement extends ElementBase {
       this.#state = readStoredState(this.#project);
       this.#threads.filter = this.#state.filter;
       this.#applyState();
-      this.#restoreDrafts();
+      if (this.#ready) this.#restoreDrafts();
     }
   }
 
@@ -819,7 +823,7 @@ export class IterbarBarElement extends ElementBase {
     if (pending !== undefined) this.#saveState({ ...this.#state, expanded: pending });
     // Properties set on the element before it was upgraded are own properties that hide the accessors. They are
     // applied after the stored state, so an assigned `expanded` or `collapsed` wins over the saved one.
-    for (const property of ["project", "daemonUrl", "token", "evidence", "commentShortcut", "commentMode", "expanded", "collapsed"] as const) {
+    for (const property of ["evidence", "project", "daemonUrl", "token", "commentShortcut", "commentMode", "expanded", "collapsed"] as const) {
       if (!Object.hasOwn(this, property)) continue;
       const value = (this as Record<string, unknown>)[property];
       delete (this as Record<string, unknown>)[property];
@@ -828,6 +832,8 @@ export class IterbarBarElement extends ElementBase {
     // The page's evidence collectors run while a bar that uses them is in it; an `evidence`
     // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
     if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
+    // Not before this: restoring needs to know whether the bar records evidence, set just above or before the project.
+    this.#ready = true;
     // Drafts kept, and a composer kept open for a comment being posted, while the bar was out of the document count
     // recent events again.
     this.#tray.refreshEvidence();
@@ -844,6 +850,7 @@ export class IterbarBarElement extends ElementBase {
     window.addEventListener("keydown", this.#onKeydown, true);
     window.addEventListener("resize", this.#queueLayout);
     window.addEventListener("pagehide", this.#onPageHide);
+    window.addEventListener("storage", this.#onStorage);
     // The panel's height cap leaves room for the toolbar as tall as it is (it wraps on a narrow screen), and the
     // toolbar and panel are placed again whenever either changes size.
     if (typeof ResizeObserver === "function" && !this.#heightObserver) {
@@ -885,6 +892,7 @@ export class IterbarBarElement extends ElementBase {
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
     window.removeEventListener("pagehide", this.#onPageHide);
+    window.removeEventListener("storage", this.#onStorage);
     this.#heightObserver?.disconnect();
     this.#heightObserver = null;
     if (this.#layoutFrame !== null) cancelAnimationFrame(this.#layoutFrame);
@@ -1351,7 +1359,34 @@ export class IterbarBarElement extends ElementBase {
 
   /** Stores the tray as it is now. */
   #saveDrafts(): void {
-    this.#draftStore?.save(this.#storedDrafts());
+    const drafts = this.#storedDrafts();
+    const saved = this.#draftStore?.save(drafts) ?? false;
+    // Until the tray has moved, the previous project's copy follows it, so a sent or removed draft leaves that one too.
+    this.#movingFrom?.save(saved ? [] : drafts);
+    if (saved) this.#movingFrom = null;
+  }
+
+  readonly #onStorage = (event: StorageEvent): void => {
+    if (this.#draftStore?.concerns(event)) this.#syncDrafts();
+  };
+
+  /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
+  #syncDrafts(): void {
+    // Nothing in the tray changes while a batch is sent; Send all syncs again before the next one.
+    if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
+    const before = this.#storedDrafts();
+    const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
+    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) return;
+    for (const draft of [...this.#drafts]) {
+      const now = current.get(draft.id);
+      if (!now) this.#withdrawDraft(draft);
+      else {
+        draft.text = now.text;
+        draft.attemptId = now.attemptId;
+        draft.evidence = now.evidence && this.#evidence;
+      }
+    }
+    this.#renderDrafts(true);
   }
 
   #storedDrafts(): StoredDraft[] {
@@ -1370,7 +1405,8 @@ export class IterbarBarElement extends ElementBase {
     if (previous && previous.project === this.#project) return;
     const store = new DraftStore(this.#project);
     this.#draftStore = store;
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length).map((stored): Draft => ({
+    const held = new Set(this.#drafts.map((draft) => draft.id));
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length).filter((stored) => !held.has(stored.id)).map((stored): Draft => ({
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
       attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
@@ -1388,7 +1424,8 @@ export class IterbarBarElement extends ElementBase {
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
     }));
     this.#drafts = [...restored, ...this.#drafts];
-    if (store.save(this.#storedDrafts())) previous?.save([]);
+    this.#movingFrom = previous ?? this.#movingFrom;
+    this.#saveDrafts();
     if (restored.length > 0) this.#renderDrafts();
   }
 
@@ -1398,25 +1435,29 @@ export class IterbarBarElement extends ElementBase {
     this.#saveDrafts();
   }
 
+  /** Takes `draft` out of the tray, and out of the batch it was numbered in. */
+  #withdrawDraft(draft: Draft): void {
+    this.#drafts = this.#drafts.filter((each) => each !== draft);
+    draft.pick.withdraw.abort();
+    if (!draft.batchId) return;
+    // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
+    // One that may be stored already still counts: the batch may hold it.
+    const batch = this.#batches.get(draft.batchId);
+    if (batch && !draft.mayBeStored) batch.size -= 1;
+    // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
+    if (batch && draft.mayBeStored) {
+      batch.uncertain = true;
+      if (draft.batchIndex !== null) batch.withdrawn.add(draft.batchIndex);
+    }
+    if (!this.#drafts.some((each) => each.batchId === draft.batchId)) this.#batches.delete(draft.batchId);
+  }
+
   #removeDraft(id: string): void {
     if (this.#sendingBatch) return;
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
-    const [draft] = this.#drafts.splice(index, 1);
+    this.#withdrawDraft(this.#drafts[index]!);
     this.#saveDrafts();
-    draft!.pick.withdraw.abort();
-    if (draft!.batchId) {
-      // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
-      // One that may be stored already still counts: the batch may hold it.
-      const batch = this.#batches.get(draft!.batchId);
-      if (batch && !draft!.mayBeStored) batch.size -= 1;
-      // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
-      if (batch && draft!.mayBeStored) {
-        batch.uncertain = true;
-        if (draft!.batchIndex !== null) batch.withdrawn.add(draft!.batchIndex);
-      }
-      if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
-    }
     this.#picker.mark(null);
     this.#renderDrafts();
     this.#announce("Draft removed.");
@@ -1460,6 +1501,7 @@ export class IterbarBarElement extends ElementBase {
    * draft added while a batch is being sent waits for the next Send all.
    */
   async #sendAll(): Promise<void> {
+    this.#syncDrafts();
     if (this.#sendingBatch || this.#drafts.length === 0) return;
     const connection = this.#connection;
     const problem = this.#sendProblem(this.#drafts[0]!.pick);
@@ -2435,12 +2477,13 @@ export interface MountIterbarBarOptions {
 export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBarElement {
   defineIterbarBar();
   const bar = document.querySelector(BAR_TAG) ?? document.createElement(BAR_TAG);
+  // Before the project, whose stored drafts keep their evidence only if the bar records it.
+  if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (options.project !== undefined) bar.project = options.project;
   if (options.commentShortcut !== undefined) bar.commentShortcut = options.commentShortcut;
   bar.daemonUrl = options.daemonUrl ?? null;
   bar.token = options.token ?? null;
   if (options.devServer !== undefined) bar.devServer = options.devServer;
-  if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (!bar.isConnected) (options.target ?? document.body ?? document.documentElement).append(bar);
   return bar;
 }

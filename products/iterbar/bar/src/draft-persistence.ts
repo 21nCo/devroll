@@ -40,7 +40,7 @@ function parseEntry(value: unknown, now: number): Entry | null {
   if (typeof value !== "object" || value === null) return null;
   const { id, text, attemptId, evidence, target, pageUrl, activeVariants, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
-  if (typeof createdAt !== "number" || now - createdAt > MAX_DRAFT_AGE_MS) return null;
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
   const comment = safeParseMessage(feedbackDraftSchema, {
     schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, pageUrl, activeVariants,
@@ -109,6 +109,28 @@ export class DraftStore {
     const drafts = (readEntries(this.#key) ?? []).slice(0, Math.max(0, limit)).map((entry) => entry.draft);
     for (const draft of drafts) this.#known.set(draft.id, JSON.stringify(draft));
     return drafts;
+  }
+
+  /**
+   * `drafts`, the tab's tray, brought up to date with what another tab did to the ones both hold: without those it sent
+   * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does the whole
+   * tray when nothing is stored at all (the page's storage was cleared).
+   */
+  sync(drafts: readonly StoredDraft[]): StoredDraft[] {
+    const stored = readEntries(this.#key);
+    if (stored === null) return [...drafts];
+    const current = new Map(stored.map(({ draft }) => [draft.id, draft]));
+    return drafts.flatMap((draft) => {
+      if (this.#known.get(draft.id) !== JSON.stringify(draft)) return [draft];
+      const now = current.get(draft.id);
+      if (now) this.#known.set(draft.id, JSON.stringify(now));
+      return now ? [now] : [];
+    });
+  }
+
+  /** Whether a `storage` event is about this tray. */
+  concerns(event: StorageEvent): boolean {
+    return event.key === this.#key;
   }
 
   /** Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. Whether all of it was stored. */

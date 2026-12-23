@@ -103,6 +103,23 @@ describe("DraftStore", () => {
     expect(entries()[0]!.text).toBe("Edited in one");
   });
 
+  it("tells what another tab did to the drafts both hold, and keeps this tab's own changes", () => {
+    seed(stored("sent"), stored("edited"), stored("mine"), stored("same"));
+    const [one, two] = [new DraftStore(PROJECT), new DraftStore(PROJECT)];
+    one.load(100);
+    const tray = two.load(100);
+    one.save([stored("edited", { text: "Edited in one" }), stored("mine"), stored("same")]);
+    const mine = tray.map((draft) => (draft.id === "mine" ? stored("mine", { text: "Edited here" }) : draft));
+    expect(two.sync(mine).map((draft) => draft.text)).toEqual(["Edited in one", "Edited here", "Fake text of same"]);
+    localStorage.clear();
+    expect(two.sync(mine)).toEqual(mine);
+  });
+
+  it("ignores an entry whose time is not a real one", () => {
+    localStorage.setItem(KEY, JSON.stringify([{ ...stored("a"), createdAt: 0 }]).replace('"createdAt":0', '"createdAt":1e309'));
+    expect(load()).toEqual([]);
+  });
+
   it("stores the tray again after the page cleared its storage", () => {
     const store = new DraftStore(PROJECT);
     store.save([stored("a")]);
@@ -271,6 +288,76 @@ describe("the bar's tray", () => {
     expect(texts(bar)).toEqual(["Fake text of lead", "Before the project was known"]);
     expect(storedIds()).toHaveLength(2);
     expect(new DraftStore(null).load(100)).toEqual([]);
+  });
+
+  it.each([
+    ["given to a bar already in the page", () => {
+      document.body.append(document.createElement("iterbar-bar"));
+      return mountIterbarBar({ project: PROJECT, evidence: true });
+    }],
+    ["set before the bar's element is upgraded", () => {
+      const host = document.implementation.createHTMLDocument().createElement("iterbar-bar");
+      Object.assign(host, { project: PROJECT, evidence: true });
+      document.body.append(host);
+      return host as IterbarBarElement;
+    }],
+  ])("restores a draft with its evidence and attempt when both are %s", (_name, start) => {
+    seed(stored("save", { evidence: true }));
+    expect(start().draftCount).toBe(1);
+    expect(entries()[0]).toMatchObject({ evidence: true, attemptId: "attempt-save" });
+  });
+
+  /** Another tab stores `drafts` in place of the ones it loaded, and this one is told. */
+  function otherTab(...drafts: StoredDraft[]): void {
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save(drafts);
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+  }
+
+  it("drops a draft another tab sent or removed, and takes its edit of one", () => {
+    seed(stored("save"), stored("lead"));
+    const bar = mount();
+    otherTab(stored("lead", { text: "Edited elsewhere", attemptId: "attempt-elsewhere" }));
+    expect(texts(bar)).toEqual(["Edited elsewhere"]);
+    expect(entries()).toMatchObject([{ id: "lead", attemptId: "attempt-elsewhere" }]);
+  });
+
+  it("does not send a draft another tab removed, even before it is told", async () => {
+    seed(stored("save"), stored("lead"));
+    const bar = mount();
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([stored("lead")]);
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+    expect(posts.map((post) => post.draft.text)).toEqual(["Fake text of lead"]);
+  });
+
+  it("holds a draft once when the project it moves to already has it", () => {
+    seed(stored("save"));
+    new DraftStore("/fake/other").save([stored("save")]);
+    const bar = mount();
+    bar.project = "/fake/other";
+    expect(texts(bar)).toEqual(["Fake text of save"]);
+  });
+
+  it("forgets a removed draft under its earlier project too, when storage had no room to move it", () => {
+    seed(stored("save"), stored("lead"));
+    const bar = mount();
+    const other = draftsStorageKey("/fake/other");
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === other) throw new DOMException("Fake quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    bar.project = "/fake/other";
+    expect(storedIds()).toEqual(["save", "lead"]);
+    click(bar, "[data-role=draft-remove]");
+    expect(storedIds()).toEqual(["lead"]);
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    click(bar, "[data-role=draft-remove]");
+    expect(storedIds()).toEqual([]);
   });
 
   it("ignores a corrupt stored value without an error", () => {
