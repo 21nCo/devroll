@@ -491,6 +491,7 @@ export class IterbarBarElement extends ElementBase {
       onRemove: (id) => this.#removeDraft(id),
       onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
       recentEvidence: () => pageEvidence().recentCount(),
+      onBeforeEdit: () => this.#syncDrafts(),
       onEdit: (id, text) => this.#editDraft(id, text),
       onHighlight: (id) => this.#picker.mark(id === null ? null : this.#pins.draftElement(id)),
       onAgentHelp: () => this.#openPanel("agent", true),
@@ -1377,16 +1378,33 @@ export class IterbarBarElement extends ElementBase {
     const before = this.#storedDrafts();
     const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
     if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) return;
+    const edit = this.#tray.unsavedEdit;
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
+      if (edit?.id === draft.id && now?.text !== draft.text) this.#keepEdit(draft, edit.text);
       if (!now) this.#withdrawDraft(draft);
-      else {
-        draft.text = now.text;
-        draft.attemptId = now.attemptId;
-        draft.evidence = now.evidence && this.#evidence;
-      }
+      else this.#takeOver(draft, now);
     }
+    // The other tab's changes are stored already; only a kept edit is new.
+    if (edit) this.#saveDrafts();
     this.#renderDrafts(true);
+  }
+
+  /** `draft` as another tab stored it. */
+  #takeOver(draft: Draft, now: StoredDraft): void {
+    draft.text = now.text;
+    draft.attemptId = now.attemptId;
+    draft.evidence = now.evidence && this.#evidence;
+  }
+
+  /** What is typed in the editor of `draft`, which another tab changed, sent or removed, becomes a draft of its own. */
+  #keepEdit(draft: Draft, text: string): void {
+    const id = localId("draft");
+    this.#drafts.splice(this.#drafts.indexOf(draft) + 1, 0, {
+      id, attemptId: localId("attempt"), pick: { ...draft.pick, withdraw: new AbortController() }, text, state: "draft", error: null,
+      batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: draft.evidence,
+    });
+    this.#tray.moveEdit(id);
   }
 
   #storedDrafts(): StoredDraft[] {
@@ -1549,6 +1567,8 @@ export class IterbarBarElement extends ElementBase {
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
     let sent = 0;
+    /** The drafts another tab sent or removed meanwhile, which are not sent. */
+    let withdrawn = 0;
     for (const draft of submitted) {
       if (changed !== null) {
         // Not posted: it would be refused the same way. Send all sends it in a new batch.
@@ -1561,6 +1581,15 @@ export class IterbarBarElement extends ElementBase {
       this.#renderDrafts(true);
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
+        // Another tab may have edited, sent or removed it since Send all was pressed.
+        const [now] = this.#draftStore?.sync(this.#storedDrafts().filter(({ id }) => id === draft.id)) ?? [];
+        if (now) this.#takeOver(draft, now);
+        else {
+          this.#withdrawDraft(draft);
+          size = postedSize(batch);
+          withdrawn += 1;
+          continue;
+        }
         // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
@@ -1621,7 +1650,7 @@ export class IterbarBarElement extends ElementBase {
     const final = postedSize(batch);
     // A comment seen without a size (from a bar before batch sizes) has none to correct; one not seen may carry any.
     const stale = (id: string) => !seenSizes.has(id) || (seenSizes.get(id) !== undefined && seenSizes.get(id) !== final);
-    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some(stale)) {
+    if (submitted.length === sent + withdrawn && !ungrouped && [...batch.stored.keys()].some(stale)) {
       this.#pendingSizes.set(batchId, final);
     }
     // Through the connection current now: one opened during this Send all has already passed its own chance to start it.
@@ -1630,7 +1659,7 @@ export class IterbarBarElement extends ElementBase {
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
-    const failed = submitted.length - sent;
+    const failed = submitted.length - sent - withdrawn;
     sent += plan.stored.length;
     if (failed === 0) this.#batches.delete(batchId);
     // The store did not show the batch: the next Send all decides from its records, keeping the places of drafts whose
@@ -2476,10 +2505,11 @@ export interface MountIterbarBarOptions {
  * daemon URL and token), otherwise a new one appended to `target`.
  */
 export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBarElement {
-  // Evidence comes before the project and before defining the element, which upgrades one already in the page: a stored
-  // draft keeps its evidence only if the bar it is restored in records it.
+  // Set before defining the element, which upgrades one already in the page and restores its drafts: those of this
+  // project, with their evidence only if the bar records it (so evidence comes first).
   const existing = document.querySelector(BAR_TAG);
   if (existing && options.evidence !== undefined) existing.evidence = options.evidence;
+  if (existing && options.project !== undefined) existing.project = options.project;
   defineIterbarBar();
   const bar = existing ?? document.createElement(BAR_TAG);
   if (options.evidence !== undefined) bar.evidence = options.evidence;
