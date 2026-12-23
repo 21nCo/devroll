@@ -1,6 +1,7 @@
 // `followSystemScheme` moves each dark rule under the viewer's system setting without splitting selector lists, so a
 // top-level dark rule in app.css has to stand alone: in a list it would be dropped from an export or pull its neighbours
-// along. Rules inside `@media` or any other block are not checked.
+// along. Rules inside `@media` or any other block are left out by decision (ROLL-361: "the guard covers top-level
+// rules"), because app.css keeps its dark rules at the top level.
 import { readFileSync } from "node:fs";
 import { parseCss, type AST } from "svelte/compiler";
 import { describe, expect, it } from "vitest";
