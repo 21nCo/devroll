@@ -4,8 +4,9 @@
 // the filtered-out row that hold a link's target.
 (() => {
   const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-  // Case-insensitive match as the app folds it: upper-casing first folds "ß" to "ss", and final sigma counts as sigma.
-  const fold = (text) => text.toUpperCase().toLowerCase().replace(/ς/g, "σ");
+  // Case-insensitive match as the app folds it: lower-casing first turns the capital "ẞ" into "ß", upper-casing then
+  // folds "ß" to "ss", and final sigma counts as sigma.
+  const fold = (text) => text.toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, "σ");
   // A cell's text as the agent wrote it: without the label made up for a blank cell with a link.
   const written = (cell) => {
     const copy = cell.cloneNode(true);
