@@ -46,8 +46,11 @@ export const directionWord = (dir: Direction | undefined): string => DIRECTION_W
 export const goodness = (good: boolean | undefined): "good" | "bad" | "neutral" =>
   good === true ? "good" : good === false ? "bad" : "neutral";
 
-/** DOM id of a report, or of an anchor inside it; the same in the app and in an HTML export. */
-export const anchorId = (report: string, at?: string): string => (at === undefined ? `r-${report}` : `r-${report}--${at}`);
+/** One part of a DOM id. The result never holds "--" and never starts or ends with "-", so it cannot blur the join. */
+const idPart = (id: string): string => id.replaceAll("~", "~0").replace(/^-|-$|-(?=-)|(?<=-)-/g, "~1");
+
+/** DOM id of a report or decision, or of an anchor inside a report; the same in the app and in an HTML export. */
+export const anchorId = (report: string, at?: string): string => (at === undefined ? `r-${idPart(report)}` : `r-${idPart(report)}--${idPart(at)}`);
 
 /** Report text split into plain runs and inline links, read exactly as the schema validates it. */
 export const segments = inlineReportSegments;
