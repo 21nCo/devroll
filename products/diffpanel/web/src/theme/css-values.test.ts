@@ -55,6 +55,14 @@ describe("CSS values read as a browser reads them", () => {
     expect(parseDeclarations(String.raw`--dp-a: Acme\\!important; --dp-a: serif`)).toEqual({ "--dp-a": String.raw`Acme\\` });
   });
 
+  it("reads past a declaration with a non-ASCII name", () => {
+    expect(parseDeclarations("--other-é: 1; --颜色-🎨: 2; --dp-a: 3; --dp-é: 4")).toEqual({ "--dp-a": "3", "--dp-é": "4" });
+  });
+
+  it("refuses an escaped name, which could spell a token", () => {
+    expect(() => parseDeclarations(String.raw`--\64p-a: 1`)).toThrow("Cannot read the declaration");
+  });
+
   it("refuses a declaration it cannot separate instead of skipping it", () => {
     expect(() => parseDeclarations("--dp-a: 1;; --dp-a: 2")).toThrow("Cannot read the declaration");
   });

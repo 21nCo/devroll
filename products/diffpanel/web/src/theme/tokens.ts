@@ -49,6 +49,9 @@ const rules = topLevelRules(appCss);
 // A trailing `!important`. An escaped `\!` is ordinary text of the value.
 const IMPORTANT = /^((?:\\[^]|[^\\])*?)!\s*important$/i;
 
+// A property name, which CSS lets contain any non-ASCII character. An escaped name is refused, not decoded: it could spell a token.
+const PROPERTY = /^[\w\-\u{80}-\u{10ffff}]+$/u;
+
 /**
  * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
  * marked `!important` beats any without it. The marker is not part of the value. A declaration the parser cannot
@@ -61,7 +64,7 @@ export function parseDeclarations(...bodies: string[]): TokenMap {
     for (const node of rule.type === "Rule" ? rule.block.children : []) {
       if (node.type !== "Declaration") continue;
       const { property, value } = node;
-      if (!/^[\w-]+$/.test(property)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
+      if (!PROPERTY.test(property)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
       if (!property.startsWith("--dp-")) continue;
       const marked = value.match(IMPORTANT);
       if (marked) important.add(property);
