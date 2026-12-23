@@ -1,10 +1,10 @@
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import {
   DaemonHttpError, invalidRequest, notFound, sendBytes, sendJson, type LocalDaemonInfo, type LocalRouteContext,
 } from "@devroll/local-daemon";
 import { AssetError, AssetStore } from "@diffpanel/storage";
 import type { HttpMethod } from "@superfunctions/http";
-import { asset } from "./web.js";
+import { asset, staysInLibrary } from "./web.js";
 
 export type AssetRoute = "library-image" | "library-diff-mask" | "library-diff";
 
@@ -46,6 +46,13 @@ export async function handleAssetRoute(
     const [before, after] = ["before", "after"].map((side) => store.get(url.searchParams.get(side) ?? ""));
     // A diff row can outlive an image that `assets gc` removed while the diff was computed.
     if (!before || !after) throw notFound();
+    // For a new pair the store reads both images and writes the mask through `tmp`: check all of it before it does.
+    const touched = [
+      store.pathOf(before.ref), store.pathOf(after.ref), store.maskPathOf(before.ref, after.ref), join(store.assetsPath, "tmp", "partial"),
+    ];
+    for (const path of touched) {
+      if (!await staysInLibrary(store.home, relative(store.assetsPath, path))) throw notFound();
+    }
     const diff = await store.getDiff(before.ref, after.ref);
     const mask = await read(diff.maskPath);
     if (route === "library-diff-mask") return sendBytes(response, "image/png", mask, cached);

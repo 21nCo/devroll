@@ -1,5 +1,5 @@
-import { readFile, realpath } from "node:fs/promises";
-import { extname, join, sep } from "node:path";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { dirname, extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
 const placeholder = Buffer.from(
@@ -44,6 +44,25 @@ export async function asset(root: string, scope: "." | "assets", path: string): 
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;
     throw error;
+  }
+}
+
+// Whether reading or writing `path` in the image library stays inside it, for a file the store touches itself: the
+// nearest part of the path that exists has to resolve inside the `assets` folder. A link with no target does not.
+export async function staysInLibrary(home: string, path: string): Promise<boolean> {
+  const canonicalHome = await canonical(home);
+  const library = canonicalHome && await canonical(join(canonicalHome, "assets"));
+  if (!canonicalHome || !library || !inside(canonicalHome, library)) return false;
+  for (let part = join(library, path); ; part = dirname(part)) {
+    try {
+      const real = await canonical(part);
+      return real !== null && (real === library || inside(library, real));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOTDIR" || code === "ELOOP") return false;
+      if (code !== "ENOENT") throw error;
+      if (await lstat(part).catch(() => null)) return false;
+    }
   }
 }
 

@@ -259,6 +259,11 @@ export class AssetStore {
     return this.pathFor(ref, asset.type);
   }
 
+  /** The path a before/after pair's diff mask has, whether or not it has been computed. */
+  maskPathOf(beforeRef: string, afterRef: string): string {
+    return this.maskPathFor(beforeRef, afterRef);
+  }
+
   /**
    * The diff mask and change score for a before/after pair. They are computed on the first call and stored; later
    * calls read the stored result.

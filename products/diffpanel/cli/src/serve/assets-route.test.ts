@@ -1,4 +1,4 @@
-import { mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,5 +158,31 @@ describe("library image routes", () => {
     await rename(file, `${file}.moved`);
     await symlink(outside, file);
     expect((await get(`/api/assets/${before}`)).status).toBe(404);
+  });
+
+  it.each(["before", "after"])("computes no diff from a %s image that links out of the assets folder", async (side) => {
+    const outside = join(home, "outside.png");
+    await writeFile(outside, TINY_PNGS[0]!);
+    const file = store.pathOf(side === "before" ? before : after);
+    await rm(file);
+    await symlink(outside, file);
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+    expect((await pair("/api/assets/diff.json")).status).toBe(404);
+    expect(await readdir(join(store.assetsPath, "diffs")).catch(() => [])).toEqual([]);
+  });
+
+  it.each([
+    ["the diffs folder", () => "diffs"],
+    ["a diff bucket", () => join("diffs", before.slice("sha256:".length, "sha256:".length + 2))],
+    ["the tmp folder", () => "tmp"],
+  ])("writes no mask through %s that links out of the assets folder", async (_name, folder) => {
+    const outside = join(home, "outside");
+    await mkdir(outside);
+    const link = join(store.assetsPath, folder());
+    await rm(link, { recursive: true, force: true });
+    await mkdir(join(link, ".."), { recursive: true });
+    await symlink(outside, link);
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+    expect(await readdir(outside)).toEqual([]);
   });
 });
