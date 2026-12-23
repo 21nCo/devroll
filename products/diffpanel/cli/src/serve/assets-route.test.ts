@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,5 +185,41 @@ describe("library image routes", () => {
     await symlink(outside, link);
     expect((await pair("/api/assets/diff")).status).toBe(404);
     expect(await readdir(outside)).toEqual([]);
+  });
+
+  it("writes no mask through a linked bucket that holds a link back into the library", async () => {
+    const hex = (ref: string) => ref.slice("sha256:".length);
+    const outside = join(home, "outside");
+    await mkdir(outside);
+    const inside = join(store.assetsPath, "earlier.png");
+    await writeFile(inside, TINY_PNGS[0]!);
+    const name = `${hex(before)}-${hex(after)}.png`;
+    await symlink(inside, join(outside, name));
+    await mkdir(join(store.assetsPath, "diffs"), { recursive: true });
+    await symlink(outside, join(store.assetsPath, "diffs", hex(before).slice(0, 2)));
+    expect((await pair("/api/assets/diff")).status).toBe(404);
+    expect(await readFile(join(outside, name))).toEqual(TINY_PNGS[0]);
+    expect((await lstat(join(outside, name))).isSymbolicLink()).toBe(true);
+  });
+
+  it("removes no file through a tmp folder that links out of the assets folder", async () => {
+    const outside = join(home, "outside");
+    await mkdir(outside);
+    const old = join(outside, "old.partial");
+    await writeFile(old, "private");
+    await utimes(old, new Date(0), new Date(0));
+    await rm(join(store.assetsPath, "tmp"), { recursive: true, force: true });
+    await symlink(outside, join(store.assetsPath, "tmp"));
+    expect((await get(`/api/assets/${before}`)).status).toBe(200);
+    expect((await get(`/api/assets/${UNKNOWN}`)).status).toBe(404);
+    expect(await readdir(outside)).toEqual(["old.partial"]);
+  });
+
+  it.skipIf(process.platform === "win32")("answers 404 for a pipe in place of an image", async () => {
+    const file = store.pathOf(before);
+    await rm(file);
+    execFileSync("mkfifo", [file]);
+    expect((await get(`/api/assets/${before}`)).status).toBe(404);
+    expect((await pair("/api/assets/diff")).status).toBe(404);
   });
 });

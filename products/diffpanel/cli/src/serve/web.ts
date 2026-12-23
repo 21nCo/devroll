@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
@@ -39,6 +39,8 @@ export async function asset(root: string, scope: "." | "assets", path: string): 
     if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
     const file = await canonical(join(canonicalScope, path));
     if (!file || !inside(canonicalScope, file)) return null;
+    // Reading a pipe would wait for a writer that never comes.
+    if (!(await stat(file)).isFile()) return null;
     return await readFile(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;

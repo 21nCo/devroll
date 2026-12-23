@@ -1,4 +1,4 @@
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   DaemonHttpError, invalidRequest, notFound, sendBytes, sendJson, type LocalDaemonInfo, type LocalRouteContext,
 } from "@devroll/local-daemon";
@@ -46,14 +46,14 @@ export async function handleAssetRoute(
     const [before, after] = ["before", "after"].map((side) => store.get(url.searchParams.get(side) ?? ""));
     // A diff row can outlive an image that `assets gc` removed while the diff was computed.
     if (!before || !after) throw notFound();
-    // For a new pair the store reads both images and writes the mask through `tmp`: check all of it before it does.
-    const touched = [
-      store.pathOf(before.ref), store.pathOf(after.ref), store.maskPathOf(before.ref, after.ref), join(store.assetsPath, "tmp", "partial"),
-    ];
-    for (const path of touched) {
+    // A new pair's mask is written in `tmp` and renamed into its folder. Both folders, and the mask's own path, have to be
+    // inside the library before the store does that. The folder is checked by itself: a mask that links back inside
+    // would otherwise hide a folder that leads out.
+    const maskPath = store.maskPathOf(before.ref, after.ref);
+    for (const path of [join(store.assetsPath, "tmp"), dirname(maskPath), maskPath]) {
       if (!await staysInLibrary(store.home, relative(store.assetsPath, path))) throw notFound();
     }
-    const diff = await store.getDiff(before.ref, after.ref);
+    const diff = await store.getDiff(before.ref, after.ref, read);
     const mask = await read(diff.maskPath);
     if (route === "library-diff-mask") return sendBytes(response, "image/png", mask, cached);
     const { beforeRef, afterRef, width, height, changedPixels, totalPixels, score } = diff;
