@@ -115,6 +115,37 @@ describe("DraftStore", () => {
     expect(two.sync(mine)).toEqual(mine);
   });
 
+  it("keeps an open draft that is only too old to restore, also after another is saved", () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const store = new DraftStore(PROJECT);
+    store.save([stored("old")]);
+    vi.advanceTimersByTime(MAX_DRAFT_AGE_MS + 1);
+    expect(store.sync([stored("old")])).toEqual([stored("old")]);
+    const tray = [stored("old"), stored("new")];
+    store.save(tray);
+    expect(store.sync(tray)).toEqual(tray);
+    expect(load().map((draft) => draft.id)).toEqual(["new"]);
+  });
+
+  it("keeps the tray, and stores it again, when what is stored cannot be read", () => {
+    const store = new DraftStore(PROJECT);
+    store.save([stored("a")]);
+    localStorage.setItem(KEY, "{corrupt");
+    expect(store.sync([stored("a")])).toEqual([stored("a")]);
+    store.save([stored("a"), stored("b")]);
+    expect(storedIds()).toEqual(["a", "b"]);
+  });
+
+  it("does not delete another tab's edit made while this tab was sending the draft", () => {
+    seed(stored("a"));
+    const [one, two] = [new DraftStore(PROJECT), new DraftStore(PROJECT)];
+    one.load(100);
+    two.load(100);
+    two.save([stored("a", { text: "Edited in two" })]);
+    one.save([]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited in two"]);
+  });
+
   it("ignores an entry whose time is not a real one", () => {
     localStorage.setItem(KEY, JSON.stringify([{ ...stored("a"), createdAt: 0 }]).replace('"createdAt":0', '"createdAt":1e309'));
     expect(load()).toEqual([]);
@@ -358,6 +389,25 @@ describe("the bar's tray", () => {
     vi.mocked(Storage.prototype.setItem).mockRestore();
     click(bar, "[data-role=draft-remove]");
     expect(storedIds()).toEqual([]);
+  });
+
+  it("clears every earlier project once the tray is stored, after two moves storage had no room for", () => {
+    seed(stored("save"));
+    const bar = mount();
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith("iterbar:drafts:/fake/new")) throw new DOMException("Fake quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    bar.project = "/fake/new-1";
+    bar.project = "/fake/new-2";
+    full.mockRestore();
+    add(bar, "lead", "Makes the bar store again");
+    expect(storedIds()).toEqual([]);
+    expect(new DraftStore("/fake/new-1").load(100)).toEqual([]);
+    expect(new DraftStore("/fake/new-2").load(100)).toHaveLength(2);
+    bar.project = PROJECT;
+    expect(storedIds()).toHaveLength(2);
   });
 
   it("ignores a corrupt stored value without an error", () => {
