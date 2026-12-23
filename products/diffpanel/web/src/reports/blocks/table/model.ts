@@ -43,10 +43,10 @@ export function matchesFilter(row: TableRow, query: string): boolean {
 }
 
 /**
- * Text without case for matching: upper-casing first folds "ß" to "ss", and final sigma (which lower-casing produces
- * at the end of a word) counts as sigma, so "Σ" matches "ΟΣ".
+ * Text without case for matching: lower-casing first turns the capital "ẞ" into "ß", upper-casing then folds "ß" to
+ * "ss", and final sigma (which lower-casing produces at the end of a word) counts as sigma, so "Σ" matches "ΟΣ".
  */
-const fold = (text: string): string => text.toUpperCase().toLowerCase().replace(/\u03c2/g, "\u03c3");
+const fold = (text: string): string => text.toLowerCase().toUpperCase().toLowerCase().replace(/\u03c2/g, "\u03c3");
 
 /**
  * The rows in display order: sorted by the column when there is one, ties kept in the agent's order, and empty values
