@@ -4,7 +4,7 @@ import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utim
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
-import { assertDiffable, decodeImage, diffImages } from "./diff.js";
+import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
@@ -259,23 +259,33 @@ export class AssetStore {
     return this.pathFor(ref, asset.type);
   }
 
+  /** The path a before/after pair's diff mask has, whether or not it has been computed. */
+  maskPathOf(beforeRef: string, afterRef: string): string {
+    return this.maskPathFor(beforeRef, afterRef);
+  }
+
   /**
    * The diff mask and change score for a before/after pair. They are computed on the first call and stored; later
-   * calls read the stored result.
+   * calls read the stored result. `readSource` reads each image when the diff has to be computed.
    */
-  async getDiff(beforeRef: string, afterRef: string): Promise<AssetDiff> {
+  async getDiff(beforeRef: string, afterRef: string, readSource: (path: string) => Promise<Buffer> = readFile): Promise<AssetDiff> {
     parseRef(beforeRef);
     parseRef(afterRef);
     // Requests for the same pair in this process share one computation.
     const key = `${this.databasePath}\0${beforeRef}\0${afterRef}`;
     const running = diffsInProgress.get(key);
     if (running) return running;
-    const started = this.getDiffOnce(beforeRef, afterRef).finally(() => diffsInProgress.delete(key));
+    const started = this.getDiffOnce(beforeRef, afterRef, readSource).finally(() => diffsInProgress.delete(key));
     diffsInProgress.set(key, started);
     return started;
   }
 
-  private async getDiffOnce(beforeRef: string, afterRef: string): Promise<AssetDiff> {
+  /** The boxes around the changed pixels of a stored diff mask, top to bottom, then left to right. */
+  changedAreas(maskPng: Uint8Array): DiffArea[] {
+    return changedAreas(maskPng);
+  }
+
+  private async getDiffOnce(beforeRef: string, afterRef: string, readSource: (path: string) => Promise<Buffer>): Promise<AssetDiff> {
     const stored = this.findDiff(beforeRef, afterRef);
     if (stored && (await fileSize(stored.maskPath)) !== null) return { ...stored, reused: true };
 
@@ -283,8 +293,8 @@ export class AssetStore {
     const after = this.requireAsset(afterRef);
     assertDiffable([before, after]);
     const result = diffImages(
-      decodeImage(before.type, await readFile(this.pathFor(before.ref, before.type))),
-      decodeImage(after.type, await readFile(this.pathFor(after.ref, after.type))),
+      decodeImage(before.type, await readSource(this.pathFor(before.ref, before.type))),
+      decodeImage(after.type, await readSource(this.pathFor(after.ref, after.type))),
     );
     await this.writeAtomically(this.maskPathFor(beforeRef, afterRef), result.maskPng);
     this.database.prepare(
@@ -355,7 +365,11 @@ export class AssetStore {
 
   private async removeStaleTemporaryFiles(): Promise<void> {
     const directory = join(this.assetsPath, "tmp");
+    // A link in place of the folder is not followed: the files behind it are not the library's.
+    if (!(await lstat(directory).catch(() => null))?.isDirectory()) return;
     for (const name of await readdir(directory)) {
+      // Only the names this store stages under, so nothing else is removed if `assets` itself points somewhere else.
+      if (!name.endsWith(".partial")) continue;
       const path = join(directory, name);
       const info = await stat(path).catch(() => null);
       if (info && Date.now() - info.mtimeMs > STALE_TEMP_MS) await rm(path, { force: true });

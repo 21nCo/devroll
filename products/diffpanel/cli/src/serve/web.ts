@@ -1,5 +1,5 @@
-import { readFile, realpath } from "node:fs/promises";
-import { extname, join, sep } from "node:path";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
 const placeholder = Buffer.from(
@@ -28,8 +28,9 @@ async function canonical(path: string): Promise<string | null> {
 
 // Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
 // A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
-// reach files beside it; only the page scope (".") may be the web root itself.
-async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
+// reach files beside it; only the page scope (".") may be the web root itself. The image library's `assets` folder is
+// read the same way, with the Diffpanel home as the root.
+export async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
   try {
     const canonicalRoot = await canonical(root);
     if (!canonicalRoot) return null;
@@ -38,11 +39,32 @@ async function asset(root: string, scope: "." | "assets", path: string): Promise
     if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
     const file = await canonical(join(canonicalScope, path));
     if (!file || !inside(canonicalScope, file)) return null;
+    // Reading a pipe would wait for a writer that never comes.
+    if (!(await stat(file)).isFile()) return null;
     return await readFile(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP") return null;
     throw error;
+  }
+}
+
+// Whether reading or writing `path` in the image library stays inside it, for a file the store touches itself: the
+// nearest part of the path that exists has to resolve inside the `assets` folder. A link with no target does not.
+export async function staysInLibrary(home: string, path: string): Promise<boolean> {
+  const canonicalHome = await canonical(home);
+  const library = canonicalHome && await canonical(join(canonicalHome, "assets"));
+  if (!canonicalHome || !library || !inside(canonicalHome, library)) return false;
+  for (let part = join(library, path); ; part = dirname(part)) {
+    try {
+      const real = await canonical(part);
+      return real !== null && (real === library || inside(library, real));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOTDIR" || code === "ELOOP") return false;
+      if (code !== "ENOENT") throw error;
+      if (await lstat(part).catch(() => null)) return false;
+    }
   }
 }
 

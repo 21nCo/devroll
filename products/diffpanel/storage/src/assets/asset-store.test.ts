@@ -380,6 +380,23 @@ describe("assets store", () => {
       expect([...mask.data.subarray(4 * 4 * 4 - 4)]).toEqual([0, 0, 0, 0]);
     });
 
+    it("boxes the changed areas of a mask, joining changes that are close together", async () => {
+      const paint = (points: Array<[number, number]>) => {
+        const image = PNG.sync.read(png(100, 60, [0, 0, 0, 255]));
+        for (const [x, y] of points) image.data[(y * 100 + x) * 4] = 255;
+        return PNG.sync.write(image);
+      };
+      const areasOf = async (points: Array<[number, number]>) => {
+        const [before, after] = await pair(png(100, 60, [0, 0, 0, 255]), paint(points));
+        return store.changedAreas(await readFile((await store.getDiff(before, after)).maskPath));
+      };
+      expect(await areasOf([])).toEqual([]);
+      // Two far apart, and one made of a diagonal pair in touching squares. The canvas edges do not wrap.
+      expect(await areasOf([[99, 0], [0, 20], [40, 40], [50, 50]])).toEqual([
+        { x: 99, y: 0, width: 1, height: 1 }, { x: 0, y: 20, width: 1, height: 1 }, { x: 40, y: 40, width: 11, height: 11 },
+      ]);
+    });
+
     it("scores identical images 0 and ignores a difference within the tolerance", async () => {
       const [before, after] = await pair(png(3, 3, [100, 100, 100, 255]), png(3, 3, [104, 96, 100, 255]));
       expect(await store.getDiff(before, after)).toMatchObject({ changedPixels: 0, score: 0 });
