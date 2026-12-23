@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { ReportBlock, ReviewDecisions, ReviewRequest } from "diffpanel";
 
 const { renderExport } = (await import(new URL("../../web/dist/export/render.js", import.meta.url).href)) as {
@@ -41,14 +41,18 @@ const request: ReviewRequest = {
   ],
 };
 
+async function openExport(page: Page, testInfo: TestInfo, width: number, height: number) {
+  const file = testInfo.outputPath("weekly-report.html");
+  await writeFile(file, renderExport({ request, decisions, exportedAt: monday.createdAt }).html);
+  await page.setViewportSize({ width, height });
+  await page.route(/^https?:/, (route) => route.abort());
+  await page.goto(pathToFileURL(file).href);
+  await page.evaluate(async () => { await document.fonts.ready; });
+}
+
 for (const [width, height] of [[1440, 1000], [1920, 1080]] as const) {
   test(`contains a wide report export at ${width}×${height}`, async ({ page }, testInfo) => {
-    const file = testInfo.outputPath("weekly-report.html");
-    await writeFile(file, renderExport({ request, decisions, exportedAt: monday.createdAt }).html);
-    await page.setViewportSize({ width, height });
-    await page.route(/^https?:/, (route) => route.abort());
-    await page.goto(pathToFileURL(file).href);
-    await page.evaluate(async () => { await document.fonts.ready; });
+    await openExport(page, testInfo, width, height);
 
     const documentFits = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     expect(await documentFits()).toBe(true);
@@ -74,3 +78,21 @@ for (const [width, height] of [[1440, 1000], [1920, 1080]] as const) {
     expect(await documentFits()).toBe(true);
   });
 }
+
+test("scrolls the report cards and a wide table sideways with the mouse wheel", async ({ page }, testInfo) => {
+  await openExport(page, testInfo, 1440, 1000);
+
+  const strip = page.getByRole("region", { name: "Report cards" });
+  const scrollBox = page.locator('[data-block="table"]').getByRole("region", { name: table.title });
+  for (const [box, last] of [
+    [strip.locator(".cards"), strip.getByRole("link", { name: /Release cadence/ })],
+    [scrollBox, scrollBox.getByRole("cell", { name: "+4 runs", exact: true })],
+  ] as const) {
+    // Hovering brings the box into view and fails if something else covers it.
+    await box.hover();
+    await expect(last).not.toBeInViewport();
+    await page.mouse.wheel(5_000, 0);
+    // As above, a fractional width can leave a sliver hidden at the end of the scroll.
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+  }
+});
