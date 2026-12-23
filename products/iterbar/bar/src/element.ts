@@ -424,8 +424,8 @@ export class IterbarBarElement extends ElementBase {
   #draftStore: DraftStore | null = null;
   /** The properties set before the bar was upgraded have been applied, so its drafts can be restored. */
   #ready = false;
-  /** The store of the project the bar had before, until the tray has been stored with the current one. */
-  #movingFrom: DraftStore | null = null;
+  /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
+  #movingFrom: DraftStore[] = [];
   /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
@@ -1361,9 +1361,9 @@ export class IterbarBarElement extends ElementBase {
   #saveDrafts(): void {
     const drafts = this.#storedDrafts();
     const saved = this.#draftStore?.save(drafts) ?? false;
-    // Until the tray has moved, the previous project's copy follows it, so a sent or removed draft leaves that one too.
-    this.#movingFrom?.save(saved ? [] : drafts);
-    if (saved) this.#movingFrom = null;
+    // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
+    for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
+    if (saved) this.#movingFrom = [];
   }
 
   readonly #onStorage = (event: StorageEvent): void => {
@@ -1424,7 +1424,8 @@ export class IterbarBarElement extends ElementBase {
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
     }));
     this.#drafts = [...restored, ...this.#drafts];
-    this.#movingFrom = previous ?? this.#movingFrom;
+    if (previous) this.#movingFrom.push(previous);
+    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
     this.#saveDrafts();
     if (restored.length > 0) this.#renderDrafts();
   }
@@ -2475,9 +2476,12 @@ export interface MountIterbarBarOptions {
  * daemon URL and token), otherwise a new one appended to `target`.
  */
 export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBarElement {
+  // Evidence comes before the project and before defining the element, which upgrades one already in the page: a stored
+  // draft keeps its evidence only if the bar it is restored in records it.
+  const existing = document.querySelector(BAR_TAG);
+  if (existing && options.evidence !== undefined) existing.evidence = options.evidence;
   defineIterbarBar();
-  const bar = document.querySelector(BAR_TAG) ?? document.createElement(BAR_TAG);
-  // Before the project, whose stored drafts keep their evidence only if the bar records it.
+  const bar = existing ?? document.createElement(BAR_TAG);
   if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (options.project !== undefined) bar.project = options.project;
   if (options.commentShortcut !== undefined) bar.commentShortcut = options.commentShortcut;

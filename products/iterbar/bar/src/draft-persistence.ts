@@ -56,7 +56,7 @@ function parseEntry(value: unknown, now: number): Entry | null {
   };
 }
 
-/** The entries stored under `key`; `null` when nothing is. An unreadable value counts as an empty tray. */
+/** The entries stored under `key`; `null` when nothing is, or nothing readable. */
 function readEntries(key: string): Entry[] | null {
   let stored: unknown;
   try {
@@ -64,9 +64,9 @@ function readEntries(key: string): Entry[] | null {
     if (text === null) return null;
     stored = text.length > MAX_STORED_DRAFTS_LENGTH ? null : JSON.parse(text);
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(stored)) return [];
+  if (!Array.isArray(stored)) return null;
   const now = Date.now();
   const entries = new Map<string, Entry>();
   for (const value of stored) {
@@ -81,6 +81,8 @@ function writeEntries(key: string, entries: readonly Entry[]): boolean {
   const text = JSON.stringify(entries.map(({ draft, createdAt }) => ({ ...draft, createdAt })));
   if (text.length > MAX_STORED_DRAFTS_LENGTH) return false;
   try {
+    // Nothing to write, as when two tabs restore the same drafts at once.
+    if (localStorage.getItem(key) === text) return true;
     localStorage.setItem(key, text);
     return true;
   } catch {
@@ -97,7 +99,7 @@ export class DraftStore {
   readonly project: string | null;
   readonly #key: string;
   /** This tab's drafts that are (or were) stored, by id, each as it was then. */
-  #known = new Map<string, string>();
+  #known = new Map<string, { readonly json: string; readonly createdAt: number }>();
 
   constructor(project: string | null) {
     this.project = project;
@@ -106,26 +108,32 @@ export class DraftStore {
 
   /** The stored drafts in tray order, at most `limit`; any others stay stored. */
   load(limit: number): StoredDraft[] {
-    const drafts = (readEntries(this.#key) ?? []).slice(0, Math.max(0, limit)).map((entry) => entry.draft);
-    for (const draft of drafts) this.#known.set(draft.id, JSON.stringify(draft));
-    return drafts;
+    const entries = (readEntries(this.#key) ?? []).slice(0, Math.max(0, limit));
+    for (const entry of entries) this.#remember(entry);
+    return entries.map((entry) => entry.draft);
   }
 
   /**
    * `drafts`, the tab's tray, brought up to date with what another tab did to the ones both hold: without those it sent
-   * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does the whole
-   * tray when nothing is stored at all (the page's storage was cleared).
+   * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does one that is
+   * only too old to be restored again, and the whole tray when nothing can be read (the page's storage was cleared).
    */
   sync(drafts: readonly StoredDraft[]): StoredDraft[] {
     const stored = readEntries(this.#key);
     if (stored === null) return [...drafts];
-    const current = new Map(stored.map(({ draft }) => [draft.id, draft]));
+    const current = new Map(stored.map((entry) => [entry.draft.id, entry]));
     return drafts.flatMap((draft) => {
-      if (this.#known.get(draft.id) !== JSON.stringify(draft)) return [draft];
-      const now = current.get(draft.id);
-      if (now) this.#known.set(draft.id, JSON.stringify(now));
-      return now ? [now] : [];
+      const known = this.#known.get(draft.id);
+      if (known?.json !== JSON.stringify(draft)) return [draft];
+      const entry = current.get(draft.id);
+      if (!entry) return Date.now() - known.createdAt > MAX_DRAFT_AGE_MS ? [draft] : [];
+      this.#remember(entry);
+      return [entry.draft];
     });
+  }
+
+  #remember({ draft, createdAt }: Entry): void {
+    this.#known.set(draft.id, { json: JSON.stringify(draft), createdAt });
   }
 
   /** Whether a `storage` event is about this tray. */
@@ -138,8 +146,9 @@ export class DraftStore {
     const stored = readEntries(this.#key);
     if (stored === null && drafts.length === 0) return true;
     const tray = new Map(drafts.map((draft) => [draft.id, draft]));
-    const changed = (draft: StoredDraft) => this.#known.get(draft.id) !== JSON.stringify(draft);
-    const kept = (stored ?? []).filter(({ draft }) => tray.has(draft.id) || !this.#known.has(draft.id));
+    const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
+    // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
+    const kept = (stored ?? []).filter(({ draft }) => tray.has(draft.id) || changed(draft));
     const keptIds = new Set(kept.map(({ draft }) => draft.id));
     const now = Date.now();
     const next = [
@@ -152,7 +161,10 @@ export class DraftStore {
       ...drafts.filter((draft) => !keptIds.has(draft.id) && (stored === null || changed(draft))).map((draft) => ({ draft, createdAt: now })),
     ];
     if (writeEntries(this.#key, next)) {
-      this.#known = new Map(drafts.map((draft) => [draft.id, JSON.stringify(draft)]));
+      const times = new Map(next.map((entry) => [entry.draft.id, entry.createdAt]));
+      const before = this.#known;
+      this.#known = new Map();
+      for (const draft of drafts) this.#remember({ draft, createdAt: times.get(draft.id) ?? before.get(draft.id)?.createdAt ?? now });
       return true;
     }
     // No room for what is new: the drafts that left the tray still go, which only makes the list shorter.
