@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { DetectedEditor, EditorId } from "diffpanel";
+  import { autoArchiveLine } from "../archive/model";
   import Icon from "../shell/Icon.svelte";
   import type { RepositoryFolder } from "./api";
   import AppearanceControl from "./AppearanceControl.svelte";
+  import { AUTO_ARCHIVE_CHOICES, RECOMMENDED_AUTO_ARCHIVE_DAYS, type AutoArchiveDays } from "./auto-archive.svelte";
   import type { HostSession } from "./session.svelte";
 
   let { session, repositoryNames = [], hostName = "Diffpanel CLI", onclose }: {
@@ -45,6 +47,11 @@
 
   function foundHow(editor: DetectedEditor) {
     return editor.found.via === "path" ? `${editor.command} on PATH · ${editor.found.path}` : `App · ${editor.found.path}`;
+  }
+
+  function autoArchiveLabel(days: AutoArchiveDays) {
+    if (days === null) return "Never";
+    return days === RECOMMENDED_AUTO_ARCHIVE_DAYS ? `${days} days (recommended)` : `${days} days`;
   }
 
   function changeEditor(event: Event, id: EditorId) {
@@ -107,6 +114,24 @@
         <p class="xs muted">System follows this computer's light or dark setting and changes with it.</p>
         {#if session.appearance.error}<p role="alert" class="xs error">{session.appearance.error}</p>{/if}
         <AppearanceControl appearance={session.appearance} />
+      </section>
+    {/if}
+
+    {#if session.autoArchive.canSet}
+      <section aria-label="Archive">
+        <h3>Archive</h3>
+        <p class="xs muted">Archived reviews and reports leave the working lists but stay readable and searchable. Agents can still read their decisions.</p>
+        {#if session.autoArchive.error}<p role="alert" class="xs error">{session.autoArchive.error}</p>{/if}
+        <div class="seg wrap" role="radiogroup" aria-label="Archive done items after">
+          {#each AUTO_ARCHIVE_CHOICES as days (days)}
+            <label>
+              <input type="radio" name={`${titleId}-auto-archive`} value={days ?? "never"} checked={session.autoArchive.days === days}
+                onchange={() => session.autoArchive.set(days)} />
+              {autoArchiveLabel(days)}
+            </label>
+          {/each}
+        </div>
+        <p class="xs muted">{autoArchiveLine(session.autoArchive.days)}</p>
       </section>
     {/if}
 
@@ -203,6 +228,16 @@
   .editor-list label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; cursor: pointer; }
   .editor-list label .mono { grid-column: 2; }
   .editor-list input { accent-color: var(--dp-accent); }
+  .seg { display: inline-flex; justify-self: start; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
+  .seg.wrap { flex-wrap: wrap; }
+  .seg label {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px;
+    color: var(--dp-muted); font-size: var(--dp-text-xs); white-space: nowrap; cursor: pointer;
+  }
+  .seg label:hover { color: var(--dp-strong); }
+  .seg label:has(:checked) { background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow-sm); }
+  .seg label:has(:focus-visible) { outline: 2px solid var(--dp-accent); }
+  .seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   .empty, .editor-list label, li { padding: 7px 10px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); overflow-wrap: anywhere; }
   ul { list-style: none; padding: 0; margin: 0; }
   .repo { display: grid; gap: 2px; overflow-wrap: anywhere; }

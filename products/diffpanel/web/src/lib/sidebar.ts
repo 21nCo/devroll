@@ -80,7 +80,11 @@ function reportEntries(reports: readonly ReviewSummary[], filter: string): Repor
   });
 }
 
-export function groupReviews(reviews: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {
+/** An archived review leaves the working lists; the Archive page lists it. */
+export const isArchived = (review: ReviewSummary): review is ReviewSummary & { archivedAt: string } => typeof review.archivedAt === "string";
+
+export function groupReviews(listed: readonly ReviewSummary[], filter = "", now = new Date()): SidebarGroups {
+  const reviews = listed.filter((review) => !isArchived(review));
   const matching = reviews.filter((review) => matchesFilter(review, filter));
   const reports = reportEntries(reviews.filter(isReportSummary), filter)
     .sort((a, b) => newestFirst(time(a.review.createdAt), time(b.review.createdAt)));
