@@ -6,9 +6,11 @@
   import { formatInstanceDate } from "../reports/series/model";
   import { isReportSummary } from "../reports/standalone/model";
   import { onMount, tick } from "svelte";
+  import type { AppearanceSetting } from "../settings/appearance.svelte";
+  import AppearanceControl from "../settings/AppearanceControl.svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, archiveOpen = false, autoArchiveDays, onopen, onschema, onarchive, onsettings }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, archiveOpen = false, autoArchiveDays, appearance, onopen, onschema, onarchive, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
@@ -18,6 +20,8 @@
     unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
+    /** The setting Settings changes too. */
+    appearance?: AppearanceSetting;
     /** The Archive page is showing. */
     archiveOpen?: boolean;
     /** The host's auto-archive age in days, null for Never, or undefined when not known. */
@@ -231,6 +235,10 @@
         <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
       </button>
     {/if}
+    {#if appearance?.canSet}
+      <div class="appear"><AppearanceControl {appearance} compact vertical={collapsed} /></div>
+      {#if appearance.error}<p role="alert" class="xs error" class:unseen={collapsed}>{appearance.error}</p>{/if}
+    {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
 </aside>
@@ -280,5 +288,10 @@
   .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
   .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }
+  .appear { display: flex; padding: 6px 8px 0; }
+  .collapsed .appear { justify-content: center; padding-inline: 0; }
+  .error { padding: 4px 8px 0; margin: 0; color: var(--dp-danger-text); overflow-wrap: anywhere; }
+  /* The rail has no room for the message, so it is only announced there. */
+  .unseen { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .hint { padding: 4px 8px 0; margin: 0; }
 </style>

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
 const watch = process.argv.includes("--watch");
@@ -16,6 +17,9 @@ const extension = {
   platform: "node",
   target: "node20",
   external: ["vscode"],
+  // Only the path helper: the package's entry also loads a native database and a wasm codec, which the extension does not
+  // ship. Importing anything else from it at runtime fails the build.
+  alias: { "@diffpanel/storage": fileURLToPath(new URL("../storage/src/paths.ts", import.meta.url)) },
 };
 
 const webview = {

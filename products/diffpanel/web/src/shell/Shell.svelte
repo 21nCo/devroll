@@ -779,7 +779,7 @@
 
 <div class="app">
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={!listLoaded && listError !== null}
-    schemaOpen={route.kind === "schema"} archiveOpen={route.kind === "archive"} autoArchiveDays={hostSession?.autoArchive.days}
+    schemaOpen={route.kind === "schema"} archiveOpen={route.kind === "archive"} autoArchiveDays={hostSession?.autoArchive.days} appearance={hostSession?.appearance}
     onopen={(reviewId) => navigate(reviewId)} onschema={() => navigate(null, SCHEMA_PATH)} onarchive={() => navigate(null, ARCHIVE_PATH)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
     {#if listError}

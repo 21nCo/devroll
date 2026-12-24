@@ -3,9 +3,8 @@
   import type { DetectedEditor, EditorId } from "diffpanel";
   import { autoArchiveLine } from "../archive/model";
   import Icon from "../shell/Icon.svelte";
-  import type { IconName } from "../shell/icons";
-  import { APPEARANCES, type Appearance } from "../theme/appearance";
   import type { RepositoryFolder } from "./api";
+  import AppearanceControl from "./AppearanceControl.svelte";
   import { AUTO_ARCHIVE_CHOICES, RECOMMENDED_AUTO_ARCHIVE_DAYS, type AutoArchiveDays } from "./auto-archive.svelte";
   import type { HostSession } from "./session.svelte";
 
@@ -17,11 +16,6 @@
   } = $props();
 
   const titleId = $props.id();
-  const appearances: Record<Appearance, { label: string; icon: IconName }> = {
-    system: { label: "System", icon: "monitor" },
-    light: { label: "Light", icon: "sun" },
-    dark: { label: "Dark", icon: "moon" },
-  };
   let dialog: HTMLDialogElement;
   let editing = $state<string | null>(null);
   let folder = $state("");
@@ -119,16 +113,7 @@
         <h3>Appearance</h3>
         <p class="xs muted">System follows this computer's light or dark setting and changes with it.</p>
         {#if session.appearance.error}<p role="alert" class="xs error">{session.appearance.error}</p>{/if}
-        <div class="seg" role="radiogroup" aria-label="Appearance">
-          {#each APPEARANCES as id (id)}
-            <label>
-              <input type="radio" name={`${titleId}-appearance`} value={id} checked={session.appearance.value === id}
-                onchange={() => session.appearance.set(id)} />
-              <Icon name={appearances[id].icon} size={14} />
-              {appearances[id].label}
-            </label>
-          {/each}
-        </div>
+        <AppearanceControl appearance={session.appearance} />
       </section>
     {/if}
 
