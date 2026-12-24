@@ -9,6 +9,11 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } {
   return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
+/** Whether two pictures' pixel counts of one colour are alike: at most 2% of the expected count apart, or 3 pixels. */
+export function countsAlike(have: number, want: number): boolean {
+  return Math.abs(have - want) <= Math.max(3, want * 0.02);
+}
+
 /** The RGBA of `png` at each CSS-pixel `[x, y]` point, and the share of its pixels that are opaque, decoded in the page. */
 export function pngPixels(page: Page, png: Buffer, points: readonly (readonly [number, number])[]): Promise<{ at: number[][]; opaque: number }> {
   return page.evaluate(async ({ base64, points }) => {

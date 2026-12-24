@@ -124,7 +124,7 @@ function setup(initial: string[] = [], options: { openingCheck?: Promise<void>; 
     }
     if (action === "refresh") return new Response(null, { status: 204 });
     if (action === "decide" || action === "change") apply({ type: action, itemId: body.itemId, actionId: body.actionId, decidedAt: updatedAt });
-    else if (action === "submit") {
+    else if (action === "submit-confirmed") {
       await submitWait;
       const basisCheck = recheck();
       if (stale.every((id) => body.seenStale.includes(id))) apply({ type: "submit", submittedAt: updatedAt });
@@ -306,7 +306,7 @@ describe("stale review items", () => {
     expect(sheet().getByTestId("submit-open").textContent).toContain("Issue sample · stale");
     expect(daemon.decisions().state).toBe("open");
     expect(daemon.history.at(-1)).toEqual({
-      action: "submit",
+      action: "submit-confirmed",
       body: { revision: 2, seenStale: ["code"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
     });
 
@@ -347,7 +347,7 @@ describe("stale review items", () => {
     expect(daemon.decisions().state).toBe("open");
     await fireEvent.click(retry);
     expect((await sheet().findByTestId("submit-stale")).textContent).toContain("Code sample");
-    expect(daemon.history.filter(({ action }) => action === "submit")).toHaveLength(1);
+    expect(daemon.history.filter(({ action }) => action === "submit-confirmed")).toHaveLength(1);
   });
 
   it("shows the successful Submit's basis details after a failed snapshot load recovers", async () => {
@@ -479,14 +479,14 @@ describe("stale review items", () => {
     expect(sheet().getByTestId("submit-open").textContent).toContain("Issue sample · stale");
     expect(daemon.decisions().state).toBe("open");
     expect(daemon.history.slice(-2)).toEqual([
-      { action: "submit", body: { revision: 2, seenStale: [], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] } },
+      { action: "submit-confirmed", body: { revision: 2, seenStale: [], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] } },
       { action: "recheck", body: { revision: 2 } },
     ]);
 
     await confirmSubmit();
     await screen.findByTestId("submitted-view");
     expect(daemon.history.at(-1)).toEqual({
-      action: "submit",
+      action: "submit-confirmed",
       body: { revision: 2, seenStale: ["issue"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
     });
   });
@@ -517,7 +517,7 @@ describe("stale review items", () => {
       await confirmSubmit();
       await sheet().findByText("More items are stale. Review the updated list before submitting.");
       expect(daemon.history.at(-1)).toEqual({
-        action: "submit",
+        action: "submit-confirmed",
         body: { revision: 2, seenStale: ["code"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
       });
       await screen.findByText("src/new-sample.ts");
@@ -669,8 +669,8 @@ describe("repository folder changes during a review", () => {
       }
       const body = JSON.parse(String(init?.body));
       if (input === `${base}/decide`) apply({ type: "decide", itemId: body.itemId, actionId: body.actionId, decidedAt: updatedAt });
-      else if (input === `${base}/accept-rest`) apply({ type: "accept-rest", decidedAt: updatedAt });
-      else if (input === `${base}/submit`) {
+      else if (input === `${base}/accept-rest-confirmed`) apply({ type: "accept-rest", decidedAt: updatedAt });
+      else if (input === `${base}/submit-confirmed`) {
         lateStale = true;
         submitted.push(body.seenStale);
         const entry = folder;

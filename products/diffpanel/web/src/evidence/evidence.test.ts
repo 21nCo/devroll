@@ -512,4 +512,202 @@ describe("evidence model edge cases", () => {
     expect(view.lines.slice(-2)).toEqual([{ kind: "meta", text: "-- " }, { kind: "add", text: "+tail" }]);
     expect([view.additions, view.removals]).toEqual([2, 1]);
   });
+
+  describe("Subject-only excerpts and mail boundaries", () => {
+    const ENVELOPE = `From ${COMMIT} Mon Sep 17 00:00:00 2001`;
+    const FILE = ["--- a/f", "+++ b/f"];
+    const EDIT = ["@@ -1 +1 @@", "-a", "+b"];
+    const EDIT_KINDS = ["meta", "meta", "hunk", "remove", "add"];
+    const meta = (count: number) => Array<string>(count).fill("meta");
+    const read = (...patch: string[]) => {
+      const view = diffView(patch.join("\n"));
+      return { kinds: view.lines.map(({ kind }) => kind), texts: view.lines.map(({ text }) => text), counts: [view.additions, view.removals] };
+    };
+
+    it("keeps an envelope-like line in the message from splitting the excerpt", () => {
+      const patch = ["Subject: sample", "", "- bullet", ENVELOPE, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(4), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("still splits a Subject-prefixed first message from the real mail after it", () => {
+      const next = [ENVELOPE, "From: Sample <sample@example.test>", "Subject: next", "", "- bullet", ...FILE, ...EDIT];
+      const view = read("Subject: sample", "", ...FILE, ...EDIT, "", ...next);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "context", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([2, 2]);
+      const cover = read("Subject: cover", "", "Intro", ...next);
+      expect(cover.texts).toEqual(["Subject: cover", "", "Intro", ...FILE, ...EDIT]);
+      expect(cover.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["a MIME header", ["MIME-Version: 1.0"]],
+      ["a folded header", ["X-Sample: one", " two", "Content-Type: text/plain"]],
+    ])("splits at a mail envelope followed by %s before From and Subject", (_name, headers) => {
+      const next = [ENVELOPE, ...headers, "From: Sample <sample@example.test>", "Subject: next", "", "- bullet", ...FILE, ...EDIT];
+      const view = read("Subject: cover", "", "Intro", ...next);
+      expect(view.texts).toEqual(["Subject: cover", "", "Intro", ...FILE, ...EDIT]);
+      expect(view.kinds).toEqual([...["context", "context", "context"], ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("keeps an envelope-like line followed by a labelled message line from splitting the excerpt", () => {
+      const patch = ["Subject: sample", "", "- bullet", ENVELOPE, "Note: quoted above", "", ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(6), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["a blank line", [""]],
+      ["prose", ["is where the old file broke.", ""]],
+      ["prose and a bullet", ["is where the old file broke:", "- bullet"]],
+      ["another quoted header", ["", "@@ -20,3 +20,3 @@", ""]],
+    ])("reads the real file headers after a quoted hunk header and %s", (_name, between) => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", ...between, ...FILE, "@@ -7 +7 @@", "-a", "+b"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(3 + between.length), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f").openLine).toBe(7);
+    });
+
+    it("keeps header-like edits that complete a hunk after an earlier header and message text", () => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", "example location", "@@ -1,2 +1,2 @@", "-a", "+b", "--- old", "+++ new", "@@ -10 +10 @@", "-c", "+d"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), "hunk", "context", "hunk", "remove", "add", "remove", "add", "hunk", "remove", "add"]);
+      expect(view.counts).toEqual([3, 3]);
+    });
+
+    it.each([
+      ["with text of its own", ["@@ -20,3 +20,3 @@", "- bullet", "more text"]],
+      ["with only a bullet", ["@@ -20,3 +20,3 @@", "- bullet", ""]],
+    ])("reads the real file headers after message text and a second quoted header %s", (_name, second) => {
+      const patch = ["Subject: sample", "", "@@ -12,3 +12,3 @@", "example location", ...second, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(7), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("keeps header-like edits that complete a hunk before the next hunk", () => {
+      const view = read("Subject: sample", "", "@@ -1,2 +1,2 @@", "", "--- old", "+++ new", "@@ -10 +10 @@", "-a", "+b");
+      expect(view.kinds).toEqual(["meta", "meta", "hunk", "context", "remove", "add", "hunk", "remove", "add"]);
+      expect(view.counts).toEqual([2, 2]);
+    });
+
+    it.each([
+      ["before header-like edits", ["@@ -1,2 +1 @@", "---", "--- old", "+++ new"], ["hunk", "remove", "remove", "add"], [2, 3]],
+      ["between context rows", ["@@ -5,3 +5,2 @@", " a", "---", " b", ...FILE], ["hunk", "context", "remove", "context", "meta", "meta"], [1, 2]],
+      ["among other edits", ["@@ -1,3 +1,2 @@", "-a", "---", "+b", "--- old", "+++ new"], ["hunk", "remove", "remove", "add", "remove", "add"], [3, 4]],
+      ["before a blank line", ["@@ -1 +0,0 @@", "---", "", ...FILE], ["hunk", "remove", "context", "meta", "meta"], [1, 2]],
+      ["before a diff line", ["@@ -1 +0,0 @@", "---", "diff -ru a/f b/f", ...FILE], ["hunk", "remove", "meta", "meta", "meta"], [1, 2]],
+      ["before a row like a file summary total", ["@@ -4,2 +4 @@", "---", " 1 file changed", ...FILE], ["hunk", "remove", "context", "meta", "meta"], [1, 2]],
+      ["before a row like a full summary total", ["@@ -4,3 +4,2 @@", "---", " 1 file changed, 1 insertion(+)", "", ...FILE], ["hunk", "remove", "context", "context", "meta", "meta"], [1, 2]],
+      ["before rows like a file summary", ["@@ -4,3 +4,2 @@", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", ...FILE], ["hunk", "remove", "context", "context", "meta", "meta"], [1, 2]],
+      ["in two hunks", ["@@ -1 +0,0 @@", "---", "@@ -5 +3,0 @@", "---", ...FILE], ["hunk", "remove", "hunk", "remove", "meta", "meta"], [1, 3]],
+    ])("counts a deleted '--' line that fits a first hunk without file headers, %s", (_name, body, kinds, counts) => {
+      const patch = ["Subject: sample", "", ...body, "@@ -10 +9 @@", "-a", "+b"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...kinds, "hunk", "remove", "add"]);
+      expect(view.counts).toEqual(counts);
+    });
+
+    it.each(["@@ -12,3 +12,3 @@", "@@ -12,6 +12,5 @@", "@@ -12,5 +12,4 @@"])("reads the mail separator and file summary after a quoted %s as message text", (quoted) => {
+      const patch = ["Subject: sample", "", quoted, "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", "", ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(8), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      " ordinary source context",
+      " create a widget",
+      " rename the field (soon)",
+    ])("counts a deleted '--' line when the row after summary-like context is the source text '%s'", (source) => {
+      const patch = [
+        "Subject: sample", "", "@@ -4,5 +4,4 @@", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", source, "",
+        ...FILE, "@@ -10 +10 @@", "-a", "+b",
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), "hunk", "remove", "context", "context", "context", "context", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 2]);
+      expect(diffView(patch.join("\n")).openLine).toBe(4);
+    });
+
+    it.each([
+      " create mode 100644 f",
+      " delete mode 100755 f",
+      " mode change 100644 => 100755 f",
+      " mode change 100644 => 100755",
+      " rename {old => new}/f (90%)",
+      " copy e => f (100%)",
+      " rewrite f (75%)",
+    ])("reads a file summary with Git's '%s' row after a quoted hunk header as message text", (summary) => {
+      const patch = [
+        "Subject: sample", "", "@@ -12,6 +12,5 @@", "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", summary, "",
+        ...FILE, ...EDIT,
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(9), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("leaves out the version footer of a Subject-only excerpt", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT];
+      const view = read(...patch, "-- ", "2.43.0", "", "");
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("does not count message bullets in a Subject-only excerpt with only metadata", () => {
+      const patch = ["Subject: sample", "", "- bullet", "similarity index 100%", "rename from old.ts", "rename to new.ts"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual(meta(6));
+      expect(view.counts).toEqual([0, 0]);
+      expect(read(...patch, "-- ", "2.43.0")).toEqual(view);
+    });
+
+    it("counts a final bare '--' in a Subject-only excerpt as a deleted line", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT, "--"];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "remove"]);
+      expect(view.counts).toEqual([1, 2]);
+    });
+
+    it("counts a final bare '--' as a deleted line when blank lines follow it", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT, "--", "", ""];
+      // The view leaves out the line feed that ends the patch.
+      const view = read(...patch, "");
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "remove", "context", "context"]);
+      expect(view.counts).toEqual([1, 2]);
+    });
+
+    it.each(["rename", "copy"])("does not carry a hunkless %s into the next mail message", (verb) => {
+      const first = ["diff --git a/original.txt b/renamed.txt", "similarity index 100%", `${verb} from original.txt`, `${verb} to renamed.txt`];
+      const second = ["--- old/actual.txt\t2026-01-01", "+++ new/actual.txt\t2026-01-02", "@@ -42 +42 @@", "-a", "+b"];
+      const patch = [
+        ENVELOPE, "Subject: [PATCH 1/2] First", "", ...first, "-- ", "2.43.0", "",
+        ENVELOPE, "Subject: [PATCH 2/2] Second", "", ...second, "-- ", "2.43.0", "",
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual([...first, ...second]);
+      expect(view.kinds).toEqual([...meta(4), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      const openLine = (path: string) => diffView(patch.join("\n"), MAX_DIFF_LINES, path).openLine;
+      expect([openLine("new/actual.txt"), openLine("renamed.txt")]).toEqual([42, 1]);
+    });
+  });
 });
