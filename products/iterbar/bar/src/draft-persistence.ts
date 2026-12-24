@@ -1,0 +1,211 @@
+import { feedbackDraftSchema, idSchema, safeParseMessage, SCHEMA_VERSION, type ActiveVariant, type FeedbackTarget } from "@iterbar/core";
+
+/** Local storage key, per origin, holding the draft tray; a bar given a project adds the project (see {@link draftsStorageKey}). */
+export const DRAFTS_STORAGE_KEY = "iterbar:drafts";
+
+/** Stored drafts older than this are dropped when they are read. */
+export const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Largest stored tray, in UTF-16 code units: a longer value is ignored, and never written. */
+export const MAX_STORED_DRAFTS_LENGTH = 4_000_000;
+
+/** The longest page address the protocol takes. */
+const MAX_PAGE_URL_LENGTH = 8192;
+
+/** Why a restored draft goes without a screenshot: it was taken at the pick, in a page that is gone. */
+export const RESTORED_SCREENSHOT_REASON = "restored after a page reload";
+
+/** The storage key for a project's drafts: one per project on an origin, like the toolbar state's. */
+export function draftsStorageKey(project: string | null): string {
+  return project ? `${DRAFTS_STORAGE_KEY}:${project}` : DRAFTS_STORAGE_KEY;
+}
+
+/** What is stored of a draft. Its screenshot, evidence events and dev-state snapshot belong to the page it was made in. */
+export interface StoredDraft {
+  readonly id: string;
+  readonly text: string;
+  readonly attemptId: string;
+  /** Whether it goes with evidence. */
+  readonly evidence: boolean;
+  readonly target: FeedbackTarget | null;
+  readonly pageUrl: string;
+  readonly activeVariants: readonly ActiveVariant[];
+}
+
+interface Entry {
+  readonly draft: StoredDraft;
+  /** When it was first stored, in ms since the epoch. */
+  readonly createdAt: number;
+}
+
+/** The origin of `address`, or `address` itself when it is not one. */
+function originOf(address: string): string {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return address;
+  }
+}
+
+/**
+ * Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. A page address
+ * that is only too long is let through: the daemon refuses that draft at Send all, but its text is the user's to keep.
+ */
+function parseEntry(value: unknown, now: number): Entry | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { id, text, attemptId, evidence, target, pageUrl, activeVariants, createdAt } = value as Record<string, unknown>;
+  if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
+  if (typeof pageUrl !== "string") return null;
+  // Checked as the comment it will be sent as, so the protocol's own limits apply.
+  const comment = safeParseMessage(feedbackDraftSchema, {
+    schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, activeVariants,
+    pageUrl: pageUrl.length > MAX_PAGE_URL_LENGTH ? originOf(pageUrl) : pageUrl,
+    screenshotUnavailableReason: RESTORED_SCREENSHOT_REASON, evidenceWindow: null,
+  }, "stored draft");
+  if (!comment.success) return null;
+  const { data } = comment;
+  return {
+    draft: {
+      id: id as string, text: data.text, attemptId, evidence, target: data.target, pageUrl, activeVariants: data.activeVariants,
+    },
+    createdAt,
+  };
+}
+
+/** The entries stored under `key`; `null` when nothing is, or nothing readable. */
+function readEntries(key: string): Entry[] | null {
+  let stored: unknown;
+  try {
+    const text = localStorage.getItem(key);
+    if (text === null) return null;
+    stored = text.length > MAX_STORED_DRAFTS_LENGTH ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(stored)) return null;
+  const now = Date.now();
+  const entries = new Map<string, Entry>();
+  for (const value of stored) {
+    const entry = parseEntry(value, now);
+    if (entry && !entries.has(entry.draft.id)) entries.set(entry.draft.id, entry);
+  }
+  return [...entries.values()];
+}
+
+/** Whether `entries` were stored; not when storage is missing, full, or they are too long. */
+function writeEntries(key: string, entries: readonly Entry[]): boolean {
+  const text = JSON.stringify(entries.map(({ draft, createdAt }) => ({ ...draft, createdAt })));
+  if (text.length > MAX_STORED_DRAFTS_LENGTH) return false;
+  try {
+    // Nothing to write, as when two tabs restore the same drafts at once.
+    if (localStorage.getItem(key) === text) return true;
+    localStorage.setItem(key, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One tab's draft tray in local storage, so it survives a reload. Other tabs on the origin share the stored list, so
+ * a save changes only what this tab changed: it keeps drafts this tab does not know, and does not bring back one
+ * another tab has sent or removed.
+ */
+export class DraftStore {
+  readonly project: string | null;
+  readonly #key: string;
+  /** This tab's drafts that are (or were) stored, by id, each as it was then. */
+  #known = new Map<string, { readonly json: string; readonly createdAt: number }>();
+
+  constructor(project: string | null) {
+    this.project = project;
+    this.#key = draftsStorageKey(project);
+  }
+
+  /** The stored drafts in tray order, at most `limit`; any others stay stored. */
+  load(limit: number): StoredDraft[] {
+    const entries = (readEntries(this.#key) ?? []).slice(0, Math.max(0, limit));
+    for (const entry of entries) this.#remember(entry);
+    return entries.map((entry) => entry.draft);
+  }
+
+  /**
+   * `drafts`, the tab's tray, brought up to date with what another tab did to the ones both hold: without those it sent
+   * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does one that is
+   * only too old to be restored again, and the whole tray when nothing can be read (the page's storage was cleared).
+   */
+  sync(drafts: readonly StoredDraft[]): StoredDraft[] {
+    const stored = readEntries(this.#key);
+    if (stored === null) return [...drafts];
+    const current = new Map(stored.map((entry) => [entry.draft.id, entry]));
+    return drafts.flatMap((draft) => {
+      const known = this.#known.get(draft.id);
+      if (known?.json !== JSON.stringify(draft)) return [draft];
+      const entry = current.get(draft.id);
+      if (!entry) return Date.now() - known.createdAt > MAX_DRAFT_AGE_MS ? [draft] : [];
+      this.#remember(entry);
+      return [entry.draft];
+    });
+  }
+
+  /**
+   * The stored versions of the `drafts` whose text changed on both sides: here, in a way that could not be stored, and
+   * since then in another tab. They count as known from now on, so the caller has to keep its own text of them elsewhere.
+   */
+  takeConflicts(drafts: readonly StoredDraft[]): StoredDraft[] {
+    const stored = new Map((readEntries(this.#key) ?? []).map((entry) => [entry.draft.id, entry]));
+    return drafts.flatMap((draft) => {
+      const [known, entry] = [this.#known.get(draft.id), stored.get(draft.id)];
+      if (!known || !entry) return [];
+      const before = (JSON.parse(known.json) as StoredDraft).text;
+      if ([before, draft.text].includes(entry.draft.text) || draft.text === before) return [];
+      this.#remember(entry);
+      return [entry.draft];
+    });
+  }
+
+  #remember({ draft, createdAt }: Entry): void {
+    this.#known.set(draft.id, { json: JSON.stringify(draft), createdAt });
+  }
+
+  /** Whether a `storage` event is about this tray. */
+  concerns(event: StorageEvent): boolean {
+    return event.key === this.#key;
+  }
+
+  /** Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. Whether all of it was stored. */
+  save(drafts: readonly StoredDraft[]): boolean {
+    const stored = readEntries(this.#key);
+    if (stored === null && drafts.length === 0) return true;
+    const tray = new Map(drafts.map((draft) => [draft.id, draft]));
+    const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
+    // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
+    const kept = (stored ?? []).filter(({ draft }) => tray.has(draft.id) || changed(draft));
+    const keptIds = new Set(kept.map(({ draft }) => draft.id));
+    const now = Date.now();
+    const next = [
+      ...kept.map((entry) => {
+        const draft = tray.get(entry.draft.id);
+        return draft && changed(draft) ? { draft, createdAt: entry.createdAt } : entry;
+      }),
+      // An unchanged draft that was stored and no longer is left through another tab. With no stored list at all, the
+      // page's storage was cleared, and the tray is stored again.
+      ...drafts.filter((draft) => !keptIds.has(draft.id) && (stored === null || changed(draft))).map((draft) => ({ draft, createdAt: now })),
+    ];
+    if (writeEntries(this.#key, next)) {
+      const times = new Map(next.map((entry) => [entry.draft.id, entry.createdAt]));
+      const before = this.#known;
+      this.#known = new Map();
+      for (const draft of drafts) {
+        const createdAt = times.get(draft.id) ?? before.get(draft.id)?.createdAt ?? now;
+        // One the protocol refuses is not read back, which must not look as if another tab had removed it.
+        if (parseEntry({ ...draft, createdAt }, createdAt)) this.#remember({ draft, createdAt });
+      }
+      return true;
+    }
+    // No room for what is new: the drafts that left the tray still go, which only makes the list shorter.
+    if (stored !== null) writeEntries(this.#key, kept);
+    return false;
+  }
+}
