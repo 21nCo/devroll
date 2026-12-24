@@ -19,8 +19,10 @@
   const share = $derived(storedWidth ? Math.min(100, (storedWidth * 100) / diff.width) : 100);
 
   function measure() {
-    const { naturalWidth, naturalHeight, clientWidth, clientHeight } = image;
-    const swapped = clientWidth > 0 && clientHeight > 0 && naturalWidth > naturalHeight !== clientWidth > clientHeight;
+    const { naturalWidth, naturalHeight } = image;
+    // The unrounded box, because a nearly square image can round to equal sides. Equal sides never count as swapped.
+    const { width, height } = image.getBoundingClientRect();
+    const swapped = (naturalWidth - naturalHeight) * (width - height) < 0;
     storedWidth = swapped ? naturalHeight : naturalWidth;
   }
 

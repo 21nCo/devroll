@@ -94,16 +94,21 @@ describe("Side by side", () => {
     // jsdom applies no EXIF orientation, so the rule is read from the source and the sizes Chromium reports are set.
     expect(frameSource).toMatch(/\.shot \{[^}]*image-orientation: none;/);
     render(SideBySide, { pair: pair() });
-    const load = async (name: string, sizes: Record<string, number>) => {
+    const load = async (name: string, natural: [number, number], drawn: [number, number]) => {
       const image = screen.getByRole<HTMLImageElement>("img", { name });
-      for (const [key, value] of Object.entries(sizes)) Object.defineProperty(image, key, { value });
+      Object.defineProperty(image, "naturalWidth", { value: natural[0], configurable: true });
+      Object.defineProperty(image, "naturalHeight", { value: natural[1], configurable: true });
+      image.getBoundingClientRect = () => ({ width: drawn[0], height: drawn[1] }) as DOMRect;
       await fireEvent.load(image);
       return image.style.width;
     };
     // Both files store 150 x 100 pixels; only the first one's reported size has the sides swapped.
-    const drawn = { clientWidth: 300, clientHeight: 200 };
-    expect(await load("Sample page, before", { naturalWidth: 100, naturalHeight: 150, ...drawn })).toBe("75%");
-    expect(await load("Sample page, after", { naturalWidth: 150, naturalHeight: 100, ...drawn })).toBe("75%");
+    expect(await load("Sample page, before", [100, 150], [300, 200])).toBe("75%");
+    expect(await load("Sample page, after", [150, 100], [300, 200])).toBe("75%");
+    // A nearly square image, stored as 101 x 100: drawn with sides that round to the same number, then with equal sides.
+    expect(await load("Sample page, before", [101, 100], [30, 29.7])).toBe("50.5%");
+    expect(await load("Sample page, before", [100, 101], [30, 29.7])).toBe("50.5%");
+    expect(await load("Sample page, after", [101, 100], [30, 30])).toBe("50.5%");
   });
 
   it("marks nothing under the threshold, and follows a block's own threshold", async () => {
