@@ -3,6 +3,9 @@ import { feedbackDraftSchema, idSchema, safeParseMessage, SCHEMA_VERSION, type A
 /** Local storage key, per origin, holding the draft tray; a bar given a project adds the project (see {@link draftsStorageKey}). */
 export const DRAFTS_STORAGE_KEY = "iterbar:drafts";
 
+/** Session storage key, per tab and origin, holding the comment the composer has open; with a project, it is added as for drafts. */
+export const COMPOSER_STORAGE_KEY = "iterbar:composer";
+
 /** Stored drafts older than this are dropped when they are read. */
 export const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -30,6 +33,8 @@ export interface StoredDraft {
   readonly target: FeedbackTarget | null;
   readonly pageUrl: string;
   readonly activeVariants: readonly ActiveVariant[];
+  /** A composer's comment that was being sent, with no answer yet. */
+  readonly sending?: true;
 }
 
 interface Entry {
@@ -53,7 +58,7 @@ function originOf(address: string): string {
  */
 function parseEntry(value: unknown, now: number): Entry | null {
   if (typeof value !== "object" || value === null) return null;
-  const { id, text, attemptId, evidence, target, pageUrl, activeVariants, createdAt } = value as Record<string, unknown>;
+  const { id, text, attemptId, evidence, target, pageUrl, activeVariants, sending, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
   if (typeof pageUrl !== "string") return null;
@@ -68,6 +73,7 @@ function parseEntry(value: unknown, now: number): Entry | null {
   return {
     draft: {
       id: id as string, text: data.text, attemptId, evidence, target: data.target, pageUrl, activeVariants: data.activeVariants,
+      ...(sending === true ? { sending } : {}),
     },
     createdAt,
   };
@@ -245,5 +251,69 @@ export class DraftStore {
     const without = kept.map((entry) => ({ ...entry, draft: withoutRemovedEvidence(entry.draft, tray.get(entry.draft.id) ?? entry.draft) }));
     if (stored !== null && !writeEntries(this.#key, without)) writeEntries(this.#key, kept);
     return false;
+  }
+}
+
+/**
+ * The comment one tab has open in its composer, so it survives a reload. It is in session storage, so no other tab can
+ * change or remove it; a duplicated tab starts with a copy of its own. Frames of a tab share that storage, and have no
+ * name that survives a reload of the whole page, so a bar in a frame stores nothing.
+ *
+ * A page that Back brings out of the browser's memory may find the comment of a later page: it is not this page's to
+ * change or remove until it is loaded.
+ */
+export class ComposerStore {
+  readonly project: string | null;
+  readonly #key: string;
+  /** The attempt of the comment this page last loaded or stored; a change to a comment makes a new one. */
+  #own: string | null = null;
+
+  constructor(project: string | null) {
+    this.project = project;
+    this.#key = project ? `${COMPOSER_STORAGE_KEY}:${project}` : COMPOSER_STORAGE_KEY;
+  }
+
+  load(): StoredDraft | null {
+    const stored = this.#read() ?? null;
+    this.#own = stored?.attemptId ?? null;
+    return stored;
+  }
+
+  /** Whether a later page of the tab changed or removed what this one stored. */
+  get changedLater(): boolean {
+    const stored = this.#read();
+    // One that is there but cannot be used, as when it is too old, was not removed.
+    if (stored === undefined || (stored === null && sessionStorage.getItem(this.#key) !== null)) return false;
+    return (stored?.attemptId ?? null) !== this.#own;
+  }
+
+  /** Stores what the composer holds; `null` once it is sent, moved to the tray or cancelled. Whether it could be stored. */
+  save(comment: Omit<StoredDraft, "id"> | null): boolean {
+    const stored = this.#read();
+    if (stored === undefined || (stored && stored.attemptId !== this.#own)) return false;
+    try {
+      if (comment === null) sessionStorage.removeItem(this.#key);
+      else sessionStorage.setItem(this.#key, JSON.stringify({ id: "composer", ...comment, createdAt: Date.now() }));
+    } catch {
+      return false;
+    }
+    this.#own = comment?.attemptId ?? null;
+    return true;
+  }
+
+  /** What is stored; `null` for none, `undefined` when that cannot be told. */
+  #read(): StoredDraft | null | undefined {
+    if (window.parent !== window) return undefined;
+    let value: string | null;
+    try {
+      value = sessionStorage.getItem(this.#key);
+    } catch {
+      return undefined;
+    }
+    try {
+      return parseEntry(JSON.parse(value ?? "null"), Date.now())?.draft ?? null;
+    } catch {
+      return null;
+    }
   }
 }

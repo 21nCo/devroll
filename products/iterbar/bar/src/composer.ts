@@ -10,6 +10,8 @@ export interface ComposerOptions {
   readonly onSend: (text: string) => void;
   /** Add draft was pressed (or Ctrl/Cmd+Enter) with non-blank text: the comment joins the draft tray. */
   readonly onDraft: (text: string) => void;
+  /** The user changed the text or the evidence option. */
+  readonly onChange: () => void;
   /** Cancel was pressed: the pick is dropped (and a send not yet posted is withdrawn), comment mode stays on. */
   readonly onCancel: () => void;
   /** How many evidence events the last 30 seconds hold, for the evidence option's count. */
@@ -46,7 +48,11 @@ export class Composer {
   }, "Add draft");
   readonly #cancel = h("button", { type: "button", "data-role": "composer-cancel" }, "Cancel");
   readonly #error = h("p", { class: "composer-error", role: "alert", "data-role": "composer-error", hidden: true });
+  /** Shown for a comment restored after a reload whose element is not on the page. */
+  readonly #missing = h("p", { class: "draft-missing", "data-role": "composer-missing", hidden: true }, "Element not found on this page");
   #busy = false;
+  /** The comment was sent before without arriving, as far as the bar knows: Send says Retry. */
+  #retry = false;
 
   constructor(options: ComposerOptions) {
     this.#options = options;
@@ -56,10 +62,14 @@ export class Composer {
       popover: "manual", hidden: true,
     },
     h("label", { class: "section-title", for: "iterbar-composer-text" }, "Comment"),
-    this.#target, this.#text, this.evidence.element, this.#error,
+    this.#target, this.#missing, this.#text, this.evidence.element, this.#error,
     h("p", { class: "composer-hint muted", id: "iterbar-composer-hint" }, "⌘/Ctrl+Enter adds a draft · ⌘/Ctrl+Shift+Enter sends now"),
     h("div", { class: "composer-actions" }, this.#cancel, h("span", { class: "spacer" }), this.#send, this.#draft));
-    this.#text.addEventListener("input", () => this.#renderButtons());
+    this.#text.addEventListener("input", () => {
+      this.#renderButtons();
+      this.#options.onChange();
+    });
+    this.evidence.element.addEventListener("change", () => this.#options.onChange());
     this.#text.addEventListener("keydown", (event) => {
       if (!isSubmitKey(event)) return;
       event.preventDefault();
@@ -72,6 +82,29 @@ export class Composer {
 
   get open(): boolean {
     return !this.element.hidden;
+  }
+
+  get text(): string {
+    return this.#text.value;
+  }
+
+  /** Whether the picked element is not on the page (a comment restored after a reload). */
+  set elementMissing(missing: boolean) {
+    this.#missing.hidden = !missing;
+  }
+
+  /** Whether Send says Retry: the comment was sent before, and is not known to have arrived. */
+  set retry(retry: boolean) {
+    this.#retry = retry;
+    this.#renderSend();
+  }
+
+  /** Puts back what the composer held before a reload, with the cursor at the end of the text. */
+  restore(text: string, evidence: boolean): void {
+    this.#text.value = text;
+    this.#text.setSelectionRange(text.length, text.length);
+    this.evidence.attached = evidence;
+    this.#renderButtons();
   }
 
   /** Shows the composer for the element `label` names, keeping any text already typed, and focuses it. */
@@ -87,6 +120,8 @@ export class Composer {
       }
     }
     this.#error.hidden = true;
+    this.elementMissing = false;
+    this.retry = false;
     this.evidence.start();
     this.#renderButtons();
     this.#text.focus();
@@ -105,6 +140,8 @@ export class Composer {
     this.#text.value = "";
     this.#error.textContent = "";
     this.#error.hidden = true;
+    this.elementMissing = false;
+    this.retry = false;
     this.setBusy(false);
     this.evidence.reset();
   }
@@ -116,7 +153,7 @@ export class Composer {
   setBusy(busy: boolean, cancellable = true): void {
     this.#busy = busy;
     this.#text.readOnly = busy;
-    this.#send.textContent = busy ? "Sending…" : "Send";
+    this.#renderSend();
     this.#cancel.disabled = busy && !cancellable;
     this.evidence.setBusy(busy);
     this.#renderButtons();
@@ -125,6 +162,11 @@ export class Composer {
   showError(message: string): void {
     this.#error.textContent = message;
     this.#error.hidden = false;
+  }
+
+  #renderSend(): void {
+    const idle = this.#retry ? "Retry" : "Send";
+    this.#send.textContent = this.#busy ? "Sending…" : idle;
   }
 
   #renderButtons(): void {

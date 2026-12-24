@@ -145,7 +145,12 @@ export class ElementPicker {
 
   /** Forgets the picked element; hovering and picking carry on. */
   clearPick(): void {
-    this.#picked = null;
+    this.showPicked(null);
+  }
+
+  /** Outlines `element` as the picked one while picking is on, without a click on it (a pick restored after a reload). */
+  showPicked(element: Element | null): void {
+    this.#picked = element;
     this.#layout();
   }
 
