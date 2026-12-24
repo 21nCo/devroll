@@ -1,0 +1,67 @@
+import type { Evidence } from "../../model";
+
+// Pure helpers behind the compare modes: each mode draws one before/after pair and its stored diff, and keeps no state.
+
+export type ScreenshotsEvidence = Extract<Evidence, { type: "screenshots" }>;
+
+/** What `GET /api/assets/diff.json` answers, as far as the compare modes read it. Boxes are in pixels of the canvas. */
+export interface PairDiff {
+  /** The canvas both images were compared on, from their top left corners: as wide and as high as the larger of them. */
+  width: number;
+  height: number;
+  changedPixels: number;
+  totalPixels: number;
+  areas: readonly { x: number; y: number; width: number; height: number }[];
+}
+
+export interface ScreenshotPair {
+  /** What the pair shows, for the images' text alternatives. */
+  label: string;
+  /** Image addresses. The mask is the size of the canvas, with only the changed pixels filled in. */
+  before: string;
+  after: string;
+  mask: string;
+  diff: PairDiff;
+}
+
+/** The pair as `diffpanel serve` hands it out: two library refs and their stored diff. */
+export function libraryPair(label: string, before: string, after: string, diff: PairDiff): ScreenshotPair {
+  return {
+    label,
+    before: `/api/assets/${encodeURIComponent(before)}`,
+    after: `/api/assets/${encodeURIComponent(after)}`,
+    mask: `/api/assets/diff?${new URLSearchParams({ before, after })}`,
+    diff,
+  };
+}
+
+/** Percent of pixels that must change before a pair counts as changed, unless its block sets `threshold`. */
+export const DEFAULT_THRESHOLD = 0.05;
+
+/** Whether enough pixels changed. A pair without a changed pixel never counts, also with a threshold of 0. */
+export function isChanged(diff: PairDiff, threshold: ScreenshotsEvidence["threshold"] = DEFAULT_THRESHOLD): boolean {
+  return diff.changedPixels > 0 && changedPercent(diff) >= threshold;
+}
+
+/** "3.2% of pixels changed · 2 areas", or "No visible change" under the threshold. */
+export function compareSummary(diff: PairDiff, threshold?: ScreenshotsEvidence["threshold"]): string {
+  if (!isChanged(diff, threshold)) return "No visible change";
+  const count = diff.areas.length;
+  return `${percentText(changedPercent(diff))} of pixels changed · ${count} ${count === 1 ? "area" : "areas"}`;
+}
+
+/** One SVG path with a box around each changed area, so a pair with thousands of areas is still one element. */
+export function areaBoxes(diff: PairDiff): string {
+  return diff.areas.map(({ x, y, width, height }) => `M${x} ${y}h${width}v${height}h${-width}z`).join("");
+}
+
+function changedPercent({ changedPixels, totalPixels }: PairDiff): number {
+  return (changedPixels * 100) / totalPixels;
+}
+
+/** Two decimals under 1%, else one. Rounding never turns some change into 0% or a partial change into 100%. */
+function percentText(percent: number): string {
+  if (percent < 0.01) return "<0.01%";
+  if (percent < 1) return `${Number(percent.toFixed(2))}%`;
+  return `${percent < 100 ? Math.min(99.9, Number(percent.toFixed(1))) : 100}%`;
+}

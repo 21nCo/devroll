@@ -1,0 +1,23 @@
+<script lang="ts">
+  import CompareBar from "./CompareBar.svelte";
+  import CompareFrame from "./CompareFrame.svelte";
+  import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
+
+  let { pair, threshold }: { pair: ScreenshotPair; threshold?: ScreenshotsEvidence["threshold"] } = $props();
+  const changed = $derived(isChanged(pair.diff, threshold));
+</script>
+
+<div class="compare" data-compare="diff">
+  <CompareBar diff={pair.diff} {threshold} />
+  <CompareFrame
+    src={pair.after}
+    alt={changed ? `${pair.label}, after, with the changes highlighted` : `${pair.label}, after`}
+    diff={pair.diff}
+    mask={changed ? pair.mask : undefined}
+    boxes={changed}
+  />
+</div>
+
+<style>
+  .compare { display: grid; gap: 8px; min-width: 0; }
+</style>
