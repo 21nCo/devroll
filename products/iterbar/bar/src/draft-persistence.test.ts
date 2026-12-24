@@ -478,8 +478,8 @@ describe("the bar's tray", () => {
   });
 
   /** A bar whose one draft was edited to "Edited here" while storage had no room for it. */
-  function mountWithUnstoredEdit(): IterbarBarElement {
-    seed(stored("save", { evidence: true }));
+  function mountWithUnstoredEdit(...others: StoredDraft[]): IterbarBarElement {
+    seed(stored("save", { evidence: true }), ...others);
     const bar = mount();
     bar.evidence = true;
     startEdit(bar, "Edited here");
@@ -488,7 +488,7 @@ describe("the bar's tray", () => {
     });
     click(bar, "[data-role=draft-save]");
     full.mockRestore();
-    expect(entries().map((entry) => entry.text)).toEqual(["Fake text of save"]);
+    expect(entries()[0]!.text).toBe("Fake text of save");
     return bar;
   }
 
@@ -513,6 +513,50 @@ describe("the bar's tray", () => {
     expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
     expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
     expect(new Set(entries().map((entry) => entry.attemptId)).size).toBe(2);
+  });
+
+  describe("when this tab saves before it is told of another tab's edit", () => {
+    /** Another tab edits the draft; its storage event has not arrived here yet. */
+    const editElsewhere = () => {
+      const other = new DraftStore(PROJECT);
+      other.save(other.load(100).map((draft) => (draft.id === "save" ? { ...draft, text: "Edited elsewhere", attemptId: "attempt-elsewhere" } : draft)));
+    };
+    const tell = () => window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    const storedTexts = () => entries().map((entry) => entry.text);
+
+    it("keeps that edit, and an edit here that had no room, when a different draft is removed", () => {
+      const bar = mountWithUnstoredEdit(stored("lead"));
+      editElsewhere();
+      all(bar, "[data-role=draft-remove]")[1]!.click();
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      expect(texts(bar)).toEqual(["Edited here"]);
+      tell();
+      expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
+      expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+    });
+
+    it("keeps that edit when the draft's evidence is removed here, and the evidence stays removed", () => {
+      seed(stored("save", { evidence: true }));
+      const bar = mountIterbarBar({ project: PROJECT, evidence: true });
+      editElsewhere();
+      click(bar, "[data-role=draft-evidence-remove]");
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      tell();
+      expect(texts(bar)).toEqual(["Edited elsewhere"]);
+      expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }]);
+      expect(entries()[0]!.attemptId).not.toBe("attempt-elsewhere");
+    });
+  });
+
+  it("keeps the text a project already has for a draft that moves to it with another", () => {
+    seed(stored("save", { text: "Edited here" }));
+    new DraftStore("/fake/other").save([stored("save", { text: "Edited elsewhere" })]);
+    const bar = mount();
+    bar.project = "/fake/other";
+    const moved = () => new DraftStore("/fake/other").load(100).map((draft) => draft.text);
+    expect(moved()).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(storedIds()).toEqual([]);
   });
 
   it("sends the later drafts of a batch as another tab left them", async () => {

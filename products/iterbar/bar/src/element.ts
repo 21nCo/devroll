@@ -1397,15 +1397,16 @@ export class IterbarBarElement extends ElementBase {
         this.#takeOver(draft, now);
       }
     }
-    // The other tab's changes are stored already; only a kept text is new.
-    if (edit || conflicts.size > 0) this.#saveDrafts();
+    // Writes only what is new: a kept text, or evidence that stays removed.
+    this.#saveDrafts();
     this.#renderDrafts(true);
   }
 
   /** `draft` as another tab stored it. */
   #takeOver(draft: Draft, now: StoredDraft): void {
+    // This tab's attempt with another text is a new one.
+    draft.attemptId = now.text !== draft.text && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
     draft.text = now.text;
-    draft.attemptId = now.attemptId;
     draft.evidence = now.evidence && this.#evidence;
   }
 
@@ -1436,7 +1437,7 @@ export class IterbarBarElement extends ElementBase {
     const store = new DraftStore(this.#project);
     this.#draftStore = store;
     const held = new Set(this.#drafts.map((draft) => draft.id));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length).filter((stored) => !held.has(stored.id)).map((stored): Draft => ({
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
       attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
@@ -1456,6 +1457,8 @@ export class IterbarBarElement extends ElementBase {
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
     this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
+    // The project may hold another text of a draft moved to it.
+    this.#syncDrafts();
     this.#saveDrafts();
     if (restored.length > 0) this.#renderDrafts();
   }
