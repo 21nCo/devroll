@@ -239,6 +239,53 @@ describe("the bar's tray", () => {
     await release();
   });
 
+  it("stores both texts of a draft when the page closes before an edit that another tab overtook is stored", async () => {
+    seed(stored("save"), stored("lead"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    otherTab(([draft, ...rest]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }, ...rest]);
+    leavePage();
+    const both = ["Edited elsewhere", "Fake text of lead", "Edited here"];
+    expect(storedTexts()).toEqual(both);
+    await release();
+    expect(storedTexts()).toEqual(both);
+
+    // The page came back after all: the tray settles it, and the edit is stored once.
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    await locks.idle();
+    expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here", "Fake text of lead"]);
+    expect([...storedTexts()].sort()).toEqual([...both].sort());
+  });
+
+  it.each([
+    ["the page closes after the turn, before the bar is told", (bar: IterbarBarElement) => void bar, leavePage],
+    ["the bar was removed before the turn", (bar: IterbarBarElement) => bar.remove(), () => {}],
+  ])("stores both texts of a draft when %s", async (_name, before, after) => {
+    seed(stored("save"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
+    before(bar);
+    await release();
+    after();
+    expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+  });
+
+  it("stops listening for the page to close once a removed bar has stored its tray", async () => {
+    const bar = await mounted();
+    const release = await locks.hold();
+    add(bar, "save", "Added before the bar went");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const stopped = () => remove.mock.calls.filter(([type]) => type === "pagehide").length;
+    bar.remove();
+    expect(stopped()).toBe(0);
+    await release();
+    expect(storedTexts()).toEqual(["Added before the bar went"]);
+    expect(stopped()).toBe(1);
+  });
+
   it("sends a draft while the stored ones still wait to be restored", async () => {
     seed(stored("lead"));
     const release = await locks.hold();
@@ -270,6 +317,35 @@ describe("the bar's tray", () => {
     await release();
     expect(bar.draftCount).toBe(0);
     expect(entries()).toEqual([]);
+  });
+
+  it.each([
+    ["not bring back a removed draft from the same text", "Fake text of save", []],
+    ["keep another text of a removed draft", "Edited in the other project", ["Edited in the other project"]],
+  ])("a project the bar waits to change to does %s", async (_name, text, left) => {
+    seed(stored("save"));
+    new DraftStore("/fake/other").save([stored("save", { text })]);
+    const bar = await mounted();
+    const release = await locks.hold();
+    bar.project = "/fake/other";
+    click(bar, "[data-role=draft-remove]");
+    await release();
+    expect(texts(bar)).toEqual(left);
+    expect(new DraftStore("/fake/other").load(9).map((draft) => draft.text)).toEqual(left);
+    expect(entries()).toEqual([]);
+  });
+
+  it("takes along the drafts of a project it passes through while it waits", async () => {
+    seed(stored("save"));
+    new DraftStore("/fake/other").save([stored("lead")]);
+    const bar = await mounted();
+    const release = await locks.hold();
+    bar.project = "/fake/other";
+    bar.project = PROJECT;
+    await release();
+    expect(texts(bar)).toEqual(["Fake text of lead", "Fake text of save"]);
+    expect(storedTexts()).toEqual(["Fake text of lead", "Fake text of save"]);
+    expect(new DraftStore("/fake/other").load(9)).toEqual([]);
   });
 
   it("does not bring back a draft removed while the bar waits to undo a project change there was no room for", async () => {

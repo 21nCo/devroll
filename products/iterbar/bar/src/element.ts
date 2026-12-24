@@ -444,6 +444,14 @@ export class IterbarBarElement extends ElementBase {
   #ready = false;
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
   #movingFrom: DraftStore[] = [];
+  /** The projects the bar was given whose stored drafts are not in the tray yet, in order. */
+  readonly #moves: {
+    readonly project: string | null;
+    /** The text, by id, of each draft that was in the tray then. */
+    readonly held: ReadonlyMap<string, string>;
+    /** The ones of `held` that were removed or sent here since. */
+    readonly removed: Map<string, string>;
+  }[] = [];
   /** What waits for this tab's turn to read and write the stored trays, in the order it was asked for. */
   readonly #waitingWork = new Set<() => void>();
   /** Work on the stored trays is running, so what it calls belongs to the same turn. */
@@ -921,7 +929,7 @@ export class IterbarBarElement extends ElementBase {
     this.#threads.flushDeletes();
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
-    // A save still waiting is written if the page closes first, also without the bar.
+    // A save still waiting is written if the page closes first, also without the bar; #runWaiting removes the listener then.
     if (this.#waitingWork.size === 0) window.removeEventListener("pagehide", this.#onPageHide);
     window.removeEventListener("pageshow", this.#onPageShow);
     window.removeEventListener("storage", this.#onStorage);
@@ -955,6 +963,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #onPageHide = (): void => {
     this.#threads.flushDeletes();
     for (const work of this.#waitingWork) this.#runWaiting(work);
+    this.#keepConflicts();
   };
 
   /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
@@ -1516,6 +1525,11 @@ export class IterbarBarElement extends ElementBase {
       work();
     } finally {
       this.#hasTurn = false;
+      if (!this.isConnected && this.#waitingWork.size === 0) {
+        window.removeEventListener("pagehide", this.#onPageHide);
+        // A removed bar is not told of other tabs' changes any more.
+        this.#keepConflicts();
+      }
     }
   }
 
@@ -1531,6 +1545,12 @@ export class IterbarBarElement extends ElementBase {
     for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
     if (saved) this.#movingFrom = [];
   };
+
+  /** Stores the texts typed here that another tab's stand in the way of: there may be no later moment to settle it. */
+  #keepConflicts(): void {
+    const drafts = this.#storedDrafts();
+    for (const store of [this.#draftStore, ...this.#movingFrom]) store?.keepConflicts(drafts);
+  }
 
   readonly #onStorage = (event: StorageEvent): void => {
     if (this.#draftStore?.concerns(event)) this.#syncDrafts();
@@ -1602,20 +1622,27 @@ export class IterbarBarElement extends ElementBase {
    * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
    */
   #restoreDrafts(): void {
+    this.#moves.push({ project: this.#project, held: new Map(this.#drafts.map(({ id, text }) => [id, text])), removed: new Map() });
     this.#inTurn(this.#restoreTray);
   }
 
   readonly #restoreTray = (): void => {
     // A removal asked for after this must not find its draft loaded again.
     if (this.#waitingWork.delete(this.#storeTray)) this.#storeTray();
+    // One after the other, so the drafts of a project the bar only passed through come along too.
+    for (let move = this.#moves.shift(); move; move = this.#moves.shift()) this.#moveTray(move.project, move.removed);
+  };
+
+  /** Moves the tray to the project `target`, and adds its stored drafts, except the `removed` ones. */
+  #moveTray(target: string | null, removed: ReadonlyMap<string, string>): void {
     const previous = this.#draftStore;
-    if (previous && previous.project === this.#project) return;
+    if (previous && previous.project === target) return;
     // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
     this.#syncDrafts();
-    const store = this.#movingFrom.find(({ project }) => project === this.#project) ?? new DraftStore(this.#project);
+    const store = this.#movingFrom.find(({ project }) => project === target) ?? new DraftStore(target);
     this.#draftStore = store;
     const held = new Set(this.#drafts.map((draft) => draft.id));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held, removed).map((stored): Draft => ({
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
       attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
@@ -1625,17 +1652,26 @@ export class IterbarBarElement extends ElementBase {
     }));
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
-    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
+    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== target);
     // The project may hold another text of a draft moved to it.
     this.#syncDrafts();
     this.#saveDrafts();
     // The user may be in the panel already, when the turn came late.
     if (restored.length > 0) this.#renderDrafts(true);
-  };
+  }
+
+  /** `id` was removed or sent here: a project the tray has yet to move to must not bring it back. */
+  #leftTray(id: string): void {
+    for (const { held, removed } of this.#moves) {
+      const text = held.get(id);
+      if (text !== undefined) removed.set(id, text);
+    }
+  }
 
   /** `draft` was sent: it leaves the tray and storage. */
   #draftSent(draft: Draft): void {
     this.#drafts = this.#drafts.filter((each) => each !== draft);
+    this.#leftTray(draft.id);
     this.#saveDrafts();
   }
 
@@ -1661,6 +1697,7 @@ export class IterbarBarElement extends ElementBase {
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
     this.#withdrawDraft(this.#drafts[index]!);
+    this.#leftTray(id);
     this.#saveDrafts();
     this.#picker.mark(null);
     this.#renderDrafts();
