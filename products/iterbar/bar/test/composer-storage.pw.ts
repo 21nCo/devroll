@@ -1,6 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import type { Page } from "@playwright/test";
 import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
-import { expect, inBar, mountBar, test } from "./support/fixtures.js";
+import { expect, inBar, mountBar, PAGE_HTML, test } from "./support/fixtures.js";
 
 // Where the composer's comment is kept: in the tab, so a copy of the tab has its own, and a frame in it keeps none.
 
@@ -116,3 +118,20 @@ for (const state of ["full", "blocked"] as const) {
     expect(daemon.posts.map((post) => post.draft.text)).toEqual(["Sent without room"]);
   });
 }
+
+test("a comment on a file page, which is never stored, stays after a project change and Back", async ({ page, fixtureServer }, testInfo) => {
+  const file = testInfo.outputPath("page.html");
+  const script = await (await fetch(`${fixtureServer.origin}/fixture.js`)).text();
+  await writeFile(file, PAGE_HTML.replace(/<script.*<\/script>/u, ""));
+  await page.goto(pathToFileURL(file).href);
+  await page.addScriptTag({ content: script, type: "module" });
+  await page.waitForFunction(() => window.fixture !== undefined);
+  await mountBar(page, { project: PROJECT });
+  await write(page, "Typed on a file page");
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement & { project: string }>("iterbar-bar")!.project = "/fake/other";
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect(text(page)).toBeVisible();
+  await expect(text(page)).toHaveValue("Typed on a file page");
+});
