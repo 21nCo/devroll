@@ -4,10 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue tests each pull request on top of the ones ahead of it. Without this, nothing in the queue ever lands.
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
 
+# Every queue entry has its own ref, so two entries never cancel each other.
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

@@ -101,7 +101,7 @@
 
   {#if mode === "app"}
     <footer class="xs muted">
-      <span class="row"><Icon name="info" size={13} /> No decision needed.{#if receiptControls?.receipt?.readAt} Marked read.{/if}</span>
+      <span class="row"><Icon name="info" size={13} /> No decision needed.{#if receiptControls?.receipt?.readAt}{" "}Marked read.{/if}</span>
       <span class="actions">
       {#if onexport}
         <button type="button" class="btn sm ghost" title="Save this report as a self-contained HTML file and its JSON source" onclick={(event) => onexport(event.currentTarget)}><Icon name="send" size={13} /> Export this report</button>
