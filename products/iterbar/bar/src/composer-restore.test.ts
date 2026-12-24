@@ -13,7 +13,13 @@ const comment = (overrides: Partial<StoredDraft> = {}): Omit<StoredDraft, "id"> 
   text: "Fake comment", attemptId: "attempt-fake", evidence: false, pageUrl: "http://localhost:3000/", activeVariants: [],
   target: { selector: "#save", textExcerpt: "Save", boundingBox: { x: 0, y: 0, width: 1, height: 1 }, sourceLocation: null }, ...overrides,
 });
-const seed = (overrides?: Partial<StoredDraft>) => new ComposerStore(PROJECT).save(comment(overrides));
+/** Stores a comment as a page of this tab does: it knows the one stored before. */
+function store(value: Omit<StoredDraft, "id"> | null, project: string | null = PROJECT): void {
+  const page = new ComposerStore(project);
+  page.load();
+  page.save(value);
+}
+const seed = (overrides?: Partial<StoredDraft>) => store(comment(overrides));
 const kept = () => new ComposerStore(PROJECT).load();
 
 let bar: IterbarBarElement;
@@ -67,7 +73,7 @@ describe("ComposerStore", () => {
     new ComposerStore(null).save(comment({ text: "Without a project" }));
     expect(kept()).toEqual({ id: "composer", ...comment() });
     expect(new ComposerStore(null).load()?.text).toBe("Without a project");
-    new ComposerStore(PROJECT).save(null);
+    store(null);
     expect(kept()).toBeNull();
     expect(new ComposerStore(null).load()).not.toBeNull();
   });
@@ -234,7 +240,7 @@ describe("the composer after a reload", () => {
       back();
       expect(box().value).toBe("Typed on in a later page");
       expect(kept()?.text).toBe("Typed on in a later page");
-      new ComposerStore(PROJECT).save(null);
+      store(null);
       back();
       expect(open()).toBe(false);
       seed();
@@ -252,6 +258,45 @@ describe("the composer after a reload", () => {
       full.mockRestore();
       back();
       expect(box().value).toBe("Typed without room");
+    });
+
+    it("keeps both that comment and one a later page stored, which opens once it is done", async () => {
+      seed();
+      reload();
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Fake quota", "QuotaExceededError");
+      });
+      type("Typed without room");
+      full.mockRestore();
+      seed({ text: "Typed in a later page", attemptId: "attempt-later" });
+      back();
+      type("Typed without room, and on");
+      expect(kept()?.text).toBe("Typed in a later page");
+      part("cancel").click();
+      await vi.waitFor(() => expect(box().value).toBe("Typed in a later page"));
+      expect(kept()?.text).toBe("Typed in a later page");
+    });
+
+    it("keeps the comment on the screen when storage is blocked meanwhile", () => {
+      seed();
+      reload();
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("Fake refusal", "SecurityError");
+      });
+      back();
+      expect(box().value).toBe("Fake comment");
+    });
+
+    it("keeps a later page's comment stored when this one has no room to store it again", () => {
+      seed();
+      reload();
+      seed({ text: "Typed in a later page", attemptId: "attempt-later" });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Fake quota", "QuotaExceededError");
+      });
+      back();
+      expect(box().value).toBe("Typed in a later page");
+      expect(kept()?.text).toBe("Typed in a later page");
     });
   });
 

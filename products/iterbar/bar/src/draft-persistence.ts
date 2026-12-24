@@ -258,10 +258,15 @@ export class DraftStore {
  * The comment one tab has open in its composer, so it survives a reload. It is in session storage, so no other tab can
  * change or remove it; a duplicated tab starts with a copy of its own. Frames of a tab share that storage, and have no
  * name that survives a reload of the whole page, so a bar in a frame stores nothing.
+ *
+ * A page that Back brings out of the browser's memory may find the comment of a later page: it is not this page's to
+ * change or remove until it is loaded.
  */
 export class ComposerStore {
   readonly project: string | null;
   readonly #key: string;
+  /** The attempt of the comment this page last loaded or stored; a change to a comment makes a new one. */
+  #own: string | null = null;
 
   constructor(project: string | null) {
     this.project = project;
@@ -269,23 +274,44 @@ export class ComposerStore {
   }
 
   load(): StoredDraft | null {
-    if (window.parent !== window) return null;
-    try {
-      return parseEntry(JSON.parse(sessionStorage.getItem(this.#key) ?? "null"), Date.now())?.draft ?? null;
-    } catch {
-      return null;
-    }
+    const stored = this.#read() ?? null;
+    this.#own = stored?.attemptId ?? null;
+    return stored;
+  }
+
+  /** Whether a later page of the tab changed or removed what this one stored. */
+  get changedLater(): boolean {
+    const stored = this.#read();
+    return stored !== undefined && (stored?.attemptId ?? null) !== this.#own;
   }
 
   /** Stores what the composer holds; `null` once it is sent, moved to the tray or cancelled. Whether it could be stored. */
   save(comment: Omit<StoredDraft, "id"> | null): boolean {
-    if (window.parent !== window) return false;
+    const stored = this.#read();
+    if (stored === undefined || (stored && stored.attemptId !== this.#own)) return false;
     try {
       if (comment === null) sessionStorage.removeItem(this.#key);
       else sessionStorage.setItem(this.#key, JSON.stringify({ id: "composer", ...comment, createdAt: Date.now() }));
-      return true;
     } catch {
       return false;
+    }
+    this.#own = comment?.attemptId ?? null;
+    return true;
+  }
+
+  /** What is stored; `null` for none, `undefined` when that cannot be told. */
+  #read(): StoredDraft | null | undefined {
+    if (window.parent !== window) return undefined;
+    let value: string | null;
+    try {
+      value = sessionStorage.getItem(this.#key);
+    } catch {
+      return undefined;
+    }
+    try {
+      return parseEntry(JSON.parse(value ?? "null"), Date.now())?.draft ?? null;
+    } catch {
+      return null;
     }
   }
 }

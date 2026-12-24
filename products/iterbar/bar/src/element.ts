@@ -950,12 +950,10 @@ export class IterbarBarElement extends ElementBase {
 
   /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
   readonly #onPageShow = (event: PageTransitionEvent): void => {
-    if (!event.persisted || !this.#composerSaved || this.#sendingPick) return;
-    const stored = this.#composerStore?.load() ?? null;
-    const pick = this.#pick;
-    if (stored ? stored.attemptId === pick?.attemptId : this.#composer.text.trim().length === 0) return;
+    // A comment that could not be stored stays; the other one opens once it is done.
+    if (!event.persisted || !this.#composerSaved || this.#sendingPick || !this.#composerStore?.changedLater) return;
     this.#cancelPick();
-    if (stored) this.#openStored(stored);
+    this.#restoreComposer(true);
   };
 
   #layoutFrame: number | null = null;
@@ -1117,9 +1115,9 @@ export class IterbarBarElement extends ElementBase {
    * project changes moves to the new project, or stays with the earlier one until it is done (see {@link #closeComposer})
    * when the new project has a comment of its own or there is no room.
    */
-  #restoreComposer(): void {
+  #restoreComposer(again = false): void {
     const previous = this.#composerStore;
-    if (previous && previous.project === this.#project) return;
+    if (!again && previous && previous.project === this.#project) return;
     const store = new ComposerStore(this.#project);
     const stored = store.load();
     if (this.#pick) {
@@ -1127,11 +1125,8 @@ export class IterbarBarElement extends ElementBase {
       previous?.save(null);
     }
     this.#composerStore = store;
-    if (this.#pick) this.#composerSaved = true;
-    if (stored) this.#openStored(stored);
-  }
-
-  #openStored(stored: StoredDraft): void {
+    this.#composerSaved = this.#pick?.pageUrl !== null;
+    if (!stored) return;
     const evidence = stored.evidence && this.#evidence;
     const pick: Pick = {
       ...restoredPick(stored),
@@ -1205,10 +1200,10 @@ export class IterbarBarElement extends ElementBase {
   #closeComposer(): void {
     const focused = this.#root.activeElement;
     this.#composer.close();
-    this.#saveComposer();
-    if (this.#composerStore?.project !== this.#project) {
+    // Another comment may be stored: the new project's own, or a later page's that this one did not replace.
+    if (!this.#saveComposer() || this.#composerStore?.project !== this.#project) {
       queueMicrotask(() => {
-        if (this.isConnected) this.#restoreComposer();
+        if (this.isConnected && !this.#pick) this.#restoreComposer(true);
       });
     }
     this.#followComposer(false);
