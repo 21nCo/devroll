@@ -12,6 +12,7 @@ import {
 } from "@iterbar/core";
 import { removeFile, syncDirectory, temporaryPath, writeNewFile } from "../store/files.js";
 import { openFeedbackStore } from "../store/index.js";
+import { UpdateAnnouncement } from "./announcement.js";
 import { ControlPages, ControlRunLog } from "./controls.js";
 import { EventHub } from "./events.js";
 import { toHttpError } from "./http.js";
@@ -29,6 +30,11 @@ export interface StartDaemonOptions {
   readonly onError?: (error: unknown) => void;
   /** Wall clock in epoch milliseconds for the store's timestamps; defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Elapsed-time clock in milliseconds that decides when the in-memory update announcement expires; defaults to
+   * `suspendAwareElapsed`. Unlike `now`, a wall-clock step never moves it.
+   */
+  readonly elapsed?: () => number;
   /** How long a dev page gets to answer a control request; defaults to 10 seconds. */
   readonly controlTimeoutMs?: number;
 }
@@ -76,6 +82,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     assertHeld: () => store.assertHeld(),
   });
   const events = new EventHub({ onClient: (client, request) => controls.attach(client, request) });
+  const announcement = new UpdateAnnouncement({
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.elapsed ? { elapsed: options.elapsed } : {}),
+    onChange: (current) => events.publish({ schemaVersion: SCHEMA_VERSION, type: "update.announced", announcement: current }),
+  });
 
   return startOwnedLocalDaemon({
     name: "iterbar",
@@ -93,12 +104,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
     onError: options.onError,
     // Run-log writes finish before the store lock is released.
     onClose: async () => {
+      announcement.close();
       await controlRuns.close();
       await store.close();
     },
     routes: {
       match: matchRoute,
-      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns }),
+      handle: (name, context) => handleRoute(name, { ...context, store, slots, events, statusChanges, controls, controlRuns, announcement }),
     },
     upgrade: {
       readToken: (request) => tokenFromWebSocketProtocols(request.headers["sec-websocket-protocol"]),

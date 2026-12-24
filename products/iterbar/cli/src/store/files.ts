@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { link, lstat, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { link, lstat, readdir, rename, rm } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { syncDirectory, writeNewFile } from "@devroll/local-daemon";
+import { compareText } from "../compare-text.js";
 import { errnoCode } from "./errors.js";
 
 export { syncDirectory, writeNewFile };
@@ -12,6 +13,15 @@ let temporaryCounter = 0;
 export function temporaryPath(tmpDirectory: string, label: string): string {
   temporaryCounter += 1;
   return join(tmpDirectory, `${label}-${process.pid}-${temporaryCounter}-${randomBytes(6).toString("hex")}.tmp`);
+}
+
+/** Every file under `directory`, as paths relative to it, sorted by code unit. */
+export async function listFiles(directory: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) files.push(relative(directory, join(entry.parentPath, entry.name)));
+  }
+  return files.sort(compareText);
 }
 
 /** Removes a file, ignoring one that is already gone. */
