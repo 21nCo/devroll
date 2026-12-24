@@ -50,7 +50,8 @@ async function openReview(request = sampleRequest) {
     const body = JSON.parse(init.body) as { revision: number } & Record<string, unknown>;
     if (type !== "read-report") writes.push({ type, body });
     if (body.revision !== request.revision) return new Response(null, { status: 409 });
-    const operation = { type, ...body, at: AT, decidedAt: AT, submittedAt: AT } as ReviewDecisionOperation;
+    const operationType = type === "accept-rest-confirmed" ? "accept-rest" : type === "submit-confirmed" ? "submit" : type;
+    const operation = { type: operationType, ...body, at: AT, decidedAt: AT, submittedAt: AT } as ReviewDecisionOperation;
     const result = reduceReviewDecisions(request, review.decisions, operation);
     if (!result.ok) return Response.json({ error: { message: result.reason } }, { status: 409 });
     review = { ...review, decisions: result.decisions, cursor: review.cursor + 1 };
@@ -159,7 +160,7 @@ it("shows the stored comment after Submit and restores the unsaved draft after R
   expect(comment.disabled).toBe(true);
   expect(comment.value).toBe(COMMENT);
   expect(reportBlock().queryByRole("button", { name: "Clear decision" })).toBeNull();
-  expect(writes.map(({ type }) => type)).toEqual(["decide", "submit"]);
+  expect(writes.map(({ type }) => type)).toEqual(["decide", "submit-confirmed"]);
 
   await fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
   await reportBlock().findByRole("button", { name: "Save comment" });
