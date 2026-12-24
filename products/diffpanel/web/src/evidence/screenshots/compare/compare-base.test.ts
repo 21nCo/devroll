@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import Changes from "./Changes.svelte";
+import frameSource from "./CompareFrame.svelte?raw";
 import { areaBoxes, compareSummary, isChanged, libraryPair, type PairDiff } from "./pair";
 import SideBySide from "./SideBySide.svelte";
 
@@ -87,6 +88,22 @@ describe("Side by side", () => {
     await fireEvent.load(before);
     expect(before.style.width).toBe("75%");
     expect(screen.getByRole("img", { name: "Sample page, after" }).style.width).toBe("100%");
+  });
+
+  it("draws an image as its file stores it, also when the browser reports its size turned", async () => {
+    // jsdom applies no EXIF orientation, so the rule is read from the source and the sizes Chromium reports are set.
+    expect(frameSource).toMatch(/\.shot \{[^}]*image-orientation: none;/);
+    render(SideBySide, { pair: pair() });
+    const load = async (name: string, sizes: Record<string, number>) => {
+      const image = screen.getByRole<HTMLImageElement>("img", { name });
+      for (const [key, value] of Object.entries(sizes)) Object.defineProperty(image, key, { value });
+      await fireEvent.load(image);
+      return image.style.width;
+    };
+    // Both files store 150 x 100 pixels; only the first one's reported size has the sides swapped.
+    const drawn = { clientWidth: 300, clientHeight: 200 };
+    expect(await load("Sample page, before", { naturalWidth: 100, naturalHeight: 150, ...drawn })).toBe("75%");
+    expect(await load("Sample page, after", { naturalWidth: 150, naturalHeight: 100, ...drawn })).toBe("75%");
   });
 
   it("marks nothing under the threshold, and follows a block's own threshold", async () => {

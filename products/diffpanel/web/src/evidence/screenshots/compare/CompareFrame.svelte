@@ -11,13 +11,33 @@
     boxes?: boolean;
   } = $props();
 
-  // The boxes and the mask are placed on the canvas of the pair, so an image smaller than it keeps its own share.
-  let naturalWidth = $state(0);
-  const share = $derived(naturalWidth ? Math.min(100, (naturalWidth * 100) / diff.width) : 100);
+  // The boxes and the mask are placed on the canvas of the pair, so an image smaller than it keeps its own share. The
+  // canvas counts pixels as the file stores them, so the image is drawn without the turn an EXIF orientation asks for.
+  // Browsers can still report the natural size with that turn; the drawn box shows whether its sides are swapped.
+  let image: HTMLImageElement;
+  let storedWidth = $state(0);
+  const share = $derived(storedWidth ? Math.min(100, (storedWidth * 100) / diff.width) : 100);
+
+  function measure() {
+    const { naturalWidth, naturalHeight, clientWidth, clientHeight } = image;
+    const swapped = clientWidth > 0 && clientHeight > 0 && naturalWidth > naturalHeight !== clientWidth > clientHeight;
+    storedWidth = swapped ? naturalHeight : naturalWidth;
+  }
+
+  // An image that loads while it is hidden has no drawn box yet, so it is measured again once it does.
+  $effect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(image);
+    return () => observer.disconnect();
+  });
 </script>
 
 <div class="frame" style:aspect-ratio="{diff.width} / {diff.height}">
-  <img class="shot" class:back={mask !== undefined} {src} {alt} style:width="{share}%" bind:naturalWidth />
+  <img
+    class="shot" class:back={mask !== undefined} {src} {alt} style:width="{share}%"
+    bind:this={image} onload={measure}
+  />
   {#if mask !== undefined}<img class="mask" src={mask} alt="" data-mask />{/if}
   {#if boxes}
     <svg viewBox="0 0 {diff.width} {diff.height}" preserveAspectRatio="none" aria-hidden="true" data-boxes>
@@ -28,7 +48,7 @@
 
 <style>
   .frame { position: relative; min-width: 0; background: var(--dp-sunken); box-shadow: 0 0 0 1px var(--dp-border); }
-  .shot { display: block; height: auto; }
+  .shot { display: block; height: auto; image-orientation: none; }
   .back { opacity: .35; filter: grayscale(1); }
   .mask, svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   /* A box on the edge of the canvas keeps its whole line. */
