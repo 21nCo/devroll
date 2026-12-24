@@ -1083,10 +1083,10 @@ export class IterbarBarElement extends ElementBase {
     } : null, () => localId("composer"));
   }
 
-  /** The user changed the comment: after a failed send it is another one, not a retry. */
+  /** The user changed the comment: it is another one than was sent before, here or in a duplicated tab, not a retry. */
   #composerChanged(): void {
     const pick = this.#pick;
-    if (pick?.tried) {
+    if (pick) {
       pick.attemptId = localId("attempt");
       pick.tried = false;
       this.#composer.retry = false;
@@ -1477,6 +1477,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onStorage = (event: StorageEvent): void => {
     if (this.#draftStore?.concerns(event)) this.#syncDrafts();
+    if (this.#pick && this.#composerStore?.lostTo(event)) this.#saveComposer();
   };
 
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */

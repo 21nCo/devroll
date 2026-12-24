@@ -259,11 +259,14 @@ export class DraftStore {
 
 /**
  * The comment one tab has open in its composer, so it survives a reload. Tabs share local storage, so each has its own
- * entry, under an id the tab keeps in session storage: a reload brings back this tab's comment, not another one's.
+ * entry, under an id the tab keeps in session storage: a reload brings back this tab's comment, not another one's. A
+ * duplicated tab starts with the same id, so a tab that finds another text under its id takes a new one.
  */
 export class ComposerStore {
   readonly project: string | null;
   readonly #key: string;
+  /** The text this tab has stored, `null` for none; `undefined` until it has looked. */
+  #text: string | null | undefined;
 
   constructor(project: string | null) {
     this.project = project;
@@ -271,17 +274,32 @@ export class ComposerStore {
   }
 
   load(): StoredDraft | null {
-    const id = this.#tab();
-    return (id !== null && readEntries(this.#key)?.find(({ draft }) => draft.id === id)?.draft) || null;
+    const stored = this.#read();
+    this.#text = stored?.text ?? null;
+    return stored;
+  }
+
+  /** Whether a `storage` event is about this tab's comment: another tab changed or removed what is stored under its id. */
+  lostTo(event: StorageEvent): boolean {
+    return event.key === this.#key && typeof this.#text === "string" && this.#read()?.text !== this.#text;
   }
 
   /** Stores what the composer holds in place of what it held before; `null` once it is sent, moved to the tray or cancelled. */
   save(comment: Omit<StoredDraft, "id"> | null, newId: () => string): void {
     let id = this.#tab();
     if (comment === null && id === null) return;
+    const stored = this.#read();
+    if (stored && this.#text !== undefined && stored.text !== this.#text) {
+      // A duplicated tab's.
+      if (comment === null) {
+        this.#text = null;
+        return;
+      }
+      id = null;
+    }
     const others = (readEntries(this.#key) ?? []).filter(({ draft }) => draft.id !== id);
     if (comment === null) {
-      writeEntries(this.#key, others);
+      if (writeEntries(this.#key, others)) this.#text = null;
       return;
     }
     try {
@@ -290,7 +308,14 @@ export class ComposerStore {
       // Without session storage the tab could not find its comment again.
       return;
     }
-    writeEntries(this.#key, [...others.slice(1 - MAX_STORED_COMPOSERS), { draft: { id, ...comment }, createdAt: Date.now() }]);
+    if (writeEntries(this.#key, [...others.slice(1 - MAX_STORED_COMPOSERS), { draft: { id, ...comment }, createdAt: Date.now() }])) {
+      this.#text = this.#read()?.text ?? null;
+    }
+  }
+
+  #read(): StoredDraft | null {
+    const id = this.#tab();
+    return (id !== null && readEntries(this.#key)?.find(({ draft }) => draft.id === id)?.draft) || null;
   }
 
   #tab(): string | null {

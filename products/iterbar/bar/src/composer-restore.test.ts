@@ -198,4 +198,48 @@ describe("the composer after a reload", () => {
     expect(kept()).toBeNull();
     expect(new ComposerStore("/fake/other").load()).not.toBeNull();
   });
+
+  describe("in a duplicated tab, which starts with this tab's session storage", () => {
+    /** The other tab: what `act` does to its comment, with a session storage of its own. */
+    function otherTab(act: (store: ComposerStore) => void): void {
+      const mine = sessionStorage.getItem(KEY)!;
+      sessionStorage.setItem(KEY, "composer-fake");
+      const store = new ComposerStore(PROJECT);
+      store.load();
+      act(store);
+      sessionStorage.setItem(KEY, mine);
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    }
+    const texts = () => (JSON.parse(localStorage.getItem(KEY)!) as StoredDraft[]).map(({ text }) => text).sort();
+
+    it.each([[true], [false]])("each keeps its own text (typed on here afterwards: %s)", (typedOn) => {
+      seed();
+      reload();
+      otherTab((store) => store.save(comment({ text: "Typed in the other tab" }), () => "composer-other"));
+      const mine = typedOn ? "Typed here" : "Fake comment";
+      if (typedOn) type(mine);
+      expect(texts()).toEqual([mine, "Typed in the other tab"].sort());
+      reload();
+      expect(box().value).toBe(mine);
+      part("cancel").click();
+      expect(texts()).toEqual(["Typed in the other tab"]);
+    });
+
+    it("the comment stays here when the other one is cancelled", () => {
+      seed();
+      reload();
+      otherTab((store) => store.save(null, () => "composer-other"));
+      reload();
+      expect(box().value).toBe("Fake comment");
+    });
+
+    it("a changed comment is not sent as the attempt both tabs started with", async () => {
+      seed();
+      reload();
+      type("Typed here");
+      part("send").click();
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]!.attemptId).not.toBe("attempt-fake");
+    });
+  });
 });
