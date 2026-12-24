@@ -117,8 +117,11 @@ rather than `event.target` (the bar itself).
   comment makes it a new one.
 - **Draft tray**: comments picked and written but kept in the browser until
   **Send all** posts them, in order, as one batch. Drafts survive a page
-  reload: they are kept in `localStorage`, per project and page origin, for up
-  to 7 days, and nothing is sent anywhere before you send them. Tabs on the
+  reload: they are kept in `localStorage`, per project and page origin, and
+  nothing is sent anywhere before you send them. A draft older than 7 days is
+  not restored, and leaves storage the next time drafts are stored. When
+  storage is unavailable or full, a draft stays in the tray but does not
+  survive a reload. Tabs on the
   same project and origin share them: a draft sent, edited or removed in one
   tab is sent, edited or removed in the others. A restored
   draft goes without a screenshot or a dev-state snapshot, which belonged to

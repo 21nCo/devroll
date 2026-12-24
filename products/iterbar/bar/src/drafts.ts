@@ -81,10 +81,7 @@ export class DraftTray {
     const edited = drafts.find((draft) => draft.id === editing?.id);
     if (!edited) this.#editing = null;
     // Another tab changed the draft: an editor not typed in follows it.
-    else if (editing && editing.value === editing.base && edited.text !== editing.base) {
-      editing.value = editing.base = edited.text;
-      editing.kept = false;
-    }
+    else if (editing && editing.value === editing.base) editing.value = editing.base = edited.text;
     const focusedId = (this.element.getRootNode() as ShadowRoot).activeElement?.closest?.("[data-draft-id]")?.getAttribute("data-draft-id");
     const focusedRole = (this.element.getRootNode() as ShadowRoot).activeElement?.getAttribute?.("data-role");
     this.#list.replaceChildren(...drafts.map((draft, index) => this.#row(draft, index)));
@@ -161,6 +158,11 @@ export class DraftTray {
     const { value } = this.#editing;
     const focus = (this.element.getRootNode() as ShadowRoot).activeElement?.getAttribute("data-role") === "draft-text";
     this.#editing = { id, base: value, value, focus, kept: true };
+  }
+
+  /** Another tab changed the draft `id`: cancelling its edit here no longer removes it. */
+  releaseEdit(id: string): void {
+    if (this.#editing?.id === id) this.#editing.kept = false;
   }
 
   /** Cancels the edit if Escape started on one of the active editor's controls. */

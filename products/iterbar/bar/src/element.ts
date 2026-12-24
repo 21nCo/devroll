@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { ComposerStore, DraftStore, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { ComposerStore, DraftStore, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -226,13 +226,6 @@ function safeControlsApi() {
   } catch {
     return null;
   }
-}
-
-/** A lowercase id that is unique enough for a page's batches and drafts. */
-function localId(prefix: string): string {
-  // getRandomValues works on plain http origins too, where randomUUID is missing.
-  const random = [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${prefix}-${Date.now().toString(36)}-${random}`;
 }
 
 // Lets the module load where there is no DOM (a server render importing it by accident); defining the element
@@ -1492,34 +1485,52 @@ export class IterbarBarElement extends ElementBase {
     if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
     const before = this.#storedDrafts();
     const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
-    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) return;
+    const conflicts = new Set<string>();
+    for (const theirs of this.#draftStore.takeConflicts(before)) {
+      current.set(theirs.id, theirs);
+      conflicts.add(theirs.id);
+    }
+    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) {
+      // There may be room now for a draft that had none; otherwise this writes nothing.
+      this.#saveDrafts();
+      return;
+    }
     const edit = this.#tray.unsavedEdit;
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
-      if (edit?.id === draft.id && now?.text !== draft.text) this.#keepEdit(draft, edit.text);
+      if (now?.text !== draft.text) {
+        // Each goes right after `draft`, so the text being typed comes last.
+        if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
+        if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
+      }
       if (!now) this.#withdrawDraft(draft);
-      else this.#takeOver(draft, now);
+      else {
+        if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
+        this.#takeOver(draft, now);
+      }
     }
-    // The other tab's changes are stored already; only a kept edit is new.
-    if (edit) this.#saveDrafts();
+    // Writes only what is new: a kept text, or evidence that stays removed.
+    this.#saveDrafts();
     this.#renderDrafts(true);
   }
 
   /** `draft` as another tab stored it. */
   #takeOver(draft: Draft, now: StoredDraft): void {
+    // This tab's attempt with another text, or without its evidence, is a new one.
+    const other = now.text !== draft.text || now.evidence !== draft.evidence;
+    draft.attemptId = other && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
     draft.text = now.text;
-    draft.attemptId = now.attemptId;
     draft.evidence = now.evidence && this.#evidence;
   }
 
-  /** What is typed in the editor of `draft`, which another tab changed, sent or removed, becomes a draft of its own. */
-  #keepEdit(draft: Draft, text: string): void {
+  /** This tab's `text` of `draft`, which another tab changed, sent or removed, becomes a draft of its own; its id. */
+  #keepText(draft: Draft, text: string): string {
     const id = localId("draft");
     this.#drafts.splice(this.#drafts.indexOf(draft) + 1, 0, {
       id, attemptId: localId("attempt"), pick: { ...draft.pick, withdraw: new AbortController() }, text, state: "draft", error: null,
       batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: draft.evidence,
     });
-    this.#tray.moveEdit(id);
+    return id;
   }
 
   #storedDrafts(): StoredDraft[] {
@@ -1536,10 +1547,12 @@ export class IterbarBarElement extends ElementBase {
   #restoreDrafts(): void {
     const previous = this.#draftStore;
     if (previous && previous.project === this.#project) return;
-    const store = new DraftStore(this.#project);
+    // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
+    this.#syncDrafts();
+    const store = this.#movingFrom.find(({ project }) => project === this.#project) ?? new DraftStore(this.#project);
     this.#draftStore = store;
     const held = new Set(this.#drafts.map((draft) => draft.id));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length).filter((stored) => !held.has(stored.id)).map((stored): Draft => ({
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
       attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
@@ -1550,6 +1563,8 @@ export class IterbarBarElement extends ElementBase {
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
     this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
+    // The project may hold another text of a draft moved to it.
+    this.#syncDrafts();
     this.#saveDrafts();
     if (restored.length > 0) this.#renderDrafts();
   }

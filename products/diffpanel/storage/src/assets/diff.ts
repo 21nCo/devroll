@@ -125,3 +125,61 @@ export function diffImages(before: DecodedImage, after: DecodedImage): DiffResul
   const totalPixels = width * height;
   return { width, height, changedPixels, totalPixels, score: changedPixels / totalPixels, maskPng: PNG.sync.write(png) };
 }
+
+/** A box around changed pixels, in pixels of the diff canvas. */
+export interface DiffArea {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Changes in the same or touching squares of this many pixels per side count as one area. */
+const AREA_CELL = 16;
+
+/** The boxes around the changed pixels of a stored diff mask, top to bottom, then left to right. */
+export function changedAreas(maskPng: Uint8Array): DiffArea[] {
+  const { width, height, data } = decodeImage("image/png", maskPng);
+  const columns = Math.ceil(width / AREA_CELL);
+  // The bounds of the changed pixels in each square that has any.
+  const cells = new Map<number, { left: number; top: number; right: number; bottom: number }>();
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = Math.floor(y / AREA_CELL) * columns;
+    for (let x = 0; x < width; x += 1) {
+      if (data[(y * width + x) * 4 + 3] === 0) continue;
+      const key = rowStart + Math.floor(x / AREA_CELL);
+      const cell = cells.get(key);
+      if (!cell) cells.set(key, { left: x, top: y, right: x, bottom: y });
+      else {
+        cell.left = Math.min(cell.left, x);
+        cell.right = Math.max(cell.right, x);
+        cell.bottom = y;
+      }
+    }
+  }
+  const areas: DiffArea[] = [];
+  for (const [start, first] of cells) {
+    cells.delete(start);
+    const box = { ...first };
+    const queue = [start];
+    for (let key = queue.pop(); key !== undefined; key = queue.pop()) {
+      const column = key % columns;
+      for (const rowStep of [-1, 0, 1]) {
+        for (const columnStep of [-1, 0, 1]) {
+          if (column + columnStep < 0 || column + columnStep >= columns) continue;
+          const next = key + rowStep * columns + columnStep;
+          const cell = cells.get(next);
+          if (!cell) continue;
+          cells.delete(next);
+          queue.push(next);
+          box.left = Math.min(box.left, cell.left);
+          box.top = Math.min(box.top, cell.top);
+          box.right = Math.max(box.right, cell.right);
+          box.bottom = Math.max(box.bottom, cell.bottom);
+        }
+      }
+    }
+    areas.push({ x: box.left, y: box.top, width: box.right - box.left + 1, height: box.bottom - box.top + 1 });
+  }
+  return areas.sort((a, b) => a.y - b.y || a.x - b.x);
+}

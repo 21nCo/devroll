@@ -22,6 +22,9 @@ export interface HostClient {
   /** Both absent, or answering null, when the host does not keep the appearance. Settings then leaves it out. */
   getAppearance?(): Promise<Appearance | null>;
   setAppearance?(appearance: Appearance): Promise<Appearance | null>;
+  /** The auto-archive age in days, null for Never. Both absent, or answering undefined, when the host does not keep it. */
+  getAutoArchive?(): Promise<number | null | undefined>;
+  setAutoArchive?(days: number | null): Promise<number | null | undefined>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
   /** Absent when the host cannot change checkouts, in which case Settings only lists them. */
   setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
@@ -47,6 +50,8 @@ export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(
     setEditor: (editor) => request("/api/settings", "PUT", { editor }),
     getAppearance: async () => appearanceOf(await request("/api/settings")),
     setAppearance: async (appearance) => appearanceOf(await request("/api/settings", "PUT", { appearance })),
+    getAutoArchive: async () => (await request<EditorSettings>("/api/settings")).autoArchiveDays,
+    setAutoArchive: async (autoArchiveDays) => (await request<EditorSettings>("/api/settings", "PUT", { autoArchiveDays })).autoArchiveDays,
     getRepositories: () => request("/api/repositories"),
     setFolder: (repository, folder) => request("/api/repositories/folder", "PUT", { repository, folder }),
   };

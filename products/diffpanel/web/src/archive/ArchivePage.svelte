@@ -14,11 +14,13 @@
   /** How many review details load at once to tell reviews, reports and report sets apart. */
   const DETAIL_LOADS = 4;
 
-  let { client, refresh = 0, loadSettings, onopen, onchange }: {
+  let { client, refresh = 0, autoArchive, loadSettings, onopen, onchange }: {
     client: Pick<ReviewClient, "listReviews" | "getReview">
       & Partial<Pick<ArchiveClient, "unarchiveReview" | "unarchiveSeries"> & Pick<SeriesClient, "getSeries">>;
     /** Incremented by the host shell when another Archive instance completes a restore. */
     refresh?: number;
+    /** The auto-archive setting when the shell keeps it, so a change in Settings shows here at once. */
+    autoArchive?: number | null;
     /** The host settings, for the auto-archive rule. Without them the card describes the rule in general. */
     loadSettings?: () => Promise<{ autoArchiveDays?: number | null }>;
     onopen: (reviewId: string) => void;
@@ -28,7 +30,8 @@
 
   let summaries = $state<ReviewSummary[]>([]);
   /** The host's auto-archive setting in days, null for Never, or undefined when not known. */
-  let autoArchiveDays = $state<number | null | undefined>();
+  let loadedDays = $state<number | null | undefined>();
+  const autoArchiveDays = $derived(autoArchive === undefined ? loadedDays : autoArchive);
   let loaded = $state(false);
   let loadError = $state<string | null>(null);
   let actionError = $state<string | null>(null);
@@ -274,7 +277,7 @@
   onMount(() => {
     void load();
     loadSettings?.().then((settings) => {
-      if (alive) autoArchiveDays = settings.autoArchiveDays;
+      if (alive) loadedDays = settings.autoArchiveDays;
     }, () => {});
     return () => {
       alive = false;
