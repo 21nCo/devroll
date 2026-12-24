@@ -1,10 +1,12 @@
 // `followSystemScheme` moves each dark rule under the viewer's system setting without splitting selector lists, so a
 // top-level dark rule in app.css has to stand alone: in a list it would be dropped from an export or pull its neighbours
-// along. Rules inside `@media` or any other block are left out by decision (ROLL-361: "the guard covers top-level
-// rules"), because app.css keeps its dark rules at the top level. CSS that the parser cannot read makes the test fail.
+// along. The rewrite also has to move it whole, from its first character. Rules inside `@media` or any other block are
+// left out by decision (ROLL-361: "the guard covers top-level rules"), because app.css keeps its dark rules at the top
+// level. CSS that the parser cannot read makes the test fail.
 import { readFileSync } from "node:fs";
 import { parseCss, type AST } from "svelte/compiler";
 import { describe, expect, it } from "vitest";
+import { followSystemScheme } from "./assets";
 
 // Read from disk, to check the stylesheet as written.
 const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
@@ -15,34 +17,57 @@ const attributeName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase
 const simpleSelectors = (list: AST.CSS.SelectorList) =>
   list.children.flatMap((selector) => selector.children.flatMap((part) => part.selectors));
 
-/** The lists inside `:is(...)`, `:not(...)` and the like. */
+/** The lists inside `:is(...)`, `:not(...)`, `::slotted(...)` and the like. */
 const innerLists = (list: AST.CSS.SelectorList) =>
   simpleSelectors(list).flatMap((simple) =>
-    simple.type === "PseudoClassSelector" && simple.args !== null ? [simple.args] : [],
+    (simple.type === "PseudoClassSelector" || simple.type === "PseudoElementSelector") && simple.args ? [simple.args] : [],
   );
 
-/** Whether any selector in the list tests the `data-theme` attribute, at any depth. */
-const readsTheme = (list: AST.CSS.SelectorList): boolean =>
-  simpleSelectors(list).some(
-    (simple) => simple.type === "AttributeSelector" && attributeName(simple.name) === "data-theme",
-  ) || innerLists(list).some(readsTheme);
+/** Every test of the `data-theme` attribute in the list, at any depth. */
+const themeTests = (list: AST.CSS.SelectorList): AST.CSS.AttributeSelector[] => [
+  ...simpleSelectors(list)
+    .filter((simple) => simple.type === "AttributeSelector")
+    .filter(({ name }) => attributeName(name) === "data-theme"),
+  ...innerLists(list).flatMap(themeTests),
+];
 
-/** Whether `data-theme` is read from a list of several selectors, at any depth: the rewrite's match starts inside `:is(` too. */
-const listsTheme = (list: AST.CSS.SelectorList): boolean =>
-  (list.children.length > 1 && readsTheme(list)) || innerLists(list).some(listsTheme);
+/** Whether the list asks for the dark theme. Any value but a plain `light` counts, so an unusual spelling is reported, not missed. */
+const asksForDark = (list: AST.CSS.SelectorList) =>
+  themeTests(list).some(({ value }) => value !== null && value !== "light");
 
-/** The selector lists of the top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
-const themeLists = (css: string) =>
-  parseCss(css).children.flatMap((rule) =>
-    rule.type === "Rule" && readsTheme(rule.prelude) ? [rule.prelude] : [],
+/** The stylesheet without its byte-order mark, which the parser drops before it counts positions. */
+const withoutBom = (css: string) => css.replace(/^\uFEFF/, "");
+
+/** The parser cannot read the `*|` of `[*|href]`. Blanks of the same length keep every position, and `[*|data-theme]` still reads as `data-theme`. */
+const parse = (css: string) => parseCss(css.replace(/\[(\s*)\*\|/g, "[$1  "));
+
+/** The top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
+const themeRules = (css: string) =>
+  parse(css).children.filter((rule) => rule.type === "Rule").filter((rule) => themeTests(rule.prelude).length > 0);
+
+/** Whether the rewrite moves the rule from its first character to its last and leaves the CSS before it as it was. */
+const movedWhole = (css: string, { start, end }: AST.CSS.Rule) => {
+  const rest = css.slice(start, end).replace(/^:root\[data-theme=(["']?)dark\1\]/, "");
+  return (
+    followSystemScheme(css.slice(0, end)) ===
+    `${followSystemScheme(css.slice(0, start))}@media (prefers-color-scheme:dark){:root${rest}}`
   );
+};
 
-const themeSelectors = (css: string) => themeLists(css).map(({ start, end }) => css.slice(start, end));
+const selectorText = (css: string, { prelude }: AST.CSS.Rule) => css.slice(prelude.start, prelude.end);
 
-const listedThemeSelectors = (css: string) =>
-  themeLists(css)
-    .filter(listsTheme)
-    .map(({ start, end }) => css.slice(start, end));
+const themeSelectors = (stylesheet: string) => {
+  const css = withoutBom(stylesheet);
+  return themeRules(css).map((rule) => selectorText(css, rule));
+};
+
+/** The selectors the guard reports: top-level lists that read `data-theme`, and dark rules that the rewrite would not move whole. */
+const listedThemeSelectors = (stylesheet: string) => {
+  const css = withoutBom(stylesheet);
+  return themeRules(css)
+    .filter((rule) => rule.prelude.children.length > 1 || (asksForDark(rule.prelude) && !movedWhole(css, rule)))
+    .map((rule) => selectorText(css, rule));
+};
 
 describe("top-level dark rules in app.css", () => {
   it.each([
@@ -76,6 +101,58 @@ describe("top-level dark rules in app.css", () => {
   it("reports a list whose rule has CSS nested in its body", () => {
     const selector = ':root[data-theme="dark"], .x';
     expect(listedThemeSelectors(`${selector} { & > .y { color: inherit } }`)).toEqual([selector]);
+  });
+
+  it.each([
+    '.x, ::slotted([data-theme="dark"])',
+    ':root[data-theme="light"], .x',
+    ':root[*|data-theme="dark"], .x',
+  ])("reports the list %j wherever it reads the theme", (selector) => {
+    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it.each([
+    ':is(:root[data-theme="dark"])',
+    '.a :root[data-theme="dark"]',
+    '::slotted([data-theme="dark"])',
+    '[data-theme="dark"] .a',
+    ':root[data-theme="dark" i]',
+    ':root[data-theme="\\64 ark"]',
+  ])("reports %j, which the rewrite would not move whole", (selector) => {
+    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it("reports a lone dark rule with CSS nested in its body", () => {
+    const selector = ':root[data-theme="dark"]';
+    expect(listedThemeSelectors(`${selector} { & > .y { color: inherit } }`)).toEqual([selector]);
+  });
+
+  it("reports a dark rule when the rewrite would start in the comment before it", () => {
+    const selector = ':root[data-theme="dark"]';
+    expect(listedThemeSelectors(`/* ${selector} */ ${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it.each([
+    ':root[data-theme="dark"] :is(.badge[data-theme], .fallback)',
+    ':root[data-theme="dark"] dialog::backdrop',
+    ":root[data-theme='dark'] .a",
+    ":root[data-theme=dark] .a",
+    ':root[data-theme="light"] .a',
+    ".badge[data-theme]",
+  ])("accepts %j, which the rewrite moves whole or has no need to move", (selector) => {
+    expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
+  });
+
+  it.each(["[*|href]", "[ *|href]", '[title="[*|x"]'])("reads past %j to a dark selector list", (unrelated) => {
+    const selector = '.a, :root[data-theme="dark"]';
+    expect(listedThemeSelectors(`${unrelated} { color: inherit } ${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it("reports the exact selector in a stylesheet with a byte-order mark", () => {
+    const selector = '.a, :root[data-theme="dark"]';
+    const css = `\uFEFF${selector} { color: inherit }`;
+    expect(listedThemeSelectors(css)).toEqual([selector]);
+    expect(themeSelectors(css)).toEqual([selector]);
   });
 
   it("each stand alone, so an export can move them", () => {
