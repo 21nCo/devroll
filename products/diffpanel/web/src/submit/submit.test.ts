@@ -1077,3 +1077,70 @@ describe("confirmed plans, refusal timing and confirmation focus", () => {
     await waitFor(() => expect(document.activeElement).toBe(restButton()));
   });
 });
+
+describe("a tab left open while an older daemon takes over", () => {
+  /** A daemon that knows only the plain addresses: it ignores the confirmation, saves there, and answers 404 elsewhere. */
+  async function openOnOlderDaemon() {
+    const daemon = fakeDaemon();
+    daemon.decide("one", "ship");
+    const base = "/api/reviews/sample-review";
+    const posts: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "/api/reviews") return Response.json([]);
+      if (url === base) return Response.json(daemon.current);
+      const action = url.slice(base.length + 1);
+      if (action === "recheck") return Response.json({ decisions: daemon.current.decisions, basisCheck: { items: [] } });
+      posts.push(action);
+      if (init?.method === "POST" && (action === "accept-rest" || action === "submit" || action === "decide")) {
+        const { revision, ...fields } = JSON.parse(String(init.body));
+        return Response.json(await daemon.client.applyDecision("sample-review", revision, { type: action, ...fields }));
+      }
+      return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+    };
+    render(Shell, { client: createReviewClient(fetcher, () => ({ close() {} }) as EventSource) });
+    await screen.findByRole("heading", { level: 1, name: "Sample review" });
+    return { daemon, posts, before: daemon.current.decisions };
+  }
+
+  it("refuses Accept the rest, saves nothing and does not try the plain address", async () => {
+    const { daemon, posts, before } = await openOnOlderDaemon();
+    await fireEvent.click(restButton());
+    await fireEvent.click(within(popover()).getByRole("button", { name: /^Accept/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not save: Not found");
+    expect(posts).toEqual(["accept-rest-confirmed"]);
+    expect(daemon.changes).toEqual([]);
+    expect(daemon.current.decisions).toEqual(before);
+    expect(decided()).toBe("1 of 5 decided");
+  });
+
+  it("refuses Submit, saves nothing and never shows the submitted view", async () => {
+    const { daemon, posts, before } = await openOnOlderDaemon();
+    await fireEvent.click(submitButton());
+    await waitFor(() => expect(within(sheet()).getByRole("button", { name: "Submit" }).getAttribute("aria-disabled")).toBeNull());
+    await fireEvent.click(within(sheet()).getByRole("button", { name: "Submit" }));
+    expect((await within(sheet()).findByRole("alert")).textContent).toContain("Could not save: Not found");
+    expect(posts).toEqual(["submit-confirmed"]);
+    expect(daemon.changes).toEqual([]);
+    expect(daemon.current.decisions).toEqual(before);
+    expect(screen.queryByTestId("submitted-view")).toBeNull();
+  });
+});
+
+describe("review action addresses", () => {
+  it.each<[DecisionChange | ReviewChange, string]>([
+    [{ type: "accept-rest", confirmedItemIds: [] }, "accept-rest-confirmed"],
+    [{ type: "submit", confirmedDecisions: [] }, "submit-confirmed"],
+    [{ type: "submit", seenStale: [], confirmedDecisions: [] }, "submit-confirmed"],
+    [{ type: "accept-rest" }, "accept-rest"],
+    [{ type: "submit", seenStale: [] }, "submit"],
+    [{ type: "reopen" }, "reopen"],
+    [{ type: "decide", itemId: "one", actionId: "ship" }, "decide"],
+    [{ type: "change", itemId: "one", actionId: "drop" }, "change"],
+    [{ type: "clear", itemId: "one" }, "clear"],
+  ])("sends %j to %s", async (change, action) => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({}));
+    await createReviewClient(fetcher).applyDecision("sample-review", 2, change);
+    expect(fetcher.mock.calls.map(([input]) => input)).toEqual([`/api/reviews/sample-review/${action}`]);
+  });
+});
