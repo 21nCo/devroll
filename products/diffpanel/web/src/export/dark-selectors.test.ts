@@ -17,29 +17,39 @@ const attributeName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase
 const simpleSelectors = (list: AST.CSS.SelectorList) =>
   list.children.flatMap((selector) => selector.children.flatMap((part) => part.selectors));
 
-/** The lists inside `:is(...)`, `:not(...)`, `::slotted(...)` and the like. */
-const innerLists = (list: AST.CSS.SelectorList) =>
-  simpleSelectors(list).flatMap((simple) =>
-    (simple.type === "PseudoClassSelector" || simple.type === "PseudoElementSelector") && simple.args ? [simple.args] : [],
-  );
+/** Every test of the `data-theme` attribute in the list, at any depth, with whether it stands inside a `:not(...)`. */
+const themeTests = (list: AST.CSS.SelectorList, negated = false): { value: string | null; negated: boolean }[] =>
+  simpleSelectors(list).flatMap((simple) => {
+    if (simple.type === "AttributeSelector") {
+      return attributeName(simple.name) === "data-theme" ? [{ value: simple.value, negated }] : [];
+    }
+    if ((simple.type !== "PseudoClassSelector" && simple.type !== "PseudoElementSelector") || !simple.args) return [];
+    return themeTests(simple.args, negated || simple.name.toLowerCase() === "not");
+  });
 
-/** Every test of the `data-theme` attribute in the list, at any depth. */
-const themeTests = (list: AST.CSS.SelectorList): AST.CSS.AttributeSelector[] => [
-  ...simpleSelectors(list)
-    .filter((simple) => simple.type === "AttributeSelector")
-    .filter(({ name }) => attributeName(name) === "data-theme"),
-  ...innerLists(list).flatMap(themeTests),
-];
-
-/** Whether the list asks for the dark theme. Any value but a plain `light` counts, so an unusual spelling is reported, not missed. */
+/**
+ * Whether the list asks for the dark theme. The app always sets `light` or `dark`, so `:not([data-theme="light"])` does.
+ * Any other value but a plain `light` counts too, so an unusual spelling is reported, not missed.
+ */
 const asksForDark = (list: AST.CSS.SelectorList) =>
-  themeTests(list).some(({ value }) => value !== null && value !== "light");
+  themeTests(list).some(({ value, negated }) => value !== null && (negated || value !== "light"));
 
 /** The stylesheet without its byte-order mark, which the parser drops before it counts positions. */
 const withoutBom = (css: string) => css.replace(/^\uFEFF/, "");
 
-/** The parser cannot read the `*|` of `[*|href]`. Blanks of the same length keep every position, and `[*|data-theme]` still reads as `data-theme`. */
-const parse = (css: string) => parseCss(css.replace(/\[(\s*)\*\|/g, "[$1  "));
+/** A comment, or a token that can hold the characters of one: an escape, a string or an unquoted `url(...)`. */
+const commentOrToken = /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|url\([^)"']*\)|\/\*[^]*?\*\//gi;
+
+/**
+ * The parser cannot read a comment inside `[...]`, nor the `*|` of `[*|href]`. Blanks of the same length keep every
+ * position, and `[*|data-theme]` still reads as `data-theme`.
+ */
+const parse = (css: string) =>
+  parseCss(
+    css
+      .replace(commentOrToken, (token) => (token.startsWith("/*") ? " ".repeat(token.length) : token))
+      .replace(/\[(\s*)\*(\s*)\|/g, "[$1 $2 "),
+  );
 
 /** The top-level rules that read `data-theme`. Not `topLevelRules`: it leaves out a rule with CSS nested in its body. */
 const themeRules = (css: string) =>
@@ -118,6 +128,10 @@ describe("top-level dark rules in app.css", () => {
     '[data-theme="dark"] .a',
     ':root[data-theme="dark" i]',
     ':root[data-theme="\\64 ark"]',
+    ':root:not([data-theme="light"]) .a',
+    ':root:NOT([data-theme="light"])',
+    ':is(:root:not([data-theme="light"]), .x)',
+    ':root:not(:is([data-theme="light"], .x))',
   ])("reports %j, which the rewrite would not move whole", (selector) => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
@@ -135,6 +149,7 @@ describe("top-level dark rules in app.css", () => {
   it.each([
     ':root[data-theme="dark"] :is(.badge[data-theme], .fallback)',
     ':root[data-theme="dark"] dialog::backdrop',
+    ':root[data-theme="dark"]:not([data-theme="light"])',
     ":root[data-theme='dark'] .a",
     ":root[data-theme=dark] .a",
     ':root[data-theme="light"] .a',
@@ -143,9 +158,24 @@ describe("top-level dark rules in app.css", () => {
     expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
   });
 
-  it.each(["[*|href]", "[ *|href]", '[title="[*|x"]'])("reads past %j to a dark selector list", (unrelated) => {
+  it.each([
+    "[*|href]",
+    "[ *|href]",
+    "[*|/**/href]",
+    "[/* a */*/* b */|/* c */href/* d */]",
+    '[title="[*|x"]',
+    '[title="/*"]',
+    "[title='/*']",
+    ".x\\/*",
+  ])("reads past %j to a dark selector list", (unrelated) => {
     const selector = '.a, :root[data-theme="dark"]';
     expect(listedThemeSelectors(`${unrelated} { color: inherit } ${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it("reads past an unquoted address that holds the start of a comment", () => {
+    const selector = '.a, :root[data-theme="dark"]';
+    const css = `.x { background: url(/*.png) } ${selector} { color: inherit } /* end */`;
+    expect(listedThemeSelectors(css)).toEqual([selector]);
   });
 
   it("reports the exact selector in a stylesheet with a byte-order mark", () => {
