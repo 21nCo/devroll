@@ -9,6 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
+import { ComposerStore, DraftStore, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -33,7 +34,7 @@ import { applyBarStyles } from "./theme.js";
 import { installCrosshair } from "./pick/crosshair.js";
 import { ElementPicker } from "./pick/picker.js";
 import { captureScreenshot, RenderSlot, type ScreenshotResult } from "./pick/screenshot.js";
-import { describeTarget, labelElement, readActiveVariants, type TargetLabel } from "./pick/target.js";
+import { describeTarget, labelElement, labelTarget, readActiveVariants, type TargetLabel } from "./pick/target.js";
 import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
@@ -227,21 +228,15 @@ function safeControlsApi() {
   }
 }
 
-/** A lowercase id that is unique enough for a page's batches and drafts. */
-function localId(prefix: string): string {
-  // getRandomValues works on plain http origins too, where randomUUID is missing.
-  const random = [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${prefix}-${Date.now().toString(36)}-${random}`;
-}
-
 // Lets the module load where there is no DOM (a server render importing it by accident); defining the element
 // still needs a browser.
 const ElementBase: typeof HTMLElement = (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement
   ?? (class {} as unknown as typeof HTMLElement);
 
 /** A picked element, described when it was picked so the comment matches what the user saw. */
-interface Pick {
-  readonly element: Element;
+interface DraftPick {
+  /** `null` for one restored after a reload whose element was not found (the pins find a restored draft's by its target). */
+  element: Element | null;
   readonly target: FeedbackTarget | null;
   readonly label: TargetLabel;
   /** The page URL as slot reports file it, or `null` for a page the contract cannot name (such as `file:`). */
@@ -258,7 +253,31 @@ interface Pick {
   readonly withdraw: AbortController;
 }
 
-/** A comment in the draft tray, kept in the page until Send all; its batch fields are described on {@link BatchDraft}. */
+/** The pick the composer is open on. */
+interface Pick extends DraftPick {
+  /** Sent with the comment as it is now, so a retry of a send that got no answer files it once; a change makes a new one. */
+  attemptId: string;
+  /** It was sent as it is now, and is not known to have arrived. */
+  tried: boolean;
+  /** Restored after a reload: its element is looked for again whenever the page changes. */
+  readonly restored: boolean;
+}
+
+/** The pick of a stored comment. What was taken at the pick is gone with the page it was made in. */
+function restoredPick(stored: StoredDraft): DraftPick {
+  return {
+    element: null,
+    target: stored.target,
+    label: labelTarget(stored.target) ?? { name: "Element", source: null, sourcePath: null, selector: null },
+    pageUrl: stored.pageUrl,
+    activeVariants: stored.activeVariants,
+    devState: undefined,
+    screenshot: Promise.resolve({ ok: false, reason: RESTORED_SCREENSHOT_REASON }),
+    withdraw: new AbortController(),
+  };
+}
+
+/** A comment in the draft tray, kept until Send all and stored in the browser; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
   readonly id: string;
   /**
@@ -266,7 +285,7 @@ interface Draft extends BatchDraft {
    * arriving. An edit, or removing its evidence, makes a new attempt: the changed comment is filed, as a copy.
    */
   attemptId: string;
-  readonly pick: Pick;
+  readonly pick: DraftPick;
   text: string;
   state: DraftView["state"];
   error: string | null;
@@ -399,6 +418,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #composer = new Composer({
     onSend: (text) => void this.#send(text),
     onDraft: (text) => this.#addDraft(text),
+    onChange: () => this.#composerChanged(),
     onCancel: () => this.#cancelPick(),
     recentEvidence: () => pageEvidence().recentCount(),
   });
@@ -414,6 +434,16 @@ export class IterbarBarElement extends ElementBase {
    */
   #postingPick: Pick | null = null;
   #drafts: Draft[] = [];
+  /** Where the tray is stored; `null` until the bar is first in the document. */
+  #draftStore: DraftStore | null = null;
+  /** Where the composer's comment is stored; `null` until the bar is first in the document. */
+  #composerStore: ComposerStore | null = null;
+  /** The composer's comment is stored as it is now. */
+  #composerSaved = true;
+  /** The properties set before the bar was upgraded have been applied, so its drafts can be restored. */
+  #ready = false;
+  /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
+  #movingFrom: DraftStore[] = [];
   /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
@@ -479,8 +509,9 @@ export class IterbarBarElement extends ElementBase {
       onRemove: (id) => this.#removeDraft(id),
       onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
       recentEvidence: () => pageEvidence().recentCount(),
+      onBeforeEdit: () => this.#syncDrafts(),
       onEdit: (id, text) => this.#editDraft(id, text),
-      onHighlight: (id) => this.#picker.mark(this.#drafts.find((draft) => draft.id === id)?.pick.element ?? null),
+      onHighlight: (id) => this.#picker.mark(id === null ? null : this.#pins.draftElement(id)),
       onAgentHelp: () => this.#openPanel("agent", true),
     });
     this.#agentRuns = new AgentRuns({
@@ -566,6 +597,8 @@ export class IterbarBarElement extends ElementBase {
         this.#pendingPinReveal = { panel: "drafts", id: ids[0]! };
         this.#openPanel("drafts", false);
       },
+      onDraftElements: () => this.#refreshDraftEvidence(),
+      onResolve: () => this.#findRestoredPick(),
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
     this.#picker = new ElementPicker({
@@ -675,6 +708,10 @@ export class IterbarBarElement extends ElementBase {
       this.#state = readStoredState(this.#project);
       this.#threads.filter = this.#state.filter;
       this.#applyState();
+      if (this.#ready) {
+        this.#restoreDrafts();
+        this.#restoreComposer();
+      }
     }
   }
 
@@ -727,6 +764,8 @@ export class IterbarBarElement extends ElementBase {
       if (draft.evidence) draft.attemptId = localId("attempt");
       draft.evidence = false;
     }
+    this.#saveDrafts();
+    if (!this.#sendingPick) this.#composerChanged();
     // In place: a draft being edited keeps its editor.
     this.#refreshDraftEvidence();
   }
@@ -808,7 +847,7 @@ export class IterbarBarElement extends ElementBase {
     if (pending !== undefined) this.#saveState({ ...this.#state, expanded: pending });
     // Properties set on the element before it was upgraded are own properties that hide the accessors. They are
     // applied after the stored state, so an assigned `expanded` or `collapsed` wins over the saved one.
-    for (const property of ["project", "daemonUrl", "token", "evidence", "commentShortcut", "commentMode", "expanded", "collapsed"] as const) {
+    for (const property of ["evidence", "project", "daemonUrl", "token", "commentShortcut", "commentMode", "expanded", "collapsed"] as const) {
       if (!Object.hasOwn(this, property)) continue;
       const value = (this as Record<string, unknown>)[property];
       delete (this as Record<string, unknown>)[property];
@@ -817,12 +856,15 @@ export class IterbarBarElement extends ElementBase {
     // The page's evidence collectors run while a bar that uses them is in it; an `evidence`
     // assigned before the upgrade has been applied just above, so a bar mounted without evidence never patches the page.
     if (this.#evidence) this.#releaseEvidence ??= pageEvidence().acquire();
+    // Not before this: restoring needs to know whether the bar records evidence, set just above or before the project.
+    this.#ready = true;
     // Drafts kept, and a composer kept open for a comment being posted, while the bar was out of the document count
     // recent events again.
     this.#tray.refreshEvidence();
     this.#composer.evidence.resume();
     // The pins enter the top layer before the toolbar, so the toolbar and its sheet always paint over them.
     this.#pins.attach();
+    this.#restoreDrafts();
     this.#raise();
     if (this.#commentMode) {
       this.#picker.start();
@@ -832,6 +874,8 @@ export class IterbarBarElement extends ElementBase {
     window.addEventListener("keydown", this.#onKeydown, true);
     window.addEventListener("resize", this.#queueLayout);
     window.addEventListener("pagehide", this.#onPageHide);
+    window.addEventListener("pageshow", this.#onPageShow);
+    window.addEventListener("storage", this.#onStorage);
     // The panel's height cap leaves room for the toolbar as tall as it is (it wraps on a narrow screen), and the
     // toolbar and panel are placed again whenever either changes size.
     if (typeof ResizeObserver === "function" && !this.#heightObserver) {
@@ -847,6 +891,7 @@ export class IterbarBarElement extends ElementBase {
     this.#slots.attach();
     this.#dev.attach();
     this.#pins.update(this.#threads.threads);
+    this.#restoreComposer();
     this.#reconnect();
   }
 
@@ -873,6 +918,8 @@ export class IterbarBarElement extends ElementBase {
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
     window.removeEventListener("pagehide", this.#onPageHide);
+    window.removeEventListener("pageshow", this.#onPageShow);
+    window.removeEventListener("storage", this.#onStorage);
     this.#heightObserver?.disconnect();
     this.#heightObserver = null;
     if (this.#layoutFrame !== null) cancelAnimationFrame(this.#layoutFrame);
@@ -899,6 +946,14 @@ export class IterbarBarElement extends ElementBase {
   /** Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back. */
   readonly #onPageHide = (): void => {
     this.#threads.flushDeletes();
+  };
+
+  /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
+  readonly #onPageShow = (event: PageTransitionEvent): void => {
+    // A comment that could not be stored stays; the other one opens once it is done.
+    if (!event.persisted || !this.#composerSaved || this.#sendingPick || !this.#composerStore?.changedLater) return;
+    this.#cancelPick();
+    this.#restoreComposer(true);
   };
 
   #layoutFrame: number | null = null;
@@ -1014,12 +1069,96 @@ export class IterbarBarElement extends ElementBase {
         ? captureScreenshot(element, this, this.#renderSlot, withdraw.signal)
         : Promise.resolve({ ok: false, reason: "Screenshots are turned off in Iterbar's settings." }),
       withdraw,
+      attemptId: localId("attempt"),
+      tried: false,
+      restored: false,
     };
-    this.#composer.show(this.#pick.label);
+    this.#openComposer(this.#pick);
+    this.#saveComposer();
+    return true;
+  }
+
+  #openComposer(pick: Pick): void {
+    this.#composer.show(pick.label);
     this.#placeComposer();
     this.#followComposer(true);
     this.#applyAwake();
-    return true;
+  }
+
+  /** Stores the composer's comment as it is now, or that there is none; whether that worked. */
+  #saveComposer(store = this.#composerStore): boolean {
+    const pick = this.#pick;
+    const { text } = this.#composer;
+    const saved = store?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
+      text, attemptId: pick.attemptId, evidence: this.#composer.evidence.attached, target: pick.target, pageUrl: pick.pageUrl,
+      activeVariants: pick.activeVariants, ...(pick.tried ? { sending: true } : {}),
+    } : null) ?? false;
+    // A page the daemon cannot file comments for has none stored.
+    if (store === this.#composerStore) this.#composerSaved = saved && pick?.pageUrl !== null;
+    return saved;
+  }
+
+  /** The user changed the comment: it is another one than was sent before, here or in a duplicated tab, not a retry. */
+  #composerChanged(): void {
+    const pick = this.#pick;
+    if (pick) {
+      pick.attemptId = localId("attempt");
+      pick.tried = false;
+      this.#composer.retry = false;
+    }
+    this.#saveComposer();
+  }
+
+  /**
+   * Opens the composer as it was when the page reloaded, in comment mode and on the same element, once for each project
+   * the bar is given. A comment that was being sent says it is unsent, and offers a retry. One that is open when the
+   * project changes moves to the new project, or stays with the earlier one until it is done (see {@link #closeComposer})
+   * when the new project has a comment of its own or there is no room.
+   */
+  #restoreComposer(again = false): void {
+    const previous = this.#composerStore;
+    if (!again && previous && previous.project === this.#project) return;
+    const store = new ComposerStore(this.#project);
+    const stored = store.load();
+    if (this.#pick) {
+      if (stored || !this.#saveComposer(store)) return;
+      previous?.save(null);
+    }
+    this.#composerStore = store;
+    this.#composerSaved = this.#pick?.pageUrl !== null;
+    if (!stored) return;
+    const evidence = stored.evidence && this.#evidence;
+    const pick: Pick = {
+      ...restoredPick(stored),
+      // Without its evidence it is a new attempt, as for a draft.
+      attemptId: stored.evidence && !evidence ? localId("attempt") : stored.attemptId,
+      tried: stored.sending === true,
+      restored: true,
+    };
+    this.commentMode = true;
+    this.#pick = pick;
+    this.#openComposer(pick);
+    // The box is ticked for each new comment, also while evidence is off and the box hidden.
+    this.#composer.restore(stored.text, evidence || !this.#evidence);
+    if (pick.tried) {
+      this.#composer.retry = true;
+      this.#composer.showError("Unsent: the page reloaded before the daemon confirmed this comment. Press Retry to send it again.");
+    }
+    this.#composer.elementMissing = true;
+    this.#findRestoredPick();
+    this.#saveComposer();
+  }
+
+  /** Points the composer at a restored pick's element, once the page has it and again when the page replaces it. */
+  #findRestoredPick(): void {
+    const pick = this.#pick;
+    if (!pick?.restored) return;
+    const element = this.#pins.findRecorded({ target: pick.target, pageUrl: pick.pageUrl!, activeVariants: [...pick.activeVariants] });
+    if (element === pick.element) return;
+    pick.element = element;
+    this.#composer.elementMissing = element === null;
+    this.#picker.showPicked(element);
+    this.#queuePlaceComposer();
   }
 
   /**
@@ -1061,6 +1200,12 @@ export class IterbarBarElement extends ElementBase {
   #closeComposer(): void {
     const focused = this.#root.activeElement;
     this.#composer.close();
+    // Another comment may be stored: the new project's own, or a later page's that this one did not replace.
+    if (!this.#saveComposer() || this.#composerStore?.project !== this.#project) {
+      queueMicrotask(() => {
+        if (this.isConnected && !this.#pick) this.#restoreComposer(true);
+      });
+    }
     this.#followComposer(false);
     this.#setVisiblePanel(this.#shownPanel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
@@ -1075,7 +1220,7 @@ export class IterbarBarElement extends ElementBase {
   #placeComposer(): void {
     const pick = this.#pick;
     if (!pick || !this.#composer.open) return;
-    const rect = pick.element.isConnected ? pick.element.getBoundingClientRect() : null;
+    const rect = pick.element?.isConnected ? pick.element.getBoundingClientRect() : null;
     // The visual viewport is what the user sees: it leaves out scrollbars, is not scaled by a page zoom, and when
     // pinch-zoomed is a panned part of the layout viewport that rectangles and fixed positions are measured in. So
     // placement happens in its coordinates and is translated back.
@@ -1183,6 +1328,9 @@ export class IterbarBarElement extends ElementBase {
       return;
     }
     this.#sendingPick = pick;
+    // Stored as being sent, so a reload from here on brings it back as unsent.
+    pick.tried = true;
+    this.#saveComposer();
     this.#composer.setBusy(true);
     // The evidence window is anchored now, when the comment is sent, and closes a few seconds later.
     const evidence = this.#composer.evidence.attached ? new EvidenceCapture(pageEvidence(), { signal: pick.withdraw.signal }) : null;
@@ -1199,14 +1347,17 @@ export class IterbarBarElement extends ElementBase {
       this.#composer.evidence.setCollecting(false);
       this.#postingPick = pick;
       this.#composer.setBusy(true, false);
-      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, snapshot, null),
+      const feedback = await connection.sendFeedback(this.#feedbackDraft(pick, text, screenshot, snapshot, null, pick.attemptId),
         screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
       this.#postingPick = null;
       if (this.#connection === connection) this.#threads.merge(feedback);
       this.#announce("Comment sent.");
       this.#finishPick(pick);
     } catch (error) {
-      if (this.#pick === pick) this.#composer.showError((error as Error).message);
+      if (this.#pick === pick) {
+        this.#composer.showError((error as Error).message);
+        this.#composer.retry = true;
+      }
     } finally {
       if (evidence && this.#sendEvidence === evidence) this.#sendEvidence = null;
       if (this.#postingPick === pick) this.#postingPick = null;
@@ -1226,7 +1377,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /** Why a comment on `pick` cannot be sent, or `null` when it can. */
-  #sendProblem(pick: Pick): string | null {
+  #sendProblem(pick: DraftPick): string | null {
     if (!this.#connection) {
       return "Comments need the Iterbar daemon, and the bar has none. Start the dev server with the Iterbar plugin.";
     }
@@ -1288,7 +1439,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #feedbackDraft(
-    pick: Pick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
+    pick: DraftPick, text: string, screenshot: ScreenshotResult, evidence: EvidenceSnapshot | null,
     batch: { readonly id: string; readonly size: number; readonly index: number; readonly continues: string | null } | null,
     attemptId: string | null = null,
   ): FeedbackDraft {
@@ -1326,6 +1477,7 @@ export class IterbarBarElement extends ElementBase {
       id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
+    this.#saveDrafts();
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
     this.#closeComposer();
@@ -1336,24 +1488,138 @@ export class IterbarBarElement extends ElementBase {
     this.#announce(`Draft added. ${count} ${count === 1 ? "draft" : "drafts"} waiting; Send all is in the draft tray.`);
   }
 
+  /** Stores the tray as it is now. */
+  #saveDrafts(): void {
+    const drafts = this.#storedDrafts();
+    const saved = this.#draftStore?.save(drafts) ?? false;
+    // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
+    for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
+    if (saved) this.#movingFrom = [];
+  }
+
+  readonly #onStorage = (event: StorageEvent): void => {
+    if (this.#draftStore?.concerns(event)) this.#syncDrafts();
+  };
+
+  /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
+  #syncDrafts(): void {
+    // Nothing in the tray changes while a batch is sent; Send all syncs again before the next one.
+    if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
+    const before = this.#storedDrafts();
+    const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
+    const conflicts = new Set<string>();
+    for (const theirs of this.#draftStore.takeConflicts(before)) {
+      current.set(theirs.id, theirs);
+      conflicts.add(theirs.id);
+    }
+    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) {
+      // There may be room now for a draft that had none; otherwise this writes nothing.
+      this.#saveDrafts();
+      return;
+    }
+    const edit = this.#tray.unsavedEdit;
+    for (const draft of [...this.#drafts]) {
+      const now = current.get(draft.id);
+      if (now?.text !== draft.text) {
+        // Each goes right after `draft`, so the text being typed comes last.
+        if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
+        if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
+      }
+      if (!now) this.#withdrawDraft(draft);
+      else {
+        if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
+        this.#takeOver(draft, now);
+      }
+    }
+    // Writes only what is new: a kept text, or evidence that stays removed.
+    this.#saveDrafts();
+    this.#renderDrafts(true);
+  }
+
+  /** `draft` as another tab stored it. */
+  #takeOver(draft: Draft, now: StoredDraft): void {
+    // This tab's attempt with another text, or without its evidence, is a new one.
+    const other = now.text !== draft.text || now.evidence !== draft.evidence;
+    draft.attemptId = other && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
+    draft.text = now.text;
+    draft.evidence = now.evidence && this.#evidence;
+  }
+
+  /** This tab's `text` of `draft`, which another tab changed, sent or removed, becomes a draft of its own; its id. */
+  #keepText(draft: Draft, text: string): string {
+    const id = localId("draft");
+    this.#drafts.splice(this.#drafts.indexOf(draft) + 1, 0, {
+      id, attemptId: localId("attempt"), pick: { ...draft.pick, withdraw: new AbortController() }, text, state: "draft", error: null,
+      batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: draft.evidence,
+    });
+    return id;
+  }
+
+  #storedDrafts(): StoredDraft[] {
+    return this.#drafts.map(({ id, text, attemptId, evidence, pick }) => ({
+      // A pick without a page URL never becomes a draft.
+      id, text, attemptId, evidence, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: pick.activeVariants,
+    }));
+  }
+
+  /**
+   * Adds the project's stored drafts to the tray, once for each project the bar is given: the ones a reload left behind.
+   * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
+   */
+  #restoreDrafts(): void {
+    const previous = this.#draftStore;
+    if (previous && previous.project === this.#project) return;
+    // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
+    this.#syncDrafts();
+    const store = this.#movingFrom.find(({ project }) => project === this.#project) ?? new DraftStore(this.#project);
+    this.#draftStore = store;
+    const held = new Set(this.#drafts.map((draft) => draft.id));
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
+      id: stored.id,
+      // Without its evidence a draft is a new attempt, as when evidence is turned off.
+      attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
+      pick: restoredPick(stored),
+      text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
+      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
+    }));
+    this.#drafts = [...restored, ...this.#drafts];
+    if (previous) this.#movingFrom.push(previous);
+    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
+    // The project may hold another text of a draft moved to it.
+    this.#syncDrafts();
+    this.#saveDrafts();
+    if (restored.length > 0) this.#renderDrafts();
+  }
+
+  /** `draft` was sent: it leaves the tray and storage. */
+  #draftSent(draft: Draft): void {
+    this.#drafts = this.#drafts.filter((each) => each !== draft);
+    this.#saveDrafts();
+  }
+
+  /** Takes `draft` out of the tray, and out of the batch it was numbered in. */
+  #withdrawDraft(draft: Draft): void {
+    this.#drafts = this.#drafts.filter((each) => each !== draft);
+    draft.pick.withdraw.abort();
+    if (!draft.batchId) return;
+    // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
+    // One that may be stored already still counts: the batch may hold it.
+    const batch = this.#batches.get(draft.batchId);
+    if (batch && !draft.mayBeStored) batch.size -= 1;
+    // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
+    if (batch && draft.mayBeStored) {
+      batch.uncertain = true;
+      if (draft.batchIndex !== null) batch.withdrawn.add(draft.batchIndex);
+    }
+    if (!this.#drafts.some((each) => each.batchId === draft.batchId)) this.#batches.delete(draft.batchId);
+  }
+
   #removeDraft(id: string): void {
     if (this.#sendingBatch) return;
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
-    const [draft] = this.#drafts.splice(index, 1);
-    draft!.pick.withdraw.abort();
-    if (draft!.batchId) {
-      // A withdrawn draft no longer counts toward its batch; once none of the batch is left, the batch is forgotten.
-      // One that may be stored already still counts: the batch may hold it.
-      const batch = this.#batches.get(draft!.batchId);
-      if (batch && !draft!.mayBeStored) batch.size -= 1;
-      // Its copy may be in a store: the next Send all checks that store before going on with the batch there.
-      if (batch && draft!.mayBeStored) {
-        batch.uncertain = true;
-        if (draft!.batchIndex !== null) batch.withdrawn.add(draft!.batchIndex);
-      }
-      if (!this.#drafts.some((each) => each.batchId === draft!.batchId)) this.#batches.delete(draft!.batchId);
-    }
+    this.#withdrawDraft(this.#drafts[index]!);
+    this.#saveDrafts();
     this.#picker.mark(null);
     this.#renderDrafts();
     this.#announce("Draft removed.");
@@ -1372,6 +1638,7 @@ export class IterbarBarElement extends ElementBase {
     draft.evidence = false;
     // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
     draft.attemptId = localId("attempt");
+    this.#saveDrafts();
     // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
     // the same draft's Remove.
     this.#refreshDraftEvidence();
@@ -1383,6 +1650,7 @@ export class IterbarBarElement extends ElementBase {
     if (!draft || this.#sendingBatch || text.trim().length === 0) return;
     if (text !== draft.text) draft.attemptId = localId("attempt");
     draft.text = text;
+    this.#saveDrafts();
     this.#renderDrafts();
     this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
   }
@@ -1395,6 +1663,7 @@ export class IterbarBarElement extends ElementBase {
    * draft added while a batch is being sent waits for the next Send all.
    */
   async #sendAll(): Promise<void> {
+    this.#syncDrafts();
     if (this.#sendingBatch || this.#drafts.length === 0) return;
     const connection = this.#connection;
     const problem = this.#sendProblem(this.#drafts[0]!.pick);
@@ -1432,7 +1701,7 @@ export class IterbarBarElement extends ElementBase {
     const seenSizes = new Map<string, number | undefined>(plan.records.map((record) => [record.id, record.batchSize]));
     // Sent before, and the store shows it took them: they leave the tray as sent.
     // The inbox lists them again rather than taking the lookup's copies, which an event may already have overtaken.
-    for (const { draft } of plan.stored) this.#drafts = this.#drafts.filter((each) => each !== draft);
+    for (const { draft } of plan.stored) this.#draftSent(draft);
     if (plan.stored.length > 0 && this.#connection === connection) connection.refresh();
     let size = postedSize(batch);
     /** A comment came back as filed in an earlier batch: the comments sent are not all in this one. */
@@ -1441,6 +1710,8 @@ export class IterbarBarElement extends ElementBase {
     /** The daemon refused to continue the batch: its store no longer holds the batch's stored comments. */
     let changed: string | null = null;
     let sent = 0;
+    /** The drafts another tab sent or removed meanwhile, which are not sent. */
+    let withdrawn = 0;
     for (const draft of submitted) {
       if (changed !== null) {
         // Not posted: it would be refused the same way. Send all sends it in a new batch.
@@ -1453,6 +1724,15 @@ export class IterbarBarElement extends ElementBase {
       this.#renderDrafts(true);
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
+        // Another tab may have edited, sent or removed it since Send all was pressed.
+        const [now] = this.#draftStore?.sync(this.#storedDrafts().filter(({ id }) => id === draft.id)) ?? [];
+        if (now) this.#takeOver(draft, now);
+        else {
+          this.#withdrawDraft(draft);
+          size = postedSize(batch);
+          withdrawn += 1;
+          continue;
+        }
         // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
         // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
         const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
@@ -1473,7 +1753,7 @@ export class IterbarBarElement extends ElementBase {
           split = true;
         }
         if (this.#connection === connection) this.#threads.merge(feedback);
-        this.#drafts = this.#drafts.filter((each) => each !== draft);
+        this.#draftSent(draft);
         sent += 1;
       } catch (error) {
         draft.state = "failed";
@@ -1496,7 +1776,7 @@ export class IterbarBarElement extends ElementBase {
             batch.stored.set(copy.id, draft.batchIndex!);
             seenSizes.set(copy.id, copy.batchSize);
             if (this.#connection === connection) connection.refresh();
-            this.#drafts = this.#drafts.filter((each) => each !== draft);
+            this.#draftSent(draft);
             sent += 1;
             continue;
           }
@@ -1513,7 +1793,7 @@ export class IterbarBarElement extends ElementBase {
     const final = postedSize(batch);
     // A comment seen without a size (from a bar before batch sizes) has none to correct; one not seen may carry any.
     const stale = (id: string) => !seenSizes.has(id) || (seenSizes.get(id) !== undefined && seenSizes.get(id) !== final);
-    if (submitted.length === sent && !ungrouped && [...batch.stored.keys()].some(stale)) {
+    if (submitted.length === sent + withdrawn && !ungrouped && [...batch.stored.keys()].some(stale)) {
       this.#pendingSizes.set(batchId, final);
     }
     // Through the connection current now: one opened during this Send all has already passed its own chance to start it.
@@ -1522,7 +1802,7 @@ export class IterbarBarElement extends ElementBase {
     this.#sendingBatch = false;
     // A draft left in the tray opens a new window at the next Send all.
     if (this.#batchEvidence === batchEvidence) this.#batchEvidence = null;
-    const failed = submitted.length - sent;
+    const failed = submitted.length - sent - withdrawn;
     sent += plan.stored.length;
     if (failed === 0) this.#batches.delete(batchId);
     // The store did not show the batch: the next Send all decides from its records, keeping the places of drafts whose
@@ -1618,6 +1898,7 @@ export class IterbarBarElement extends ElementBase {
   #draftViews(): DraftView[] {
     return this.#drafts.map((draft) => ({
       id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error, evidence: this.#draftEvidence(draft),
+      elementMissing: draft.pick.element === null && this.#pins.draftElement(draft.id) === null,
     }));
   }
 
@@ -1645,9 +1926,12 @@ export class IterbarBarElement extends ElementBase {
   #renderDrafts(keepFocus = false): void {
     const focused = this.#root.activeElement;
     const inPanel = keepFocus && focused !== null && this.#panel.contains(focused);
+    // Before the tray, which says which drafts have no element on the page.
+    this.#pins.updateDrafts(this.#drafts.map(({ id, pick }) => ({
+      id, element: pick.element, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: [...pick.activeVariants],
+    })));
     this.#tray.render(this.#draftViews(), this.#sendingBatch, this.#batchError);
     if (inPanel && !this.#panel.hidden && !this.#usableInPanel(this.#root.activeElement)) this.#panelClose.focus();
-    this.#pins.updateDrafts(this.#drafts.map((draft) => ({ id: draft.id, element: draft.pick.element })));
     this.#renderCounts();
     // The settings' Clear drafts follows the drafts and whether a batch is being sent.
     if (this.#state.panel === "settings") this.#renderSettings(false);
@@ -2364,14 +2648,23 @@ export interface MountIterbarBarOptions {
  * daemon URL and token), otherwise a new one appended to `target`.
  */
 export function mountIterbarBar(options: MountIterbarBarOptions = {}): IterbarBarElement {
+  // Set before defining the element, which upgrades one already in the page and restores its drafts: those of this
+  // project, with their evidence only if the bar records it (so evidence comes first).
+  const existing = document.querySelector(BAR_TAG);
+  if (existing && options.evidence !== undefined) existing.evidence = options.evidence;
+  if (existing && options.project !== undefined) {
+    // The upgrade applies the attribute too, over the property.
+    if (existing.hasAttribute("project")) existing.setAttribute("project", options.project ?? "");
+    existing.project = options.project;
+  }
   defineIterbarBar();
-  const bar = document.querySelector(BAR_TAG) ?? document.createElement(BAR_TAG);
+  const bar = existing ?? document.createElement(BAR_TAG);
+  if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (options.project !== undefined) bar.project = options.project;
   if (options.commentShortcut !== undefined) bar.commentShortcut = options.commentShortcut;
   bar.daemonUrl = options.daemonUrl ?? null;
   bar.token = options.token ?? null;
   if (options.devServer !== undefined) bar.devServer = options.devServer;
-  if (options.evidence !== undefined) bar.evidence = options.evidence;
   if (!bar.isConnected) (options.target ?? document.body ?? document.documentElement).append(bar);
   return bar;
 }

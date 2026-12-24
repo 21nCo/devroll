@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { ReviewDecisions } from "diffpanel";
-  import { tick } from "svelte";
-  import type { DecisionAnswer, DecisionClient, ReviewChange, StoredReview } from "../lib/api";
+  import { tick, type Snippet } from "svelte";
+  import { ApiError, type DecisionAnswer, type DecisionClient, type ReviewChange, type StoredReview } from "../lib/api";
   import Icon from "../shell/Icon.svelte";
   import { changeFailure, plural, restPlan } from "./model";
   import SubmitSheet from "./SubmitSheet.svelte";
 
-  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, onjson, onexport, onupdate, onreload }: {
+  let { review, client, checkingBasis = false, folderSaving = false, onrecheck, revisionPending = false, json, submitting = false, reportWriting = false, leading, onjson, onexport, onupdate, onreload }: {
     review: StoredReview;
     /** Absent when this page cannot send decisions: only the JSON button shows. */
     client?: DecisionClient;
@@ -19,13 +19,15 @@
     json: boolean;
     submitting?: boolean;
     reportWriting?: boolean;
+    /** Actions shown before these in the bar. */
+    leading?: Snippet;
     onjson: () => void;
     /** Absent when this page cannot export: no Export button shows. */
     onexport?: (opener: HTMLElement) => void;
     /** The daemon accepted a change and answered with the review's decisions. */
     onupdate: (decisions: ReviewDecisions) => void | Promise<boolean>;
-    /** The review changed under the page: load it again. */
-    onreload: () => void;
+    /** The review changed under the page: load it again. A returned promise settles once that load is shown. */
+    onreload: () => void | Promise<unknown>;
   } = $props();
 
   const submitted = $derived(review.decisions.state === "submitted");
@@ -41,10 +43,24 @@
   let checkFailed = $state(false);
   const submitBlocked = $derived(busy || submitting || reportWriting || folderSaving);
   let error = $state<string | null>(null);
+  /** Conflict codes that mean the confirmed plan or decision set no longer matches the review. */
+  const CONFIRMATION_CONFLICTS = new Set(["plan_changed", "decisions_changed", "no_decisions"]);
   /** The error is a refusal because the review changed. */
   let conflicted = false;
-  /** The refusal outlasts the next change of the review's state: a submit from another tab is what refused it. */
+  /**
+   * The refusal outlasts the next review snapshot if that snapshot changes the review's state: a submit or reopen
+   * from elsewhere is what refused it. The first snapshot that keeps the state spends it, so it never outlives the
+   * reload the refusal started.
+   */
   let keepThroughState = false;
+  /**
+   * The reload a refusal started, while it runs. A snapshot from a load that began earlier may land first: until
+   * this one settles, no snapshot spends the kept refusal.
+   */
+  let refusalReload = 0;
+  let reloads = 0;
+  /** Opener to focus once a revision catch-up finishes and the bar is no longer inert. */
+  let restoreOnReady: HTMLButtonElement | undefined;
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
    * focus, only while no such step happened since it was sent; a confirmation that closed by itself keeps it.
@@ -55,51 +71,141 @@
   let reopenButton: HTMLButtonElement | undefined = $state();
   let jsonButton: HTMLButtonElement | undefined = $state();
   let popover: HTMLElement | undefined = $state();
+  /**
+   * What the open confirmation asked the owner to confirm, taken when it opened. The click sends this, not the
+   * live review, so the daemon refuses a plan or decision set that changed while it was open.
+   */
+  let confirmedItemIds: string[] = [];
+  let confirmedDecisions: { itemId: string; actionId: string; decidedAt: string }[] = [];
   /** The revision the open confirmation was shown for. */
   let shownFor = $state<number | null>(null);
 
   // A confirmation closes when what it confirmed no longer holds: a new revision, nothing left to accept or
   // submit, or a submit from elsewhere. Its error goes with it, and focus moves on if it was inside.
   $effect(() => {
-    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmRest && (revisionPending || submitted || !plan.itemIds.length || review.request.revision !== shownFor)) {
+      dismiss(true, restButton);
+    }
   });
   $effect(() => {
-    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) dismiss(true);
+    if (confirmSubmit && (revisionPending || submitted || !decidedCount || review.request.revision !== shownFor)) {
+      dismiss(true, submitButton);
+    }
+  });
+  // What a confirmation shows follows the review, but its click sends what it opened with: once the two differ,
+  // it closes with the refusal, so the owner reopens it and confirms what is there now. Its own request's answer
+  // is handled by the effects above.
+  $effect(() => {
+    if (confirmRest && !busy && !sameIds(plan.itemIds, confirmedItemIds)) refuseChanged(restButton);
+  });
+  $effect(() => {
+    if (confirmSubmit && !busy && !sameIds(review.decisions.decisions.map(decisionKey), confirmedDecisions.map(decisionKey))) {
+      refuseChanged(submitButton);
+    }
+  });
+  $effect(() => {
+    if (!revisionPending && restoreOnReady) {
+      const preferred = restoreOnReady;
+      restoreOnReady = undefined;
+      void refocus(preferred);
+    }
   });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
+  /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
+  let lastReview: StoredReview | null = null;
+  // Before the snapshot renders: a browser may blur a focused control as soon as it is disabled.
+  let focusedBefore: HTMLButtonElement | undefined;
+  $effect.pre(() => {
+    void review;
+    const active = document.activeElement;
+    focusedBefore = [reopenButton, submitButton, restButton, jsonButton].find((button) => button && button === active);
+  });
   $effect(() => {
-    const state = review.decisions.state;
-    if (lastState !== null && state !== lastState) {
-      if (keepThroughState) keepThroughState = false;
-      else error = null;
-      void refocus();
+    const current = review;
+    const state = current.decisions.state;
+    if (lastReview !== null && current !== lastReview) {
+      if (state !== lastState) {
+        if (!keepThroughState) error = null;
+        void refocus();
+      }
+      if (!refusalReload) keepThroughState = false;
+      // The snapshot may disable the control that has focus, such as Submit once no decision is left.
+      void leaveDisabled(focusedBefore);
     }
     lastState = state;
+    lastReview = current;
   });
 
   /**
    * Closes the open confirmation. A refusal it just got because the review changed stays on as the bar's message,
    * so a closing sheet never reads as a success.
    */
-  function dismiss(keepConflict = false) {
+  function dismiss(keepConflict = false, preferred?: HTMLButtonElement) {
+    const opener = preferred ?? (confirmRest ? restButton : confirmSubmit ? submitButton : undefined);
     confirmRest = false;
     confirmSubmit = false;
     if (!(keepConflict && conflicted)) error = null;
-    void refocus();
+    // A later dismissal with nothing open keeps the opener an earlier one saved for the catch-up.
+    if (revisionPending) restoreOnReady = opener ?? restoreOnReady;
+    else void refocus(opener);
   }
 
-  /** After a re-render, gives focus to the bar's main action when the focused control went away with it. */
-  async function refocus() {
+  /** After a re-render, gives focus to the dismissed confirmation's opener or the bar's main action when focus fell to the body. */
+  async function refocus(preferred?: HTMLButtonElement) {
     await tick();
     if (document.activeElement && document.activeElement !== document.body) return;
-    const target = [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
+    const target = [preferred, reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
   }
 
-  /** Sends a review change. A failure shows unless the owner has dismissed or reopened a confirmation since. */
-  async function send(change: ReviewChange): Promise<DecisionAnswer | null> {
+  function sameIds(current: readonly string[], confirmed: readonly string[]): boolean {
+    const ids = new Set(confirmed);
+    return ids.size === current.length && current.every((id) => ids.has(id));
+  }
+  function decisionKey({ itemId, actionId, decidedAt }: { itemId: string; actionId: string; decidedAt: string }): string {
+    return JSON.stringify([itemId, actionId, decidedAt]);
+  }
+
+  /** Closes the open confirmation because what it was opened with changed, keeping the refusal as the bar's message. */
+  function refuseChanged(opener: HTMLButtonElement | undefined) {
+    opening += 1;
+    error = changeFailure(new ApiError(409, "The review changed", "decisions_changed")).message;
+    conflicted = true;
+    dismiss(true, opener);
+  }
+
+  /**
+   * Moves focus off a bar action this snapshot disabled, to the next enabled one. The browser may already have
+   * blurred it to the page; focus the owner moved elsewhere stays where it is.
+   */
+  async function leaveDisabled(focused: HTMLButtonElement | undefined) {
+    await tick();
+    if (!focused?.disabled) return;
+    const active = document.activeElement;
+    if (active !== focused && active && active !== document.body) return;
+    [reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
+  }
+
+  /** Reloads after a refusal and keeps its message through every snapshot until that reload has been shown. */
+  function reloadAfterRefusal() {
+    const reloading = onreload();
+    if (!reloading) return;
+    const id = ++reloads;
+    refusalReload = id;
+    const settle = async (shown: unknown) => {
+      await tick();
+      if (refusalReload !== id) return;
+      refusalReload = 0;
+      // A load that failed showed nothing and retries later: the first snapshot that does arrive spends the refusal.
+      if (shown !== false) keepThroughState = false;
+    };
+    void reloading.then(settle, () => settle(false));
+  }
+
+  /** Handles the answer for the sending confirmation before the live-plan checks resume. */
+  async function send(change: ReviewChange, onanswer?: (answer: DecisionAnswer) => void): Promise<DecisionAnswer | null> {
     if (!client || busy || (submitting && !submitted) || (change.type === "submit" && reportWriting)) return null;
     const sentAt = opening;
     const stillShown = () => opening === sentAt;
@@ -108,6 +214,7 @@
     error = null;
     conflicted = false;
     keepThroughState = false;
+    refusalReload = 0;
     try {
       const answer = await client.applyDecision(reviewId, revision, change);
       const updated = onupdate(answer);
@@ -118,15 +225,20 @@
         }
         return null;
       }
+      if (stillShown()) onanswer?.(answer);
       return answer;
     } catch (failure) {
       const { conflict, message } = changeFailure(failure);
       if (stillShown()) {
         error = message;
         conflicted = conflict;
+        // Even when a state change was handled since the send: the state may change again before the reload is shown.
         keepThroughState = conflict;
+        if (failure instanceof ApiError && failure.code !== null && CONFIRMATION_CONFLICTS.has(failure.code)) {
+          dismiss(true);
+        }
       }
-      if (conflict) onreload();
+      if (conflict) reloadAfterRefusal();
       return null;
     } finally {
       busy = false;
@@ -141,26 +253,28 @@
     error = null;
     if (!confirmRest) return;
     shownFor = review.request.revision;
+    confirmedItemIds = [...plan.itemIds];
     // The drawer would cover the confirmation.
     if (json) onjson();
     await tick();
     popover?.querySelector<HTMLButtonElement>("button.primary")?.focus();
   }
 
-  /** Closes the confirmation. Focus goes back to its button, or to Submit once nothing is left to accept. */
+  /** Closes the confirmation. Focus goes back to its button, or to an enabled bar action once nothing is left to accept. */
   async function closeRest() {
     opening += 1;
     confirmRest = false;
     error = null;
     await tick();
-    (restButton?.disabled ? submitButton : restButton)?.focus();
+    [restButton, submitButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
   }
 
   async function acceptRest() {
     if (checkingBasis) return;
-    // Once the owner has dismissed the confirmation, its answer neither shows an error nor moves focus.
-    const sentAt = opening;
-    if (await send({ type: "accept-rest" }) && confirmRest && opening === sentAt) await closeRest();
+    await send({ type: "accept-rest", confirmedItemIds: [...confirmedItemIds] }, () => {
+      // The owner may have moved focus while the write was pending: only focus that fell to the page is restored.
+      if (confirmRest) dismiss(false, restButton);
+    });
   }
 
   function openSubmit() {
@@ -169,6 +283,7 @@
     confirmRest = false;
     error = null;
     shownFor = review.request.revision;
+    confirmedDecisions = review.decisions.decisions.map(({ itemId, actionId, decidedAt }) => ({ itemId, actionId, decidedAt }));
     confirmSubmit = true;
     checking = false;
     checkFailed = false;
@@ -198,7 +313,7 @@
     confirmSubmit = false;
     error = null;
     await tick();
-    submitButton?.focus();
+    [submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled)?.focus();
   }
 
   async function submit() {
@@ -206,17 +321,21 @@
     // Retry may fetch the snapshot that releases a Submit write lock after a failed load.
     if (checkFailed) return checkBeforeSubmit();
     if (submitBlocked) return;
-    const sentAt = opening;
-    const answer = await send({ type: "submit", ...(onrecheck && { seenStale: review.decisions.stale }) });
-    if (!answer || opening !== sentAt) return;
-    if (answer.state === "open") {
-      if (!confirmSubmit || review.request.revision !== answer.revision) return;
-      error = "More items are stale. Review the updated list before submitting.";
-      return;
-    }
-    confirmSubmit = false;
-    // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
-    await refocus();
+    await send({
+      type: "submit",
+      ...(onrecheck && { seenStale: review.decisions.stale }),
+      confirmedDecisions: [...confirmedDecisions],
+    }, (answer) => {
+      if (!confirmSubmit) return;
+      if (answer.state === "open") {
+        if (review.request.revision !== answer.revision) return;
+        error = "More items are stale. Review the updated list before submitting.";
+        return;
+      }
+      confirmSubmit = false;
+      // The sheet and the Submit button are gone: Reopen takes their place, perhaps only after a reload.
+      void refocus();
+    });
   }
 
   async function reopen() {
@@ -228,6 +347,7 @@
       opening += 1;
       confirmRest = false;
       error = null;
+      void refocus(restButton);
     }
   }
 
@@ -242,6 +362,7 @@
 <svelte:window onclick={onwindowclick} onkeydowncapture={onwindowkeydown} />
 
 <div class="actions">
+  {@render leading?.()}
   <button type="button" class="btn ghost sm" bind:this={jsonButton} data-json-toggle aria-pressed={json} onclick={onjson} title="The request and the current decisions as JSON">
     <Icon name="braces" size={14} /> JSON
   </button>

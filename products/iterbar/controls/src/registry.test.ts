@@ -237,6 +237,69 @@ describe("running controls", () => {
   });
 });
 
+describe("setting control state", () => {
+  it("publishes one snapshot for each changed select or toggle without running either handler", () => {
+    const { registry, api } = setup();
+    const selectHandler = vi.fn();
+    const toggleHandler = vi.fn();
+    registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, selectHandler);
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, toggleHandler);
+    const snapshots: DevControlsSnapshot[] = [];
+    api.subscribe((snapshot) => snapshots.push(snapshot));
+
+    registry.setState("role", "viewer");
+    registry.setState("offline", true);
+    registry.setState("offline", true);
+
+    expect(snapshots.map(({ controls }) => controls.map(({ state }) => state))).toEqual([
+      ["viewer", false], ["viewer", true],
+    ]);
+    expect(api.state("role")).toBe("viewer");
+    expect(api.state("offline")).toBe(true);
+    expect(selectHandler).not.toHaveBeenCalled();
+    expect(toggleHandler).not.toHaveBeenCalled();
+    expect(api.log()).toEqual([]);
+  });
+
+  it("refuses invalid updates without changing state or publishing", () => {
+    const { registry, api } = setup();
+    registry.register({ id: "role", label: "Role", kind: "select", options: roleOptions }, () => {});
+    registry.register({ id: "offline", label: "Offline", kind: "toggle" }, () => {});
+    registry.register({ id: "count", label: "Count", kind: "value" }, (emit) => emit(3));
+    const listener = vi.fn();
+    api.subscribe(listener);
+    const before = registry.getSnapshot();
+
+    expect(() => registry.setState("missing", true)).toThrow(expect.objectContaining({ code: "unknown_control" }));
+    expect(() => registry.setState("count", 4)).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    expect(() => registry.setState("role", "admin")).toThrow(expect.objectContaining({ code: "invalid_option" }));
+    expect(() => registry.setState("offline", "on")).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    expect(() => registry.setState("offline", undefined as never)).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    expect(() => registry.setState("role", Number.NaN)).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    expect(registry.getSnapshot()).toEqual(before);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("preserves valid set states across replacement and unregister/register", () => {
+    const { registry, api } = setup();
+    const select = { id: "role", label: "Role", kind: "select", options: roleOptions } as const;
+    const toggle = { id: "offline", label: "Offline", kind: "toggle" } as const;
+    registry.register(select, () => {});
+    const off = registry.register(toggle, () => {});
+    registry.setState("role", "viewer");
+    registry.setState("offline", true);
+
+    registry.register(select, () => {});
+    off();
+    registry.register(toggle, () => {});
+    expect(api.state("role")).toBe("viewer");
+    expect(api.state("offline")).toBe(true);
+
+    registry.register({ ...select, options: roleOptions.slice(0, 1) }, () => {});
+    expect(api.state("role")).toBe("owner");
+  });
+});
+
 describe("replacing and unregistering", () => {
   it("replaces the first registration when the same id registers again", async () => {
     const { registry, api } = setup();
@@ -358,6 +421,29 @@ describe("the page API", () => {
     delete holder[Symbol.for("iterbar.variants.registry.v1")];
   });
 
+  it("lets a page subscriber run any declared option during a URL state sync", async () => {
+    const handler = vi.fn();
+    registerDevControl({ id: "mockup.role", label: "Role", kind: "select", options: roleOptions }, handler);
+    const { controls } = (readPageApi(window) as unknown as { controls: DevControlsApi });
+    const runs: ReturnType<DevControlsApi["run"]>[] = [];
+    const snapshots: DevControlsSnapshot[] = [];
+    const unsubscribe = controls.subscribe((snapshot) => {
+      snapshots.push(snapshot);
+      runs.push(controls.run("mockup.role", "owner"));
+    });
+    const roleFromUrl = new URLSearchParams("state=viewer").get("state")!;
+    getDevControlsRegistry().setState("mockup.role", roleFromUrl);
+    unsubscribe();
+
+    expect(snapshots).toEqual([{
+      controls: [expect.objectContaining({ state: "viewer", options: roleOptions })],
+      log: [],
+    }]);
+    expect(handler).not.toHaveBeenCalled();
+    expect(await Promise.all(runs)).toEqual([expect.objectContaining({ input: "owner", ok: true, seq: 1 })]);
+    expect(handler).toHaveBeenCalledExactlyOnceWith("owner");
+  });
+
   it("reuses a shared registry that has no start-order metadata", async () => {
     const entry: DevControlRun = {
       id: "seed", seq: 1, time: new Date(FIXED_TIME).toISOString(), ok: true,
@@ -397,6 +483,67 @@ describe("the page API", () => {
     expect(installControlsApi(registry, pageApi)).toBe(true);
     expect(installControlsApi(registry, pageApi)).toBe(true);
     expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("keeps an older shared registry without setState and refuses state updates with a named error", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const current = createDevControlsRegistry();
+    const older = {
+      register: current.register.bind(current),
+      run: current.run.bind(current),
+      subscribe: current.subscribe.bind(current),
+      list: current.list.bind(current),
+      api: current.api,
+    };
+    const holder = globalThis as Record<symbol, unknown>;
+    Object.defineProperty(holder, Symbol.for("iterbar.controls.registry.v1"), { value: older, configurable: true });
+    const snapshots: string[][] = [];
+    older.subscribe((snapshot) => snapshots.push(snapshot.controls.map((control) => control.id)));
+    registerDevControl({ id: "fake.role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }] }, () => {});
+
+    const registry = getDevControlsRegistry();
+    expect(registry).toBe(older);
+    expect(getDevControlsRegistry()).toBe(older);
+    expect(registry.list().map((control) => control.id)).toEqual(["fake.role"]);
+    expect(() => registry.setState("fake.role", "viewer")).toThrow(expect.objectContaining({
+      name: "DevControlError", code: "not_runnable", message: expect.stringContaining("older @iterbar/controls"),
+    }));
+    expect(current.state("fake.role")).toBe("owner");
+    expect(await registry.run("fake.role", "viewer")).toMatchObject({ ok: true });
+    expect(snapshots.at(-1)).toEqual(["fake.role"]);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it("keeps a frozen older shared registry and refuses state updates with a named error", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const current = createDevControlsRegistry();
+    const older = Object.freeze({
+      register: current.register.bind(current),
+      run: current.run.bind(current),
+      subscribe: current.subscribe.bind(current),
+      list: current.list.bind(current),
+      api: current.api,
+    });
+    const holder = globalThis as Record<symbol, unknown>;
+    Object.defineProperty(holder, Symbol.for("iterbar.controls.registry.v1"), { value: older, configurable: true });
+    const snapshots: string[][] = [];
+    older.subscribe((snapshot) => snapshots.push(snapshot.controls.map((control) => control.id)));
+    registerDevControl({ id: "fake.role", label: "Role", kind: "select", options: [{ id: "owner", label: "Owner" }, { id: "viewer", label: "Viewer" }] }, () => {});
+
+    const registry = getDevControlsRegistry();
+    expect(getDevControlsRegistry()).toBe(registry);
+    expect(registry.api).toBe(older.api);
+    expect(registry.list().map((control) => control.id)).toEqual(["fake.role"]);
+    expect(() => registry.setState("fake.role", "viewer")).toThrow(expect.objectContaining({
+      name: "DevControlError", code: "not_runnable", message: expect.stringContaining("older @iterbar/controls"),
+    }));
+    expect(current.state("fake.role")).toBe("owner");
+    expect(await registry.run("fake.role", "viewer")).toMatchObject({ ok: true });
+    expect(current.state("fake.role")).toBe("viewer");
+    expect(snapshots.at(-1)).toEqual(["fake.role"]);
+    expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
 });
