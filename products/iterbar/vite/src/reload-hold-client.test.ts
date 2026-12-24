@@ -224,6 +224,21 @@ describe("a full reload in Vite's own client", () => {
     expect(page.reload).not.toHaveBeenCalled();
   });
 
+  it("skips the listeners the page added after the bar's while held, and calls them once it goes ahead", async () => {
+    const bar = fakeBar(true);
+    const page = await openVitePage(bar);
+    const later = vi.fn();
+    page.hot.on("vite:beforeFullReload", later);
+    await page.fullReload();
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(later).not.toHaveBeenCalled();
+    bar.holdReload.mockReturnValue(false);
+    await page.fullReload();
+    expect(later).toHaveBeenCalledOnce();
+    expect(page.reload).toHaveBeenCalledOnce();
+    expect(page.pageErrors).toEqual([]);
+  });
+
   it("is still held after a changed .html file of another page", async () => {
     const bar = fakeBar(true);
     const page = await openVitePage(bar);

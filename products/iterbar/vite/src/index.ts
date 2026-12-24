@@ -86,6 +86,11 @@ function withBase(base: string, path: string): string {
  *
  * A hold is best effort: a reload the bar let go cannot be called back, so one that is still on its way when the bar
  * holds a later one happens anyway.
+ *
+ * Vite 7.3 calls the listeners as `await Promise.allSettled(cbs.map((cb) => cb(data)))`, so the throw also ends that
+ * round for the page's own `vite:beforeFullReload` listeners. Ones registered before the bar mounted have run, but a
+ * promise of theirs that rejects is then an unhandled rejection of the page. Ones registered later are not called for a
+ * held reload, which does not happen; the next reload that goes ahead calls them.
  */
 function reloadHold(base: string): string {
   return `// A changed .html file reloads only the pages it serves; Vite's client makes the same check after its listeners.
