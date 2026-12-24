@@ -1,10 +1,10 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, lstat, rename, rm, stat, utimes } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
-import { requireInLibrary } from "./contained.js";
+import { canonicalPath, requireInLibrary } from "./contained.js";
 import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
@@ -92,7 +92,8 @@ export class AssetStore {
 
   static async open(home = defaultDiffpanelHome(), hooks: AssetStoreHooks = {}): Promise<AssetStore> {
     await mkdir(home, { recursive: true, mode: 0o700 });
-    const resolved = await realpath(home);
+    const resolved = await canonicalPath(home);
+    if (!resolved) throw new AssetError("outside-library", `The real path of ${home} is not valid UTF-8.`);
     // Checked before anything is created: a link that leads out would have the store change files elsewhere.
     for (const path of LIBRARY_PATHS) await requireInLibrary(resolved, join(resolved, path));
     await mkdir(join(resolved, "assets", "tmp"), { recursive: true, mode: 0o700 });
@@ -142,6 +143,8 @@ export class AssetStore {
     const info = inspectImage(bytes);
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
+    // The image's own path too: its time is set through it below.
+    await requireInLibrary(this.home, path);
     const existing = this.get(ref);
     if (existing && (await fileSize(path)) === bytes.length) {
       await markAdded(path);
@@ -204,13 +207,15 @@ export class AssetStore {
     if (!asset) return false;
     const pairs = this.database.prepare("SELECT before_ref, after_ref FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").all({ ref }) as
       Array<{ before_ref: string; after_ref: string }>;
+    const files = [...pairs.map((pair) => this.maskPathFor(pair.before_ref, pair.after_ref)), this.pathFor(ref, asset.type)];
+    // Checked before the records go, so a refusal leaves the image as it was.
+    for (const file of files) await requireInLibrary(this.home, dirname(file));
     this.database.transaction(() => {
       this.database.prepare("DELETE FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").run({ ref });
       this.database.prepare("DELETE FROM assets WHERE ref = @ref").run({ ref });
     }).immediate();
     await this.hooks.afterRecordRemoved?.(ref);
-    for (const pair of pairs) await rm(this.maskPathFor(pair.before_ref, pair.after_ref), { force: true });
-    await rm(this.pathFor(ref, asset.type), { force: true });
+    for (const file of files) await rm(file, { force: true });
     return true;
   }
 

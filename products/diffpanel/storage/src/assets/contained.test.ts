@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
@@ -67,6 +67,56 @@ describe.skipIf(process.platform === "win32")("a library with a link in it", () 
     } finally {
       store.close();
     }
+  });
+
+  it("keeps an image and its records when its bucket leads out and it is removed or added again", async () => {
+    const store = await AssetStore.open(home);
+    try {
+      const { asset } = await store.addBytes(image);
+      const bucket = join(store.pathOf(asset.ref), "..");
+      await rename(bucket, join(outside, "bucket"));
+      await symlink(join(outside, "bucket"), bucket);
+      const file = store.pathOf(asset.ref);
+      await utimes(file, new Date(0), new Date(0));
+      await expect(store.remove(asset.ref)).rejects.toMatchObject(refused);
+      await expect(store.addBytes(image)).rejects.toMatchObject(refused);
+      expect(store.get(asset.ref)).not.toBeNull();
+      expect((await stat(file)).mtimeMs).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("sets no time on a file outside through a linked image", async () => {
+    const store = await AssetStore.open(home);
+    try {
+      const { asset } = await store.addBytes(image);
+      const file = store.pathOf(asset.ref);
+      const target = join(outside, "image.png");
+      await rename(file, target);
+      await symlink(target, file);
+      await utimes(target, new Date(0), new Date(0));
+      await expect(store.addBytes(image)).rejects.toMatchObject(refused);
+      expect((await stat(target)).mtimeMs).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("is not opened when assets links to something under a file", async () => {
+    await writeFile(join(outside, "file"), "");
+    await symlink(join(outside, "file", "child"), join(home, "assets"));
+    await expect(AssetStore.open(home)).rejects.toMatchObject(refused);
+  });
+
+  // Only Linux keeps a name that is not UTF-8.
+  it.skipIf(process.platform !== "linux")("is not opened when the home's real name is not UTF-8", async () => {
+    const real = Buffer.concat([Buffer.from(`${outside}/`), Buffer.from([0xff])]);
+    await mkdir(real);
+    const linked = join(root, "linked-home");
+    await symlink(real, linked);
+    await expect(AssetStore.open(linked)).rejects.toMatchObject(refused);
+    expect(await readdir(outside)).toHaveLength(1);
   });
 
   it("works when a folder is moved elsewhere inside the library", async () => {
