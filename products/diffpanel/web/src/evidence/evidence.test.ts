@@ -661,6 +661,79 @@ describe("evidence model edge cases", () => {
       expect(view.counts).toEqual([1, 1]);
     });
 
+    it("keeps an envelope-like line above a 'diff --git' line from splitting the excerpt", () => {
+      const file = ["diff --git a/f b/f", ...FILE, "@@ -7 +7 @@", "-a", "+b"];
+      const message = ["Subject: sample", "", "- bullet"];
+      const patch = [...message, ENVELOPE, ...file];
+      const view = read(...patch);
+      expect(view.texts).toEqual(file);
+      expect(view.kinds).toEqual(["meta", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f")).toEqual(diffView([...message, ...file].join("\n"), MAX_DIFF_LINES, "f"));
+      expect(diffView(patch.join("\n"), MAX_DIFF_LINES, "f").openLine).toBe(7);
+      // A following message with its own mail headers still starts a new patch.
+      const next = read("Subject: cover", "", "Intro", ENVELOPE, "From: Sample <sample@example.test>", "Subject: next", "", "- bullet", ...file);
+      expect(next.texts).toEqual(["Subject: cover", "", "Intro", ...file]);
+      expect(next.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["a tab", ["From:\tSample <sample@example.test>", "Subject:\t[PATCH] next"]],
+      ["the value directly", ["From:Sample <sample@example.test>", "Subject:[PATCH] next"]],
+      ["the value directly, below a MIME header", ["MIME-Version:1.0", "From:Sample <sample@example.test>"]],
+    ])("splits at a mail envelope whose header colons are followed by %s", (_name, headers) => {
+      const view = read("Subject: cover", "", "Intro", ENVELOPE, ...headers, "", "- bullet", ...FILE, ...EDIT);
+      expect(view.texts).toEqual(["Subject: cover", "", "Intro", ...FILE, ...EDIT]);
+      expect(view.kinds).toEqual(["context", "context", "context", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["no old rows and a bullet", "@@ -1,0 +7 @@", ["- bullet", ""]],
+      ["no new rows and an added line", "@@ -7 +1,0 @@", ["+ bullet", ""]],
+      ["one old row and two bullets", "@@ -7 +7 @@", ["- bullet", "- bullet", ""]],
+      ["no old rows, a bullet and an index line", "@@ -1,0 +7 @@", ["- bullet", "", "Index: f"]],
+    ])("reads a quoted hunk header with %s as message text", (_name, quoted, between) => {
+      const patch = ["Subject: sample", "", quoted, ...between, ...FILE, ...EDIT];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(3 + between.length), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
+    it("keeps edits that fit a first hunk without file headers before the next file", () => {
+      const view = read("Subject: sample", "", "@@ -1,0 +7 @@", "+x", ...FILE, ...EDIT);
+      expect(view.kinds).toEqual([...meta(2), "hunk", "add", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([2, 1]);
+    });
+
+    it("reads real file headers that would complete a second quoted hunk header as file headers", () => {
+      const patch = [
+        "Subject: sample", "", "@@ -12,3 +12,3 @@", "example location", "@@ -20,3 +20,2 @@", "- bullet", "",
+        ...FILE, "@@ -10 +10 @@", "-a", "+b",
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(7), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+      expect(diffView(patch.join("\n")).openLine).toBe(10);
+    });
+
+    it.each([
+      " rename {old => new}/f (90%)  ",
+      " copy e => f (100%)\t",
+      " rewrite f (75%) \t",
+    ])("reads a file summary with trailing whitespace after '%s' as message text", (summary) => {
+      const patch = [
+        "Subject: sample", "", "@@ -12,6 +12,5 @@", "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", summary, "",
+        ...FILE, ...EDIT,
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(9), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
     it("leaves out the version footer of a Subject-only excerpt", () => {
       const patch = ["Subject: sample", "", ...FILE, ...EDIT];
       const view = read(...patch, "-- ", "2.43.0", "", "");
