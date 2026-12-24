@@ -626,6 +626,41 @@ describe("evidence model edge cases", () => {
       expect(view.counts).toEqual([1, 1]);
     });
 
+    it.each([
+      " ordinary source context",
+      " create a widget",
+      " rename the field (soon)",
+    ])("counts a deleted '--' line when the row after summary-like context is the source text '%s'", (source) => {
+      const patch = [
+        "Subject: sample", "", "@@ -4,5 +4,4 @@", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", source, "",
+        ...FILE, "@@ -10 +10 @@", "-a", "+b",
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), "hunk", "remove", "context", "context", "context", "context", ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 2]);
+      expect(diffView(patch.join("\n")).openLine).toBe(4);
+    });
+
+    it.each([
+      " create mode 100644 f",
+      " delete mode 100755 f",
+      " mode change 100644 => 100755 f",
+      " mode change 100644 => 100755",
+      " rename {old => new}/f (90%)",
+      " copy e => f (100%)",
+      " rewrite f (75%)",
+    ])("reads a file summary with Git's '%s' row after a quoted hunk header as message text", (summary) => {
+      const patch = [
+        "Subject: sample", "", "@@ -12,6 +12,5 @@", "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", summary, "",
+        ...FILE, ...EDIT,
+      ];
+      const view = read(...patch);
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(9), ...EDIT_KINDS]);
+      expect(view.counts).toEqual([1, 1]);
+    });
+
     it("leaves out the version footer of a Subject-only excerpt", () => {
       const patch = ["Subject: sample", "", ...FILE, ...EDIT];
       const view = read(...patch, "-- ", "2.43.0", "", "");
@@ -648,6 +683,15 @@ describe("evidence model edge cases", () => {
       const view = read(...patch);
       expect(view.texts).toEqual(patch);
       expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "remove"]);
+      expect(view.counts).toEqual([1, 2]);
+    });
+
+    it("counts a final bare '--' as a deleted line when blank lines follow it", () => {
+      const patch = ["Subject: sample", "", ...FILE, ...EDIT, "--", "", ""];
+      // The view leaves out the line feed that ends the patch.
+      const view = read(...patch, "");
+      expect(view.texts).toEqual(patch);
+      expect(view.kinds).toEqual([...meta(2), ...EDIT_KINDS, "remove", "context", "context"]);
       expect(view.counts).toEqual([1, 2]);
     });
 

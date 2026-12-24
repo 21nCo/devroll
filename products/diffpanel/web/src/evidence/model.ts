@@ -122,6 +122,8 @@ const MAIL_FIELD = /^[\w-]+:(?: |$)/;
 const FOLDED_FIELD = /^[ \t]+\S/;
 const DIFFSTAT_ROW = /^ .+ \| +(?:\d+(?: [+-]+)?|Bin(?: .*)?)$/;
 const DIFFSTAT_TOTAL = /^ \d+ files? changed(?:,|$)/;
+/** The rows Git writes after the total for new, deleted, mode-changed, renamed, copied and rewritten files. */
+const SUMMARY_ROW = /^ (?:(?:create|delete) mode \d{6} .|mode change \d{6} => \d{6}(?: |$)|(?:rename|copy|rewrite) .+ \(\d+%\)$)/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
@@ -233,12 +235,13 @@ function hasMailHeaders(lines: readonly string[], index: number): boolean {
   return false;
 }
 
-/** Git's file summary after a mail separator: one row per file, the total, any mode rows, then a blank line. */
+/** Git's file summary after a mail separator: one row per file, the total, any mode or rename rows, then a blank line. */
 function hasFileSummary(lines: readonly string[], index: number): boolean {
   let at = index;
   while (DIFFSTAT_ROW.test(lines[at] ?? "")) at += 1;
   if (at === index || !DIFFSTAT_TOTAL.test(lines[at] ?? "")) return false;
-  while (lines[at]?.startsWith(" ")) at += 1;
+  at += 1;
+  while (SUMMARY_ROW.test(lines[at] ?? "")) at += 1;
   return lines[at] === "";
 }
 
@@ -401,8 +404,8 @@ function readDiffBody(
       }
       if (text.startsWith("+++ ") && afterOld) return "meta";
       if (index < patchStart || FILE_HEADER.test(text) || text.startsWith("\\")) return "meta";
-      // A bare "--" that ends the excerpt after a hunk is a deleted "-" line, not a separator.
-      const deletedDash = text === "--" && index === end - 1 && oldLeft !== null;
+      // A bare "--" that ends the excerpt after a hunk, apart from blank lines, is a deleted "-" line, not a separator.
+      const deletedDash = text === "--" && index === last && oldLeft !== null;
       if (subjectExcerpt && patchStart > start && /^-- ?$/.test(text) && !deletedDash) return "meta";
     }
     if (text.startsWith("+")) {
