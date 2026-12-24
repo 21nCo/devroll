@@ -259,8 +259,9 @@ describe("the bar's tray", () => {
   });
 
   it.each([
-    ["the page closes after the turn, before the bar is told", (bar: IterbarBarElement) => void bar, leavePage],
+    ["the page closes after the turn, before the bar is told", () => {}, leavePage],
     ["the bar was removed before the turn", (bar: IterbarBarElement) => bar.remove(), () => {}],
+    ["the bar is removed after the turn, before it is told", () => {}, (bar: IterbarBarElement) => bar.remove()],
   ])("stores both texts of a draft when %s", async (_name, before, after) => {
     seed(stored("save"));
     const bar = await mounted();
@@ -269,8 +270,90 @@ describe("the bar's tray", () => {
     otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
     before(bar);
     await release();
-    after();
+    after(bar);
+    await locks.idle();
     expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(texts(await mounted())).toEqual(["Edited elsewhere", "Edited here"]);
+  });
+
+  it("keeps the saved and the typed text of a draft whose editor is open when the page closes", async () => {
+    seed(stored("save"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    click(bar, "[data-role=draft-edit]");
+    const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
+    area.value = "Edited here, and on";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
+    leavePage();
+    expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here", "Edited here, and on"]);
+    // The page came back: cancelling the edit drops only what was not saved.
+    click(bar, "[data-role=draft-cancel]");
+    await release();
+    expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+  });
+
+  it.each([
+    ["the bar is told", () => void window.dispatchEvent(new StorageEvent("storage", { key: KEY }))],
+    ["the page closes", leavePage],
+  ])("keeps evidence off both texts of a draft another tab removed it from when %s", async (_name, settle) => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    const attempt = "attempt-elsewhere";
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", evidence: false, attemptId: attempt }]);
+    settle();
+    await release();
+    expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false, attemptId: attempt }, { text: "Edited here", evidence: false }]);
+    expect(all(bar, "[data-role=draft-evidence-remove]")).toHaveLength(0);
+  });
+
+  it.each([
+    ["removed", () => [], ["Edited elsewhere"]],
+    ["edited", (kept: StoredDraft) => [{ ...kept, text: "Edited again elsewhere", attemptId: "attempt-again" }], ["Edited elsewhere", "Edited again elsewhere"]],
+  ])("follows another tab that %s the text kept when the page closed, should the page come back", async (_name, change, left) => {
+    seed(stored("save"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
+    leavePage();
+    await release();
+    otherTab(([theirs, kept]) => [theirs!, ...change(kept!)]);
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    await locks.idle();
+    expect(texts(bar)).toEqual(left);
+    expect(storedTexts()).toEqual(left);
+  });
+
+  it.each([
+    ["the page closes", leavePage],
+    ["the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+  ])("sends its own text once, and keeps another tab's, when %s during Send all", async (_name, leave) => {
+    seed(stored("save"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    let answer = () => {};
+    const post = vi.mocked(DaemonConnection.prototype.sendFeedback).getMockImplementation()!;
+    vi.mocked(DaemonConnection.prototype.sendFeedback).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return post(...args);
+    });
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
+    leave(bar);
+    await release();
+    expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+    answer();
+    await vi.waitFor(() => expect(bar.draftCount).toBe(1));
+    await locks.idle();
+    expect(posts).toEqual(["Edited here"]);
+    expect(storedTexts()).toEqual(["Edited elsewhere"]);
   });
 
   it("stops listening for the page to close once a removed bar has stored its tray", async () => {
@@ -329,6 +412,22 @@ describe("the bar's tray", () => {
     const release = await locks.hold();
     bar.project = "/fake/other";
     click(bar, "[data-role=draft-remove]");
+    await release();
+    expect(texts(bar)).toEqual(left);
+    expect(new DraftStore("/fake/other").load(9).map((draft) => draft.text)).toEqual(left);
+    expect(entries()).toEqual([]);
+  });
+
+  it.each([
+    ["replace its unchanged text", "Fake text of save", ["Edited here"]],
+    ["keep another text", "Edited in the other project", ["Edited in the other project", "Edited here"]],
+  ])("a draft edited while the bar waits to change project does %s there", async (_name, text, left) => {
+    seed(stored("save"));
+    new DraftStore("/fake/other").save([stored("save", { text })]);
+    const bar = await mounted();
+    const release = await locks.hold();
+    bar.project = "/fake/other";
+    edit(bar, "Edited here");
     await release();
     expect(texts(bar)).toEqual(left);
     expect(new DraftStore("/fake/other").load(9).map((draft) => draft.text)).toEqual(left);

@@ -170,14 +170,14 @@ export class DraftStore {
 
   /**
    * The stored drafts in tray order, at most `limit`, without the ones the tray holds; any others stay stored. One in
-   * `removed`, the texts by id of drafts this tab removed, is not loaded either, and the next `save` drops it, unless
-   * another text is stored here.
+   * `replaced`, the earlier texts by id of drafts this tab has since removed or edited, is not loaded either: the next
+   * `save` drops it, or stores the edit in its place, unless another text is stored here.
    */
-  load(limit: number, held: ReadonlySet<string> = new Set(), removed: ReadonlyMap<string, string> = new Map()): StoredDraft[] {
-    const stored = (readEntries(this.#key) ?? []).filter(({ draft }) => !held.has(draft.id));
-    const isRemoved = ({ draft }: Entry) => removed.get(draft.id) === draft.text;
-    for (const entry of stored.filter(isRemoved)) this.#remember(entry);
-    const entries = stored.filter((entry) => !isRemoved(entry)).slice(0, Math.max(0, limit));
+  load(limit: number, held: ReadonlySet<string> = new Set(), replaced: ReadonlyMap<string, string> = new Map()): StoredDraft[] {
+    const stored = readEntries(this.#key) ?? [];
+    const isReplaced = ({ draft }: Entry) => replaced.get(draft.id) === draft.text;
+    for (const entry of stored.filter(isReplaced)) this.#remember(entry);
+    const entries = stored.filter((entry) => !held.has(entry.draft.id) && !isReplaced(entry)).slice(0, Math.max(0, limit));
     for (const entry of entries) this.#remember(entry);
     return entries.map((entry) => entry.draft);
   }
@@ -213,19 +213,12 @@ export class DraftStore {
    * since then in another tab. They count as known from now on, so the caller has to keep its own text of them elsewhere.
    */
   takeConflicts(drafts: readonly StoredDraft[]): StoredDraft[] {
-    return this.#conflicts(drafts).map(({ draft, entry }) => {
-      this.#remember(entry);
-      return withoutRemovedEvidence(entry.draft, draft);
-    });
-  }
-
-  /** The `drafts` whose text changed on both sides, each with what is stored of it. */
-  #conflicts(drafts: readonly StoredDraft[]): { readonly draft: StoredDraft; readonly entry: Entry }[] {
     const stored = new Map((readEntries(this.#key) ?? []).map((entry) => [entry.draft.id, entry]));
     return drafts.flatMap((draft) => {
       const entry = stored.get(draft.id);
       if (!entry || !this.#overtaken(entry, draft) || draft.text === this.#known.get(draft.id)?.text) return [];
-      return [{ draft, entry }];
+      this.#remember(entry);
+      return [withoutRemovedEvidence(entry.draft, draft)];
     });
   }
 
@@ -290,15 +283,6 @@ export class DraftStore {
     const without = kept.map((entry) => ({ ...entry, draft: withoutRemovedEvidence(entry.draft, tray.get(entry.draft.id) ?? entry.draft) }));
     if (stored !== null && !writeEntries(this.#key, without)) writeEntries(this.#key, kept);
     return false;
-  }
-
-  /**
-   * Stores this tab's text of each of `drafts` whose text another tab changed too, as a draft of its own: the page closes
-   * before `takeConflicts` settles it. Should the page come back, the next save drops that copy again.
-   */
-  keepConflicts(drafts: readonly StoredDraft[]): void {
-    const own = this.#conflicts(drafts).map(({ draft }) => ({ ...draft, id: localId("draft") }));
-    if (own.length > 0) this.save([...drafts, ...own]);
   }
 }
 
