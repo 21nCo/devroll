@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { DraftStore, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { DraftStore, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -226,13 +226,6 @@ function safeControlsApi() {
   } catch {
     return null;
   }
-}
-
-/** A lowercase id that is unique enough for a page's batches and drafts. */
-function localId(prefix: string): string {
-  // getRandomValues works on plain http origins too, where randomUUID is missing.
-  const random = [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${prefix}-${Date.now().toString(36)}-${random}`;
 }
 
 // Lets the module load where there is no DOM (a server render importing it by accident); defining the element

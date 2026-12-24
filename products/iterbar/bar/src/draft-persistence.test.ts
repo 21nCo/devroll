@@ -630,6 +630,34 @@ describe("the bar's tray", () => {
     expect(entries()).toEqual([]);
   });
 
+  it("gives another tab's text an attempt of its own when evidence is removed here, not one sent with the old text", () => {
+    seed(stored("save", { evidence: true }));
+    const store = new DraftStore(PROJECT);
+    store.load(100);
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    // Sent from this tab as "attempt-sent", with no answer; the daemon may hold it.
+    const sent = stored("save", { attemptId: "attempt-sent" });
+    other.save([stored("save", { evidence: true, text: "Edited elsewhere", attemptId: "attempt-elsewhere" })]);
+    store.save([sent]);
+    expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }]);
+    expect(["attempt-sent", "attempt-elsewhere", "attempt-save"]).not.toContain(entries()[0]!.attemptId);
+  });
+
+  it("stores the removal of evidence also while an edit of another draft has no room", () => {
+    const bar = mountUnstored(stored("lead", { evidence: true }));
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([entries()[0]!, stored("lead", { evidence: true, text: "Edited elsewhere" })]);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (value.includes("Edited here")) throw new DOMException("Fake quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    all(bar, "[data-role=draft-evidence-remove]")[1]!.click();
+    expect(entries()).toMatchObject([{ text: "Fake text of save", evidence: true }, { text: "Edited elsewhere", evidence: false }]);
+  });
+
   it("makes no second draft when the bar leaves a project and comes back", () => {
     seed(stored("save"));
     const bar = mount();

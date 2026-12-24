@@ -107,9 +107,19 @@ function writeEntries(key: string, entries: readonly Entry[]): boolean {
   }
 }
 
-/** `theirs`, a draft as another tab stored it, without the evidence this tab removed from it (`ours`). */
+/** A lowercase id that is unique enough for a page's batches and drafts. */
+export function localId(prefix: string): string {
+  // getRandomValues works on plain http origins too, where randomUUID is missing.
+  const random = [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${prefix}-${Date.now().toString(36)}-${random}`;
+}
+
+/**
+ * `theirs`, a draft as another tab stored it, without the evidence this tab removed from it (`ours`): a new attempt,
+ * as this tab may have sent its own with another text.
+ */
 function withoutRemovedEvidence(theirs: StoredDraft, ours: StoredDraft): StoredDraft {
-  return theirs.evidence && !ours.evidence ? { ...theirs, attemptId: ours.attemptId, evidence: false } : theirs;
+  return theirs.evidence && !ours.evidence ? { ...theirs, attemptId: localId("attempt"), evidence: false } : theirs;
 }
 
 /**
@@ -231,8 +241,9 @@ export class DraftStore {
       }
       return overtaken.size === 0;
     }
-    // No room for what is new: the drafts that left the tray still go, which only makes the list shorter.
-    if (stored !== null) writeEntries(this.#key, kept);
+    // No room for what is new: evidence removed here still goes, and so do the drafts that left the tray.
+    const without = kept.map((entry) => ({ ...entry, draft: withoutRemovedEvidence(entry.draft, tray.get(entry.draft.id) ?? entry.draft) }));
+    if (stored !== null && !writeEntries(this.#key, without)) writeEntries(this.#key, kept);
     return false;
   }
 }
