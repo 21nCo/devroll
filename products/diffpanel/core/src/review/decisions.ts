@@ -61,17 +61,33 @@ export const reviewDecisionsSchema = z.strictObject({
 export type ReviewDecision = z.infer<typeof decisionSchema>;
 export type ReviewDecisions = z.infer<typeof reviewDecisionsSchema>;
 
+/** A decision as the owner confirmed it: a changed action or a re-decided item has a new time. */
+export type ConfirmedDecision = Pick<ReviewDecision, "itemId" | "actionId" | "decidedAt">;
+
 type ItemDecision = { itemId: string; actionId: string; comment?: string; decidedAt: string };
 
 type DecisionOperation = (
   | ({ type: "decide" } & ItemDecision)
   | ({ type: "change" } & ItemDecision)
   | { type: "clear"; itemId: string }
-  | { type: "accept-rest"; decidedAt: string }
-  | { type: "submit"; submittedAt: string }
+  | {
+      type: "accept-rest";
+      decidedAt: string;
+      /** The open items the owner confirmed. Refused with "plan-changed" when the items it would decide differ now. */
+      confirmedItemIds?: readonly string[];
+    }
+  | {
+      type: "submit";
+      submittedAt: string;
+      /** The decisions the owner confirmed. Refused when the review's decisions differ now, or none remain. */
+      confirmedDecisions?: readonly ConfirmedDecision[];
+    }
   | { type: "reopen" }
-  /** Store the freshness the caller checked, with no other change. */
-  | { type: "recheck" }
+  /**
+   * Store the freshness the caller checked, with no other change. A Submit that finds items the owner has not seen
+   * stale ends here, so it carries the decisions the owner confirmed and is refused the same way.
+   */
+  | { type: "recheck"; confirmedDecisions?: readonly ConfirmedDecision[] }
   | { type: "carry-over"; request: ReviewRequest; snapshot: string }
 ) & {
   /** Freshness checked by the caller for the resulting revision. Omit to retain the last known status. */
@@ -95,7 +111,10 @@ type Rejection =
   | "comment-required"
   | "invalid-timestamp"
   | "invalid-revision"
-  | "invalid-snapshot";
+  | "invalid-snapshot"
+  | "plan-changed"
+  | "decisions-changed"
+  | "no-decisions";
 
 export type ReviewDecisionResult =
   | { ok: true; decisions: ReviewDecisions; clearedItemIds: string[]; reportEvent?: ReportReceiptEvent }
@@ -218,6 +237,22 @@ function carryOver(
   };
 }
 
+function sameSet(confirmed: readonly string[], current: readonly string[]): boolean {
+  const ids = new Set(confirmed);
+  return ids.size === confirmed.length && ids.size === current.length && current.every((id) => ids.has(id));
+}
+
+/** Why the decisions the owner confirmed no longer match the review's, or null when they match. */
+function unconfirmed(
+  confirmed: readonly ConfirmedDecision[], current: readonly ReviewDecision[],
+): "no-decisions" | "decisions-changed" | null {
+  if (!current.length) return "no-decisions";
+  const key = ({ itemId, actionId, decidedAt }: ConfirmedDecision) => JSON.stringify([itemId, actionId, decidedAt]);
+  const keys = new Set(confirmed.map(key));
+  return keys.size === confirmed.length && keys.size === current.length && current.every((decision) => keys.has(key(decision)))
+    ? null : "decisions-changed";
+}
+
 /**
  * Apply an operation to decisions for the given validated request without mutating either input.
  * The caller authorizes the operation and serializes writes against the current revision.
@@ -288,20 +323,36 @@ export function reduceReviewDecisions(
       byItem.set(item.id, recordDecision(item.id, action, operation.decidedAt, "item", basis, comment));
       break;
     }
-    case "accept-rest":
+    case "accept-rest": {
       if (!timestamp.safeParse(operation.decidedAt).success) return { ok: false, reason: "invalid-timestamp" };
+      const plan: [ReviewDecisionItem, ReviewDecisionItem["actions"][number]][] = [];
       for (const item of request.items.filter(isDecisionItem)) {
         if (byItem.has(item.id) || staleIds.has(item.id) ||
             item.comment.requiredFor.includes(item.recommended)) continue;
         const action = item.actions.find(({ id }) => id === item.recommended);
-        if (action) byItem.set(item.id, recordDecision(item.id, action, operation.decidedAt, "accept-rest", "current", null));
+        if (action) plan.push([item, action]);
+      }
+      if (operation.confirmedItemIds && !sameSet(operation.confirmedItemIds, plan.map(([item]) => item.id))) {
+        return { ok: false, reason: "plan-changed" };
+      }
+      for (const [item, action] of plan) {
+        byItem.set(item.id, recordDecision(item.id, action, operation.decidedAt, "accept-rest", "current", null));
       }
       break;
+    }
     case "submit":
       if (!timestamp.safeParse(operation.submittedAt).success) return { ok: false, reason: "invalid-timestamp" };
+      if (operation.confirmedDecisions) {
+        const refused = unconfirmed(operation.confirmedDecisions, decisions.decisions);
+        if (refused) return { ok: false, reason: refused };
+      }
       review = { ...review, state: "submitted", submittedAt: operation.submittedAt };
       break;
     case "recheck":
+      if (operation.confirmedDecisions) {
+        const refused = unconfirmed(operation.confirmedDecisions, decisions.decisions);
+        if (refused) return { ok: false, reason: refused };
+      }
       break;
     case "reopen":
       if (decisions.state === "open") return { ok: false, reason: "review-open" };

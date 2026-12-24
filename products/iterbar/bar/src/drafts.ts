@@ -13,6 +13,8 @@ export interface DraftView {
   readonly error: string | null;
   /** Its evidence attachment, or `null` once removed (or when it was made without one). */
   readonly evidence: DraftEvidenceView | null;
+  /** It was restored after a reload and its element is not on this page; it can still be sent. */
+  readonly elementMissing: boolean;
 }
 
 export interface DraftTrayOptions {
@@ -23,6 +25,8 @@ export interface DraftTrayOptions {
   readonly onRemoveEvidence: (id: string) => void;
   /** How many evidence events the last 30 seconds hold, shown on drafts whose window opens at Send all. */
   readonly recentEvidence: () => number;
+  /** An edit is about to be saved: takes over what another tab did first, which may move the editor to another draft. */
+  readonly onBeforeEdit: () => void;
   /** A draft's text was edited and saved (never blank). */
   readonly onEdit: (id: string, text: string) => void;
   /** The pointer or focus is on a draft (outline its element), or left the list (`null`). */
@@ -32,7 +36,7 @@ export interface DraftTrayOptions {
 }
 
 /**
- * The draft tray: comments picked and written but kept in the page until Send all posts them together as one batch.
+ * The draft tray: comments picked and written but kept in the browser until Send all posts them together as one batch.
  * Each draft can be edited or removed first, and shows its evidence, which can be removed too.
  */
 export class DraftTray {
@@ -40,7 +44,7 @@ export class DraftTray {
   readonly #options: DraftTrayOptions;
   readonly #list = h("ol", { class: "drafts", "aria-label": "Drafts", "data-role": "drafts" });
   readonly #empty = h("p", { class: "muted empty", "data-role": "drafts-empty" },
-    "No drafts. Press Comment, pick an element and choose Add draft. Drafts stay in this tab until you send them.");
+    "No drafts. Press Comment, pick an element and choose Add draft. Drafts survive a page reload: they stay in this browser until you send them, for up to 7 days.");
   readonly #error = h("p", { class: "composer-error", role: "alert", "data-role": "drafts-error", hidden: true });
   readonly #sendAll = h("button", { type: "button", class: "primary", "data-role": "drafts-send" }, "Send all");
   readonly #footer = h("div", { class: "drafts-footer", hidden: true }, h("div", { class: "composer-actions" }, h("span", { class: "spacer" }), this.#sendAll));
@@ -50,7 +54,11 @@ export class DraftTray {
     "Sent comments go to your coding agent through the iterbar MCP server. ", this.#agentHelp);
   #drafts: readonly DraftView[] = [];
   #busy = false;
-  #editing: { id: string; value: string; focus: boolean } | null = null;
+  /**
+   * The open editor: its draft, that draft's text when it opened (`base`), what it holds now, and whether the draft
+   * only exists to keep this edit (`kept`), so cancelling the edit removes it.
+   */
+  #editing: { id: string; base: string; value: string; focus: boolean; kept: boolean } | null = null;
   #evidenceTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: DraftTrayOptions) {
@@ -69,7 +77,11 @@ export class DraftTray {
   render(drafts: readonly DraftView[], busy: boolean, error: string | null): void {
     this.#drafts = drafts;
     this.#busy = busy;
-    if (this.#editing && !drafts.some((draft) => draft.id === this.#editing!.id)) this.#editing = null;
+    const editing = this.#editing;
+    const edited = drafts.find((draft) => draft.id === editing?.id);
+    if (!edited) this.#editing = null;
+    // Another tab changed the draft: an editor not typed in follows it.
+    else if (editing && editing.value === editing.base) editing.value = editing.base = edited.text;
     const focusedId = (this.element.getRootNode() as ShadowRoot).activeElement?.closest?.("[data-draft-id]")?.getAttribute("data-draft-id");
     const focusedRole = (this.element.getRootNode() as ShadowRoot).activeElement?.getAttribute?.("data-role");
     this.#list.replaceChildren(...drafts.map((draft, index) => this.#row(draft, index)));
@@ -88,10 +100,11 @@ export class DraftTray {
   }
 
   /**
-   * Brings each shown draft's evidence up to date in place, with `drafts` when given (their evidence changed, the rest
-   * as rendered), so an open draft editor is never replaced: its line, and its Remove evidence button, which goes once
-   * the evidence has (focus on it moves to the same draft's Remove). While a draft's evidence window is not open yet,
-   * its count of recent events keeps being refreshed, as long as the tray is in the document.
+   * Brings each shown draft's evidence, and whether its element is missing, up to date in place, with `drafts` when
+   * given (those changed, the rest as rendered), so an open draft editor is never replaced: its lines, and its Remove
+   * evidence button, which goes once the evidence has (focus on it moves to the same draft's Remove). While a draft's
+   * evidence window is not open yet, its count of recent events keeps being refreshed, as long as the tray is in the
+   * document.
    */
   refreshEvidence(drafts?: readonly DraftView[]): void {
     if (drafts) {
@@ -101,6 +114,8 @@ export class DraftTray {
     const recent = this.#drafts.some((draft) => draft.evidence?.state === "pending") ? this.#options.recentEvidence() : 0;
     for (const draft of this.#drafts) {
       const row = this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(draft.id)}"]`);
+      const missing = row?.querySelector<HTMLElement>("[data-role=draft-missing]");
+      if (missing) missing.hidden = !draft.elementMissing;
       const line = row?.querySelector<HTMLElement>("[data-role=draft-evidence]");
       if (line) line.textContent = draftEvidenceText(draft.evidence, recent);
       const removeEvidence = draft.evidence ? null : row?.querySelector<HTMLElement>("[data-role=draft-evidence-remove]");
@@ -131,6 +146,25 @@ export class DraftTray {
     return true;
   }
 
+  /** The open editor's draft and text, when the user has changed it to something that can be kept. */
+  get unsavedEdit(): { readonly id: string; readonly text: string } | null {
+    const editing = this.#editing;
+    return editing && editing.value !== editing.base && editing.value.trim().length > 0 ? { id: editing.id, text: editing.value } : null;
+  }
+
+  /** The open editor goes on with the draft `id`, made to keep its text. */
+  moveEdit(id: string): void {
+    if (!this.#editing) return;
+    const { value } = this.#editing;
+    const focus = (this.element.getRootNode() as ShadowRoot).activeElement?.getAttribute("data-role") === "draft-text";
+    this.#editing = { id, base: value, value, focus, kept: true };
+  }
+
+  /** Another tab changed the draft `id`: cancelling its edit here no longer removes it. */
+  releaseEdit(id: string): void {
+    if (this.#editing?.id === id) this.#editing.kept = false;
+  }
+
   /** Cancels the edit if Escape started on one of the active editor's controls. */
   cancelEditFrom(target: EventTarget | undefined): boolean {
     const editing = this.#editing;
@@ -142,7 +176,12 @@ export class DraftTray {
 
   /** Leaves the edit without saving; focus goes back to the draft's Edit button. */
   #stopEditing(id: string): void {
+    const kept = this.#editing?.kept;
     this.#editing = null;
+    if (kept) {
+      this.#options.onRemove(id);
+      return;
+    }
     this.render(this.#drafts, this.#busy, this.#error.hidden ? null : this.#error.textContent);
     this.#list.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
   }
@@ -152,7 +191,9 @@ export class DraftTray {
     const editing = this.#editing?.id === draft.id ? this.#editing : null;
     const row = h("li", { class: "draft", "data-draft-id": draft.id, "data-state": draft.state },
       h("span", { class: "draft-index", "aria-hidden": "true" }, String(index + 1)));
-    const body = h("div", { class: "draft-body" }, label);
+    const body = h("div", { class: "draft-body" }, label,
+      // Shown by refreshEvidence, which keeps it up to date.
+      h("p", { class: "draft-missing", "data-role": "draft-missing", hidden: true }, "Element not found on this page"));
     if (editing) {
       const area = h("textarea", {
         class: "composer-text", "data-role": "draft-text", rows: "3", maxlength: String(MAX_COMMENT_LENGTH),
@@ -171,8 +212,12 @@ export class DraftTray {
       });
       const commit = () => {
         if (area.value.trim().length === 0) return;
+        editing.value = area.value;
+        this.#options.onBeforeEdit();
+        const current = this.#editing;
+        if (!current) return;
         this.#editing = null;
-        this.#options.onEdit(draft.id, area.value);
+        this.#options.onEdit(current.id, current.value);
       };
       area.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
@@ -208,7 +253,7 @@ export class DraftTray {
       }, "Edit");
       const remove = h("button", { type: "button", "data-role": "draft-remove", "aria-label": `Remove draft ${index + 1}`, disabled: this.#busy }, "Remove");
       edit.addEventListener("click", () => {
-        this.#editing = { id: draft.id, value: draft.text, focus: true };
+        this.#editing = { id: draft.id, base: draft.text, value: draft.text, focus: true, kept: false };
         this.render(this.#drafts, this.#busy, this.#error.hidden ? null : this.#error.textContent);
       });
       remove.addEventListener("click", () => this.#options.onRemove(draft.id));

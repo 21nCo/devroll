@@ -29,7 +29,7 @@ Requires Node.js 22.13 or newer.
 | `diffpanel content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
 | `diffpanel serve` | Run the local review daemon and the review web app (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
-| `diffpanel mcp` | Run the MCP server on stdin and stdout. Tools: `add_assets`, `publish_review`, `get_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply`, `wait_for_decisions`. It starts `diffpanel serve` when no daemon answers |
+| `diffpanel mcp` | Run the MCP server on stdin and stdout. Tools: `add_assets`, `publish_review`, `get_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply`, `wait_for_decisions`, `backup_status`. It starts `diffpanel serve` when no daemon answers |
 | `diffpanel export <review-id> [--report <item-id>] [--out <dir>]` | Write a review, or one of its reports, as a self-contained HTML file and its JSON source (`<review-id>-r<revision>[-<item-id>].html` and `.json`), by default into the `exports` folder of the Diffpanel data directory, and print both paths. A second export of the same revision replaces the files whole. The review app's Export sheet makes the same files |
 | `diffpanel assets add <file...>` | Store PNG, JPEG or WebP images (at most 10 MB and 8000 px per side) and print each distinct `sha256:` ref once; a file that is refused is named on stderr with the limit it ran into, the other files are still added, and the exit code is 1. `--json` prints `{ added: [{ path, created, asset }], failed: [{ path, error }] }` |
 | `diffpanel assets ls` / `assets show <ref>` | List the stored images (oldest first), or show one; `--json` prints the record `{ ref, type, bytes, width, height, createdAt }` |
@@ -44,6 +44,12 @@ The library lives in `~/Library/Application Support/Diffpanel` on macOS; set `DI
 
 Start `diffpanel serve` and open the localhost URL it prints. The review app lists review requests sent over MCP
 and lets you read reports, make decisions and submit them from your browser.
+
+The daemon also serves the stored images, read-only, to the review app and to callers with its token:
+`GET /api/assets/<ref>` returns an image, `GET /api/assets/diff?before=<ref>&after=<ref>` the PNG mask of the pixels that
+changed between two stored images, and `GET /api/assets/diff.json` with the same query
+`{ beforeRef, afterRef, width, height, changedPixels, totalPixels, score, areas: [{ x, y, width, height }] }`. An unknown
+image is a 404, a malformed ref a 400, and a pair that cannot be compared a 422.
 
 Set a read-only Linear API key in `DIFFPANEL_LINEAR_API_KEY` before `diffpanel serve` so reviews can tell when a Linear issue changed after an item was written. Without it, Linear bases show as not re-checked, never stale.
 
