@@ -30,7 +30,11 @@ export async function handleAssetRoute(
   route: AssetRoute, { response, url, params, headers }: LocalRouteContext<LocalDaemonInfo>, home: string,
 ): Promise<void> {
   const cached = { ...headers, ...CACHE_HEADERS };
-  const store = await AssetStore.open(home);
+  const store = await AssetStore.open(home).catch((error: unknown) => {
+    // A library that links out of its folder serves nothing.
+    if (error instanceof AssetError && error.code === "outside-library") throw notFound();
+    throw error;
+  });
   // The store names the file; it is read only when it really is inside the library's assets folder.
   const read = async (path: string) => {
     const bytes = await asset(store.home, "assets", relative(store.assetsPath, path));
@@ -64,7 +68,7 @@ export async function handleAssetRoute(
     // A record whose file is gone cannot be compared.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw notFound();
     if (!(error instanceof AssetError)) throw error;
-    if (error.code === "not-found") throw notFound();
+    if (error.code === "not-found" || error.code === "outside-library") throw notFound();
     if (error.code === "invalid-ref") throw invalidRequest(error.message);
     // The images are stored but have no diff: too large together, or damaged pixel data.
     throw new DaemonHttpError(422, error.code.replaceAll("-", "_"), error.message);
