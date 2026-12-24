@@ -25,6 +25,8 @@ export interface PinLayerOptions {
   readonly onOpenDraft: (ids: readonly string[]) => void;
   /** A restored draft's element was found, or is no longer (see {@link PinLayer.draftElement}). */
   readonly onDraftElements: () => void;
+  /** The page changed, or the variants it shows: an element {@link PinLayer.findRecorded} looks for may have come or gone. */
+  readonly onResolve: () => void;
   /** The page URL threads are filed under, as slot reports file it; `null` for a page the contract cannot name. */
   readonly pageUrl: () => string | null;
   /** Areas the bar draws (the toolbar, an open panel): a pin that would overlap one hides. */
@@ -302,6 +304,12 @@ export class PinLayer {
     this.#sync(this.#draftPins, drafts, "draft");
     this.#place();
     if (this.#drafts.some(({ id }) => before.has(id) !== this.#draftElements.has(id))) this.#options.onDraftElements();
+    this.#options.onResolve();
+  }
+
+  /** The element `pick` was recorded on, or `null` when it is not on this page. */
+  findRecorded(pick: RecordedPick): Element | null {
+    return this.#findRecorded(pick, this.#options.pageUrl());
   }
 
   /** The element a pick was recorded on, when `page` is its page and shows the variant it was made on. */
