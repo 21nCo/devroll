@@ -8,13 +8,17 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 
 ### Added
 
-- Archive: an Archive page, Archive and Restore on an item, and an auto-archive setting.
+- Archive: an Archive page, Archive and Restore on a whole review, and an auto-archive setting.
 - Appearance: System, Light or Dark, with a switch at the foot of the sidebar. Exports carry both colour schemes.
-- Screenshot library: the `add_assets` MCP tool, and read-only image and diff routes.
-- Backup: `export_ready` on export and Submit, and backup status over MCP.
+- Screenshot library: the `add_assets` MCP tool, and routes that serve a stored image or the difference between two
+  (computed on the first request, then kept).
+- Backup: an `export_ready` event when an export writes its files, which Submit does for a review that holds a report,
+  and backup status over MCP (`backup_status`).
 
 ### Changed
 
+- Submitted reviews and read reports are now archived 30 days after they are done, unless Settings says otherwise. Open
+  reviews and unread reports stay, and nothing is deleted.
 - Accept the rest and Submit act only on what was confirmed, and are refused if it changed.
 - Publishing a review that names a screenshot missing from the library is refused with `asset_missing`.
 - A library whose `assets` folders or database are linked outside the Diffpanel home is now refused, so nothing is
@@ -26,6 +30,6 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 - Report cards and wide tables stay inside the export page.
 - Each report anchor has its own page id.
 - The host's default editor is kept when the first preference read fails.
-- Long numbers on a line chart's left axis show in full.
+- A line chart makes more room for long numbers on its left axis.
 - Report graph lines and arrows are drawn in a colour that is easy to see.
 - The report table filter matches the capital letter ẞ.

@@ -68,11 +68,14 @@ npx diffpanel serve
 server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`, `list_reviews`,
 `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and `backup_status` (which records where a backup of an export stands).
 
+After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
+
 In the app you read reports, make decisions and submit them. Accept the rest and Submit act only on what you
 confirmed: if the plan or a decision changed in the meantime, they are refused and nothing is written.
 
-- **Archive:** archive or restore an item from its header. Archived items move to the Archive page and stay readable.
-  Settings can archive submitted reviews and read reports automatically, 14, 30 or 90 days after they are done.
+- **Archive:** archive or restore a whole review from its header; a run of a series can archive the whole series.
+  Archived reviews move to the Archive page and stay readable. By default, submitted reviews and read reports are
+  archived 30 days after they are done; Settings changes that to 14 or 90 days, or turns it off with Never.
 - **Appearance:** System, Light or Dark, from the foot of the sidebar or from Settings. Exported files carry both
   colour schemes.
 - **Screenshots:** `npx diffpanel assets add <file...>`, or the `add_assets` tool, stores PNG, JPEG or WebP images in
