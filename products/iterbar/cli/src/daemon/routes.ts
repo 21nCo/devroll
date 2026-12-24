@@ -14,6 +14,7 @@ import {
   type RouteMatch,
 } from "@devroll/local-daemon";
 import {
+  announcementRequestSchema,
   daemonEndpoints,
   FEEDBACK_MULTIPART_PARTS,
   feedbackDraftSchema,
@@ -28,6 +29,7 @@ import {
   slotReportSchema,
   statusRequestSchema,
   batchSizeRequestSchema,
+  type AnnouncementResponse,
   type DaemonEndpointName,
   type DaemonErrorCode,
   type DaemonInfo,
@@ -39,6 +41,7 @@ import {
   type SlotReport,
 } from "@iterbar/core";
 import type { FeedbackFiles, FeedbackStore } from "../store/index.js";
+import type { UpdateAnnouncement } from "./announcement.js";
 import { controlHandlers, LISTED_CONTROL_RUNS, type ControlPages, type ControlRunLog } from "./controls.js";
 import type { EventHub } from "./events.js";
 import { readJson } from "./http.js";
@@ -105,6 +108,8 @@ export interface RouteContext extends LocalRouteContext<DaemonInfo> {
   /** The dev pages with controls, connected on `/events`. */
   readonly controls: ControlPages;
   readonly controlRuns: ControlRunLog;
+  /** The current update announcement, held in memory only. */
+  readonly announcement: UpdateAnnouncement;
 }
 
 type RouteHandler = (context: RouteContext) => Promise<void>;
@@ -348,6 +353,26 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
   },
 
   ...controlHandlers,
+
+  /** Sets, replaces or clears the update announcement; announcements are not feedback, so the store is never touched. */
+  async announceUpdate(context) {
+    const request = await readJson(context.request, announcementRequestSchema, "announcement request");
+    if (request.clear) context.announcement.clear();
+    // The schema requires a note unless the request clears.
+    else context.announcement.announce(request.note ?? "", request.etaSeconds);
+    const body: AnnouncementResponse = { schemaVersion: SCHEMA_VERSION, announcement: context.announcement.current() };
+    sendJson(context.response, 200, body, context.headers);
+  },
+
+  getAnnouncement(context) {
+    try {
+      const body: AnnouncementResponse = { schemaVersion: SCHEMA_VERSION, announcement: context.announcement.current() };
+      sendJson(context.response, 200, body, context.headers);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  },
 
   /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
   events() {

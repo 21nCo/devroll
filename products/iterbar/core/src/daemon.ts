@@ -19,9 +19,10 @@ export const DAEMON_HOST = "127.0.0.1";
 
 /**
  * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
- * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway).
+ * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway)
+ * or lacks the route (`announcement`: `POST /announcement` and `GET /announcement`).
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
@@ -79,6 +80,10 @@ export const daemonEndpoints = Object.freeze({
   listControlRuns: { method: "GET", path: "/controls/runs" },
   /** One control's state, or every control's, read from the page. */
   getControlState: { method: "GET", path: "/controls/state" },
+  /** Sets, replaces or clears the one current update announcement; held in daemon memory only, never in the store. */
+  announceUpdate: { method: "POST", path: "/announcement" },
+  /** The current update announcement, for a bar that connects while one is active. */
+  getAnnouncement: { method: "GET", path: "/announcement" },
   /** WebSocket upgrade for {@link daemonEventSchema} messages. */
   events: { method: "GET", path: "/events" },
 } as const);
@@ -160,6 +165,59 @@ export const batchSizeRequestSchema = z.object({
   size: z.number().int().positive().max(1000),
 });
 
+/** Longest update announcement note, in characters. */
+export const MAX_ANNOUNCEMENT_NOTE_LENGTH = 200;
+
+/** Most seconds an update announcement may say the update takes. */
+export const MAX_ANNOUNCEMENT_ETA_SECONDS = 600;
+
+/** How long an announcement stays up past its `etaSeconds`, in seconds. */
+export const ANNOUNCEMENT_GRACE_SECONDS = 30;
+
+/** How long an announcement without `etaSeconds` stays up, in seconds. */
+export const DEFAULT_ANNOUNCEMENT_SECONDS = 60;
+
+const announcementNoteSchema = z.string()
+  .max(MAX_ANNOUNCEMENT_NOTE_LENGTH)
+  .refine((note) => note.trim().length > 0, "must not be blank");
+
+const announcementEtaSchema = z.number().int().min(1).max(MAX_ANNOUNCEMENT_ETA_SECONDS);
+
+/**
+ * `POST /announcement`: an agent says an update to the preview is coming. A new announcement replaces the current one;
+ * `clear: true` (sent alone) removes it. The note is plain text. Announcements are not feedback: nothing is stored.
+ */
+export const announcementRequestSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  note: announcementNoteSchema.optional(),
+  /** How many seconds the update should take; it stays up this long plus {@link ANNOUNCEMENT_GRACE_SECONDS}. */
+  etaSeconds: announcementEtaSchema.optional(),
+  clear: z.literal(true).optional(),
+}).superRefine((request, context) => {
+  if (request.clear) {
+    if (request.note !== undefined || request.etaSeconds !== undefined) {
+      context.addIssue({ code: "custom", path: ["clear"], message: "a clear request takes no note or etaSeconds" });
+    }
+  } else if (request.note === undefined) {
+    context.addIssue({ code: "custom", path: ["note"], message: "is required unless clear is true" });
+  }
+});
+
+/** The current update announcement. */
+export const announcementSchema = z.object({
+  note: announcementNoteSchema,
+  etaSeconds: announcementEtaSchema.optional(),
+  announcedAt: timestampSchema,
+  /** When the daemon drops it: `etaSeconds` plus {@link ANNOUNCEMENT_GRACE_SECONDS}, or {@link DEFAULT_ANNOUNCEMENT_SECONDS}. */
+  expiresAt: timestampSchema,
+});
+
+/** Response of `POST /announcement` and `GET /announcement`: the current announcement, or `null` when there is none. */
+export const announcementResponseSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  announcement: announcementSchema.nullable(),
+});
+
 /** Response of `GET /slots`: the latest report per page URL. */
 export const slotListResponseSchema = z.object({
   schemaVersion: schemaVersionSchema,
@@ -226,6 +284,8 @@ export const daemonEventSchema = z.discriminatedUnion("type", [
   z.object({ schemaVersion: schemaVersionSchema, type: z.literal("feedback.updated"), feedback: feedbackSchema }),
   z.object({ schemaVersion: schemaVersionSchema, type: z.literal("feedback.deleted"), feedbackId: idSchema }),
   z.object({ schemaVersion: schemaVersionSchema, type: z.literal("slots.reported"), report: slotReportSchema }),
+  /** The current update announcement changed: set, replaced, or (`null`) cleared or expired. */
+  z.object({ schemaVersion: schemaVersionSchema, type: z.literal("update.announced"), announcement: announcementSchema.nullable() }),
 ]);
 
 // Version 1 input: the feedback items, slot reports and events that carry them.
@@ -253,6 +313,9 @@ export type FeedbackListResponse = z.infer<typeof feedbackListResponseSchema>;
 export type ReplyRequest = z.infer<typeof replyRequestSchema>;
 export type StatusRequest = z.infer<typeof statusRequestSchema>;
 export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
+export type AnnouncementRequest = z.infer<typeof announcementRequestSchema>;
+export type Announcement = z.infer<typeof announcementSchema>;
+export type AnnouncementResponse = z.infer<typeof announcementResponseSchema>;
 export type SlotListResponse = z.infer<typeof slotListResponseSchema>;
 export type DeleteAllFeedbackResponse = z.infer<typeof deleteAllFeedbackResponseSchema>;
 export type DaemonStatus = z.infer<typeof daemonStatusSchema>;

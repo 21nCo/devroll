@@ -1,5 +1,6 @@
 import type { Feedback } from "@iterbar/core";
 import { z } from "zod";
+import { compareText } from "../compare-text.js";
 import { IterbarToolError } from "./errors.js";
 
 /**
@@ -71,12 +72,6 @@ export function feedbackEvents(feedback: Feedback): FeedbackEvent[] {
     });
   }
   return events;
-}
-
-/** Orders strings by UTF-16 code unit, the same on every host and locale, so an encoded cursor is stable. */
-function compareText(left: string, right: string): number {
-  if (left < right) return -1;
-  return left > right ? 1 : 0;
 }
 
 /** The empty history: everything is new. */
