@@ -299,6 +299,35 @@ describe("resuming a review after an interruption", () => {
     expect(workBeforeReplay([...calls, { name: "get_decisions", result: before }, progress])).toEqual(["mark_working"]);
   });
 
+  it("tells agents to recover a cleared item's hold from where the ask lives, because the review no longer shows it", async () => {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    const started = (await first("wait_for_decisions", { reviewId })).cursor;
+    await owner("clear", { itemId: "nightly" });
+    const cleared = await first("wait_for_decisions", { reviewId, cursor: started, timeoutSeconds: 1 });
+    expect(cleared.events).toMatchObject([{ kind: "cleared", itemId: "nightly" }]);
+    await owner("submit", {});
+    const submitted = await first("wait_for_decisions", { reviewId, cursor: cleared.cursor, timeoutSeconds: 1 });
+
+    // The agent held the item, saved this cursor and exited. The next session's read and replay show nothing left to do.
+    const second = await session();
+    const read = await second("get_decisions", { reviewId });
+    expect(read).toMatchObject({ decisions: { state: "submitted", decisions: [] }, progress: [] });
+    const replay = await second("wait_for_decisions", { reviewId, cursor: submitted.cursor, timeoutSeconds: 1 });
+    expect(replay).toMatchObject({ outcome: "timeout", events: [] });
+    expect(position(replay)).toBe(position(read));
+
+    // So the skill has to send the agent to the reports before it acts or resolves the ask.
+    const recover = "Also recover the holds an earlier session left, before you act on any item or check whether the ask can be resolved";
+    expect(skill).toContain(recover);
+    expect(skill.indexOf(recover)).toBeGreaterThan(skill.indexOf("When you resume in a new session"));
+    expect(skill.indexOf(recover)).toBeLessThan(skill.indexOf("First handle items with `changed` or `cleared` events"));
+    expect(skill).toMatch(/Read where the ask lives and hold again every item reported there as held, for a correction or for unverified work, with no later note there that the hold ended/);
+    expect(skill).toMatch(/If you cannot read those reports, ask the owner which items are held and do not resolve the ask until they answer/);
+    expect(skill).toMatch(/name the item where the ask lives when you hold it, before you save a cursor past the event that led to it, and post there when the hold ends/);
+  });
+
   it("tells agents when a replay is complete and how unverified work is held and released", () => {
     const steps = [
       /call it again with each returned cursor until a call times out with the same `revision`, `state` and decisions \(including each `decidedAt`\) as your read before it/,
