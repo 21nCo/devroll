@@ -2,7 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { FeedbackDraft } from "@iterbar/core";
 import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
 import { expect, inBar, mountBar, PRICING, registerSlots, test } from "./support/fixtures.js";
-import { darkPixels, pngPixels, pngSize, quadrantColourCounts } from "./support/png.js";
+import { countsAlike, darkPixels, pngPixels, pngSize, quadrantColourCounts } from "./support/png.js";
 
 // Comment mode against a fake daemon that records each POST /feedback: picking, the selector's closed set, the
 // target description, the screenshot and its failure path, and what the page receives while picking.
@@ -485,8 +485,7 @@ const SHOWN_COLOURS = [[0, 255, 0], [255, 0, 0], [0, 0, 255], [0, 0, 0]] as cons
 async function expectLike(page: Page, sent: Buffer, live: Buffer, id: string): Promise<void> {
   const [have, want] = [await quadrantColourCounts(page, sent, SHOWN_COLOURS), await quadrantColourCounts(page, live, SHOWN_COLOURS)];
   want.forEach((counts, quadrant) => counts.forEach((count, which) => {
-    expect(Math.abs(have[quadrant]![which]! - count), `${id} quadrant ${quadrant} colour ${which}: ${have[quadrant]![which]} vs ${count}`)
-      .toBeLessThanOrEqual(Math.max(3, count * 0.02));
+    expect(countsAlike(have[quadrant]![which]!, count), `${id} quadrant ${quadrant} colour ${which}: ${have[quadrant]![which]} vs ${count}`).toBe(true);
   }));
   expect(have.flat().reduce((sum, count) => sum + count, 0), id).toBeGreaterThan(0);
 }
@@ -506,8 +505,8 @@ test("draws an <svg> only as the page shows it, and sends none, saying why, when
       .sprite-blue { fill: rgb(0, 0, 255) } .r { fill: rgb(0, 0, 0) } .sizing circle { box-sizing: border-box }
       body { cursor: url(/pointer.png), auto } :root { --logo: url(/logo.svg) } .themed { fill: rgb(255, 0, 0) } .ico rect { fill: currentColor }
       html { box-sizing: border-box } *, *::before, *::after { box-sizing: inherit; --tw-pan-x: ; } @media (max-width: 1px) { #dot rect { fill: rgb(255, 0, 0) } }
-      .tile { fill: rgb(255, 0, 0) !important } .trans rect { fill: rgb(0, 0, 255) } @keyframes spin { to { transform: rotate(360deg) } }
-      .spin { animation: spin 1s linear infinite; transform-origin: 50px 50px } @container (min-width: 1px) { .contained-shape { fill: rgb(255, 0, 0) } }
+      .tile { fill: rgb(255, 0, 0) !important } .trans rect { fill: rgb(0, 0, 255) } @keyframes spin { from { transform: rotate(90deg) } to { transform: rotate(360deg) } }
+      .spin { animation: spin 1s steps(3) infinite; transform-origin: 50px 50px } @container (min-width: 1px) { .contained-shape { fill: rgb(255, 0, 0) } }
       .nest { & .inner { fill: rgb(255, 0, 0) } } .nest-miss { & .absent { fill: rgb(255, 0, 0) } }
       @media (max-width: 1px) { .media rect { fill: rgb(255, 0, 0) } } .red-use { --tone: rgb(255, 0, 0) } .backed { background: rgb(0, 0, 255) }</style>
     <svg width="0" height="0" style="position: absolute; fill: rgb(0, 0, 255)">
@@ -564,7 +563,7 @@ test("draws an <svg> only as the page shows it, and sends none, saying why, when
       <defs><rect id="tile" class="tile" width="20" height="20" style="fill: currentColor"/></defs><use href="#tile" color="rgb(0, 0, 255)"/></svg>
     <svg data-testid="trans" id="trans-drawing" class="trans" tabindex="0" width="20" height="20" style="display: block">
       <style>#trans-drawing rect { transition: fill 0.2s }</style><rect width="20" height="20"/></svg>
-    <svg data-testid="spin" tabindex="0" width="100" height="100" style="display: block"><g class="spin"><circle cx="50" cy="50" r="45" fill="rgb(0, 255, 0)"/></g></svg>
+    <svg data-testid="spin" tabindex="0" width="100" height="100" style="display: block"><g><circle cx="50" cy="50" r="45" fill="rgb(0, 255, 0)"/></g></svg>
     <svg data-testid="contained" tabindex="0" width="20" height="20"><use href="#contained" width="20" height="20"/></svg>
     <svg data-testid="root-has" id="root-has" tabindex="0" width="20" height="20" style="display: block">
       <style>#root-has:has(rect[style]) { opacity: 0 }</style><rect width="20" height="20" fill="rgb(0, 255, 0)"/></svg>
@@ -596,6 +595,11 @@ test("draws an <svg> only as the page shows it, and sends none, saying why, when
   // What the page shows of each drawing, before the bar is on it.
   const live = new Map<string, Buffer>();
   for (const id of faithful) live.set(id, await page.getByTestId(id).screenshot());
+  // The circle's picture is taken while it stands still. Then it turns, resting at 90, 180 and 270 degrees: it covers the
+  // same pixels at each, and never rests unturned, where a turn around the wrong point would not show.
+  const circle = page.getByTestId("spin").locator("g");
+  await circle.evaluate((element) => element.classList.add("spin"));
+  const turning = () => circle.evaluate((element) => element.getAnimations().map((animation) => animation.playState));
   await mountBar(page, { daemonUrl: daemon.url, token: daemon.token });
   const markup = () => page.evaluate(() => [...document.querySelectorAll("svg, svg *")].map((element) => element.outerHTML));
   const before = await markup();
@@ -605,11 +609,13 @@ test("draws an <svg> only as the page shows it, and sends none, saying why, when
   // shapes: CSS d and d: none over the d attribute, an opacity attribute reset, an individual transform, a CSS reset's
   // box-sizing and borders, a custom property a rule resets, and a fill from a rule, a nested rule and a rule after a
   // style sheet the page cannot read. A shape with a transition, and one a running animation turns (a circle, which
-  // looks the same at every turn), are drawn as they are now. A page whose universal rule declares an empty custom
+  // looks the same at every quarter turn), are drawn as they are now. A page whose universal rule declares an empty custom
   // property, a drawing whose own rule on its root depends on its shapes' style attributes, and one whose maximum
   // width is a share of its parent's are drawn as the page shows them too.
   for (const id of faithful) {
+    if (id === "spin") expect(await turning(), "the circle turns before its comment").toEqual(["running"]);
     const { draft, screenshot } = await commentOnDrawing(page, daemon, id);
+    if (id === "spin") expect(await turning(), "the circle still turns after its comment").toEqual(["running"]);
     expect(draft.screenshotUnavailableReason, id).toBeNull();
     await expectLike(page, screenshot!, live.get(id)!, id);
   }
