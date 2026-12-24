@@ -852,6 +852,20 @@ describe("review loading", () => {
       expect(document.activeElement).toBe(filter);
     });
 
+    it("does not return to a closed confirmation's button after the reader left the notice", async () => {
+      const { finish } = await behind(async () => {
+        await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+        await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
+      });
+      await waitFor(() => expect(document.activeElement).toBe(notice()));
+      // A click on a blank part of the page leaves focus on the body.
+      notice().blur();
+      expect(document.activeElement).toBe(document.body);
+      await finish();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(document.activeElement).toBe(document.body);
+    });
+
     it("does not take focus from the sidebar", async () => {
       const { finish } = await behind(() => screen.getByRole("textbox", { name: "Filter reviews" }).focus());
       await new Promise((resolve) => setTimeout(resolve));

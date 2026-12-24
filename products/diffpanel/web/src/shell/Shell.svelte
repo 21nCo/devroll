@@ -182,12 +182,14 @@
     }
     const from = heldFocus;
     heldFocus = null;
+    // Taken even when focus is not restored, so a later catch-up never returns to it.
+    const opener = submitActions?.takeSavedOpener();
     if (!from || focused !== catchUpNotice) return;
     void tick().then(() => {
       if (reviewBehindList || !reviewPane || !focusOnBody()) return;
       if (from.isConnected) from.focus({ preventScroll: true });
       // The control may be gone or disabled in the newer revision.
-      void submitActions?.refocus();
+      void submitActions?.refocus(opener);
     });
   });
 

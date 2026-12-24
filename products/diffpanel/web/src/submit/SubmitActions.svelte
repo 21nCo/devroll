@@ -59,7 +59,7 @@
    */
   let refusalReload = 0;
   let reloads = 0;
-  /** Opener to focus once a revision catch-up finishes and the bar is no longer inert. */
+  /** Opener of a confirmation dismissed during a revision catch-up, kept until the shell takes it when that ends. */
   let restoreOnReady: HTMLButtonElement | undefined;
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
@@ -103,13 +103,6 @@
       refuseChanged(submitButton);
     }
   });
-  $effect(() => {
-    if (!revisionPending && restoreOnReady) {
-      const preferred = restoreOnReady;
-      restoreOnReady = undefined;
-      void refocus(preferred);
-    }
-  });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
   /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
@@ -150,6 +143,13 @@
     // A later dismissal with nothing open keeps the opener an earlier one saved for the catch-up.
     if (revisionPending) restoreOnReady = opener ?? restoreOnReady;
     else void refocus(opener);
+  }
+
+  /** Hands over the opener saved during a catch-up. The shell knows whether the reader is still waiting for it. */
+  export function takeSavedOpener(): HTMLButtonElement | undefined {
+    const opener = restoreOnReady;
+    restoreOnReady = undefined;
+    return opener;
   }
 
   /** After a re-render, gives focus to the dismissed confirmation's opener or the bar's main action when focus fell to the body. */
