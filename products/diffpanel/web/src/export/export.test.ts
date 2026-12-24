@@ -320,6 +320,39 @@ describe("the inline script", () => {
   });
 });
 
+describe("the inline script's case folding on the server-drawn page", () => {
+  // Synthetic words, the same as in case-folding.test.ts, which draws the page with the client build.
+  const words = ["STRA\u1e9eE", "Strasse", "Stra\u00dfe", "ΟΔΟΣ"];
+  const streets = words.slice(0, 3);
+  const request = requestOf({
+    schema: "diffpanel.review/1", reviewId: "sample-words", revision: 1, title: "Sample", ask: "Read.", requestedBy: { agent: "sample-agent" },
+    createdAt: "2026-12-16T09:30:00.000Z", groups: [],
+    items: [{
+      id: "words", type: "report", title: "Words", summary: "Synthetic words.",
+      report: { source: "sample-routine", blocks: [{ type: "table", id: "list", title: "List", filter: true, columns: [{ label: "Word" }], rows: words.map((word) => ({ cells: [word] })) }] },
+    }],
+  });
+  const decisions: ReviewDecisions = { ...VITE_DECISIONS, reviewId: request.reviewId };
+  const { html } = renderExport({ request, decisions, exportedAt: EXPORTED_AT });
+
+  it.each([
+    ["STRASSE", streets],
+    ["strasse", streets],
+    ["stra\u00dfe", streets],
+    ["STRA\u1e9eE", streets],
+    ["οδος", ["ΟΔΟΣ"]],
+    ["STRASE", []],
+  ])("finds the expected words for %s", (query, found) => {
+    const window = open(html);
+    const input = window.document.querySelector<HTMLInputElement>("[data-filter]")!;
+    const visible = () => [...window.document.querySelectorAll<HTMLTableRowElement>("tbody tr:not([hidden]):not([data-empty])")].map((row) => row.cells[0]!.textContent!.trim());
+    expect(visible()).toEqual(words);
+    input.value = query;
+    input.dispatchEvent(new window.Event("input"));
+    expect(visible()).toEqual(found);
+  });
+});
+
 describe("one report's files", () => {
   const input = { request: MONDAY, decisions: MONDAY_DECISIONS, reportId: "weekly-pulse", exportedAt: EXPORTED_AT };
   const result = renderExport(input);

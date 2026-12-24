@@ -302,7 +302,12 @@ export function createReviewClient(
     },
     async applyDecision(reviewId, revision, change) {
       const { type, ...fields } = change;
-      const answer = await (await postReview(reviewId, type, { revision, ...fields })).json() as DecisionAnswer;
+      // An older daemon ignores confirmation fields and would save anyway. It does not know the confirmed addresses,
+      // so it refuses them; never retry a refused one at the plain address.
+      const confirmed = (change.type === "accept-rest" && change.confirmedItemIds !== undefined)
+        || (change.type === "submit" && change.confirmedDecisions !== undefined);
+      const action = confirmed ? `${type}-confirmed` : type;
+      const answer = await (await postReview(reviewId, action, { revision, ...fields })).json() as DecisionAnswer;
       if (change.type !== "submit" || change.seenStale === undefined) delete answer.basisCheck;
       return answer;
     },

@@ -51,8 +51,8 @@ function fixtureApi(request = mondayReview, delays?: Delays) {
       case "unacknowledge-report": operation = { type: action, itemId }; break;
       case "ask-decision": operation = { type: action, itemId, line, at: AT }; break;
       case "withdraw-decision-ask": operation = { type: action, itemId, line }; break;
-      case "accept-rest": operation = { type: action, decidedAt: AT }; break;
-      case "submit": operation = { type: action, submittedAt: AT }; break;
+      case "accept-rest-confirmed": operation = { type: "accept-rest", decidedAt: AT }; break;
+      case "submit-confirmed": operation = { type: "submit", submittedAt: AT }; break;
       default: return new Response(null, { status: 404 });
     }
     const result = reduceReviewDecisions(review.request, review.decisions, operation);
@@ -233,7 +233,7 @@ it("keeps Submit unavailable until a report action has saved", async () => {
     expect(button("Submit").getAttribute("aria-disabled")).toBe("true");
     await fireEvent.click(button("Submit"));
     expect(screen.queryByRole("dialog", { name: "Submit 3 decisions" })).toBeNull();
-    expect(api.posts.some(({ action }) => action === "submit")).toBe(false);
+    expect(api.posts.some(({ action }) => action.startsWith("submit"))).toBe(false);
   } finally {
     release();
   }
@@ -248,7 +248,7 @@ it("keeps report actions locked while an overlapping read forces Submit to reloa
   const submitting = new Promise<void>((resolve) => { allowSubmit = resolve; });
   const refreshing = new Promise<void>((resolve) => { allowRefresh = resolve; });
   const api = await open(mondayReview, {
-    beforePost: ({ action }) => action === "read-report" ? reading : action === "submit" ? submitting : undefined,
+    beforePost: ({ action }) => action === "read-report" ? reading : action === "submit-confirmed" ? submitting : undefined,
     beforeGet: ({ decisions }) => decisions.state === "submitted" ? refreshing : undefined,
   });
   try {
