@@ -277,6 +277,18 @@ describe("the composer after a reload", () => {
       expect(kept()?.text).toBe("Typed in a later page");
     });
 
+    it("keeps the comment on the screen when its stored copy became too old meanwhile", () => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+      seed();
+      reload();
+      now.mockReturnValue(Date.UTC(2026, 0, 1) + MAX_DRAFT_AGE_MS + 1);
+      expect(kept()).toBeNull();
+      back();
+      expect(box().value).toBe("Fake comment");
+      type("Typed on");
+      expect(kept()?.text).toBe("Typed on");
+    });
+
     it("keeps the comment on the screen when storage is blocked meanwhile", () => {
       seed();
       reload();

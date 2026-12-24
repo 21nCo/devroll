@@ -282,7 +282,9 @@ export class ComposerStore {
   /** Whether a later page of the tab changed or removed what this one stored. */
   get changedLater(): boolean {
     const stored = this.#read();
-    return stored !== undefined && (stored?.attemptId ?? null) !== this.#own;
+    // One that is there but cannot be used, as when it is too old, was not removed.
+    if (stored === undefined || (stored === null && sessionStorage.getItem(this.#key) !== null)) return false;
+    return (stored?.attemptId ?? null) !== this.#own;
   }
 
   /** Stores what the composer holds; `null` once it is sent, moved to the tray or cancelled. Whether it could be stored. */
