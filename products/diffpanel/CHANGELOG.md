@@ -21,7 +21,8 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 ### Changed
 
 - Accept the rest and Submit act only on what was confirmed, and are refused if it changed.
-- Publishing a review that names a screenshot missing from the library is refused with `asset_missing`.
+- Publishing a review that names a screenshot missing from the library is refused, and the error gives the JSON path of each
+  missing screenshot (with the code `asset_missing` over MCP).
 - A library whose `assets` folders or database are linked outside the Diffpanel home is now refused, so nothing is
   created, deleted, written or served through such a link. Adding images to an `assets` folder linked to another disk
   used to work; a folder moved elsewhere inside the home still does.
