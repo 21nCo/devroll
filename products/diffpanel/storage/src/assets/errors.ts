@@ -7,7 +7,8 @@ export type AssetErrorCode =
   | "corrupt-image"
   | "invalid-ref"
   | "not-found"
-  | "diff-too-large";
+  | "diff-too-large"
+  | "outside-library";
 
 /** The limit an asset ran into, named so a caller can say which one. */
 export interface AssetLimit {

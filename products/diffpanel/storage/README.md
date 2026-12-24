@@ -25,11 +25,14 @@ or newer.
 no SVG or animated images) at `<home>/assets/sha256/<2 hex>/<64 hex>.<ext>`, with a
 row for each in `<home>/assets.sqlite`. The ref is `sha256:` and the hash of the
 bytes, so adding the same bytes again returns the same ref and keeps one file (a
-missing file is written again). `getDiff(beforeRef, afterRef)` computes a PNG mask
+missing file is written again). Images stay inside `<home>`: `open` refuses a library
+whose `assets` folders or database are linked out of it, or to nothing
+(`outside-library`), and so does a write into a linked subfolder. `getDiff(beforeRef, afterRef)` computes a PNG mask
 of the changed pixels and a change score once, and reads the stored result on later
 calls; requests for one pair in the same process share one computation. A pair that
 covers more than 25 million pixels is kept but not diffed (`diff-too-large`), and
-pixel data is checked when a diff is computed.
+pixel data is checked when a diff is computed. `changedAreas(maskPng)` on the store returns the boxes around
+the changed pixels of a stored mask; changes close to each other share one box.
 
 `list()` returns every stored image, and `remove(ref)` deletes an image's record and
 stored diffs first, then its files. `lastAddedAt(ref)` is the later of the record's date and the file's modification time (adding the same bytes again sets the file's time). `removeUnrecordedFiles(before, protectedRefs)` deletes regular image and

@@ -1,14 +1,16 @@
 <script lang="ts">
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
-  import { reviewPath, SCHEMA_PATH } from "../lib/route";
-  import { groupReviews, normalizeFilter, type ReportEntry } from "../lib/sidebar";
+  import { ARCHIVE_PATH, reviewPath, SCHEMA_PATH } from "../lib/route";
+  import { groupReviews, isArchived, normalizeFilter, type ReportEntry } from "../lib/sidebar";
   import { formatInstanceDate } from "../reports/series/model";
   import { isReportSummary } from "../reports/standalone/model";
   import { onMount, tick } from "svelte";
+  import type { AppearanceSetting } from "../settings/appearance.svelte";
+  import AppearanceControl from "../settings/AppearanceControl.svelte";
   import Icon from "./Icon.svelte";
 
-  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, onopen, onschema, onsettings }: {
+  let { reviews, activeId = null, now = new Date(), loading = false, unavailable = false, schemaOpen = false, archiveOpen = false, autoArchiveDays, appearance, onopen, onschema, onarchive, onsettings }: {
     reviews: readonly ReviewSummary[];
     activeId?: string | null;
     now?: Date;
@@ -18,8 +20,15 @@
     unavailable?: boolean;
     /** The report schema page is showing. */
     schemaOpen?: boolean;
+    /** The setting Settings changes too. */
+    appearance?: AppearanceSetting;
+    /** The Archive page is showing. */
+    archiveOpen?: boolean;
+    /** The host's auto-archive age in days, null for Never, or undefined when not known. */
+    autoArchiveDays?: number | null;
     onopen: (reviewId: string | null) => void;
     onschema?: () => void;
+    onarchive?: () => void;
     onsettings?: (event: MouseEvent) => void;
   } = $props();
 
@@ -63,6 +72,7 @@
     ...[...all.submitted, ...all.older.flatMap((fold) => fold.reviews)].map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
   ]);
   const waiting = $derived(all.open.length);
+  const archivedCount = $derived(reviews.filter(isArchived).length);
   const filtering = $derived(!!filter.trim());
 
   // Folds the reader opened or closed, by filter and month. A list refresh builds new folds, so the choice lives
@@ -77,8 +87,8 @@
     if (open !== foldOpen(key, members)) foldChoice[choiceKey(key)] = open;
   }
 
-  /** Opens a review, the list (null) or the schema page. */
-  function open(event: MouseEvent, reviewId: string | null, schema = false) {
+  /** Opens a review, the list (null), or the page at `page`. */
+  function open(event: MouseEvent, reviewId: string | null, page?: typeof SCHEMA_PATH | typeof ARCHIVE_PATH) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (!collapsed && narrow) {
@@ -89,12 +99,13 @@
       if (focused && side && side.contains(focused)) void tick().then(() => {
         if (focused.isConnected || document.activeElement !== document.body) return;
         const rail = [...side.querySelectorAll<HTMLElement>(".railitem, .navitem")];
-        const href = schema ? SCHEMA_PATH : reviewId === null ? null : reviewPath(reviewId);
+        const href = page ?? (reviewId === null ? null : reviewPath(reviewId));
         const target = href === null ? null : rail.find((item) => item.getAttribute("href") === href);
         (target ?? side.querySelector<HTMLElement>(".iconbtn"))?.focus();
       });
     }
-    if (schema) onschema?.();
+    if (page === SCHEMA_PATH) onschema?.();
+    else if (page === ARCHIVE_PATH) onarchive?.();
     else onopen(reviewId);
   }
 </script>
@@ -154,6 +165,11 @@
           <Icon name={isReportSummary(review) ? "report" : review.state === "submitted" ? "checkCircle" : "tray"} size={17} />
         </a>
       {/each}
+      {#if onarchive}
+        <a class="railitem" class:on={archiveOpen} href={ARCHIVE_PATH} title="Archive" aria-label="Archive" aria-current={archiveOpen ? "page" : undefined} onclick={(event) => open(event, null, ARCHIVE_PATH)}>
+          <Icon name="archive" size={17} />
+        </a>
+      {/if}
     </nav>
   {:else}
     <label class="search">
@@ -195,12 +211,22 @@
           <p class="empty xs faint">{filtering ? "No match." : "Submitted reviews move here, newest first. Older ones fold by month."}</p>
         {/if}
       </section>
+      <!-- Archived items leave the lists above; their page lists them. -->
+      {#if onarchive}
+        <a class="row archive" class:on={archiveOpen} href={ARCHIVE_PATH} aria-current={archiveOpen ? "page" : undefined} onclick={(event) => open(event, null, ARCHIVE_PATH)}>
+          <span class="t"><Icon name="archive" size={14} /> Archive</span>
+          <span class="meta xs">
+            {#if !loading}<span>{archivedCount} archived</span>{/if}
+            {#if autoArchiveDays !== undefined}<span class="faint auto">{autoArchiveDays === null ? "auto off" : `auto after ${autoArchiveDays} days`}</span>{/if}
+          </span>
+        </a>
+      {/if}
     </nav>
   {/if}
 
   <div class="foot">
     {#if onschema}
-      <a class="navitem" class:on={schemaOpen} href={SCHEMA_PATH} title="Report schema" aria-label={collapsed ? "Report schema" : undefined} aria-current={schemaOpen ? "page" : undefined} onclick={(event) => open(event, null, true)}>
+      <a class="navitem" class:on={schemaOpen} href={SCHEMA_PATH} title="Report schema" aria-label={collapsed ? "Report schema" : undefined} aria-current={schemaOpen ? "page" : undefined} onclick={(event) => open(event, null, SCHEMA_PATH)}>
         <Icon name="report" size={15} />{#if !collapsed}<span>Report schema</span>{/if}
       </a>
     {/if}
@@ -208,6 +234,10 @@
       <button type="button" class="navitem settings" title="Settings" aria-label={collapsed ? "Settings" : undefined} onclick={onsettings}>
         <Icon name="settings" size={15} />{#if !collapsed}<span>Settings</span>{/if}
       </button>
+    {/if}
+    {#if appearance?.canSet}
+      <div class="appear"><AppearanceControl {appearance} compact vertical={collapsed} /></div>
+      {#if appearance.error}<p role="alert" class="xs error" class:unseen={collapsed}>{appearance.error}</p>{/if}
     {/if}
     {#if !collapsed && !loading}<p class="xs faint hint">{waiting} waiting · reviews from any agent over MCP</p>{/if}
   </div>
@@ -240,6 +270,9 @@
   .row.on { background: var(--dp-card); box-shadow: inset 0 0 0 1px var(--dp-border-strong), var(--dp-shadow-sm); }
   .t { font-size: var(--dp-text-sm); color: var(--dp-strong); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .meta { display: flex; align-items: center; gap: 4px; color: var(--dp-muted); }
+  .archive { margin-top: 12px; }
+  .archive .t { display: flex; align-items: center; gap: 6px; }
+  .auto { margin-left: auto; }
   .fold summary { display: flex; align-items: center; gap: 5px; padding: 6px 8px; cursor: pointer; list-style: none; }
   .fold summary::-webkit-details-marker { display: none; }
   .fold summary :global(.icon) { transform: rotate(-90deg); transition: transform .15s; }
@@ -255,5 +288,10 @@
   .navitem:hover { background: var(--dp-hover); color: var(--dp-strong); text-decoration: none; }
   .navitem.on { background: var(--dp-card); color: var(--dp-strong); box-shadow: inset 0 0 0 1px var(--dp-border-strong); }
   .collapsed .navitem { justify-content: center; width: 36px; padding: 0; margin: 0 auto; }
+  .appear { display: flex; padding: 6px 8px 0; }
+  .collapsed .appear { justify-content: center; padding-inline: 0; }
+  .error { padding: 4px 8px 0; margin: 0; color: var(--dp-danger-text); overflow-wrap: anywhere; }
+  /* The rail has no room for the message, so it is only announced there. */
+  .unseen { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .hint { padding: 4px 8px 0; margin: 0; }
 </style>

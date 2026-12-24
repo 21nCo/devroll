@@ -1,6 +1,8 @@
-import { readFile, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
+import { canonicalPath, resolvesInside } from "@diffpanel/storage";
 
 const placeholder = Buffer.from(
   '<!doctype html><html lang="en"><meta charset="utf-8"><title>Diffpanel</title>' +
@@ -18,32 +20,45 @@ function inside(directory: string, file: string): boolean {
   return file.length > prefix.length && file.startsWith(prefix);
 }
 
-// Resolves a real path as bytes and returns it only when it survives a UTF-8 round trip, so a
-// name that is not valid UTF-8 cannot be decoded into a different path before the next lookup.
-async function canonical(path: string): Promise<string | null> {
-  const bytes = await realpath(path, { encoding: "buffer" });
-  const text = bytes.toString("utf8");
-  return Buffer.from(text, "utf8").equals(bytes) ? text : null;
-}
+// One descriptor is checked and read, so a link put in the file's place in between is not followed. Non-blocking,
+// because opening a pipe would otherwise wait for a writer that never comes.
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 // Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
 // A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
-// reach files beside it; only the page scope (".") may be the web root itself.
-async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
+// reach files beside it; only the page scope (".") may be the web root itself. The image library's `assets` folder is
+// read the same way, with the Diffpanel home as the root.
+export async function asset(root: string, scope: "." | "assets", path: string): Promise<Buffer | null> {
   try {
-    const canonicalRoot = await canonical(root);
+    const canonicalRoot = await canonicalPath(root);
     if (!canonicalRoot) return null;
-    const canonicalScope = await canonical(join(canonicalRoot, scope));
+    const canonicalScope = await canonicalPath(join(canonicalRoot, scope));
     if (!canonicalScope) return null;
     if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
-    const file = await canonical(join(canonicalScope, path));
+    const file = await canonicalPath(join(canonicalScope, path));
     if (!file || !inside(canonicalScope, file)) return null;
-    return await readFile(file);
+    // Only a regular file is opened: a folder or a socket cannot be read, and a pipe would wait.
+    if (!(await stat(file)).isFile()) return null;
+    const handle = await open(file, READ_FLAGS);
+    try {
+      return (await handle.stat()).isFile() ? await handle.readFile() : null;
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP") return null;
     throw error;
   }
+}
+
+// Whether reading or writing `path` in the image library stays inside its `assets` folder, for a file the store
+// touches itself. The folder has to be inside the home.
+export async function staysInLibrary(home: string, path: string): Promise<boolean> {
+  const canonicalHome = await canonicalPath(home);
+  const library = canonicalHome && await canonicalPath(join(canonicalHome, "assets"));
+  if (!canonicalHome || !library || !inside(canonicalHome, library)) return false;
+  return resolvesInside(library, join(library, path));
 }
 
 export async function servePage(

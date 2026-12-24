@@ -305,7 +305,10 @@ describe("stale review items", () => {
     await sheet().findByText("More items are stale. Review the updated list before submitting.");
     expect(sheet().getByTestId("submit-open").textContent).toContain("Issue sample · stale");
     expect(daemon.decisions().state).toBe("open");
-    expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["code"] } });
+    expect(daemon.history.at(-1)).toEqual({
+      action: "submit",
+      body: { revision: 2, seenStale: ["code"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
+    });
 
     await confirmSubmit();
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Submit/ })).toBeNull());
@@ -476,13 +479,16 @@ describe("stale review items", () => {
     expect(sheet().getByTestId("submit-open").textContent).toContain("Issue sample · stale");
     expect(daemon.decisions().state).toBe("open");
     expect(daemon.history.slice(-2)).toEqual([
-      { action: "submit", body: { revision: 2, seenStale: [] } },
+      { action: "submit", body: { revision: 2, seenStale: [], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] } },
       { action: "recheck", body: { revision: 2 } },
     ]);
 
     await confirmSubmit();
     await screen.findByTestId("submitted-view");
-    expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["issue"] } });
+    expect(daemon.history.at(-1)).toEqual({
+      action: "submit",
+      body: { revision: 2, seenStale: ["issue"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
+    });
   });
 
   it.each([
@@ -510,7 +516,10 @@ describe("stale review items", () => {
       daemon.moveCodeAgain();
       await confirmSubmit();
       await sheet().findByText("More items are stale. Review the updated list before submitting.");
-      expect(daemon.history.at(-1)).toEqual({ action: "submit", body: { revision: 2, seenStale: ["code"] } });
+      expect(daemon.history.at(-1)).toEqual({
+        action: "submit",
+        body: { revision: 2, seenStale: ["code"], confirmedDecisions: [{ itemId: "code", actionId: "keep", decidedAt: updatedAt }] },
+      });
       await screen.findByText("src/new-sample.ts");
 
       const reloaded = new Promise<void>((resolve) => daemon.onNextLoad(resolve));

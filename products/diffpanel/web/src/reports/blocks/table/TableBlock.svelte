@@ -39,10 +39,14 @@
   });
 
   // In the app a click anywhere on a linked row follows the row's link, as a click on its first cell would.
+  // With Ctrl or Command held a report opens in a new tab; an outside link already does so on a plain click.
   function followRow(event: MouseEvent) {
     if (context.mode !== "app" || !(event.target instanceof Element)) return;
     if (event.target.closest("a, button, input") || window.getSelection()?.toString()) return;
-    if (event.currentTarget instanceof HTMLElement) event.currentTarget.querySelector<HTMLAnchorElement>("a.rlink")?.click();
+    if (!(event.currentTarget instanceof HTMLElement)) return;
+    const anchor = event.currentTarget.querySelector<HTMLAnchorElement>("a.rlink");
+    if (anchor && (event.ctrlKey || event.metaKey) && anchor.target !== "_blank") window.open(anchor.href, "_blank", "noopener");
+    else anchor?.click();
   }
 </script>
 

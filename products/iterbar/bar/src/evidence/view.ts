@@ -69,6 +69,11 @@ export class EvidenceToggle {
     return this.#enabled && this.#checkbox.checked;
   }
 
+  set attached(attached: boolean) {
+    this.#checkbox.checked = attached;
+    this.#render();
+  }
+
   /**
    * Off (the bar records no evidence), the option is hidden and no comment is attached any; on again with the composer
    * open, its count is brought up to date and kept so.
