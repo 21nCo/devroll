@@ -140,15 +140,12 @@ describe("resuming a review after an interruption", () => {
   });
 
   it("replays a change made while the agent was offline from the saved cursor, before acting on it", async () => {
-    // What the agent did outside Diffpanel: the side effect of A that B's start must follow a reconciliation of.
-    const ledger: string[] = [];
     const first = await session();
     await first("publish_review", { request: request() });
     await owner("decide", { itemId: "nightly", actionId: "move" });
     await first("get_decisions", { reviewId });
     const saved = (await first("wait_for_decisions", { reviewId })).cursor;
     await first("mark_working", { reviewId, itemId: "nightly" });
-    ledger.push("ran the export today");
     await first("mark_applied", { reviewId, itemId: "nightly" });
     await owner("change", { itemId: "nightly", actionId: "later" });
 
@@ -163,12 +160,8 @@ describe("resuming a review after an interruption", () => {
     expect(replay.outcome).toBe("events");
     expect(replay.events).toMatchObject([{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }]);
 
-    // The agent reconciles A's side effect first, then starts B.
-    expect(ledger).toEqual(["ran the export today"]);
     await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciling the first move, then delaying." });
-    ledger.push("undid the export", "scheduled the export next week");
     await applyAndCheck(second);
-    expect(ledger).toEqual(["ran the export today", "undid the export", "scheduled the export next week"]);
   });
 
   it("keeps the saved cursor through a fresh read, so the read does not consume the events", async () => {
