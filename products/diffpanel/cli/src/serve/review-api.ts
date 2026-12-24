@@ -24,8 +24,10 @@ const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
 const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
+// The "-confirmed" addresses require the owner's confirmation. An older daemon ignores confirmation fields it does
+// not know, but refuses an address it does not know.
 const actions = [
-  "decide", "change", "clear", "accept-rest", "submit", "reopen", "recheck", "refresh", "progress", "replies", "events",
+  "decide", "change", "clear", "accept-rest", "accept-rest-confirmed", "submit", "submit-confirmed", "reopen", "recheck", "refresh", "progress", "replies", "events",
   "read-report", "acknowledge-report", "unacknowledge-report", "ask-decision", "withdraw-decision-ask", "backup-status",
 ] as const;
 
@@ -128,6 +130,10 @@ function text(value: unknown, field: string): string {
   return value;
 }
 
+function requireField(body: Body, field: string): void {
+  if (body[field] === undefined) throw invalidRequest(`${field} is required`);
+}
+
 function textList(value: unknown, field: string): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw invalidRequest(`${field} must be a list of text`);
@@ -169,7 +175,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status" | "submit">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status" | "submit" | "submit-confirmed">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -179,9 +185,11 @@ function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies
         decidedAt: new Date().toISOString(),
       };
     case "clear": return { type: route, itemId: text(body.itemId, "itemId") };
-    case "accept-rest": {
+    case "accept-rest":
+    case "accept-rest-confirmed": {
+      if (route === "accept-rest-confirmed") requireField(body, "confirmedItemIds");
       const confirmedItemIds = textList(body.confirmedItemIds, "confirmedItemIds");
-      return { type: route, decidedAt: new Date().toISOString(), ...(confirmedItemIds && { confirmedItemIds }) };
+      return { type: "accept-rest", decidedAt: new Date().toISOString(), ...(confirmedItemIds && { confirmedItemIds }) };
     }
     case "reopen": return { type: route };
     case "read-report":
@@ -360,7 +368,9 @@ async function dispatch(
       if (!result.ok) throw reviewError(result.reason);
       return sendJson(response, 200, { decisions: result.decisions, basisCheck: { items } }, headers);
     });
-    case "submit": {
+    case "submit":
+    case "submit-confirmed": {
+      if (route === "submit-confirmed") requireField(body, "confirmedDecisions");
       const committed = await serialized(store, reviewId, async () => {
         const seen = body.seenStale;
         if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
@@ -414,6 +424,7 @@ async function dispatch(
         case "change":
         case "clear":
         case "accept-rest":
+        case "accept-rest-confirmed":
         case "reopen":
           return sendJson(response, 200, { ...result.decisions, cursor: result.cursor }, headers);
         default:
