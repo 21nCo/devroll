@@ -84,6 +84,20 @@ describe("DraftStore", () => {
     expect(load()).toEqual([stored("good")]);
   });
 
+  it("gives back a draft from a page whose address is longer than the protocol takes", () => {
+    const draft = stored("a", { pageUrl: `${PAGE}${"x".repeat(9000)}` });
+    seed(draft);
+    expect(load()).toEqual([draft]);
+  });
+
+  it("does not take a draft that cannot be read back for one another tab removed", () => {
+    const draft = stored("a", { target: { ...stored("a").target!, selector: "" } });
+    const store = new DraftStore(PROJECT);
+    store.save([draft]);
+    expect(load()).toEqual([]);
+    expect(store.sync([draft])).toEqual([draft]);
+  });
+
   it("loads at most the given number and leaves the others stored", () => {
     seed(stored("a"), stored("b"), stored("c"));
     const store = new DraftStore(PROJECT);
@@ -443,16 +457,18 @@ describe("the bar's tray", () => {
     expect(entries()).toMatchObject([{ text: "Edited elsewhere" }, { text: "Typed here", ...change }]);
   });
 
-  it("keeps a draft the daemon refuses, such as one from a page with a very long address, in the tray", async () => {
+  it("keeps a draft the daemon refuses, such as one from a page with a very long address, also after a reload", async () => {
     const page = location.href;
     history.replaceState(null, "", `/${"x".repeat(9000)}`);
-    const bar = mount();
+    let bar = mount();
     add(bar, "save", "Typed on a page with a long address");
     history.replaceState(null, "", page);
     fail = new Error("Fake refusal");
     click(bar, "[data-role=drafts-send]");
     await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect((all(bar, "[data-role=drafts-send]")[0] as HTMLButtonElement).disabled).toBe(false));
+    expect(texts(bar)).toEqual(["Typed on a page with a long address"]);
+    bar = mount();
     expect(texts(bar)).toEqual(["Typed on a page with a long address"]);
     click(bar, "[data-role=draft-remove]");
     expect(bar.draftCount).toBe(0);

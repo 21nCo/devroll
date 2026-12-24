@@ -9,6 +9,9 @@ export const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Largest stored tray, in UTF-16 code units: a longer value is ignored, and never written. */
 export const MAX_STORED_DRAFTS_LENGTH = 4_000_000;
 
+/** The longest page address the protocol takes. */
+const MAX_PAGE_URL_LENGTH = 8192;
+
 /** Why a restored draft goes without a screenshot: it was taken at the pick, in a page that is gone. */
 export const RESTORED_SCREENSHOT_REASON = "restored after a page reload";
 
@@ -35,22 +38,26 @@ interface Entry {
   readonly createdAt: number;
 }
 
-/** Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. */
+/**
+ * Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. A page address
+ * that is only too long is let through: the daemon refuses that draft at Send all, but its text is the user's to keep.
+ */
 function parseEntry(value: unknown, now: number): Entry | null {
   if (typeof value !== "object" || value === null) return null;
   const { id, text, attemptId, evidence, target, pageUrl, activeVariants, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
+  if (typeof pageUrl !== "string") return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
   const comment = safeParseMessage(feedbackDraftSchema, {
-    schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, pageUrl, activeVariants,
+    schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, pageUrl: pageUrl.slice(0, MAX_PAGE_URL_LENGTH), activeVariants,
     screenshotUnavailableReason: RESTORED_SCREENSHOT_REASON, evidenceWindow: null,
   }, "stored draft");
   if (!comment.success) return null;
   const { data } = comment;
   return {
     draft: {
-      id: id as string, text: data.text, attemptId, evidence, target: data.target, pageUrl: data.pageUrl, activeVariants: data.activeVariants,
+      id: id as string, text: data.text, attemptId, evidence, target: data.target, pageUrl, activeVariants: data.activeVariants,
     },
     createdAt,
   };
