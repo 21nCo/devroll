@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+  announcementResponseSchema,
   bearerAuthorization,
   controlRunResponseSchema,
   controlsListResponseSchema,
@@ -16,6 +17,8 @@ import {
   SCHEMA_VERSION,
   slotListResponseSchema,
   webSocketProtocols,
+  type Announcement,
+  type AnnouncementRequest,
   type DaemonEndpointName,
   type DaemonFeature,
   type ControlRunEntry,
@@ -292,6 +295,14 @@ export class DaemonClient {
       json: { schemaVersion: SCHEMA_VERSION, status, ...(expectedStatus === undefined ? {} : { expectedStatus }) },
       // An older daemon would drop expectedStatus and set the status unconditionally.
       ...(expectedStatus === undefined ? {} : { requires: "expectedStatus" as const }),
+    });
+  }
+
+  /** Sets, replaces or clears the update announcement; resolves with the current one, or `null` when there is none. */
+  announceUpdate(request: Omit<AnnouncementRequest, "schemaVersion">): Promise<Announcement | null> {
+    return this.#json("announceUpdate", {}, (json) => parseMessage(announcementResponseSchema, json, "announcement response").announcement, {
+      json: { schemaVersion: SCHEMA_VERSION, ...request },
+      requires: "announcement",
     });
   }
 

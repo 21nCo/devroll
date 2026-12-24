@@ -2,9 +2,14 @@ import { pathToFileURL } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ContentBlock } from "@modelcontextprotocol/sdk/types.js";
 import {
+  ANNOUNCEMENT_GRACE_SECONDS,
+  announcementRequestSchema,
+  DEFAULT_ANNOUNCEMENT_SECONDS,
   feedbackKindSchema,
   feedbackStatusSchema,
   idSchema,
+  MAX_ANNOUNCEMENT_ETA_SECONDS,
+  MAX_ANNOUNCEMENT_NOTE_LENGTH,
   pageUrlSchema,
   timestampSchema,
   type AttachmentRef,
@@ -113,6 +118,18 @@ export const SESSION_RULE =
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
   "call list_feedback without filters and with your latest cursor once more, and handle what it returns.";
 
+/**
+ * When an agent announces a preview update, and that it does so instead of replying in a thread. Shared by the server
+ * instructions and the tool description.
+ */
+export const ANNOUNCE_RULE =
+  "Before a change that interrupts the running preview (switching branches, installing dependencies, restarting the " +
+  "dev server, a migration, a large edit), call announce_update with a short note and, when you can estimate it, " +
+  "etaSeconds. Announce instead of replying: never post a reply in a feedback thread only to say that the preview is " +
+  "about to change; a reply says what you did or asks a question. Once the preview is ready again, call " +
+  "announce_update with clear: true. An announcement is not feedback: it creates no thread, changes no status and " +
+  "never ends a wait_for_feedback.";
+
 const cursorInput = z.string().max(1_000_000).optional();
 
 const feedbackId = idSchema.describe("The feedback item's id, as returned by list_feedback or wait_for_feedback.");
@@ -144,7 +161,7 @@ async function readAttachments(
   return { attachments, blocks };
 }
 
-/** Registers the eight Iterbar tools on `context.server`; each one is a client of the project's daemon. */
+/** Registers the nine Iterbar feedback tools on `context.server`; each one is a client of the project's daemon. */
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
 
@@ -363,6 +380,32 @@ export function registerTools(context: ToolContext): void {
     const picks = reconcileSlot(
       await client.listFeedback(), input.slot, input.pageUrls, input.commentPicks ?? [], input.readComments ?? []);
     return success({ ...picks });
+  }));
+
+  server.registerTool("announce_update", {
+    title: "Announce a preview update",
+    description:
+      "Tell the user, in the dev bar, that an update to the preview is coming. " + ANNOUNCE_RULE + " There is one " +
+      "announcement at a time: a new one replaces it. It goes away on its own " +
+      `${ANNOUNCEMENT_GRACE_SECONDS} seconds after etaSeconds has passed, or after ${DEFAULT_ANNOUNCEMENT_SECONDS} ` +
+      "seconds without etaSeconds. Returns the current announcement, or null once cleared. Fails with " +
+      "daemon_outdated, sending nothing, when the running daemon is older than this tool: go on without announcing.",
+    inputSchema: {
+      note: announcementRequestSchema.shape.note.describe(
+        `What is coming, plain text, at most ${MAX_ANNOUNCEMENT_NOTE_LENGTH} characters. Required unless clear is true.`),
+      etaSeconds: announcementRequestSchema.shape.etaSeconds.describe(
+        `How many seconds the update should take (1 to ${MAX_ANNOUNCEMENT_ETA_SECONDS}).`),
+      clear: z.boolean().optional().describe("true removes the current announcement; pass it without note and etaSeconds."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, (input) => run(context, async () => {
+    // The daemon checks how the fields combine and answers invalid_request.
+    const announcement = await client.announceUpdate({
+      ...(input.note === undefined ? {} : { note: input.note }),
+      ...(input.etaSeconds === undefined ? {} : { etaSeconds: input.etaSeconds }),
+      ...(input.clear ? { clear: true as const } : {}),
+    });
+    return success({ announcement });
   }));
 
   server.registerTool("list_slots", {

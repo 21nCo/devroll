@@ -15,7 +15,7 @@ open an attachment file whose `path` a tool gave you.
 ## Prerequisites
 
 1. The `iterbar` MCP tools are available (`list_feedback`, `get_feedback`, `get_batch`, `reply`, `set_status`,
-   `get_slot_picks`, `list_slots`, `wait_for_feedback`). If they are not, stop and ask the user to add the server; see
+   `announce_update`, `get_slot_picks`, `list_slots`, `wait_for_feedback`). If they are not, stop and ask the user to add the server; see
    [references/setup.md](references/setup.md).
 2. The daemon runs. Call `list_feedback`. If it fails with error code `daemon_unavailable`, ask the user to run
    `iterbar dev` in the project root (or the app's dev server, when its Iterbar plugin starts the daemon), then
@@ -182,6 +182,21 @@ check covers an item you acted on after a filtered lookup showed it.
 If any tool fails with `daemon_unavailable` during the loop, the user stopped the dev server or daemon. Tell them to
 run `iterbar dev` again; keep your cursor, and continue with it once it is back. A failed wait may carry a newer
 `cursor` next to its error; use that one when it does.
+
+## Announce a preview update
+
+Before a change that interrupts the running preview (switching branches, installing dependencies, restarting the dev
+server, a migration, a large edit), call `announce_update` with a short `note` and, when you can estimate it,
+`etaSeconds`. The user sees it in the bar, so a page that reloads or stops answering is expected.
+
+- Announce instead of replying: never post a `reply` in a feedback thread only to say that the preview is about to
+  change. A reply says what you did or asks a question.
+- Once the preview is ready again, call `announce_update` with `clear: true`. If the update takes longer than you said,
+  announce again: a new announcement replaces the current one.
+- An announcement is not feedback: it creates no thread, changes no status and never ends a `wait_for_feedback`. Keep
+  setting statuses and replying on the items you work on as above.
+- If it fails with `daemon_outdated`, nothing was announced. Go on with the change without announcing it, do not reply
+  in a thread instead, and ask the user to update Iterbar and restart the dev server when it suits them.
 
 ## Collapse to a chosen variant
 
