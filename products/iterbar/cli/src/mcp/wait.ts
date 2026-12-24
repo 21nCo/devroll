@@ -70,8 +70,9 @@ class Wakeups {
         return;
       }
       const event = safeParseMessage(daemonEventSchema, json, "daemon event");
-      // Any feedback event may carry one: the listing, not the event, decides what is new.
-      if (!event.success || event.data.type === "slots.reported") return;
+      // Any feedback event may carry one: the listing, not the event, decides what is new. Slot reports and update
+      // announcements are not feedback.
+      if (!event.success || event.data.type === "slots.reported" || event.data.type === "update.announced") return;
       this.#pending = true;
       this.#notify?.();
     });
