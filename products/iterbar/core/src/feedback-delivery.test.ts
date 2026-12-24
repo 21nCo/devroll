@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+import {
+  acknowledgeRequestSchema,
+  deliveryResponseSchema,
+  type Feedback,
+  feedbackDelivery,
+  feedbackSchema,
+  feedbackStatusSchema,
+  markDeliveredRequestSchema,
+  MAX_DELIVERY_EVENTS,
+  parseMessage,
+  parseMessageJson,
+  pendingEventKeys,
+  safeParseMessage,
+} from "./index.js";
+
+const createdAt = "2026-11-03T10:00:00.000Z";
+const updatedAt = "2026-11-03T10:05:00.000Z";
+const later = "2026-11-03T10:10:00.000Z";
+const userReply = (id: string) => ({ id, author: { kind: "user", name: null }, text: "And the footer?", createdAt: updatedAt });
+
+/** A record as a store written before `delivery` existed holds it: a comment, an agent reply and a user reply. */
+const stored = {
+  schemaVersion: 2,
+  id: "fb_0001",
+  kind: "comment",
+  text: "Make the button larger.",
+  pageUrl: "http://localhost:5173/pricing",
+  target: null,
+  activeVariants: [],
+  screenshotUnavailableReason: null,
+  screenshot: null,
+  evidence: null,
+  replies: [
+    { id: "rp_0001", author: { kind: "agent", name: "test-agent" }, text: "Which one?", createdAt: updatedAt },
+    userReply("rp_0002"),
+  ],
+  status: "open",
+  createdAt,
+  updatedAt,
+};
+const read = (record: object): Feedback => parseMessageJson(feedbackSchema, JSON.stringify(record), "feedback");
+const allKeys = ["feedback:fb_0001", "reply:rp_0002"];
+
+describe("an item stored without a delivery record", () => {
+  it.each(["open", "working", "needs-info"])("parses, and counts as pending when %s", (status) => {
+    const feedback = read({ ...stored, status });
+    expect(feedback).toEqual({ ...stored, status });
+    expect(pendingEventKeys(feedback)).toEqual(allKeys);
+    expect(feedbackDelivery(feedback)).toEqual({ "feedback:fb_0001": {}, "reply:rp_0002": {} });
+  });
+
+  it.each(["done", "resolved", "archived"])("parses, and counts as acknowledged when %s", (status) => {
+    const feedback = read({ ...stored, status });
+    expect(feedback).toEqual({ ...stored, status });
+    expect(pendingEventKeys(feedback)).toEqual([]);
+    expect(feedbackDelivery(feedback)).toEqual({
+      "feedback:fb_0001": { acknowledgedAt: updatedAt },
+      "reply:rp_0002": { acknowledgedAt: updatedAt },
+    });
+  });
+
+  it("covers every status, and follows the same rule for a version 1 record", () => {
+    expect([...feedbackStatusSchema.options].sort()).toEqual(["archived", "done", "needs-info", "open", "resolved", "working"]);
+    expect(pendingEventKeys(read({ ...stored, schemaVersion: 1 }))).toEqual(allKeys);
+    expect(pendingEventKeys(read({ ...stored, schemaVersion: 1, status: "done" }))).toEqual([]);
+  });
+});
+
+describe("an item with a delivery record", () => {
+  it("round-trips each field, and keeps the schema version", () => {
+    const delivery = {
+      "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "test-agent", acknowledgedAt: updatedAt },
+      "reply:rp_0002": { deliveredAt: updatedAt, deliveredTo: null },
+    };
+    const feedback = read({ ...stored, delivery });
+    expect(feedback).toEqual({ ...stored, delivery });
+    expect(read(feedback)).toEqual(feedback);
+    expect(feedbackDelivery(feedback)).toEqual(delivery);
+  });
+
+  it("keeps an event pending until it is acknowledged, delivered or not", () => {
+    expect(pendingEventKeys(read({ ...stored, delivery: {} }))).toEqual(allKeys);
+    expect(pendingEventKeys(read({
+      ...stored,
+      delivery: { "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "test-agent" }, "reply:rp_0002": { acknowledgedAt: later } },
+    }))).toEqual(["feedback:fb_0001"]);
+  });
+
+  it("makes a new user reply on a done thread pending once the earlier delivery is stored", () => {
+    const done = read({ ...stored, status: "done" });
+    const replied = read({ ...done, delivery: feedbackDelivery(done), replies: [...done.replies, userReply("rp_0003")], updatedAt: later });
+    expect(pendingEventKeys(replied)).toEqual(["reply:rp_0003"]);
+  });
+
+  it("lists no agent reply, and does not change the record it read", () => {
+    const feedback = read({ ...stored, delivery: { "feedback:fb_0001": {} } });
+    feedbackDelivery(feedback)["feedback:fb_0001"]!.acknowledgedAt = later;
+    expect(feedback.delivery).toEqual({ "feedback:fb_0001": {} });
+    expect(Object.keys(feedbackDelivery(feedback))).toEqual(allKeys);
+  });
+
+  it.each([
+    ["an unknown kind of key", { "status:fb_0001": {} }],
+    ["a key without an id", { "reply:": {} }],
+    ["a key with an unsafe id", { "feedback:../fb_0001": {} }],
+    ["a key with a trailing line break", { "feedback:fb_0001\n": {} }],
+    ["a malformed time", { "feedback:fb_0001": { acknowledgedAt: "yesterday" } }],
+    ["deliveredAt without deliveredTo", { "feedback:fb_0001": { deliveredAt: createdAt } }],
+    ["deliveredTo without deliveredAt", { "feedback:fb_0001": { deliveredTo: "test-agent" } }],
+    ["an empty agent name", { "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "" } }],
+    ["a list", []],
+    ["null", null],
+  ])("refuses %s", (_, delivery) => {
+    expect(safeParseMessage(feedbackSchema, { ...stored, delivery }).success).toBe(false);
+  });
+});
+
+describe("delivery and acknowledgement messages", () => {
+  const events = [{ feedbackId: "fb_0001", key: "feedback:fb_0001" }, { feedbackId: "fb_0001", key: "reply:rp_0002" }];
+  const many = (count: number) => Array.from({ length: count }, (_, index) => ({ feedbackId: "fb_0001", key: `reply:rp_${index}` }));
+
+  it("accept well-formed messages", () => {
+    const messages = [
+      [markDeliveredRequestSchema, { schemaVersion: 2, events, deliveredTo: "test-agent" }],
+      [markDeliveredRequestSchema, { schemaVersion: 2, events: many(MAX_DELIVERY_EVENTS), deliveredTo: null }],
+      [acknowledgeRequestSchema, { schemaVersion: 2, events }],
+      [deliveryResponseSchema, { schemaVersion: 2, events: [] }],
+      [deliveryResponseSchema, {
+        schemaVersion: 2, events: [{ ...events[0], delivery: { deliveredAt: createdAt, deliveredTo: "test-agent", acknowledgedAt: updatedAt } }],
+      }],
+    ] as const;
+    for (const [schema, message] of messages) expect(parseMessage(schema, message)).toEqual(message);
+  });
+
+  const badEvents: [string, unknown][] = [
+    ["no events field", undefined],
+    ["an empty list", []],
+    ["too many events", many(MAX_DELIVERY_EVENTS + 1)],
+    ["a bare key", ["feedback:fb_0001"]],
+    ["an event without its item", [{ key: "reply:rp_0002" }]],
+    ["an unsafe item id", [{ feedbackId: "../fb_0001", key: "reply:rp_0002" }]],
+    ["a malformed key", [{ feedbackId: "fb_0001", key: "rp_0002" }]],
+    ["a key of another item", [{ feedbackId: "fb_0001", key: "feedback:fb_0002" }]],
+  ];
+  it.each(badEvents)("refuse a request with %s", (_, bad) => {
+    expect(safeParseMessage(markDeliveredRequestSchema, { schemaVersion: 2, events: bad, deliveredTo: null }).success).toBe(false);
+    expect(safeParseMessage(acknowledgeRequestSchema, { schemaVersion: 2, events: bad }).success).toBe(false);
+  });
+
+  it.each([undefined, "", 7, "n".repeat(101)])("refuse the agent name %j", (deliveredTo) => {
+    expect(safeParseMessage(markDeliveredRequestSchema, { schemaVersion: 2, events, deliveredTo }).success).toBe(false);
+  });
+
+  it("refuse a response with a malformed delivery or another item's key", () => {
+    for (const event of [events[0], { ...events[0], delivery: { deliveredAt: createdAt } }, { feedbackId: "fb_0002", key: "feedback:fb_0001", delivery: {} }]) {
+      expect(safeParseMessage(deliveryResponseSchema, { schemaVersion: 2, events: [event] }).success).toBe(false);
+    }
+  });
+});

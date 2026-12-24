@@ -1,6 +1,14 @@
 import { z } from "zod";
 import { legacyUpgrade, parseMessage, upgradeMessage, withLegacyUpgrade } from "./errors.js";
-import { feedbackKindSchema, feedbackSchema, feedbackStatusSchema, replyAuthorSchema } from "./feedback.js";
+import {
+  eventDeliverySchema,
+  eventKeySchema,
+  feedbackEventKey,
+  feedbackKindSchema,
+  feedbackSchema,
+  feedbackStatusSchema,
+  replyAuthorSchema,
+} from "./feedback.js";
 import { controlRunEntrySchema } from "./controls.js";
 import { slotReportSchema } from "./registry.js";
 import {
@@ -165,6 +173,46 @@ export const batchSizeRequestSchema = z.object({
   size: z.number().int().positive().max(1000),
 });
 
+/** Most events one delivery or acknowledgement request marks; a client with more sends several. */
+export const MAX_DELIVERY_EVENTS = 1000;
+
+const eventRefFields = { feedbackId: idSchema, key: eventKeySchema };
+
+/** A `feedback:<id>` key names its own item, so it must match `feedbackId`; a `reply:<id>` key does not name its item. */
+function checkEventRef(event: { feedbackId: string; key: string }, context: z.RefinementCtx): void {
+  if (event.key.startsWith("feedback:") && event.key !== feedbackEventKey(event.feedbackId)) {
+    context.addIssue({ code: "custom", path: ["key"], message: "must name the item feedbackId names" });
+  }
+}
+
+/** One event to mark: the item it belongs to and its key. */
+export const eventRefSchema = z.object(eventRefFields).superRefine(checkEventRef);
+
+const eventRefsSchema = z.array(eventRefSchema).min(1).max(MAX_DELIVERY_EVENTS);
+
+/** Marks events as received by an agent. Sending it again keeps each event's first `deliveredAt`. */
+export const markDeliveredRequestSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  events: eventRefsSchema,
+  /** The agent that received them; `null` when it gave no name. */
+  deliveredTo: replyAuthorSchema.shape.name,
+});
+
+/**
+ * Marks events as acknowledged, for all agents. It names each event, never a whole thread, so a user reply the agent
+ * has not seen yet stays pending.
+ */
+export const acknowledgeRequestSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  events: eventRefsSchema,
+});
+
+/** Response to both: the delivery of each requested event as now stored, without those that no longer exist. */
+export const deliveryResponseSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  events: z.array(z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine(checkEventRef)).max(MAX_DELIVERY_EVENTS),
+});
+
 /** Longest update announcement note, in characters. */
 export const MAX_ANNOUNCEMENT_NOTE_LENGTH = 200;
 
@@ -313,6 +361,10 @@ export type FeedbackListResponse = z.infer<typeof feedbackListResponseSchema>;
 export type ReplyRequest = z.infer<typeof replyRequestSchema>;
 export type StatusRequest = z.infer<typeof statusRequestSchema>;
 export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
+export type EventRef = z.infer<typeof eventRefSchema>;
+export type MarkDeliveredRequest = z.infer<typeof markDeliveredRequestSchema>;
+export type AcknowledgeRequest = z.infer<typeof acknowledgeRequestSchema>;
+export type DeliveryResponse = z.infer<typeof deliveryResponseSchema>;
 export type AnnouncementRequest = z.infer<typeof announcementRequestSchema>;
 export type Announcement = z.infer<typeof announcementSchema>;
 export type AnnouncementResponse = z.infer<typeof announcementResponseSchema>;
