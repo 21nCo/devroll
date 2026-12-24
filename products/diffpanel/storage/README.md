@@ -25,7 +25,9 @@ or newer.
 no SVG or animated images) at `<home>/assets/sha256/<2 hex>/<64 hex>.<ext>`, with a
 row for each in `<home>/assets.sqlite`. The ref is `sha256:` and the hash of the
 bytes, so adding the same bytes again returns the same ref and keeps one file (a
-missing file is written again). `getDiff(beforeRef, afterRef)` computes a PNG mask
+missing file is written again). Images stay inside `<home>`: `open` refuses a library
+whose `assets` folders or database are linked out of it, or to nothing
+(`outside-library`), and so does a write into a linked subfolder. `getDiff(beforeRef, afterRef)` computes a PNG mask
 of the changed pixels and a change score once, and reads the stored result on later
 calls; requests for one pair in the same process share one computation. A pair that
 covers more than 25 million pixels is kept but not diffed (`diff-too-large`), and

@@ -231,6 +231,27 @@ describe("library image routes", () => {
     expect((await pair("/api/assets/diff")).status).toBe(404);
   });
 
+  it.each([
+    ["assets folder", "assets"],
+    ["database", "assets.sqlite"],
+  ])("answers 404, and creates nothing outside, when the %s leads out of the library", async (_name, linked) => {
+    const outside = await mkdtemp(join(tmpdir(), "diffpanel-assets-outside-"));
+    try {
+      store.close();
+      const target = join(outside, linked);
+      await rename(join(home, linked), target);
+      await symlink(target, join(home, linked));
+      await rm(join(home, "assets", "tmp"), { recursive: true, force: true });
+      const names = await readdir(outside, { recursive: true });
+      expect((await get(`/api/assets/${before}`)).status).toBe(404);
+      expect((await pair("/api/assets/diff")).status).toBe(404);
+      expect((await pair("/api/assets/diff.json")).status).toBe(404);
+      expect((await readdir(outside, { recursive: true })).sort()).toEqual(names.sort());
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it("removes only its own staging files when it cleans up a library that was moved", async () => {
     const moved = join(home, "moved");
     store.close();
