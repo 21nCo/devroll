@@ -15,8 +15,10 @@ open an attachment file whose `path` a tool gave you.
 ## Prerequisites
 
 1. The `iterbar` MCP tools are available (`list_feedback`, `get_feedback`, `get_batch`, `reply`, `set_status`,
-   `announce_update`, `get_slot_picks`, `list_slots`, `wait_for_feedback`). If they are not, stop and ask the user to add the server; see
-   [references/setup.md](references/setup.md).
+   `get_slot_picks`, `list_slots`, `wait_for_feedback`). If they are not, stop and ask the user to add the server; see
+   [references/setup.md](references/setup.md). If only `announce_update` is missing, the project's Iterbar MCP server is
+   older than this skill: work through feedback as usual, without announcing (see
+   [Announce a preview update](#announce-a-preview-update)).
 2. The daemon runs. Call `list_feedback`. If it fails with error code `daemon_unavailable`, ask the user to run
    `iterbar dev` in the project root (or the app's dev server, when its Iterbar plugin starts the daemon), then
    retry. Do not try to start long-running processes yourself unless the user asks you to.
@@ -197,6 +199,8 @@ server, a migration, a large edit), call `announce_update` with a short `note` a
   setting statuses and replying on the items you work on as above.
 - If it fails with `daemon_outdated`, nothing was announced. Go on with the change without announcing it, do not reply
   in a thread instead, and ask the user to update Iterbar and restart the dev server when it suits them.
+- If you have no `announce_update` tool while the other Iterbar tools are there, do the same, but ask the user to update
+  Iterbar in the project and restart the MCP server. Adding the server again does not help.
 
 ## Collapse to a chosen variant
 

@@ -150,6 +150,9 @@ describe("the shipped Iterbar skill", () => {
       expect(text).toContain("Once the preview is ready again, call announce_update with clear: true");
     }
     expect(guide).toContain("If it fails with daemon_outdated, nothing was announced. Go on with the change without announcing it, do not reply in a thread instead");
+    // An MCP server older than the skill lacks only this tool, which must not stop the feedback loop.
+    expect(guide).toContain("If only announce_update is missing, the project's Iterbar MCP server is older than this skill: work through feedback as usual, without announcing");
+    expect(guide).toContain("If you have no announce_update tool while the other Iterbar tools are there, do the same, but ask the user to update Iterbar in the project and restart the MCP server");
     const reference = plain(await readFile(skill("references/tools.md"), "utf8"));
     expect(reference).toContain("## announce_update");
     expect(reference).toContain("lacks what the call needs (expectedStatus on set_status, or announce_update). Nothing was sent.");
