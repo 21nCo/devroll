@@ -96,7 +96,7 @@ test("GitHub and Depot CI run the same steps under the names the fallback looks 
   const depot = await read(`.depot/workflows/${DEPOT_WORKFLOW}`);
   for (const workflow of [github, depot]) assert.match(workflow, /uses: \.\/\.depot\/actions\/iterbar-browser-tests\n/);
   assert.match(github, /^ {4}name: Playwright Chromium \(\$\{\{ matrix\.os \}\}\)$/m);
-  assert.match(github, /os: \[ubuntu-latest, macos-latest\]/);
+  assert.match(github, /'\["ubuntu-latest","macos-latest"\]'/);
   assert(github.includes(`CHECK_NAME: ${DEPOT_CHECK}\n`));
   assert.match(depot, new RegExp(`^name: ${DEPOT_WORKFLOW_NAME}$`, "m"));
   // A trial with a local patch must not report the name the fallback looks for.

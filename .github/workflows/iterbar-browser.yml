@@ -56,7 +56,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # A push to main runs Ubuntu only; iterbar-browser-nightly.yml runs main's macOS tests once a night.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os == 'macos-latest' && needs.macos-fallback.outputs.conclusion && 'ubuntu-latest' || matrix.os }}
     env:
       DEPOT_CONCLUSION: ${{ matrix.os == 'macos-latest' && needs.macos-fallback.outputs.conclusion || '' }}

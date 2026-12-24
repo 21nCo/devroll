@@ -1,0 +1,58 @@
+name: Iterbar browser tests nightly
+# The macOS browser tests of main. .github/workflows/iterbar-browser.yml runs them on every pull request but not after a
+# merge; this runs them once a night on the newest main instead. A night without a pass opens an issue, or comments on the
+# one already open. The Depot CI fallback is for pull requests only, so it never touches this workflow.
+on:
+  schedule:
+    - cron: "37 20 * * *" # 20:37 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iterbar-browser-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Nightly Playwright Chromium (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.depot/actions/iterbar-browser-tests
+        with:
+          os: macos-latest
+
+  report:
+    name: Report a nightly run without a pass
+    needs: macos
+    # Anything but a pass counts: GitHub ends a job it has no runner for as cancelled, not failed.
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.macos.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Nightly macOS browser tests are not passing on main
+          ASSIGNEE: thyaravind
+          RESULT: ${{ needs.macos.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          body="The nightly run of $GITHUB_SHA on main ended as $RESULT: $RUN_URL"
+          # Only an issue this workflow's own account opened, so that nobody else's issue of the same title takes it.
+          numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '.[] | select(.title == env.TITLE and .pull_request == null) | .number')
+          number=${numbers%%$'\n'*}
+          if [ -n "$number" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$body" --silent
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -f "assignees[]=$ASSIGNEE" --silent \
+              -f body="$body"$'\n\n'"Close this issue once main passes again. While it is open, each night without a pass adds a comment."
+          fi
