@@ -205,18 +205,29 @@ function unfinishedScheme(text: string, end: number): boolean {
   return text[index - 1] === ":";
 }
 
-/** Prose split where a line break or tab starts a separate URL, in one pass over the whitespace runs. */
+/**
+ * Prose split where a line break or tab starts a separate URL, in one pass over the whitespace runs. The next URL is
+ * one that `bareUrls` finds, so both read slashes, line breaks and tabs after a scheme the same way. A `://` with
+ * nothing after it also starts a segment.
+ */
 function proseUrlSegments(text: string): string[] {
+  if (!/[\t\r\n]/.test(text)) return [text];
   const segments: string[] = [];
+  // Where the shortest reading of the URL at each start ends.
+  const urlEnds = new Map(bareUrls(text).reverse().map((url) => [url.start, url.end]));
+  // A segment is trimmed, so a scheme with only controls after it is not a separate URL.
+  const startsUrl = (at: number) => bareUrls(trimUrlWhitespace(text.slice(at, urlEnds.get(at) ?? at))).length > 0;
   const scheme = /[a-z][a-z\d+.-]*:\/\//iy;
   let start = 0;
   for (const { 0: whitespace, index } of text.matchAll(/\s+/g)) {
     if (!/[\t\r\n]/.test(whitespace)) continue;
-    scheme.lastIndex = index + whitespace.length;
+    const next = index + whitespace.length;
+    scheme.lastIndex = next;
+    if (!scheme.test(text) && !startsUrl(next)) continue;
     // A colon before the whitespace leaves an unfinished scheme, which the next URL would complete.
-    if (!scheme.test(text) || unfinishedScheme(text, index)) continue;
+    if (unfinishedScheme(text, index)) continue;
     segments.push(trimUrlWhitespace(text.slice(start, index)));
-    start = index + whitespace.length;
+    start = next;
   }
   if (segments.length === 0) return [text];
   segments.push(trimUrlWhitespace(text.slice(start)));
@@ -399,14 +410,8 @@ describe("vite-week example report", () => {
 
   it("links only to example.com or the public Vite repository root", () => {
     // Read decoded strings, so escaped slashes cannot hide a URL.
-    const urls = reportUrls(example);
-    expect(urls.length).toBeGreaterThan(0);
-    for (const { url, path } of urls) {
-      expect(isAllowedUrl(url), `${path}: ${url}`).toBe(true);
-    }
-  });
-
-  it("reports no rejected URL", () => {
+    expect(reportUrlRanges(example).length).toBeGreaterThan(0);
+    // Only a rejected URL is copied out of its text. A failure lists each one with its field path.
     expect(rejectedReportUrls(example)).toEqual([]);
   });
 
@@ -705,7 +710,9 @@ describe("vite-week URL check: closed set of forms", () => {
     for (const repeated of [text, `See ${text}`]) {
       const urls = reportUrlRanges({ text: repeated });
       expect(urls.length).toBeGreaterThan(1);
-      urls.forEach(({ range }) => isAllowedRange(range));
+      const rejectedCount = urls.filter(({ range }) => !isAllowedRange(range)).length;
+      // Every URL nested in an allowed query is allowed, so the check copies none of them.
+      if (scheme.includes("?u=")) expect(rejectedCount).toBe(0);
       // Nested URLs are ranges of one shared text. A URL that opens the string is a range of the whole string.
       expect(new Set(urls.map(({ range }) => range.source)).size).toBeLessThanOrEqual(2);
     }
@@ -727,8 +734,48 @@ describe("vite-week URL check: closed set of forms", () => {
     expect(rejected("See https://example.com\nfor details, or https://github.com/vitejs/vite\nfor code.")).toEqual([]);
   });
 
+  // The choice for a special scheme and a colon with no slashes: it is a URL, because a parser reads one.
   it.each(["file:foo", "ws:x"])("rejects a special scheme and a colon with no slashes in prose: %s", (url) => {
+    // The check already did this, so this test records the behavior and guards it.
     expect(rejected(`See ${url} for details`)).toEqual([{ url, ...at('$["text"]') }]);
+  });
+
+  it.each(["file:foo", "ws:x"])("reads %s on the line after a URL as a URL of its own", (url) => {
+    for (const before of ["https://example.com", "https://github.com/vitejs/vite"]) {
+      expect(rejected(`${before}\n${url}`), before).toEqual([{ url, ...at('$["text"]') }]);
+    }
+  });
+
+  it.each([
+    "https:\t//example.com/help",
+    "https:/\t/example.com/help",
+    "https:\n//example.com/help",
+    "https:\\\\example.com/help",
+    "https:example.com/help",
+  ])("accepts two allowed URLs on separate lines when the second is written as %j", (second) => {
+    expect(URL.parse(second)?.href).toBe("https://example.com/help");
+    for (const first of ["https://example.com", "https://github.com/vitejs/vite"]) {
+      for (const text of [`${first}\n${second}`, `See ${first}\n${second}`, `[${first}\n${second}](${first})`]) {
+        const urls = reportUrls({ text });
+        expect(urls, text).toContainEqual({ url: first, ...at('$["text"]') });
+        expect(urls, text).toContainEqual({ url: second, ...at('$["text"]') });
+        expect(rejected(text), text).toEqual([]);
+      }
+    }
+  });
+
+  it("rejects a scheme with only a control after it on the line after a URL", () => {
+    for (const text of ["https://example.com\nhttps:\u0001", "https://example.com\nhttps:)\u0001"]) {
+      expect(rejected(text), JSON.stringify(text)).not.toEqual([]);
+    }
+  });
+
+  it("still rejects a second line-separated URL on another host, however its slashes are written", () => {
+    for (const url of ["https:\t//outside.example.org/y", "https:outside.example.org/y"]) {
+      for (const text of [`https://example.com\n${url}`, `See https://example.com\n${url}`]) {
+        expect(rejected(text), text).toEqual([{ url, ...at('$["text"]') }]);
+      }
+    }
   });
 });
 
