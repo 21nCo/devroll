@@ -199,7 +199,7 @@ export class DraftStore {
     const tray = new Map(drafts.map((draft) => [draft.id, draft]));
     const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
     // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
-    const kept = (stored ?? []).filter(({ draft }) => tray.has(draft.id) || changed(draft));
+    const kept = (stored ?? []).filter(({ draft: { id, text } }) => tray.has(id) || this.#known.get(id)?.text !== text);
     const keptIds = new Set(kept.map(({ draft }) => draft.id));
     const now = Date.now();
     const overtaken = new Set<string>();
@@ -209,11 +209,11 @@ export class DraftStore {
         if (!draft || !changed(draft)) return entry;
         if (!this.#overtaken(entry, draft)) return { draft, createdAt: entry.createdAt };
         overtaken.add(draft.id);
-        return entry;
+        return { draft: withoutRemovedEvidence(entry.draft, draft), createdAt: entry.createdAt };
       }),
-      // An unchanged draft that was stored and no longer is left through another tab. With no stored list at all, the
-      // page's storage was cleared, and the tray is stored again.
-      ...drafts.filter((draft) => !keptIds.has(draft.id) && (stored === null || changed(draft))).map((draft) => ({ draft, createdAt: now })),
+      // A draft whose text was stored and no longer is left through another tab. With no stored list at all, the page's
+      // storage was cleared, and the tray is stored again.
+      ...drafts.filter(({ id, text }) => !keptIds.has(id) && (stored === null || this.#known.get(id)?.text !== text)).map((draft) => ({ draft, createdAt: now })),
     ];
     if (writeEntries(this.#key, next)) {
       const times = new Map(next.map((entry) => [entry.draft.id, entry.createdAt]));

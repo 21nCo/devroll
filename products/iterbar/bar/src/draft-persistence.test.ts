@@ -595,6 +595,41 @@ describe("the bar's tray", () => {
     expect(entries()).toEqual([]);
   });
 
+  it("stores an edit that had no room once there is some, after another tab removed its own version", () => {
+    const bar = mountUnstored(stored("lead"));
+    const other = new DraftStore(PROJECT);
+    const theirs = other.load(100);
+    other.save([{ ...theirs[0]!, text: "Edited elsewhere" }, theirs[1]!]);
+    all(bar, "[data-role=draft-remove]")[1]!.click();
+    other.save([]);
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    expect(texts(bar)).toEqual(["Edited here"]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited here"]);
+  });
+
+  it("stores the removal of evidence at once, also when another tab edited the text", () => {
+    seed(stored("save", { evidence: true }));
+    const bar = mountIterbarBar({ project: PROJECT, evidence: true });
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([stored("save", { evidence: true, text: "Edited elsewhere" })]);
+    click(bar, "[data-role=draft-evidence-remove]");
+    expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }]);
+    expect(entries()[0]!.attemptId).not.toBe("attempt-save");
+  });
+
+  it("does not store a removed draft again, with its evidence removed here, when an unrelated draft goes", () => {
+    seed(stored("save", { evidence: true }), stored("lead"));
+    const bar = mountIterbarBar({ project: PROJECT, evidence: true });
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([stored("save", { evidence: true, text: "Edited elsewhere" }), stored("lead")]);
+    click(bar, "[data-role=draft-evidence-remove]");
+    other.save([stored("lead")]);
+    all(bar, "[data-role=draft-remove]")[1]!.click();
+    expect(entries()).toEqual([]);
+  });
+
   it("makes no second draft when the bar leaves a project and comes back", () => {
     seed(stored("save"));
     const bar = mount();

@@ -1382,7 +1382,11 @@ export class IterbarBarElement extends ElementBase {
       current.set(theirs.id, theirs);
       conflicts.add(theirs.id);
     }
-    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) return;
+    if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) {
+      // There may be room now for a draft that had none; otherwise this writes nothing.
+      this.#saveDrafts();
+      return;
+    }
     const edit = this.#tray.unsavedEdit;
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
