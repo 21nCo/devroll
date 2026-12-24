@@ -98,7 +98,7 @@ The review is done when `wait_for_decisions` reports it submitted (`state` is `s
 Review submitted: 3 of 3 decided: 2 accept, 1 split.
 ```
 
-Add what you did about the items that matter (for example the custom action and the owner's comment on it). Do not resolve the ask while an item is held for an unreconciled correction or for unverified work. Keep checking where the ask lives for the owner's release, as step 3 describes. When every held item is released and handled, read `get_decisions` again and, if the review is still `submitted`, every current decision is handled and no item is held, post the summary. Here too, complete the replay between that read and the post. Resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
+Add what you did about the items that matter (for example the custom action and the owner's comment on it). Do not resolve the ask while an item is held for an unreconciled correction or for unverified work. Keep checking where the ask lives for the owner's release, as step 3 describes. When every held item is released and handled, read `get_decisions` again and, if the review is still `submitted`, every current decision is handled and no item is held, post the summary. Check those conditions only once the replay after that read is complete, as in the final check above: handle any `changed` or `cleared` event it delivers first, then start again from the read. Resolve the ask in that place (close the Orca item as answered, mark the Linear issue or PR conversation resolved, or say in chat that you are done). If the owner reopens the review, go back to step 3.
 
 ## Rules
 

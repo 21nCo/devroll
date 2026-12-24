@@ -191,7 +191,10 @@ describe("resuming a review after an interruption", () => {
 
   const position = ({ decisions: { revision, state, decisions } }: Body) => JSON.stringify({ revision, state, decisions });
 
-  /** The skill's rule: a replay is complete once a wait times out with the same decisions as the read before it. */
+  /**
+   * The skill's rule: a replay is complete once a wait times out with the same decisions as the read before it.
+   * A fresh read after that keeps it complete only while it shows the same decisions.
+   */
   function workBeforeReplay(calls: Call[]): string[] {
     const early: string[] = [];
     let complete = false;
@@ -201,7 +204,7 @@ describe("resuming a review after an interruption", () => {
         if (!complete) early.push(name);
       } else {
         const current = position(result);
-        complete = name === "wait_for_decisions" && result.outcome === "timeout" && current === previous;
+        complete = current === previous && (name === "get_decisions" ? complete : result.outcome === "timeout");
         previous = current;
       }
     }
@@ -225,16 +228,15 @@ describe("resuming a review after an interruption", () => {
     while (batches.at(-1)!.outcome === "events") {
       batches.push(await agent("wait_for_decisions", { reviewId, cursor: batches.at(-1)!.cursor, timeoutSeconds: 1 }));
     }
-    // A already ran, so the agent records it without running it again.
+    // The replay is complete, so the agent reads the latest decision. A already ran, so it records A without running it again.
     expectDecision(await agent("get_decisions", { reviewId }), "move");
-    batches.push(await agent("wait_for_decisions", { reviewId, cursor: batches.at(-1)!.cursor, timeoutSeconds: 1 }));
     await applyAndCheck(agent);
     return { calls, batches };
   }
 
   it("replays a second batch before any work, so a superseded action never starts", async () => {
     const { calls, batches } = await changedTwice(false);
-    expect(batches.map(({ outcome }) => outcome)).toEqual(["events", "events", "timeout", "timeout"]);
+    expect(batches.map(({ outcome }) => outcome)).toEqual(["events", "events", "timeout"]);
     expect(batches.slice(0, 2).map(({ events }) => events)).toMatchObject([
       [{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }],
       [{ kind: "changed", itemId: "nightly", decision: { actionId: "move" } }],
@@ -290,6 +292,11 @@ describe("resuming a review after an interruption", () => {
     expect(last.outcome).toBe("timeout");
     expect(position(last)).toBe(position(replay));
     expect(workBeforeReplay([...calls, progress])).toEqual([]);
+
+    // An unchanged fresh read keeps the replay complete; one that shows another decision needs a new replay.
+    await second("get_decisions", { reviewId });
+    expect(workBeforeReplay([...calls, progress])).toEqual([]);
+    expect(workBeforeReplay([...calls, { name: "get_decisions", result: before }, progress])).toEqual(["mark_working"]);
   });
 
   it("tells agents when a replay is complete and how unverified work is held and released", () => {
@@ -304,7 +311,7 @@ describe("resuming a review after an interruption", () => {
       /repeat this check, using the answer as evidence\. A changed or cleared decision alone does not verify the earlier work/,
       /The hold is released only when you can verify what that work did; for a cleared item, also report any side effects before you end the hold/,
       /read the review once more with `get_decisions`, and replay from your cursor until the replay is complete \(section 3\)/,
-      /complete the replay between that read and the post/,
+      /no item is held, post the summary\. Check those conditions only once the replay after that read is complete, as in the final check above: handle any `changed` or `cleared` event it delivers first, then start again from the read/,
     ];
     for (const step of steps) expect(skill).toMatch(step);
     // The choices are taken in order: the two about other actions come before the two that finish or record the current one.
