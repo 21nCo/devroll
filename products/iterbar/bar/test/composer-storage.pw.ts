@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import type { Page } from "@playwright/test";
 import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
-import { expect, inBar, mountBar, PAGE_HTML, test } from "./support/fixtures.js";
+import { expect, inBar, mountBar, test } from "./support/fixtures.js";
 
 // Where the composer's comment is kept: in the tab, so a copy of the tab has its own, and a frame in it keeps none.
 
@@ -122,7 +122,7 @@ for (const state of ["full", "blocked"] as const) {
 test("a comment on a file page, which is never stored, stays after a project change and Back", async ({ page, fixtureServer }, testInfo) => {
   const file = testInfo.outputPath("page.html");
   const script = await (await fetch(`${fixtureServer.origin}/fixture.js`)).text();
-  await writeFile(file, PAGE_HTML.replace(/<script.*<\/script>/u, ""));
+  await writeFile(file, '<!doctype html><meta charset="utf-8"><title>Fake file page</title><button id="page-button">Page button</button>');
   await page.goto(pathToFileURL(file).href);
   await page.addScriptTag({ content: script, type: "module" });
   await page.waitForFunction(() => window.fixture !== undefined);
