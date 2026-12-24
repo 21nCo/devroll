@@ -57,8 +57,30 @@ npx diffpanel doctor --verify
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
 
-Start `npx diffpanel serve` and open the localhost URL it prints. The review app lists review requests sent over MCP
-and lets you read reports, make decisions and submit them from your browser.
+## Review app
+
+```bash
+npx diffpanel serve
+```
+
+`serve` runs a local daemon and a web app; open the localhost URL it prints (port 7377 unless you set `--port` or
+`DIFFPANEL_PORT`). Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your agent as a stdio MCP
+server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`, `list_reviews`,
+`get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and `backup_status` (which records where a backup of an export stands).
+
+After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
+
+In the app you read reports, make decisions and submit them. Accept the rest and Submit act only on what you
+confirmed: if the plan or a decision changed in the meantime, they are refused and nothing is written.
+
+- **Archive:** archive or restore a whole review from its header; a run of a series can archive the whole series.
+  Archived reviews move to the Archive page and stay readable. By default a review is archived 30 days after it is done:
+  submitted, if it asks for decisions, and every report in it read (a review with no items stays). Restoring it starts
+  the 30 days again. Settings changes that to 14 or 90 days, or turns it off with Never.
+- **Appearance:** System, Light or Dark, from the foot of the sidebar or from Settings. Exported files carry both
+  colour schemes.
+- **Screenshots:** `npx diffpanel assets add <file...>`, or the `add_assets` tool, stores PNG, JPEG or WebP images in
+  the library. A review that names an image the library does not hold is refused with `asset_missing`.
 
 ### Configuration
 
