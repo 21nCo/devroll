@@ -109,8 +109,18 @@ rather than `event.target` (the bar itself).
 - **Comment mode**: the Comment button or the [configured shortcut](#layout-keyboard-and-styling)
   (**C** by default outside text fields) sets `commentMode` and dispatches
   the `iterbar-comment-mode` event (bubbling and composed).
-- **Draft tray**: comments picked and written but kept in the page (in
-  memory, for this tab) until **Send all** posts them, in order, as one batch.
+- **Draft tray**: comments picked and written but kept in the browser until
+  **Send all** posts them, in order, as one batch. Drafts survive a page
+  reload: they are kept in `localStorage`, per project and page origin, and
+  nothing is sent anywhere before you send them. A draft older than 7 days is
+  not restored, and leaves storage the next time drafts are stored. When
+  storage is unavailable or full, a draft stays in the tray but does not
+  survive a reload. Tabs on the
+  same project and origin share them: a draft sent, edited or removed in one
+  tab is sent, edited or removed in the others. A restored
+  draft goes without a screenshot or a dev-state snapshot, which belonged to
+  the page it was picked in. If its element is not on the page, the draft says
+  so, gets no pin, and can still be sent with the target it recorded.
   Each draft can be edited or removed first, and hovering one outlines its
   element. Every comment of a batch carries the same `batchId` and the
   batch's `batchSize`, which agents read with the MCP `get_batch` tool (it
