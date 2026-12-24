@@ -56,6 +56,13 @@ const SPECIAL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
 /** Punctuation and brackets that can close a phrase after a URL. */
 const CLOSING = /[)\].,;:!?'"]/;
 
+/** A URL as a range of the text it was found in, so nested URLs do not each hold a copy of the text they share. */
+type UrlRange = { source: string; start: number; end: number };
+
+function wholeRange(source: string): UrlRange {
+  return { source, start: 0, end: source.length };
+}
+
 type UrlBoundaries = {
   /** Where a bare URL read from each position ends. */
   urlEnd: Int32Array;
@@ -164,8 +171,8 @@ const SCHEME_SEPARATOR = /[/\\\t\r\n]/;
  * read on past the end of the URL, the longer reading is listed too: up to a later `@` in the authority, over a line
  * break or tab in the host, or over a no-break space in the path.
  */
-function bareUrls(text: string): string[] {
-  const urls: string[] = [];
+function bareUrls(text: string): UrlRange[] {
+  const urls: UrlRange[] = [];
   const { urlEnd, tokenEnd, authorityEnd, userInfoEnd, hostJoin, pathJoin } = urlBoundaries(text);
   // Walk the colons, and read each scheme backwards, so a long run of scheme characters is read once.
   for (let colon = text.indexOf(":"); colon !== -1; colon = text.indexOf(":", colon + 1)) {
@@ -180,13 +187,13 @@ function bareUrls(text: string): string[] {
     if (!special && !slashes.startsWith("//")) continue;
     const end = urlEnd[from]!;
     if (end === from) continue;
-    urls.push(text.slice(start, end));
+    urls.push({ source: text, start, end });
     const gap = tokenEnd[from]!;
     let longerEnd = -1;
     if (userInfoEnd[from]! >= end) longerEnd = urlEnd[userInfoEnd[from]! + 1]!;
     else if (authorityEnd[from]! >= gap) longerEnd = hostJoin[gap]!;
     else if (end === gap) longerEnd = pathJoin[gap]!;
-    if (longerEnd > end) urls.push(text.slice(start, longerEnd));
+    if (longerEnd > end) urls.push({ source: text, start, end: longerEnd });
   }
   return urls;
 }
@@ -216,7 +223,7 @@ function proseUrlSegments(text: string): string[] {
   return segments;
 }
 
-function urlTargets(text: string, fullTarget = false): string[] {
+function urlTargets(text: string, fullTarget = false): UrlRange[] {
   const normalized = trimUrlWhitespace(text).replace(/[\t\r\n]/g, "");
   const startsWithUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(normalized);
   const endTrimmed = normalized.trimEnd();
@@ -225,16 +232,21 @@ function urlTargets(text: string, fullTarget = false): string[] {
     (startsWithUrl && !/\s/.test(endTrimmed) && (endTrimmed === normalized || URL.canParse(text)));
   if (!checkWhole) return bareUrls(text);
   // The full target covers the opening scheme. Keep scanning for any nested schemes.
-  return [text, ...bareUrls(startsWithUrl ? text.slice(text.indexOf(":") + 1) : text)];
+  return [wholeRange(text), ...bareUrls(startsWithUrl ? text.slice(text.indexOf(":") + 1) : text)];
 }
 
 /** A line break or tab, then one last word: a label such as a URL with `Docs` on the next line is not one URL. */
 const WRAPPED_WORD = /^[^\t\r\n]+[\t\r\n]+[\p{L}\p{N}]+$/u;
 
+/** The URLs in part of a link label. A URL wrapped inside its host is read whole when that reading is allowed. */
+function labelUrls(segment: string): UrlRange[] {
+  return WRAPPED_WORD.test(segment) && !isAllowedUrl(segment) ? bareUrls(segment) : urlTargets(segment);
+}
+
 /** Every URL a string can carry: whole structured fields, inline link targets, and URLs in inline text and labels. */
-function reportUrls(value: unknown): { url: string; path: string }[] {
+function reportUrlRanges(value: unknown): { range: UrlRange; path: string }[] {
   return reportStrings(value).flatMap(({ text, path, urlField }) => {
-    const urls: string[][] = [];
+    const urls: UrlRange[][] = [];
     if (urlField) urls.push(urlTargets(text, true));
     else {
       const spans = inlineReportSegments(text);
@@ -243,22 +255,59 @@ function reportUrls(value: unknown): { url: string; path: string }[] {
         if (link?.to !== undefined) urls.push(urlTargets(`r:${link.to}${link.at === undefined ? "" : `#${link.at}`}`));
         const prose = spans.length > 1 || link ? trimUrlWhitespace(spanText) : spanText;
         for (const segment of proseUrlSegments(prose)) {
-          urls.push(link && WRAPPED_WORD.test(segment) ? bareUrls(segment) : urlTargets(segment));
+          urls.push(link ? labelUrls(segment) : urlTargets(segment));
         }
       }
     }
-    return urls.flat().map((url) => ({ url, path }));
+    return urls.flat().map((range) => ({ range, path }));
   });
 }
 
+function namedUrl({ range, path }: { range: UrlRange; path: string }): { url: string; path: string } {
+  return { url: range.source.slice(range.start, range.end), path };
+}
+
+function reportUrls(value: unknown): { url: string; path: string }[] {
+  return reportUrlRanges(value).map(namedUrl);
+}
+
+/** The URLs that are not allowed. Only these are copied out of their text, to name them. */
+function rejectedReportUrls(value: unknown): { url: string; path: string }[] {
+  return reportUrlRanges(value).filter(({ range }) => !isAllowedRange(range)).map(namedUrl);
+}
+
+/**
+ * Where the URL's authority ends, with the character that ends it, or -1 when it holds more than two colons. An allowed
+ * authority has at most two, as in `:@example.com:443`, so of many schemes nested in one authority only the last few
+ * are read to its end.
+ */
+function originEnd({ source, start, end }: UrlRange): number {
+  let index = source.indexOf(":", start) + 1;
+  if (index === 0) return -1;
+  while (index < end && SCHEME_SEPARATOR.test(source[index]!)) index += 1;
+  for (let colons = 0; index < end; index += 1) {
+    if (/[/?#\\]/.test(source[index]!)) return index + 1;
+    if (source[index] === ":") colons += 1;
+    if (colons > 2) return -1;
+  }
+  return end;
+}
+
+const VITE_REPOSITORY = "https://github.com/vitejs/vite";
+
+function isAllowedRange(range: UrlRange): boolean {
+  const { source, start, end } = range;
+  if (end - start === VITE_REPOSITORY.length && source.startsWith(VITE_REPOSITORY, start)) return true;
+  // Nothing after the authority changes the host or user information, or makes the URL invalid. The character that ends
+  // the authority is parsed with it, because a parser would trim a space or control left at the end.
+  const authorityEnd = originEnd(range);
+  const parsedUrl = authorityEnd === -1 ? null : URL.parse(source.slice(start, authorityEnd));
+  return parsedUrl !== null && parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
+    parsedUrl.username === "" && parsedUrl.password === "";
+}
+
 function isAllowedUrl(url: string): boolean {
-  // Nothing after the authority changes the host or user information, so long nested URLs are not parsed in full. An
-  // authority over 512 characters is never allowed: a host name has at most 253.
-  const origin = /^[^:]*:[/\\\t\r\n]*[^/\\?#]{0,512}(?=[/\\?#]|$)/.exec(url);
-  const parsedUrl = origin && URL.parse(origin[0]);
-  return url === "https://github.com/vitejs/vite" || (parsedUrl !== null &&
-    parsedUrl.protocol === "https:" && parsedUrl.hostname === "example.com" &&
-    parsedUrl.username === "" && parsedUrl.password === "");
+  return isAllowedRange(wholeRange(url));
 }
 
 function allBlocks(blocks: ReportBlock[]): ReportBlock[] {
@@ -355,6 +404,10 @@ describe("vite-week example report", () => {
     for (const { url, path } of urls) {
       expect(isAllowedUrl(url), `${path}: ${url}`).toBe(true);
     }
+  });
+
+  it("reports no rejected URL", () => {
+    expect(rejectedReportUrls(example)).toEqual([]);
   });
 
   it("stays under about 300 lines", () => {
@@ -578,7 +631,7 @@ describe("vite-week URL check: closed set of forms", () => {
     expect(urls.every(({ url }) => isAllowedUrl(url))).toBe(true);
   });
 
-  const rejected = (text: string) => reportUrls({ text }).filter(({ url }) => !isAllowedUrl(url));
+  const rejected = (text: string) => rejectedReportUrls({ text });
 
   it.each([")", "]"].flatMap((bracket) => [" ", "\t", "\n", "\u00a0"].map((gap) => ({ bracket, gap }))))(
     "rejects an allowed host, $bracket, whitespace ($gap) and an @ sign before another host", ({ bracket, gap }) => {
@@ -622,14 +675,39 @@ describe("vite-week URL check: closed set of forms", () => {
     }
   });
 
+  it("accepts a line break inside an allowed host in an inline label", () => {
+    const label = "https://example.\ncom";
+    expect(URL.parse(label)?.hostname).toBe("example.com");
+    const text = `[${label}](https://example.com/help)`;
+    expect(reportUrls({ text })).toContainEqual({ url: label, ...at('$["text"]') });
+    expect(rejected(text)).toEqual([]);
+  });
+
+  it.each([" ", "\u0001", "\u001f"])("rejects a space or control (%j) between an allowed host and its path", (gap) => {
+    for (const rest of ["/y", "?y", "#y", "\\y"]) {
+      const url = `https://example.com${gap}${rest}`;
+      expect(URL.parse(url), url).toBeNull();
+      expect(rejectedReportUrls({ url }), url).toEqual([{ url, path: '$["url"]' }]);
+    }
+  });
+
+  it.each(["\t", "\n", "\r\n"])("accepts a long run of %j inside an allowed host, which URL parsing drops", (gap) => {
+    const url = `https://exa${gap.repeat(2_000)}mple.com/y`;
+    expect(URL.parse(url)?.hostname).toBe("example.com");
+    expect(rejected(url)).toEqual([]);
+    expect(rejectedReportUrls({ url })).toEqual([]);
+  });
+
   it.each(["https://example.com/?u=", "https:", "http:x)"])("scans repeated nested schemes once: %s", (scheme) => {
     // Quadratic scanning took seconds for 8,000 repeats. Linear scanning takes a few milliseconds.
     const text = scheme.repeat(8_000);
     const started = performance.now();
     for (const repeated of [text, `See ${text}`]) {
-      const urls = reportUrls({ text: repeated });
+      const urls = reportUrlRanges({ text: repeated });
       expect(urls.length).toBeGreaterThan(1);
-      urls.forEach(({ url }) => isAllowedUrl(url));
+      urls.forEach(({ range }) => isAllowedRange(range));
+      // Nested URLs are ranges of one shared text. A URL that opens the string is a range of the whole string.
+      expect(new Set(urls.map(({ range }) => range.source)).size).toBeLessThanOrEqual(2);
     }
     expect(performance.now() - started).toBeLessThan(1000);
   });
