@@ -96,7 +96,8 @@ function shownItem(item: ReviewDecisionItem) {
 /**
  * The source file. A whole review's holds the request, the decisions and the report receipts (`decisions.reports`) at
  * export time. One report's holds only that report (`item`), its receipt, the decisions its blocks show (their
- * records, and under `decisions.items` what the page shows of each) and the review's header, so sharing it shares nothing else; the items it links to are named under `scope.linked`.
+ * records, and under `decisions.items` what the page shows of each) and the review's header, so sharing it shares
+ * nothing else; the items it links to are named under `scope.linked`.
  * It is not a review request, which could not stand without the items its links name.
  */
 export function exportJson({ request, decisions, exportedAt, reportId }: ExportInput): string {
