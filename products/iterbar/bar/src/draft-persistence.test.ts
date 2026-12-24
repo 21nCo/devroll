@@ -477,6 +477,22 @@ describe("the bar's tray", () => {
     expect(storedIds()).toEqual([]);
   });
 
+  it("keeps both texts when an edit there was no room for meets another tab's edit", () => {
+    seed(stored("save"));
+    const bar = mount();
+    startEdit(bar, "Edited here");
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake quota", "QuotaExceededError");
+    });
+    click(bar, "[data-role=draft-save]");
+    full.mockRestore();
+    expect(entries().map((entry) => entry.text)).toEqual(["Fake text of save"]);
+    otherTab(stored("save", { text: "Edited elsewhere", attemptId: "attempt-elsewhere" }));
+    expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(new Set(entries().map((entry) => entry.attemptId)).size).toBe(2);
+  });
+
   it("sends the later drafts of a batch as another tab left them", async () => {
     seed(stored("save"), stored("lead"), stored("gone"));
     const bar = mount();

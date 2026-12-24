@@ -1377,19 +1377,27 @@ export class IterbarBarElement extends ElementBase {
     if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
     const before = this.#storedDrafts();
     const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
+    const conflicts = new Set<string>();
+    for (const theirs of this.#draftStore.takeConflicts(before)) {
+      current.set(theirs.id, theirs);
+      conflicts.add(theirs.id);
+    }
     if (before.every((draft) => current.get(draft.id) === draft || JSON.stringify(current.get(draft.id)) === JSON.stringify(draft))) return;
     const edit = this.#tray.unsavedEdit;
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
-      if (edit?.id === draft.id && now?.text !== draft.text) this.#keepEdit(draft, edit.text);
+      if (now?.text !== draft.text) {
+        if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
+        else if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
+      }
       if (!now) this.#withdrawDraft(draft);
       else {
         if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
         this.#takeOver(draft, now);
       }
     }
-    // The other tab's changes are stored already; only a kept edit is new.
-    if (edit) this.#saveDrafts();
+    // The other tab's changes are stored already; only a kept text is new.
+    if (edit || conflicts.size > 0) this.#saveDrafts();
     this.#renderDrafts(true);
   }
 
@@ -1400,14 +1408,14 @@ export class IterbarBarElement extends ElementBase {
     draft.evidence = now.evidence && this.#evidence;
   }
 
-  /** What is typed in the editor of `draft`, which another tab changed, sent or removed, becomes a draft of its own. */
-  #keepEdit(draft: Draft, text: string): void {
+  /** This tab's `text` of `draft`, which another tab changed, sent or removed, becomes a draft of its own; its id. */
+  #keepText(draft: Draft, text: string): string {
     const id = localId("draft");
     this.#drafts.splice(this.#drafts.indexOf(draft) + 1, 0, {
       id, attemptId: localId("attempt"), pick: { ...draft.pick, withdraw: new AbortController() }, text, state: "draft", error: null,
       batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: draft.evidence,
     });
-    this.#tray.moveEdit(id);
+    return id;
   }
 
   #storedDrafts(): StoredDraft[] {
