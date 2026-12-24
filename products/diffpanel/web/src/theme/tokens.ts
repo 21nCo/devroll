@@ -16,7 +16,12 @@ export const SCHEME_INDEPENDENT = [
 ] as const;
 
 // Read from disk: vitest hands CSS imports back empty, even with `?raw`.
-const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
+
+// One piece of CSS: a comment, an escape, a quoted string, an unquoted `url()` or a single character.
+const PIECE = /\/\*[^]*?\*\/|\\[^]|"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|url\(\s*(?!["'\s])(?:\\[^]|[^\\)])*\)|[^]/gi;
+
+const isComment = (piece: string) => piece.startsWith("/*");
 
 /** The declarations of each top-level rule, by selector. A rule inside `@media` or any other block never counts: it would not apply unconditionally. */
 export function topLevelRules(css: string): Array<{ selector: string; body: string }> {
@@ -24,20 +29,20 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
   let depth = 0;
   let start = 0;
   let open = 0;
-  for (let i = 0; i < css.length; i++) {
-    const ch = css[i];
-    if (ch === ";" && depth === 0) {
-      start = i + 1; // A statement such as `@layer a, b;` or `@import ...;` has no block.
-    } else if (ch === "{") {
-      if (depth === 0) open = i;
+  let nested = false;
+  for (const { 0: piece, index } of css.matchAll(PIECE)) {
+    if (piece === ";" && depth === 0) {
+      start = index + 1; // A statement such as `@layer a, b;` or `@import ...;` has no block.
+    } else if (piece === "{") {
+      nested = depth > 0;
+      if (!nested) open = index;
       depth++;
-    } else if (ch === "}") {
+    } else if (piece === "}") {
       depth--;
       if (depth === 0) {
-        const selector = css.slice(start, open).trim();
-        const body = css.slice(open + 1, i);
-        if (!selector.startsWith("@") && !body.includes("{")) rules.push({ selector, body });
-        start = i + 1;
+        const selector = css.slice(start, open).replace(PIECE, (part) => (isComment(part) ? "" : part)).trim();
+        if (!selector.startsWith("@") && !nested) rules.push({ selector, body: css.slice(open + 1, index) });
+        start = index + 1;
       }
     }
   }
@@ -46,8 +51,15 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
-// A trailing `!important`. An escaped `\!` is ordinary text of the value.
-const IMPORTANT = /^((?:\\[^]|[^\\])*?)!\s*important$/i;
+// An unescaped `!` and the words, spaces and emptied comments that follow it to the end of the value.
+const BANG = /^(?:\\[^]|[^\\])*?!((?:\\[^]|\/\*\*\/|[\w\- \t\r\n\f\u{80}-\u{10ffff}])*)$/u;
+
+const EDGES = /^(?:[ \t\r\n\f]|\/\*\*\/)+|(?:[ \t\r\n\f]|\/\*\*\/)+$/g;
+
+const unescaped = (identifier: string) =>
+  identifier.replace(/\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|([^]))/giu, (_, hex?: string, char?: string) =>
+    hex ? String.fromCodePoint(parseInt(hex, 16)) : char!,
+  );
 
 // A property name, which CSS lets contain any non-ASCII character. An escaped name is refused, not decoded: it could spell a token.
 const PROPERTY = /^[\w\-\u{80}-\u{10ffff}]+$/u;
@@ -55,26 +67,55 @@ const PROPERTY = /^[\w\-\u{80}-\u{10ffff}]+$/u;
 // What may follow a whole name. The parser also ends a name at other Unicode spaces, such as U+1680, which CSS keeps in it.
 const NAME_END = /^[ \t\r\n\f]*:/;
 
+// What may stand between two declarations. The parser also skips other Unicode spaces there, which CSS reads as part of a name.
+const GAP = /^(?:[ \t\r\n\f;]|\/\*\*\/)*$/;
+
+/** The body without its empty statements, which the parser cannot read, and with every comment emptied. */
+function withoutEmptyStatements(body: string): string {
+  let empty = true;
+  let depth = 0;
+  return body.replace(PIECE, (piece) => {
+    if (isComment(piece)) return "/**/";
+    if (piece === ";") {
+      // The parser ends a declaration here; CSS does not.
+      if (depth > 0) throw new Error(`Cannot read the declaration with a semicolon inside brackets: ${body.trim()}`);
+      const skip = empty;
+      empty = true;
+      return skip ? " " : piece;
+    }
+    if (/^[([{]$/.test(piece)) depth++;
+    else if (/^[)\]}]$/.test(piece)) depth = Math.max(0, depth - 1);
+    if (!/^[ \t\r\n\f]$/.test(piece)) empty = false;
+    return piece;
+  });
+}
+
 /**
  * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
- * marked `!important` beats any without it. The marker is not part of the value. A declaration the parser cannot
- * separate, such as one after a doubled semicolon, or whose name it cuts short, throws.
+ * marked `!important` beats any without it. The marker is not part of the value. An empty statement is skipped. A
+ * declaration the parser cannot separate, whose name it cuts short or whose value ends in `!` and anything else, throws.
  */
 export function parseDeclarations(...bodies: string[]): TokenMap {
   const tokens: TokenMap = {};
   const important = new Set<string>();
-  const css = bodies.map((body) => `x{${body}}`).join("\n");
+  const css = bodies.map((body) => `x{${withoutEmptyStatements(body)}}`).join("\n");
   for (const rule of parseCss(css).children) {
-    for (const node of rule.type === "Rule" ? rule.block.children : []) {
+    if (rule.type !== "Rule") continue;
+    let previousEnd = rule.block.start + 1;
+    for (const node of rule.block.children) {
+      const gap = css.slice(previousEnd, node.start);
+      previousEnd = node.end;
       if (node.type !== "Declaration") continue;
       const { property, value } = node;
-      const whole = PROPERTY.test(property) && NAME_END.test(css.slice(node.start + property.length, node.end));
-      if (!whole) throw new Error(`Cannot read the declaration ${property}: ${value}`);
+      const source = css.slice(node.start + property.length, node.end);
+      const bang = source.match(BANG)?.[1];
+      const marked = bang !== undefined && unescaped(bang.replace(EDGES, "")).toLowerCase() === "important";
+      const whole = GAP.test(gap) && PROPERTY.test(property) && NAME_END.test(source);
+      if (!whole || (bang !== undefined && !marked)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
       if (!property.startsWith("--dp-")) continue;
-      const marked = value.match(IMPORTANT);
       if (marked) important.add(property);
       else if (important.has(property)) continue;
-      tokens[property] = (marked ? marked[1]! : value).trim();
+      tokens[property] = (marked ? value.slice(0, value.lastIndexOf("!")) : value).trim();
     }
   }
   return tokens;

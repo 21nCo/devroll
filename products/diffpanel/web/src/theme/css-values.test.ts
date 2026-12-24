@@ -73,6 +73,39 @@ describe("CSS values read as a browser reads them", () => {
     expect(() => parseDeclarations("--dp-a: 1;; --dp-a: 2")).toThrow("Cannot read the declaration");
   });
 
+  it("skips empty statements around declarations", () => {
+    expect(parseDeclarations("--dp-a: 1;; --dp-a: 2")).toEqual({ "--dp-a": "2" });
+    expect(parseDeclarations("; /* x */ ; --dp-a: 1 !important;/* ; */; ;--dp-a: 2;;")).toEqual({ "--dp-a": "1" });
+    expect(declarations(":root", topLevelRules(":root { --dp-a: 1;; }"))).toEqual({ "--dp-a": "1" });
+  });
+
+  it("keeps semicolons that are part of a value", () => {
+    expect(parseDeclarations(`--dp-a: ";;"; --dp-b: url(data:x;;y); --dp-c: a\\;`)).toEqual({ "--dp-a": '";;"', "--dp-b": "url(data:x;;y)", "--dp-c": "a\\;" });
+  });
+
+  it("decodes escapes in the !important marker", () => {
+    expect(parseDeclarations(String.raw`--dp-a: serif !\69mportant; --dp-a: monospace`)).toEqual({ "--dp-a": "serif" });
+    expect(parseDeclarations(String.raw`--dp-a: serif ! /* x */ \49 M\portan\000074 ; --dp-a: monospace`)).toEqual({ "--dp-a": "serif" });
+  });
+
+  it("does not read a split word as the !important marker", () => {
+    expect(() => parseDeclarations("--dp-a: 1 !im/**/portant; --dp-a: 2")).toThrow("Cannot read the declaration");
+    const rules = topLevelRules(":root { --dp-a: 1 !im/* x */portant; --dp-a: 2 }");
+    expect(() => declarations(":root", rules)).toThrow("Cannot read the declaration");
+    expect(() => parseDeclarations("--dp-a: 1 !important\u1680; --dp-a: 2")).toThrow("Cannot read the declaration");
+  });
+
+  it("ignores what a comment in a stylesheet holds", () => {
+    const css = "/* { ; */ :root /* } */ { /* --dp-a: 0; } */ --dp-a: 1 /* !important */; --dp-a: 2 }";
+    expect(declarations(":root", topLevelRules(css))).toEqual({ "--dp-a": "2" });
+  });
+
+  it("refuses a declaration after a Unicode space that CSS keeps in the name", () => {
+    for (const space of ["\u1680", "\u1680 ", "\u00a0", "\v"]) {
+      expect(() => parseDeclarations(`--dp-é: red; ${space}--dp-é: blue !important; --dp-é: green`)).toThrow("Cannot read the declaration");
+    }
+  });
+
   it("still refuses a negative channel", () => {
     expect(() => onBlack("rgb(-1 0 0)")).toThrow("Cannot read the colour");
     expect(() => onBlack("hsl(0 -10% 50%)")).toThrow("Cannot read the colour");
