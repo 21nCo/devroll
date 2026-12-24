@@ -107,6 +107,11 @@ function writeEntries(key: string, entries: readonly Entry[]): boolean {
   }
 }
 
+/** `theirs`, a draft as another tab stored it, without the evidence this tab removed from it (`ours`). */
+function withoutRemovedEvidence(theirs: StoredDraft, ours: StoredDraft): StoredDraft {
+  return theirs.evidence && !ours.evidence ? { ...theirs, attemptId: ours.attemptId, evidence: false } : theirs;
+}
+
 /**
  * One tab's draft tray in local storage, so it survives a reload. Other tabs on the origin share the stored list, so
  * a save changes only what this tab changed: it keeps drafts this tab does not know, and does not bring back one
@@ -142,11 +147,13 @@ export class DraftStore {
     return drafts.flatMap((draft) => {
       const known = this.#known.get(draft.id);
       const entry = current.get(draft.id);
-      if (known?.json !== JSON.stringify(draft)) {
+      // Its text was changed here, and is not stored yet.
+      if (draft.text !== known?.text) return [entry && !entry.draft.evidence && draft.evidence ? { ...draft, evidence: false } : draft];
+      if (entry && known.json !== JSON.stringify(draft)) {
         // Only its evidence was removed here: that holds for the text another tab stored meanwhile.
-        if (!entry || !this.#overtaken(entry, draft) || draft.text !== known?.text) return [draft];
+        if (!this.#overtaken(entry, draft)) return [draft];
         this.#remember(entry);
-        return [{ ...entry.draft, attemptId: draft.attemptId, evidence: draft.evidence && entry.draft.evidence }];
+        return [withoutRemovedEvidence(entry.draft, draft)];
       }
       if (!entry) return Date.now() - known.createdAt > MAX_DRAFT_AGE_MS ? [draft] : [];
       this.#remember(entry);
@@ -164,7 +171,7 @@ export class DraftStore {
       const entry = stored.get(draft.id);
       if (!entry || !this.#overtaken(entry, draft) || draft.text === this.#known.get(draft.id)?.text) return [];
       this.#remember(entry);
-      return [entry.draft];
+      return [withoutRemovedEvidence(entry.draft, draft)];
     });
   }
 

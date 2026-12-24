@@ -478,8 +478,8 @@ describe("the bar's tray", () => {
   });
 
   /** A bar whose one draft was edited to "Edited here" while storage had no room for it. */
-  function mountWithUnstoredEdit(...others: StoredDraft[]): IterbarBarElement {
-    seed(stored("save", { evidence: true }), ...others);
+  function mountWithUnstoredEdit(): IterbarBarElement {
+    seed(stored("save", { evidence: true }));
     const bar = mount();
     bar.evidence = true;
     startEdit(bar, "Edited here");
@@ -488,7 +488,7 @@ describe("the bar's tray", () => {
     });
     click(bar, "[data-role=draft-save]");
     full.mockRestore();
-    expect(entries()[0]!.text).toBe("Fake text of save");
+    expect(entries().map((entry) => entry.text)).toEqual(["Fake text of save"]);
     return bar;
   }
 
@@ -515,6 +515,20 @@ describe("the bar's tray", () => {
     expect(new Set(entries().map((entry) => entry.attemptId)).size).toBe(2);
   });
 
+  /** A bar that records evidence, whose first draft was edited to "Edited here" while storage had no room for it. */
+  function mountUnstored(...others: StoredDraft[]): IterbarBarElement {
+    seed(stored("save", { evidence: true }), ...others);
+    const bar = mountIterbarBar({ project: PROJECT, evidence: true });
+    startEdit(bar, "Edited here");
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake quota", "QuotaExceededError");
+    });
+    click(bar, "[data-role=draft-save]");
+    full.mockRestore();
+    expect(entries()[0]).toMatchObject({ text: "Fake text of save", evidence: true });
+    return bar;
+  }
+
   describe("when this tab saves before it is told of another tab's edit", () => {
     /** Another tab edits the draft; its storage event has not arrived here yet. */
     const editElsewhere = () => {
@@ -525,7 +539,7 @@ describe("the bar's tray", () => {
     const storedTexts = () => entries().map((entry) => entry.text);
 
     it("keeps that edit, and an edit here that had no room, when a different draft is removed", () => {
-      const bar = mountWithUnstoredEdit(stored("lead"));
+      const bar = mountUnstored(stored("lead"));
       editElsewhere();
       all(bar, "[data-role=draft-remove]")[1]!.click();
       expect(storedTexts()).toEqual(["Edited elsewhere"]);
@@ -546,6 +560,61 @@ describe("the bar's tray", () => {
       expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }]);
       expect(entries()[0]!.attemptId).not.toBe("attempt-elsewhere");
     });
+  });
+
+  it("leaves evidence off that was removed here from a draft both tabs edited", () => {
+    const bar = mountUnstored();
+    const theirs = { ...entries()[0]!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" };
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([theirs]);
+    click(bar, "[data-role=draft-evidence-remove]");
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }, { text: "Edited here", evidence: false }]);
+  });
+
+  it("leaves evidence off that another tab removed from a draft with an unstored edit here", () => {
+    const bar = mountUnstored();
+    const before = entries()[0]!.attemptId;
+    otherTab({ ...entries()[0]!, evidence: false, attemptId: "attempt-elsewhere" });
+    expect(entries()).toMatchObject([{ text: "Edited here", evidence: false }]);
+    expect([before, "attempt-elsewhere"]).not.toContain(entries()[0]!.attemptId);
+    expect(texts(bar)).toEqual(["Edited here"]);
+  });
+
+  it("does not bring back a draft another tab edited and removed while its evidence was removed here", () => {
+    seed(stored("save", { evidence: true }));
+    const bar = mountIterbarBar({ project: PROJECT, evidence: true });
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([stored("save", { evidence: true, text: "Edited elsewhere" })]);
+    click(bar, "[data-role=draft-evidence-remove]");
+    other.save([]);
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    expect(bar.draftCount).toBe(0);
+    expect(entries()).toEqual([]);
+  });
+
+  it("makes no second draft when the bar leaves a project and comes back", () => {
+    seed(stored("save"));
+    const bar = mount();
+    const other = new DraftStore(PROJECT);
+    other.load(100);
+    other.save([stored("save", { text: "Edited elsewhere" })]);
+    bar.project = "/fake/other";
+    bar.project = PROJECT;
+    expect(texts(bar)).toEqual(["Edited elsewhere"]);
+  });
+
+  it("makes no second draft when a project change there was no room for is undone", () => {
+    const bar = mountUnstored();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake quota", "QuotaExceededError");
+    });
+    bar.project = "/fake/other";
+    bar.project = PROJECT;
+    full.mockRestore();
+    expect(texts(bar)).toEqual(["Edited here"]);
   });
 
   it("keeps the text a project already has for a draft that moves to it with another", () => {

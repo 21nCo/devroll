@@ -1404,8 +1404,9 @@ export class IterbarBarElement extends ElementBase {
 
   /** `draft` as another tab stored it. */
   #takeOver(draft: Draft, now: StoredDraft): void {
-    // This tab's attempt with another text is a new one.
-    draft.attemptId = now.text !== draft.text && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
+    // This tab's attempt with another text, or without its evidence, is a new one.
+    const other = now.text !== draft.text || now.evidence !== draft.evidence;
+    draft.attemptId = other && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
     draft.text = now.text;
     draft.evidence = now.evidence && this.#evidence;
   }
@@ -1434,7 +1435,9 @@ export class IterbarBarElement extends ElementBase {
   #restoreDrafts(): void {
     const previous = this.#draftStore;
     if (previous && previous.project === this.#project) return;
-    const store = new DraftStore(this.#project);
+    // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
+    this.#syncDrafts();
+    const store = this.#movingFrom.find(({ project }) => project === this.#project) ?? new DraftStore(this.#project);
     this.#draftStore = store;
     const held = new Set(this.#drafts.map((draft) => draft.id));
     const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
