@@ -15,11 +15,14 @@
   };
   const dataRows = (table) => [...table.tBodies[0].rows].filter((row) => row.querySelector("td[data-v]"));
 
+  // A text sort key as exportValue wrote it, with its carriage returns and backslashes back.
+  const textKey = (value) => value.replace(/\\([\\r])/g, (_, char) => (char === "r" ? "\r" : char));
+
   function sortTable(table, column, dir, kind, order) {
     const key = (row) => {
       const value = row.cells[column]?.dataset.v ?? "";
       if (kind === "number") return value === "" ? undefined : Number(value);
-      return value.trim() === "" ? undefined : value.trim();
+      return textKey(value).trim() || undefined;
     };
     const sign = dir === "asc" ? 1 : -1;
     const rows = dataRows(table).map((row) => ({ row, key: key(row), at: order.get(row) }));

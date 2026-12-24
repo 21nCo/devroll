@@ -1,8 +1,9 @@
 import {
-  inlineReportLinks, isDecisionItem,
-  type ReportBlock, type ReportLink, type ReviewDecisionItem, type ReviewDecisions, type ReviewReportItem, type ReviewRequest,
+  isDecisionItem, reportLinks,
+  type ReportBlock, type ReviewDecisionItem, type ReviewDecisions, type ReviewReportItem, type ReviewRequest,
 } from "diffpanel";
 import { isReportItem } from "../reports/model";
+import { actionLabel } from "../review/model";
 
 // What an HTML export holds, and the names of its two files. Plain functions, so the page component only renders.
 
@@ -38,45 +39,12 @@ export function exportScope({ request, reportId }: Pick<ExportInput, "request" |
   return { reportId, reports: [item], decisions: [], includes: (id) => id === reportId };
 }
 
-function* links(blocks: readonly ReportBlock[]): Generator<ReportLink> {
-  // One link at a time: a table can hold more rows than a function call takes as arguments.
-  function* some(entries: Iterable<ReportLink | undefined>) {
-    for (const link of entries) if (link !== undefined) yield link;
-  }
-  for (const block of blocks) {
-    switch (block.type) {
-      case "text": yield* inlineReportLinks(block.text); break;
-      case "stats": yield* some(block.items.map((item) => item.link)); break;
-      case "list":
-      case "checklist":
-        for (const line of block.items) {
-          yield* some([line.link]);
-          yield* inlineReportLinks(line.text);
-        }
-        break;
-      case "table": yield* some(block.rows.map((row) => row.link)); break;
-      case "chart":
-        if (block.kind === "bar") yield* some(block.series.map((entry) => entry.link));
-        else if (block.kind === "timeline") yield* some(block.rows.map((row) => row.link));
-        else if (block.kind === "graph") yield* some(block.nodes.map((node) => node.link));
-        break;
-      case "report": yield { to: block.to }; break;
-      // The block shows the decision's state, and its evidence is where the decision is.
-      case "decision": yield { to: block.item }; break;
-      case "section":
-      case "columns": yield* links(block.blocks); break;
-    }
-  }
-}
-
 /** The items (reports and decisions) a report links to that the file does not hold, in the order the report first links to them. */
 export function linkedElsewhere(item: ReviewReportItem, scope: ExportScope): string[] {
   const ids = new Set<string>();
-  const note = (link: ReportLink) => {
+  for (const link of reportLinks(item.report)) {
     if (link.url === undefined && link.to !== undefined && !scope.includes(link.to)) ids.add(link.to);
-  };
-  if (item.report.glance?.link) note(item.report.glance.link);
-  for (const link of links(item.report.blocks)) note(link);
+  }
   return [...ids];
 }
 
@@ -119,10 +87,16 @@ function* shownDecisions(blocks: readonly ReportBlock[]): Generator<string> {
   }
 }
 
+/** What a report's page can show of a decision, and no more: its evidence and proposal are not on the page. */
+function shownItem(item: ReviewDecisionItem) {
+  const { id, title, summary, recommended, recommendationReason } = item;
+  return { id, title, summary, recommended, recommendedLabel: actionLabel(item, recommended), recommendationReason };
+}
+
 /**
  * The source file. A whole review's holds the request, the decisions and the report receipts (`decisions.reports`) at
- * export time. One report's holds only that report (`item`), its receipt, the records of the decisions its blocks show
- * and the review's header, so sharing it shares nothing else; the items it links to are named under `scope.linked`.
+ * export time. One report's holds only that report (`item`), its receipt, the decisions its blocks show (their
+ * records, and under `decisions.items` what the page shows of each) and the review's header, so sharing it shares nothing else; the items it links to are named under `scope.linked`.
  * It is not a review request, which could not stand without the items its links name.
  */
 export function exportJson({ request, decisions, exportedAt, reportId }: ExportInput): string {
@@ -138,6 +112,7 @@ export function exportJson({ request, decisions, exportedAt, reportId }: ExportI
     item,
     receipt: (decisions.reports ?? []).find((receipt) => receipt.itemId === reportId) ?? null,
     decisions: {
+      items: request.items.filter(isDecisionItem).filter((entry) => shown.has(entry.id)).map(shownItem),
       decided: decisions.decisions.filter((entry) => shown.has(entry.itemId)),
       open: decisions.open.filter((id) => shown.has(id)),
       stale: decisions.stale.filter((id) => shown.has(id)),
