@@ -1387,8 +1387,9 @@ export class IterbarBarElement extends ElementBase {
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
       if (now?.text !== draft.text) {
+        // Each goes right after `draft`, so the text being typed comes last.
         if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
-        else if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
+        if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
       }
       if (!now) this.#withdrawDraft(draft);
       else {

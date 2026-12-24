@@ -150,16 +150,16 @@ export class DraftStore {
   }
 
   /**
-   * The stored versions of the `drafts` that changed on both sides: here, in a way that could not be stored, and since
-   * then in another tab. They count as known from now on, so the caller has to keep its own text of them elsewhere.
+   * The stored versions of the `drafts` whose text changed on both sides: here, in a way that could not be stored, and
+   * since then in another tab. They count as known from now on, so the caller has to keep its own text of them elsewhere.
    */
   takeConflicts(drafts: readonly StoredDraft[]): StoredDraft[] {
     const stored = new Map((readEntries(this.#key) ?? []).map((entry) => [entry.draft.id, entry]));
     return drafts.flatMap((draft) => {
-      const [known, entry, here] = [this.#known.get(draft.id)?.json, stored.get(draft.id), JSON.stringify(draft)];
-      if (!known || !entry || known === here) return [];
-      const there = JSON.stringify(entry.draft);
-      if (there === known || there === here) return [];
+      const [known, entry] = [this.#known.get(draft.id), stored.get(draft.id)];
+      if (!known || !entry) return [];
+      const before = (JSON.parse(known.json) as StoredDraft).text;
+      if ([before, draft.text].includes(entry.draft.text) || draft.text === before) return [];
       this.#remember(entry);
       return [entry.draft];
     });

@@ -477,9 +477,11 @@ describe("the bar's tray", () => {
     expect(storedIds()).toEqual([]);
   });
 
-  it("keeps both texts when an edit there was no room for meets another tab's edit", () => {
-    seed(stored("save"));
+  /** A bar whose one draft was edited to "Edited here" while storage had no room for it. */
+  function mountWithUnstoredEdit(): IterbarBarElement {
+    seed(stored("save", { evidence: true }));
     const bar = mount();
+    bar.evidence = true;
     startEdit(bar, "Edited here");
     const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Fake quota", "QuotaExceededError");
@@ -487,6 +489,26 @@ describe("the bar's tray", () => {
     click(bar, "[data-role=draft-save]");
     full.mockRestore();
     expect(entries().map((entry) => entry.text)).toEqual(["Fake text of save"]);
+    return bar;
+  }
+
+  it("keeps an unstored edit when the edit after it is cancelled, and another tab edited the draft meanwhile", () => {
+    const bar = mountWithUnstoredEdit();
+    startEdit(bar, "Edited here, and on");
+    otherTab(stored("save", { text: "Edited elsewhere", attemptId: "attempt-elsewhere" }));
+    click(bar, "[data-role=draft-cancel]");
+    expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
+  });
+
+  it("keeps one draft when another tab only removed the evidence of one edited here", () => {
+    const bar = mountWithUnstoredEdit();
+    otherTab({ ...entries()[0]!, evidence: false, attemptId: "attempt-elsewhere" });
+    expect(texts(bar)).toEqual(["Edited here"]);
+  });
+
+  it("keeps both texts when an edit there was no room for meets another tab's edit", () => {
+    const bar = mountWithUnstoredEdit();
     otherTab(stored("save", { text: "Edited elsewhere", attemptId: "attempt-elsewhere" }));
     expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
     expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
