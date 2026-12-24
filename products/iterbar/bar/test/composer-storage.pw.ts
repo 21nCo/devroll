@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { fakeDaemon, type FakeDaemon } from "./support/fake-daemon.js";
 import { expect, inBar, mountBar, test } from "./support/fixtures.js";
 
-// Where the composer's comment is kept: in the tab, so a copy of the tab or a frame in it has its own.
+// Where the composer's comment is kept: in the tab, so a copy of the tab has its own, and a frame in it keeps none.
 
 test.use({ actionTimeout: 8000 });
 
@@ -51,7 +51,7 @@ test("a copy of the tab starts with the comment, and neither tab changes or send
   await copy.close();
 });
 
-test("a frame of the same app keeps its comment apart from the page's", async ({ page, openFixture }) => {
+test("a frame of the same app stores and restores no comment, and leaves the page's alone", async ({ page, openFixture }) => {
   await openFixture();
   await mountBar(page, { project: PROJECT });
   const load = async () => {
@@ -77,7 +77,7 @@ test("a frame of the same app keeps its comment apart from the page's", async ({
   await page.waitForFunction(() => window.fixture !== undefined);
   await mountBar(page, { project: PROJECT });
   await expect(text(page)).toHaveValue("In the page");
-  await expect((await load()).locator("iterbar-bar [data-role=composer-text]")).toHaveValue("In the frame");
+  await expect((await load()).locator("iterbar-bar [data-section=composer]")).toBeHidden();
 });
 
 for (const state of ["full", "blocked"] as const) {

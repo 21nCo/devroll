@@ -3,7 +3,7 @@ import { feedbackDraftSchema, idSchema, safeParseMessage, SCHEMA_VERSION, type A
 /** Local storage key, per origin, holding the draft tray; a bar given a project adds the project (see {@link draftsStorageKey}). */
 export const DRAFTS_STORAGE_KEY = "iterbar:drafts";
 
-/** Session storage key, per tab and origin, holding the comment the composer has open; a frame adds its place, and a project itself. */
+/** Session storage key, per tab and origin, holding the comment the composer has open; with a project, it is added as for drafts. */
 export const COMPOSER_STORAGE_KEY = "iterbar:composer";
 
 /** Stored drafts older than this are dropped when they are read. */
@@ -254,20 +254,10 @@ export class DraftStore {
   }
 }
 
-/** Where this document is among the frames of its tab, which share session storage; empty for the top one. */
-function framePath(): string {
-  let path = "";
-  for (let frame: Window = window; frame !== frame.parent; frame = frame.parent) {
-    let index = 0;
-    while (index < frame.parent.length && frame.parent[index] !== frame) index += 1;
-    path = `/${index}${path}`;
-  }
-  return path;
-}
-
 /**
  * The comment one tab has open in its composer, so it survives a reload. It is in session storage, so no other tab can
- * change or remove it; a duplicated tab starts with a copy of its own.
+ * change or remove it; a duplicated tab starts with a copy of its own. Frames of a tab share that storage, and have no
+ * name that survives a reload of the whole page, so a bar in a frame stores nothing.
  */
 export class ComposerStore {
   readonly project: string | null;
@@ -275,10 +265,11 @@ export class ComposerStore {
 
   constructor(project: string | null) {
     this.project = project;
-    this.#key = `${COMPOSER_STORAGE_KEY}${framePath()}${project ? `:${project}` : ""}`;
+    this.#key = project ? `${COMPOSER_STORAGE_KEY}:${project}` : COMPOSER_STORAGE_KEY;
   }
 
   load(): StoredDraft | null {
+    if (window.parent !== window) return null;
     try {
       return parseEntry(JSON.parse(sessionStorage.getItem(this.#key) ?? "null"), Date.now())?.draft ?? null;
     } catch {
@@ -288,6 +279,7 @@ export class ComposerStore {
 
   /** Stores what the composer holds; `null` once it is sent, moved to the tray or cancelled. Whether it could be stored. */
   save(comment: Omit<StoredDraft, "id"> | null): boolean {
+    if (window.parent !== window) return false;
     try {
       if (comment === null) sessionStorage.removeItem(this.#key);
       else sessionStorage.setItem(this.#key, JSON.stringify({ id: "composer", ...comment, createdAt: Date.now() }));

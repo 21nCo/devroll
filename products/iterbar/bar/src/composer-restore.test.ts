@@ -72,16 +72,14 @@ describe("ComposerStore", () => {
     expect(new ComposerStore(null).load()).not.toBeNull();
   });
 
-  it("keeps the comment of each frame in a tab apart", () => {
+  it("stores and gives back nothing in a frame", () => {
     seed();
-    const top = { length: 2 } as unknown as Window & Record<number, unknown>;
-    Object.assign(top, { parent: top, 0: {}, 1: window });
-    const parent = vi.spyOn(window, "parent", "get").mockReturnValue(top);
+    const before = Object.entries(sessionStorage);
+    vi.spyOn(window, "parent", "get").mockReturnValue({} as Window);
     expect(kept()).toBeNull();
-    seed({ text: "In the second frame" });
-    parent.mockRestore();
-    expect(kept()?.text).toBe("Fake comment");
-    expect(JSON.parse(sessionStorage.getItem(`${COMPOSER_STORAGE_KEY}/1:${PROJECT}`)!).text).toBe("In the second frame");
+    seed({ text: "In a frame" });
+    new ComposerStore(PROJECT).save(null);
+    expect(Object.entries(sessionStorage)).toEqual(before);
   });
 
   it("drops a comment older than 7 days, and ignores a corrupt value", () => {
