@@ -4,6 +4,7 @@ import {
   deliveryResponseSchema,
   type Feedback,
   feedbackDelivery,
+  feedbackEvents,
   feedbackSchema,
   feedbackStatusSchema,
   markDeliveredRequestSchema,
@@ -41,6 +42,17 @@ const stored = {
 };
 const read = (record: object): Feedback => parseMessageJson(feedbackSchema, JSON.stringify(record), "feedback");
 const allKeys = ["feedback:fb_0001", "reply:rp_0002"];
+
+describe("the events of an item", () => {
+  it("are the item and its user replies, in thread order, and are what a delivery is kept for", () => {
+    const feedback = read(stored);
+    expect(feedbackEvents(feedback)).toEqual([
+      { key: "feedback:fb_0001", feedbackId: "fb_0001", at: Date.parse(createdAt), kind: "created" },
+      { key: "reply:rp_0002", feedbackId: "fb_0001", at: Date.parse(updatedAt), kind: "user_reply", replyId: "rp_0002" },
+    ]);
+    expect(Object.keys(feedbackDelivery(feedback))).toEqual(feedbackEvents(feedback).map((event) => event.key));
+  });
+});
 
 describe("an item stored without a delivery record", () => {
   it.each(["open", "working", "needs-info"])("parses, and counts as pending when %s", (status) => {
@@ -152,9 +164,17 @@ describe("delivery and acknowledgement messages", () => {
     expect(safeParseMessage(markDeliveredRequestSchema, { schemaVersion: 2, events, deliveredTo }).success).toBe(false);
   });
 
-  it("refuse a response with a malformed delivery or another item's key", () => {
-    for (const event of [events[0], { ...events[0], delivery: { deliveredAt: createdAt } }, { feedbackId: "fb_0002", key: "feedback:fb_0001", delivery: {} }]) {
-      expect(safeParseMessage(deliveryResponseSchema, { schemaVersion: 2, events: [event] }).success).toBe(false);
-    }
+  it.each([
+    ["no delivery", { ...events[0] }],
+    ["an unmarked event", { ...events[0], delivery: {} }],
+    ["a malformed delivery", { ...events[0], delivery: { deliveredAt: createdAt } }],
+    ["another item's key", { feedbackId: "fb_0002", key: "feedback:fb_0001", delivery: { acknowledgedAt: updatedAt } }],
+  ])("refuse a response with %s", (_, event) => {
+    expect(safeParseMessage(deliveryResponseSchema, { schemaVersion: 2, events: [event] }).success).toBe(false);
+  });
+
+  it("accept a response whose event is only acknowledged", () => {
+    const message = { schemaVersion: 2, events: [{ ...events[0], delivery: { acknowledgedAt: updatedAt } }] };
+    expect(parseMessage(deliveryResponseSchema, message)).toEqual(message);
   });
 });

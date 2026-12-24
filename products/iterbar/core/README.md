@@ -39,8 +39,8 @@ changes ship as a new major version.
   `feedbackDraftSchema` (what the bar sends), targets, source locations,
   screenshot and evidence attachment references. A record's optional
   `delivery` says, per event (`feedback:<id>`, `reply:<id>`), when an agent
-  received and acknowledged it; `feedbackDelivery` and `pendingEventKeys` read
-  it, also for records without one.
+  received and acknowledged it; `feedbackEvents` lists those events, and
+  `feedbackDelivery` and `pendingEventKeys` read the record, also when absent.
 - **Page registry**: `registrySnapshotSchema`, `variantSelectionSchema`,
   `slotReportSchema`, the `window.__ITERBAR__` page API (`readPageApi`) and the
   `iterbar` URL parameter codec.

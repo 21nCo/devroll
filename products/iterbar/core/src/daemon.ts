@@ -207,10 +207,18 @@ export const acknowledgeRequestSchema = z.object({
   events: eventRefsSchema,
 });
 
+/** One marked event. The mark it was requested for is stored, so its delivery is never empty, as a stored one can be. */
+const markedEventSchema = z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine((event, context) => {
+  checkEventRef(event, context);
+  if (event.delivery.deliveredAt === undefined && event.delivery.acknowledgedAt === undefined) {
+    context.addIssue({ code: "custom", path: ["delivery"], message: "must hold deliveredAt or acknowledgedAt" });
+  }
+});
+
 /** Response to both: the delivery of each requested event as now stored, without those that no longer exist. */
 export const deliveryResponseSchema = z.object({
   schemaVersion: schemaVersionSchema,
-  events: z.array(z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine(checkEventRef)).max(MAX_DELIVERY_EVENTS),
+  events: z.array(markedEventSchema).max(MAX_DELIVERY_EVENTS),
 });
 
 /** Longest update announcement note, in characters. */

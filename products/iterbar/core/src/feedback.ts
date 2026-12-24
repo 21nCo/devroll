@@ -317,11 +317,39 @@ export type DevState = z.infer<typeof devStateSchema>;
 export type FeedbackDraft = z.infer<typeof feedbackDraftSchema>;
 export type Feedback = z.infer<typeof feedbackSchema>;
 
+/**
+ * Something a user did that an agent waits for: a new feedback item (`created`) or a user reply in an existing
+ * thread. Agent replies and status changes are not events, so an agent never wakes itself up.
+ */
+export interface FeedbackEvent {
+  /** `feedback:<id>` or `reply:<id>`. */
+  readonly key: string;
+  readonly feedbackId: string;
+  /** Epoch milliseconds. */
+  readonly at: number;
+  readonly kind: "created" | "user_reply";
+  readonly replyId?: string;
+}
+
+/** Every event of `feedback`: the item itself, then its user replies in thread order. */
+export function feedbackEvents(feedback: Feedback): FeedbackEvent[] {
+  const events: FeedbackEvent[] = [
+    { key: feedbackEventKey(feedback.id), feedbackId: feedback.id, at: Date.parse(feedback.createdAt), kind: "created" },
+  ];
+  for (const reply of feedback.replies) {
+    if (reply.author.kind !== "user") continue;
+    events.push({
+      key: replyEventKey(reply.id), feedbackId: feedback.id, at: Date.parse(reply.createdAt), kind: "user_reply", replyId: reply.id,
+    });
+  }
+  return events;
+}
+
 /** Statuses that count as handled on an item without a `delivery` record. */
 const HANDLED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved", "archived"]);
 
 /**
- * The delivery of every event of `feedback` (the item itself, then its user replies), by event key.
+ * The delivery of every event of `feedback`, by event key, in the order of {@link feedbackEvents}.
  *
  * With a `delivery` record, the record alone decides: an event it does not list is pending, whatever the status, so a
  * new user reply on a done thread is. Without one the status decides: every event of a `done`, `resolved` or
@@ -332,15 +360,11 @@ const HANDLED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved
  * new reply would count as acknowledged.
  */
 export function feedbackDelivery(feedback: Feedback): Record<string, EventDelivery> {
-  const keys = [
-    feedbackEventKey(feedback.id),
-    ...feedback.replies.filter((reply) => reply.author.kind === "user").map((reply) => replyEventKey(reply.id)),
-  ];
   const { delivery } = feedback;
   const unrecorded: EventDelivery = !delivery && HANDLED_STATUSES.has(feedback.status)
     ? { acknowledgedAt: feedback.updatedAt }
     : {};
-  return Object.fromEntries(keys.map((key) => [key, { ...(delivery?.[key] ?? unrecorded) }]));
+  return Object.fromEntries(feedbackEvents(feedback).map(({ key }) => [key, { ...(delivery?.[key] ?? unrecorded) }]));
 }
 
 /** The keys of the events of `feedback` no agent has acknowledged, in thread order (see {@link feedbackDelivery}). */
