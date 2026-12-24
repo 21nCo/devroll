@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDiffpanelMcpServer } from "../mcp/server.js";
 import { startReviewDaemon } from "../serve/index.js";
 
@@ -264,7 +264,7 @@ describe("resuming a review after an interruption", () => {
     // The owner clears the applied item and submits after the wait stops listening and before it reads its snapshot.
     const realFetch = globalThis.fetch;
     let listening = false;
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    globalThis.fetch = async (input, init) => {
       if (String(input).includes("/events?")) listening = true;
       else if (listening) {
         listening = false;
@@ -272,12 +272,12 @@ describe("resuming a review after an interruption", () => {
         await owner("submit", {});
       }
       return realFetch(input, init);
-    });
+    };
     let raced: Body;
     try {
       raced = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
     } finally {
-      spy.mockRestore();
+      globalThis.fetch = realFetch;
     }
     expect(raced).toMatchObject({ outcome: "timeout", events: [], cursor: saved, decisions: { state: "submitted", decisions: [] } });
     expect(position(raced)).not.toBe(position(before));
