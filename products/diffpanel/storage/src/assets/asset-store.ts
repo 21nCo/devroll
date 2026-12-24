@@ -4,12 +4,18 @@ import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utim
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
+import { requireInLibrary } from "./contained.js";
 import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
 const STALE_TEMP_MS = 60 * 60 * 1000;
+/** What the store creates or writes in `<home>`, SQLite's own files included. */
+const LIBRARY_PATHS = [
+  "assets", join("assets", "tmp"), join("assets", "sha256"), join("assets", "diffs"),
+  "assets.sqlite", "assets.sqlite-wal", "assets.sqlite-shm",
+];
 const diffsInProgress = new Map<string, Promise<AssetDiff>>();
 
 export interface AssetRecord {
@@ -85,8 +91,11 @@ export class AssetStore {
   }
 
   static async open(home = defaultDiffpanelHome(), hooks: AssetStoreHooks = {}): Promise<AssetStore> {
-    await mkdir(join(home, "assets", "tmp"), { recursive: true, mode: 0o700 });
+    await mkdir(home, { recursive: true, mode: 0o700 });
     const resolved = await realpath(home);
+    // Checked before anything is created: a link that leads out would have the store change files elsewhere.
+    for (const path of LIBRARY_PATHS) await requireInLibrary(resolved, join(resolved, path));
+    await mkdir(join(resolved, "assets", "tmp"), { recursive: true, mode: 0o700 });
     const database = new Database(join(resolved, "assets.sqlite"));
     try {
       database.pragma("busy_timeout = 30000");
@@ -340,6 +349,7 @@ export class AssetStore {
    * whole file or no file. When another add of the same bytes finished first, its file stays.
    */
   private async writeAtomically(path: string, bytes: Uint8Array): Promise<void> {
+    await requireInLibrary(this.home, dirname(path));
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const temporaryPath = join(this.assetsPath, "tmp", `${randomUUID()}.partial`);
     try {

@@ -1,4 +1,5 @@
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 
@@ -26,6 +27,12 @@ async function canonical(path: string): Promise<string | null> {
   return Buffer.from(text, "utf8").equals(bytes) ? text : null;
 }
 
+// One descriptor is checked and read, so a link put in the file's place in between is not followed. Non-blocking,
+// because opening a pipe would otherwise wait for a writer that never comes.
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+// Nothing to read: a missing file, a folder, a link, or a socket, which cannot be opened.
+const UNREADABLE = new Set(["ENOENT", "ENOTDIR", "EISDIR", "ELOOP", "ENXIO", "EOPNOTSUPP"]);
+
 // Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
 // A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
 // reach files beside it; only the page scope (".") may be the web root itself. The image library's `assets` folder is
@@ -39,12 +46,14 @@ export async function asset(root: string, scope: "." | "assets", path: string): 
     if (scope === "." ? canonicalScope !== canonicalRoot : !inside(canonicalRoot, canonicalScope)) return null;
     const file = await canonical(join(canonicalScope, path));
     if (!file || !inside(canonicalScope, file)) return null;
-    // Reading a pipe would wait for a writer that never comes.
-    if (!(await stat(file)).isFile()) return null;
-    return await readFile(file);
+    const handle = await open(file, READ_FLAGS);
+    try {
+      return (await handle.stat()).isFile() ? await handle.readFile() : null;
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP") return null;
+    if (UNREADABLE.has((error as NodeJS.ErrnoException).code ?? "")) return null;
     throw error;
   }
 }
