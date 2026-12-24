@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asset } from "./web.js";
 
 // Runs between the path check and the open, where another process could change the file.
-const hooks = vi.hoisted(() => ({ beforeOpen: async (_path: string) => {} }));
+const hooks = vi.hoisted((): { beforeOpen(path: string): Promise<void> } => ({ beforeOpen: async () => {} }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const open = async (...args: Parameters<typeof actual.open>) => {
