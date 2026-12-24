@@ -438,6 +438,8 @@ export class IterbarBarElement extends ElementBase {
   #draftStore: DraftStore | null = null;
   /** Where the composer's comment is stored; `null` until the bar is first in the document. */
   #composerStore: ComposerStore | null = null;
+  /** The composer's comment is stored as it is now. */
+  #composerSaved = true;
   /** The properties set before the bar was upgraded have been applied, so its drafts can be restored. */
   #ready = false;
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
@@ -872,6 +874,7 @@ export class IterbarBarElement extends ElementBase {
     window.addEventListener("keydown", this.#onKeydown, true);
     window.addEventListener("resize", this.#queueLayout);
     window.addEventListener("pagehide", this.#onPageHide);
+    window.addEventListener("pageshow", this.#onPageShow);
     window.addEventListener("storage", this.#onStorage);
     // The panel's height cap leaves room for the toolbar as tall as it is (it wraps on a narrow screen), and the
     // toolbar and panel are placed again whenever either changes size.
@@ -915,6 +918,7 @@ export class IterbarBarElement extends ElementBase {
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
     window.removeEventListener("pagehide", this.#onPageHide);
+    window.removeEventListener("pageshow", this.#onPageShow);
     window.removeEventListener("storage", this.#onStorage);
     this.#heightObserver?.disconnect();
     this.#heightObserver = null;
@@ -942,6 +946,16 @@ export class IterbarBarElement extends ElementBase {
   /** Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back. */
   readonly #onPageHide = (): void => {
     this.#threads.flushDeletes();
+  };
+
+  /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
+  readonly #onPageShow = (event: PageTransitionEvent): void => {
+    if (!event.persisted || !this.#composerSaved || this.#sendingPick) return;
+    const stored = this.#composerStore?.load() ?? null;
+    const pick = this.#pick;
+    if (stored ? stored.attemptId === pick?.attemptId : this.#composer.text.trim().length === 0) return;
+    this.#cancelPick();
+    if (stored) this.#openStored(stored);
   };
 
   #layoutFrame: number | null = null;
@@ -1077,10 +1091,13 @@ export class IterbarBarElement extends ElementBase {
   #saveComposer(store = this.#composerStore): boolean {
     const pick = this.#pick;
     const { text } = this.#composer;
-    return store?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
+    const saved = store?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
       text, attemptId: pick.attemptId, evidence: this.#composer.evidence.attached, target: pick.target, pageUrl: pick.pageUrl,
       activeVariants: pick.activeVariants, ...(pick.tried ? { sending: true } : {}),
     } : null) ?? false;
+    // A page the daemon cannot file comments for has none stored.
+    if (store === this.#composerStore) this.#composerSaved = saved && pick?.pageUrl !== null;
+    return saved;
   }
 
   /** The user changed the comment: it is another one than was sent before, here or in a duplicated tab, not a retry. */
@@ -1110,7 +1127,11 @@ export class IterbarBarElement extends ElementBase {
       previous?.save(null);
     }
     this.#composerStore = store;
-    if (!stored) return;
+    if (this.#pick) this.#composerSaved = true;
+    if (stored) this.#openStored(stored);
+  }
+
+  #openStored(stored: StoredDraft): void {
     const evidence = stored.evidence && this.#evidence;
     const pick: Pick = {
       ...restoredPick(stored),

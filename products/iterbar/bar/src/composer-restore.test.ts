@@ -226,6 +226,37 @@ describe("the composer after a reload", () => {
     expect(kept()?.text).toBe("Fake comment");
   });
 
+  describe("when Back brings a page out of the browser's memory", () => {
+    const back = () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+
+    it("shows the comment as a later page of the tab left it", () => {
+      seed();
+      reload();
+      seed({ text: "Typed on in a later page", attemptId: "attempt-later" });
+      back();
+      expect(box().value).toBe("Typed on in a later page");
+      expect(kept()?.text).toBe("Typed on in a later page");
+      new ComposerStore(PROJECT).save(null);
+      back();
+      expect(open()).toBe(false);
+      seed();
+      back();
+      expect(box().value).toBe("Fake comment");
+    });
+
+    it("keeps a comment there was no room to store", () => {
+      seed();
+      reload();
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Fake quota", "QuotaExceededError");
+      });
+      type("Typed without room");
+      full.mockRestore();
+      back();
+      expect(box().value).toBe("Typed without room");
+    });
+  });
+
   it("stays on the screen as typed when storage is full or blocked", () => {
     seed();
     reload();
