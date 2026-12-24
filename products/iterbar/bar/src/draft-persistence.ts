@@ -38,6 +38,15 @@ interface Entry {
   readonly createdAt: number;
 }
 
+/** The origin of `address`, or `address` itself when it is not one. */
+function originOf(address: string): string {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return address;
+  }
+}
+
 /**
  * Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. A page address
  * that is only too long is let through: the daemon refuses that draft at Send all, but its text is the user's to keep.
@@ -50,7 +59,8 @@ function parseEntry(value: unknown, now: number): Entry | null {
   if (typeof pageUrl !== "string") return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
   const comment = safeParseMessage(feedbackDraftSchema, {
-    schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, pageUrl: pageUrl.slice(0, MAX_PAGE_URL_LENGTH), activeVariants,
+    schemaVersion: SCHEMA_VERSION, kind: "comment", text, attemptId, target, activeVariants,
+    pageUrl: pageUrl.length > MAX_PAGE_URL_LENGTH ? originOf(pageUrl) : pageUrl,
     screenshotUnavailableReason: RESTORED_SCREENSHOT_REASON, evidenceWindow: null,
   }, "stored draft");
   if (!comment.success) return null;

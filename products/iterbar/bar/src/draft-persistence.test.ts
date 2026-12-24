@@ -84,10 +84,12 @@ describe("DraftStore", () => {
     expect(load()).toEqual([stored("good")]);
   });
 
-  it("gives back a draft from a page whose address is longer than the protocol takes", () => {
-    const draft = stored("a", { pageUrl: `${PAGE}${"x".repeat(9000)}` });
-    seed(draft);
-    expect(load()).toEqual([draft]);
+  it("gives back a draft from a page whose address is longer than the protocol takes, if it is one", () => {
+    // Cut at the protocol's limit, the second is no address and the third is one.
+    const long = [`${PAGE}${"x".repeat(9000)}`, `http://${"a".repeat(8179)}:65536@localhost/`].map((pageUrl, i) => stored(`long-${i}`, { pageUrl }));
+    const refused = ["http://localhost".padEnd(8192, " ") + "bad/", `file:///${"x".repeat(9000)}`].map((pageUrl, i) => stored(`bad-${i}`, { pageUrl }));
+    localStorage.setItem(KEY, JSON.stringify([...refused, ...long].map((draft) => ({ ...draft, createdAt: Date.now() }))));
+    expect(load()).toEqual(long);
   });
 
   it("does not take a draft that cannot be read back for one another tab removed", () => {
