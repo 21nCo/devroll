@@ -1080,7 +1080,7 @@ export class IterbarBarElement extends ElementBase {
     return store?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
       text, attemptId: pick.attemptId, evidence: this.#composer.evidence.attached, target: pick.target, pageUrl: pick.pageUrl,
       activeVariants: pick.activeVariants, ...(pick.tried ? { sending: true } : {}),
-    } : null, () => localId("composer")) ?? false;
+    } : null) ?? false;
   }
 
   /** The user changed the comment: it is another one than was sent before, here or in a duplicated tab, not a retry. */
@@ -1107,7 +1107,7 @@ export class IterbarBarElement extends ElementBase {
     const stored = store.load();
     if (this.#pick) {
       if (stored || !this.#saveComposer(store)) return;
-      previous?.save(null, () => localId("composer"));
+      previous?.save(null);
     }
     this.#composerStore = store;
     if (!stored) return;
@@ -1461,11 +1461,9 @@ export class IterbarBarElement extends ElementBase {
       id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
+    this.#saveDrafts();
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
-    // First, so the draft has at least the room its comment had.
-    this.#saveComposer();
-    this.#saveDrafts();
     this.#closeComposer();
     this.#picker.clearPick();
     this.#batchError = null;
@@ -1485,7 +1483,6 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onStorage = (event: StorageEvent): void => {
     if (this.#draftStore?.concerns(event)) this.#syncDrafts();
-    if (this.#pick && this.#composerStore?.lostTo(event)) this.#saveComposer();
   };
 
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */

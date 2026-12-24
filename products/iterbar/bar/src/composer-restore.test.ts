@@ -13,7 +13,7 @@ const comment = (overrides: Partial<StoredDraft> = {}): Omit<StoredDraft, "id"> 
   text: "Fake comment", attemptId: "attempt-fake", evidence: false, pageUrl: "http://localhost:3000/", activeVariants: [],
   target: { selector: "#save", textExcerpt: "Save", boundingBox: { x: 0, y: 0, width: 1, height: 1 }, sourceLocation: null }, ...overrides,
 });
-const seed = (overrides?: Partial<StoredDraft>) => new ComposerStore(PROJECT).save(comment(overrides), () => "composer-fake");
+const seed = (overrides?: Partial<StoredDraft>) => new ComposerStore(PROJECT).save(comment(overrides));
 const kept = () => new ComposerStore(PROJECT).load();
 
 let bar: IterbarBarElement;
@@ -62,17 +62,26 @@ afterEach(() => {
 });
 
 describe("ComposerStore", () => {
-  it("gives each tab its own comment, and forgets it once saved as none", () => {
+  it("keeps one comment for each project, and none once saved as none", () => {
     seed();
-    const tab = sessionStorage.getItem(KEY)!;
-    sessionStorage.clear();
+    new ComposerStore(null).save(comment({ text: "Without a project" }));
+    expect(kept()).toEqual({ id: "composer", ...comment() });
+    expect(new ComposerStore(null).load()?.text).toBe("Without a project");
+    new ComposerStore(PROJECT).save(null);
     expect(kept()).toBeNull();
-    new ComposerStore(PROJECT).save(comment({ text: "Other tab" }), () => "composer-other");
-    expect(kept()?.text).toBe("Other tab");
-    new ComposerStore(PROJECT).save(null, () => "composer-unused");
+    expect(new ComposerStore(null).load()).not.toBeNull();
+  });
+
+  it("keeps the comment of each frame in a tab apart", () => {
+    seed();
+    const top = { length: 2 } as unknown as Window & Record<number, unknown>;
+    Object.assign(top, { parent: top, 0: {}, 1: window });
+    const parent = vi.spyOn(window, "parent", "get").mockReturnValue(top);
     expect(kept()).toBeNull();
-    sessionStorage.setItem(KEY, tab);
-    expect(kept()).toEqual({ id: "composer-fake", ...comment() });
+    seed({ text: "In the second frame" });
+    parent.mockRestore();
+    expect(kept()?.text).toBe("Fake comment");
+    expect(JSON.parse(sessionStorage.getItem(`${COMPOSER_STORAGE_KEY}/1:${PROJECT}`)!).text).toBe("In the second frame");
   });
 
   it("drops a comment older than 7 days, and ignores a corrupt value", () => {
@@ -80,16 +89,8 @@ describe("ComposerStore", () => {
     seed();
     vi.advanceTimersByTime(MAX_DRAFT_AGE_MS + 1);
     expect(kept()).toBeNull();
-    localStorage.setItem(KEY, "{corrupt");
+    sessionStorage.setItem(KEY, "{corrupt");
     expect(kept()).toBeNull();
-  });
-
-  it("stores nothing without session storage", () => {
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("Fake refusal", "SecurityError");
-    });
-    seed();
-    expect(localStorage).toHaveLength(0);
   });
 });
 
@@ -202,7 +203,7 @@ describe("the composer after a reload", () => {
   it("keeps a project's own stored comment while another is open, and opens it once that one is done", async () => {
     seed();
     const there = "/fake/other";
-    new ComposerStore(there).save(comment({ text: "Stored there", attemptId: "attempt-there" }), () => "composer-there");
+    new ComposerStore(there).save(comment({ text: "Stored there", attemptId: "attempt-there" }));
     reload();
     bar.project = there;
     type("Typed on");
@@ -218,98 +219,31 @@ describe("the composer after a reload", () => {
     reload();
     const setItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
-      if (this === localStorage && key.endsWith("/fake/other")) throw new DOMException("Fake quota", "QuotaExceededError");
+      if (key.endsWith("/fake/other")) throw new DOMException("Fake quota", "QuotaExceededError");
       setItem.call(this, key, value);
     });
     bar.project = "/fake/other";
     expect(kept()?.text).toBe("Fake comment");
   });
 
-  it("makes room for its draft when it moves to the tray and storage is full", () => {
+  it("stays on the screen as typed when storage is full or blocked", () => {
     seed();
     reload();
-    const setItem = Storage.prototype.setItem;
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
-      // Room for one copy of the text.
-      const rest = Object.entries(localStorage).filter(([other]) => other !== key).map(([, each]) => each as string).join("");
-      if (`${rest}${value}`.split("Fake comment").length > 2) throw new DOMException("Fake quota", "QuotaExceededError");
-      setItem.call(this, key, value);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake quota", "QuotaExceededError");
     });
-    part("draft").click();
-    reload();
-    expect(bar.draftCount).toBe(1);
+    type("Typed without room");
+    expect(box().value).toBe("Typed without room");
+    bar.project = "/fake/other";
+    expect(box().value).toBe("Typed without room");
   });
 
-  it("does not store its comment again when more tabs than are kept have one open", () => {
-    const store = new ComposerStore(PROJECT);
+  it("is another attempt once changed, as a duplicated tab may have sent the one both started with", async () => {
     seed();
-    store.load();
-    const others = Array.from({ length: 100 }, (_, i) => ({ id: `composer-${i}`, ...comment(), createdAt: Date.now() }));
-    localStorage.setItem(KEY, JSON.stringify(others));
-    expect(store.lostTo(new StorageEvent("storage", { key: KEY }))).toBe(false);
-  });
-
-  describe("in a duplicated tab, which starts with this tab's session storage", () => {
-    /** The other tab: what `act` does to its comment, with a session storage of its own. */
-    function otherTab(act: (store: ComposerStore) => void): void {
-      const mine = sessionStorage.getItem(KEY)!;
-      sessionStorage.setItem(KEY, "composer-fake");
-      const store = new ComposerStore(PROJECT);
-      store.load();
-      act(store);
-      sessionStorage.setItem(KEY, mine);
-      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
-    }
-    const stored = () => JSON.parse(localStorage.getItem(KEY)!) as StoredDraft[];
-    const texts = () => stored().map(({ text }) => text).sort();
-
-    it.each([[true], [false]])("each keeps its own text (typed on here afterwards: %s)", (typedOn) => {
-      seed();
-      reload();
-      otherTab((store) => store.save(comment({ text: "Typed in the other tab", attemptId: "attempt-other" }), () => "composer-other"));
-      const mine = typedOn ? "Typed here" : "Fake comment";
-      if (typedOn) type(mine);
-      expect(texts()).toEqual([mine, "Typed in the other tab"].sort());
-      reload();
-      expect(box().value).toBe(mine);
-      part("cancel").click();
-      expect(texts()).toEqual(["Typed in the other tab"]);
-    });
-
-    it("the comment stays here when the other one is cancelled", () => {
-      seed();
-      reload();
-      otherTab((store) => store.save(null, () => "composer-other"));
-      reload();
-      expect(box().value).toBe("Fake comment");
-    });
-
-    it("a comment cancelled here does not come back when the other tab stores its own again", () => {
-      seed();
-      reload();
-      part("cancel").click();
-      const other = { id: "composer-fake", ...comment(), createdAt: Date.now() };
-      localStorage.setItem(KEY, JSON.stringify([other]));
-      reload();
-      expect(open()).toBe(false);
-      expect(texts()).toEqual(["Fake comment"]);
-    });
-
-    it("each keeps its own element and evidence choice when the text is the same", () => {
-      seed();
-      reload();
-      otherTab((store) => store.save(comment({ attemptId: "attempt-other", target: { ...comment().target!, selector: "#other" } }), () => "composer-other"));
-      expect(stored().map(({ target }) => target!.selector).sort()).toEqual(["#other", "#save"]);
-      expect(kept()?.target!.selector).toBe("#save");
-    });
-
-    it("a changed comment is not sent as the attempt both tabs started with", async () => {
-      seed();
-      reload();
-      type("Typed here");
-      part("send").click();
-      await vi.waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]!.attemptId).not.toBe("attempt-fake");
-    });
+    reload();
+    type("Typed here");
+    part("send").click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.attemptId).not.toBe("attempt-fake");
   });
 });

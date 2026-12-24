@@ -3,11 +3,8 @@ import { feedbackDraftSchema, idSchema, safeParseMessage, SCHEMA_VERSION, type A
 /** Local storage key, per origin, holding the draft tray; a bar given a project adds the project (see {@link draftsStorageKey}). */
 export const DRAFTS_STORAGE_KEY = "iterbar:drafts";
 
-/** Local storage key, per origin, holding the comment each tab's composer has open; with a project, it is added as for drafts. */
+/** Session storage key, per tab and origin, holding the comment the composer has open; a frame adds its place, and a project itself. */
 export const COMPOSER_STORAGE_KEY = "iterbar:composer";
-
-/** Most open comments stored for an origin: those of closed tabs stay until they expire. */
-const MAX_STORED_COMPOSERS = 100;
 
 /** Stored drafts older than this are dropped when they are read. */
 export const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -257,75 +254,46 @@ export class DraftStore {
   }
 }
 
+/** Where this document is among the frames of its tab, which share session storage; empty for the top one. */
+function framePath(): string {
+  let path = "";
+  for (let frame: Window = window; frame !== frame.parent; frame = frame.parent) {
+    let index = 0;
+    while (index < frame.parent.length && frame.parent[index] !== frame) index += 1;
+    path = `/${index}${path}`;
+  }
+  return path;
+}
+
 /**
- * The comment one tab has open in its composer, so it survives a reload. Tabs share local storage, so each has its own
- * entry, under an id the tab keeps in session storage: a reload brings back this tab's comment, not another one's. A
- * duplicated tab starts with the same id, so a tab that finds another comment under its id takes a new one.
+ * The comment one tab has open in its composer, so it survives a reload. It is in session storage, so no other tab can
+ * change or remove it; a duplicated tab starts with a copy of its own.
  */
 export class ComposerStore {
   readonly project: string | null;
   readonly #key: string;
-  /** The attempt of the comment this tab has stored, `null` for none; `undefined` until it has looked. A change makes a new one. */
-  #attempt: string | null | undefined;
 
   constructor(project: string | null) {
     this.project = project;
-    this.#key = project ? `${COMPOSER_STORAGE_KEY}:${project}` : COMPOSER_STORAGE_KEY;
+    this.#key = `${COMPOSER_STORAGE_KEY}${framePath()}${project ? `:${project}` : ""}`;
   }
 
   load(): StoredDraft | null {
-    const stored = this.#read();
-    this.#attempt = stored?.attemptId ?? null;
-    return stored;
-  }
-
-  /**
-   * Whether a `storage` event is about this tab's comment: another tab changed or removed what is stored under its id.
-   * One that went because too many tabs have a comment open does not count, or those tabs would take turns without end.
-   */
-  lostTo(event: StorageEvent): boolean {
-    if (event.key !== this.#key || typeof this.#attempt !== "string") return false;
-    const stored = this.#read();
-    return stored ? stored.attemptId !== this.#attempt : (readEntries(this.#key) ?? []).length < MAX_STORED_COMPOSERS;
-  }
-
-  /**
-   * Stores what the composer holds in place of what it held before; `null` once it is sent, moved to the tray or
-   * cancelled. Whether it could be stored.
-   */
-  save(comment: Omit<StoredDraft, "id"> | null, newId: () => string): boolean {
-    let id = this.#tab();
-    const stored = this.#read();
-    // A duplicated tab's, which stays.
-    if (stored && this.#attempt !== undefined && stored.attemptId !== this.#attempt) id = null;
-    const others = (readEntries(this.#key) ?? []).filter(({ draft }) => draft.id !== id);
     try {
-      if (comment === null) {
-        this.#attempt = null;
-        // The id goes too: a duplicated tab may store its own comment under it again.
-        sessionStorage.removeItem(this.#key);
-        return id === null || writeEntries(this.#key, others);
-      }
-      if (id === null) sessionStorage.setItem(this.#key, id = newId());
-    } catch {
-      // Without session storage the tab could not find its comment again.
-      return false;
-    }
-    if (!writeEntries(this.#key, [...others.slice(1 - MAX_STORED_COMPOSERS), { draft: { id, ...comment }, createdAt: Date.now() }])) return false;
-    this.#attempt = this.#read()?.attemptId ?? null;
-    return true;
-  }
-
-  #read(): StoredDraft | null {
-    const id = this.#tab();
-    return (id !== null && readEntries(this.#key)?.find(({ draft }) => draft.id === id)?.draft) || null;
-  }
-
-  #tab(): string | null {
-    try {
-      return sessionStorage.getItem(this.#key);
+      return parseEntry(JSON.parse(sessionStorage.getItem(this.#key) ?? "null"), Date.now())?.draft ?? null;
     } catch {
       return null;
+    }
+  }
+
+  /** Stores what the composer holds; `null` once it is sent, moved to the tray or cancelled. Whether it could be stored. */
+  save(comment: Omit<StoredDraft, "id"> | null): boolean {
+    try {
+      if (comment === null) sessionStorage.removeItem(this.#key);
+      else sessionStorage.setItem(this.#key, JSON.stringify({ id: "composer", ...comment, createdAt: Date.now() }));
+      return true;
+    } catch {
+      return false;
     }
   }
 }
