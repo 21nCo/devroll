@@ -1073,14 +1073,14 @@ export class IterbarBarElement extends ElementBase {
     this.#applyAwake();
   }
 
-  /** Stores the composer's comment as it is now, or that there is none. */
-  #saveComposer(): void {
+  /** Stores the composer's comment as it is now, or that there is none; whether that worked. */
+  #saveComposer(store = this.#composerStore): boolean {
     const pick = this.#pick;
     const { text } = this.#composer;
-    this.#composerStore?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
+    return store?.save(pick && pick.pageUrl !== null && text.trim().length > 0 ? {
       text, attemptId: pick.attemptId, evidence: this.#composer.evidence.attached, target: pick.target, pageUrl: pick.pageUrl,
       activeVariants: pick.activeVariants, ...(pick.tried ? { sending: true } : {}),
-    } : null, () => localId("composer"));
+    } : null, () => localId("composer")) ?? false;
   }
 
   /** The user changed the comment: it is another one than was sent before, here or in a duplicated tab, not a retry. */
@@ -1096,19 +1096,20 @@ export class IterbarBarElement extends ElementBase {
 
   /**
    * Opens the composer as it was when the page reloaded, in comment mode and on the same element, once for each project
-   * the bar is given. A comment that was being sent says it is unsent, and offers a retry.
+   * the bar is given. A comment that was being sent says it is unsent, and offers a retry. One that is open when the
+   * project changes moves to the new project, or stays with the earlier one until it is done (see {@link #closeComposer})
+   * when the new project has a comment of its own or there is no room.
    */
   #restoreComposer(): void {
     const previous = this.#composerStore;
     if (previous && previous.project === this.#project) return;
     const store = new ComposerStore(this.#project);
-    this.#composerStore = store;
-    if (this.#pick) {
-      this.#saveComposer();
-      previous?.save(null, () => localId("composer"));
-      return;
-    }
     const stored = store.load();
+    if (this.#pick) {
+      if (stored || !this.#saveComposer(store)) return;
+      previous?.save(null, () => localId("composer"));
+    }
+    this.#composerStore = store;
     if (!stored) return;
     const evidence = stored.evidence && this.#evidence;
     const pick: Pick = {
@@ -1184,6 +1185,11 @@ export class IterbarBarElement extends ElementBase {
     const focused = this.#root.activeElement;
     this.#composer.close();
     this.#saveComposer();
+    if (this.#composerStore?.project !== this.#project) {
+      queueMicrotask(() => {
+        if (this.isConnected) this.#restoreComposer();
+      });
+    }
     this.#followComposer(false);
     this.#setVisiblePanel(this.#shownPanel);
     if (focused && this.#composer.element.contains(focused)) this.#comment.focus();
@@ -1455,9 +1461,11 @@ export class IterbarBarElement extends ElementBase {
       id: localId("draft"), attemptId: localId("attempt"), pick, text, state: "draft", error: null, batchId: null, batchIndex: null,
       mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence,
     });
-    this.#saveDrafts();
     // The pick now belongs to the draft: its screenshot carries on.
     this.#pick = null;
+    // First, so the draft has at least the room its comment had.
+    this.#saveComposer();
+    this.#saveDrafts();
     this.#closeComposer();
     this.#picker.clearPick();
     this.#batchError = null;
