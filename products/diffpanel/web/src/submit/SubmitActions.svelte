@@ -153,8 +153,10 @@
   }
 
   /** After a re-render, gives focus to the dismissed confirmation's opener or the bar's main action when focus fell to the body. */
-  async function refocus(preferred?: HTMLButtonElement) {
+  export async function refocus(preferred?: HTMLButtonElement) {
     await tick();
+    // The review is inert while a newer revision loads, and the shell's catch-up notice holds focus.
+    if (revisionPending) return;
     if (document.activeElement && document.activeElement !== document.body) return;
     const target = [preferred, reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
