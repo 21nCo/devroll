@@ -541,14 +541,14 @@ describe("review client", () => {
     const client = createReviewClient(fetcher as unknown as typeof fetch, () => { throw new Error("no stream in this test"); });
 
     await client.applyDecision("sample-review", 2, { type: "accept-rest", confirmedItemIds: ["two", "three"] });
-    expect(fetcher).toHaveBeenLastCalledWith("/api/reviews/sample-review/accept-rest", expect.objectContaining({
+    expect(fetcher).toHaveBeenLastCalledWith("/api/reviews/sample-review/accept-rest-confirmed", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({ revision: 2, confirmedItemIds: ["two", "three"] }),
     }));
 
     const confirmedDecisions = [{ itemId: "one", actionId: "ship", decidedAt: DECIDED }];
     await client.applyDecision("sample-review", 2, { type: "submit", confirmedDecisions });
-    expect(fetcher).toHaveBeenLastCalledWith("/api/reviews/sample-review/submit", expect.objectContaining({
+    expect(fetcher).toHaveBeenLastCalledWith("/api/reviews/sample-review/submit-confirmed", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({ revision: 2, confirmedDecisions }),
     }));
@@ -1087,7 +1087,7 @@ describe("a tab left open while an older daemon takes over", () => {
     const posts: string[] = [];
     const fetcher: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/reviews") return Response.json([]);
+      if (url.split("?")[0] === "/api/reviews") return Response.json([]);
       if (url === base) return Response.json(daemon.current);
       const action = url.slice(base.length + 1);
       if (action === "recheck") return Response.json({ decisions: daemon.current.decisions, basisCheck: { items: [] } });
