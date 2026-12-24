@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import Changes from "./Changes.svelte";
 import frameSource from "./CompareFrame.svelte?raw";
 import { areaBoxes, compareSummary, isChanged, libraryPair, type PairDiff } from "./pair";
@@ -26,7 +26,10 @@ const summary = (container: HTMLElement) => container.querySelector("[data-compa
 const boxes = (container: HTMLElement) => [...container.querySelectorAll("[data-boxes] path")].map((path) => path.getAttribute("d"));
 const mark = () => screen.getByRole<HTMLButtonElement>("button", { name: "Mark changes" });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("compare summary", () => {
   it("states the share of changed pixels and the number of areas", () => {
@@ -109,6 +112,33 @@ describe("Side by side", () => {
     expect(await load("Sample page, before", [101, 100], [30, 29.7])).toBe("50.5%");
     expect(await load("Sample page, before", [100, 101], [30, 29.7])).toBe("50.5%");
     expect(await load("Sample page, after", [101, 100], [30, 30])).toBe("50.5%");
+  });
+
+  it("takes the size from the decoded pixels when an EXIF resolution scales the natural size", async () => {
+    // Chromium reports 75 x 50 for a file of 150 x 100 pixels tagged with 144 dpi, and 50 x 75 when it is also turned.
+    let stored: { width: number; height: number } | undefined;
+    const close = vi.fn();
+    vi.stubGlobal("VideoFrame", class {
+      visibleRect = stored;
+      close = close;
+      constructor() { if (!stored) throw new Error("no pixels"); }
+    });
+    render(SideBySide, { pair: pair() });
+    const image = screen.getByRole<HTMLImageElement>("img", { name: "Sample page, before" });
+    image.getBoundingClientRect = () => ({ width: 300, height: 200 }) as DOMRect;
+    const load = async (width: number, height: number) => {
+      Object.defineProperty(image, "naturalWidth", { value: width, configurable: true });
+      Object.defineProperty(image, "naturalHeight", { value: height, configurable: true });
+      await fireEvent.load(image);
+      return image.style.width;
+    };
+    stored = { width: 150, height: 100 };
+    expect(await load(75, 50)).toBe("75%");
+    expect(await load(50, 75)).toBe("75%");
+    expect(close).toHaveBeenCalledTimes(2);
+    // An image without readable pixels keeps its natural size, not the size of the one before it.
+    stored = undefined;
+    expect(await load(120, 80)).toBe("60%");
   });
 
   it("marks nothing under the threshold, and follows a block's own threshold", async () => {
