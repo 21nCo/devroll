@@ -255,7 +255,7 @@ describe("resuming a review after an interruption", () => {
     await first("mark_applied", { reviewId, itemId: "nightly" });
     const saved = (await first("wait_for_decisions", { reviewId })).cursor;
 
-    const second = await session();
+    const { agent: second, calls } = recorded(await session());
     const before = await second("get_decisions", { reviewId });
     expectDecision(before, "move");
 
@@ -279,6 +279,9 @@ describe("resuming a review after an interruption", () => {
     }
     expect(raced).toMatchObject({ outcome: "timeout", events: [], cursor: saved, decisions: { state: "submitted", decisions: [] } });
     expect(position(raced)).not.toBe(position(before));
+    // Work started on this timeout is too early.
+    const progress: Call = { name: "mark_working", result: {} };
+    expect(workBeforeReplay([...calls, progress])).toEqual(["mark_working"]);
 
     // The same cursor still holds the events, and only the call after them completes the replay.
     const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
@@ -286,17 +289,20 @@ describe("resuming a review after an interruption", () => {
     const last = await second("wait_for_decisions", { reviewId, cursor: replay.cursor, timeoutSeconds: 1 });
     expect(last.outcome).toBe("timeout");
     expect(position(last)).toBe(position(replay));
+    expect(workBeforeReplay([...calls, progress])).toEqual([]);
   });
 
   it("tells agents when a replay is complete and how unverified work is held and released", () => {
     const steps = [
-      /A `timeout` covers only what you read before that call/,
-      /The replay is complete only when a call times out with the same `revision`, `state` and decisions \(including each `decidedAt`\) as your read before it/,
-      /if anything differs, call again with the same cursor/,
+      /call it again with each returned cursor until a call times out with the same `revision`, `state` and decisions \(including each `decidedAt`\) as your read before it/,
+      /Only then is the replay complete/,
+      /If a call times out and anything differs, call again with the same cursor/,
+      /Once the replay is complete, handle those events as described next/,
       /If you cannot verify what it did, report that where the ask lives and hold the item as unverified \(item 2 of the list below\), even when the decision is now cleared/,
       /Rule out or reconcile the effects of every other action first, both before you finish partial work and before you record the current action as applied\. Take the first of these that applies:/,
-      /An item held as unverified is released when the owner changes the decision or answers where the ask lives with what the earlier work did, or when new evidence lets you verify it/,
-      /repeat this check, using the answer as evidence; a changed decision alone does not verify the earlier work/,
+      /Recheck an item held as unverified when the owner changes or clears the decision, when they answer where the ask lives with what the earlier work did, or when you find new evidence/,
+      /repeat this check, using the answer as evidence\. A changed or cleared decision alone does not verify the earlier work/,
+      /The hold is released only when you can verify what that work did; for a cleared item, also report any side effects before you end the hold/,
       /read the review once more with `get_decisions`, and replay from your cursor until the replay is complete \(section 3\)/,
       /complete the replay between that read and the post/,
     ];
