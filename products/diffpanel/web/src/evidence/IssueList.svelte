@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { safeHref, stateTone, type IssuesEvidence } from "./model";
+  import { issuesTitle, safeHref, stateTone, type IssuesEvidence } from "./model";
 
   let { issues }: { issues: IssuesEvidence } = $props();
+  const title = $derived(issuesTitle(issues));
 </script>
 
 <div class="block issues" data-evidence="issues">
-  <div class="head xs"><span class="eyebrow">Linear issues</span><span class="faint">{issues.issues.length}</span></div>
+  <div class="head xs"><span class="eyebrow">{title}</span><span class="faint">{issues.issues.length}</span></div>
   {#if issues.issues.length}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
-    <div class="scroll" role="region" aria-label="Linear issues" tabindex="0">
+    <div class="scroll" role="region" aria-label={title} tabindex="0">
       <ul>
         {#each issues.issues as issue, index (index)}
           {@const href = safeHref(issue.url)}

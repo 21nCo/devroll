@@ -298,6 +298,19 @@ describe("evidence block edge cases", () => {
     expect(region.tabIndex).toBe(0);
     expect(within(region).getByRole("list")).toBeTruthy();
   });
+
+  it.each([
+    ["only GitHub links", ["https://github.com/sample/repo/issues/1", "https://github.com/sample/repo/issues/2"], "GitHub issues"],
+    ["one link elsewhere", ["https://github.com/sample/repo/issues/1", "https://example.test/SAMPLE-1"], "Linear issues"],
+    ["a host that only contains the name", ["https://github.com.example.test/sample/repo/issues/1"], "Linear issues"],
+    ["no issues", [], "Linear issues"],
+  ])("heads a list with %s", (_name, urls, title) => {
+    const { container } = show([{ type: "issues", issues: urls.map((url, index) => ({
+      identifier: `#${index}`, title: `Sample issue ${index}`, url, state: "Open", team: "Sample team",
+    })) }]);
+    expect(container.querySelector('[data-evidence="issues"] .eyebrow')!.textContent).toBe(title);
+    expect(screen.queryAllByRole("region", { name: /issues/ }).map((region) => region.getAttribute("aria-label"))).toEqual(urls.length ? [title] : []);
+  });
 });
 
 describe("evidence model", () => {

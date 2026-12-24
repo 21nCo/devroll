@@ -24,6 +24,15 @@ export function safeHref(url: string | undefined): string | undefined {
   }
 }
 
+/** The list's heading: GitHub issues when every issue links to github.com, otherwise Linear issues. */
+export function issuesTitle({ issues }: IssuesEvidence): string {
+  const github = issues.length > 0 && issues.every(({ url }) => {
+    const href = safeHref(url);
+    return href !== undefined && new URL(href).hostname === "github.com";
+  });
+  return github ? "GitHub issues" : "Linear issues";
+}
+
 /** Splits text into lines; a final line terminator ends the last line without starting another. */
 export function splitLines(text: string): string[] {
   return text.replace(/(?:\r\n|\r|\n)$/, "").split(LINE_BREAK);

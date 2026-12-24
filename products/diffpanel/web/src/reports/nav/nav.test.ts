@@ -21,10 +21,9 @@ function stored(request: ReviewRequest): StoredReview {
   };
 }
 
-function open(itemId?: string, anchor?: string) {
+function open(itemId?: string, anchor?: string, review = stored(request)) {
   const url = reviewPath(request.reviewId);
   history.replaceState(null, "", itemId === undefined ? url : path(itemId, anchor));
-  const review = stored(request);
   const client: ReviewClient & DecisionClient = {
     listReviews: async () => [{
       reviewId: request.reviewId, title: request.title, revision: request.revision, createdAt: request.createdAt,
@@ -34,7 +33,7 @@ function open(itemId?: string, anchor?: string) {
     watch: () => () => {},
     async applyDecision(_reviewId, _revision, change) {
       if (change.type !== "decide") throw new Error("Expected a decision");
-      const result = reduceReviewDecisions(request, review.decisions, { ...change, decidedAt: request.createdAt });
+      const result = reduceReviewDecisions(review.request, review.decisions, { ...change, decidedAt: request.createdAt });
       if (!result.ok) throw new Error(result.reason);
       review.decisions = result.decisions;
       return review.decisions;
@@ -71,6 +70,8 @@ describe("linked reports", () => {
   it("returns to the item that was selected on the base review page even after it was decided", async () => {
     open();
     const title = "Retry the nightly build once when it stops early";
+    await screen.findByRole("heading", { name: "Weekly pulse" });
+    await fireEvent.click(within(screen.getByRole("region", { name: "Needs your decision" })).getByRole("button", { name: /^Retry the nightly build/ }));
     await screen.findByRole("heading", { name: title });
     await fireEvent.click(detail().getByRole("button", { name: /^Retry once/ }));
     await waitFor(() => expect(detail().getByTestId("outcome").textContent).toMatch(/^Decided:/));
@@ -79,6 +80,31 @@ describe("linked reports", () => {
     history.back();
     await screen.findByRole("heading", { name: title });
     expect(location.pathname).toBe(path("retry-nightly"));
+  });
+
+  it("returns to the decision a review without a bundle opened on, even after it was decided", async () => {
+    const withoutBundle = { ...request };
+    delete withoutBundle.bundle;
+    open(undefined, undefined, stored(withoutBundle));
+    const title = "Retry the nightly build once when it stops early";
+    await screen.findByRole("heading", { name: title });
+    await fireEvent.click(detail().getByRole("button", { name: /^Retry once/ }));
+    await waitFor(() => expect(detail().getByTestId("outcome").textContent).toMatch(/^Decided:/));
+    await fireEvent.click(within(screen.getByRole("region", { name: "Report cards" })).getByRole("button", { name: /^Weekly pulse/ }));
+    await screen.findByRole("heading", { name: "Weekly pulse" });
+    history.back();
+    await screen.findByRole("heading", { name: title });
+    expect(location.pathname).toBe(path("retry-nightly"));
+  });
+
+  it("returns to the main report a bundle opened on", async () => {
+    open();
+    await screen.findByRole("heading", { name: "Weekly pulse" });
+    await fireEvent.click(within(screen.getByRole("region", { name: "Report cards" })).getByRole("button", { name: /^Flaky tests/ }));
+    await screen.findByRole("heading", { name: "Flaky tests" });
+    history.back();
+    await screen.findByRole("heading", { name: "Weekly pulse" });
+    expect(location.pathname).toBe(path("weekly-pulse"));
   });
 
   it("shows an unavailable item link without selecting a different item", async () => {
