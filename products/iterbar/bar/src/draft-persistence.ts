@@ -113,6 +113,30 @@ function writeEntries(key: string, entries: readonly Entry[]): boolean {
   }
 }
 
+/**
+ * Runs `work`, which reads and writes stored trays, in this tab's turn: no other tab of the origin is in its own
+ * meanwhile. One lock serves every project, as moving a tray writes two lists. Without locks (a plain http page other than
+ * localhost), or when the browser refuses one, `work` runs at once.
+ */
+export function inDraftsTurn(work: () => void): void {
+  // Missing on an insecure page, which the DOM types do not say.
+  const locks = navigator.locks as LockManager | undefined;
+  if (!locks) {
+    work();
+    return;
+  }
+  let started = false;
+  const start = () => {
+    started = true;
+    work();
+  };
+  locks.request(DRAFTS_STORAGE_KEY, start).catch((error: unknown) => {
+    // An error of `work` itself is not a refusal.
+    if (started) throw error;
+    start();
+  });
+}
+
 /** A lowercase id that is unique enough for a page's batches and drafts. */
 export function localId(prefix: string): string {
   // getRandomValues works on plain http origins too, where randomUUID is missing.
@@ -121,11 +145,11 @@ export function localId(prefix: string): string {
 }
 
 /**
- * `theirs`, a draft as another tab stored it, without the evidence this tab removed from it (`ours`): a new attempt,
- * as this tab may have sent its own with another text.
+ * `draft`, one tab's version of a draft, without the evidence that was removed from `other`, another tab's version: a new
+ * attempt, as the tab that removed it may have sent its own with another text.
  */
-function withoutRemovedEvidence(theirs: StoredDraft, ours: StoredDraft): StoredDraft {
-  return theirs.evidence && !ours.evidence ? { ...theirs, attemptId: localId("attempt"), evidence: false } : theirs;
+function withoutRemovedEvidence(draft: StoredDraft, other: StoredDraft): StoredDraft {
+  return draft.evidence && !other.evidence ? { ...draft, attemptId: localId("attempt"), evidence: false } : draft;
 }
 
 /**
@@ -207,7 +231,8 @@ export class DraftStore {
 
   /**
    * Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. A text another tab stored that
-   * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle. Whether all of `drafts` was stored.
+   * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle, and evidence another tab removed
+   * stays removed. Whether all of `drafts` was stored.
    */
   save(drafts: readonly StoredDraft[]): boolean {
     const stored = readEntries(this.#key);
@@ -223,7 +248,7 @@ export class DraftStore {
       ...kept.map((entry) => {
         const draft = tray.get(entry.draft.id);
         if (!draft || !changed(draft)) return entry;
-        if (!this.#overtaken(entry, draft)) return { draft, createdAt: entry.createdAt };
+        if (!this.#overtaken(entry, draft)) return { draft: withoutRemovedEvidence(draft, entry.draft), createdAt: entry.createdAt };
         overtaken.add(draft.id);
         return { draft: withoutRemovedEvidence(entry.draft, draft), createdAt: entry.createdAt };
       }),

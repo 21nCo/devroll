@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { ComposerStore, DraftStore, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { ComposerStore, DraftStore, inDraftsTurn, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -444,6 +444,10 @@ export class IterbarBarElement extends ElementBase {
   #ready = false;
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
   #movingFrom: DraftStore[] = [];
+  /** What waits for this tab's turn to read and write the stored trays, in the order it was asked for. */
+  readonly #waitingWork = new Set<() => void>();
+  /** Work on the stored trays is running, so what it calls belongs to the same turn. */
+  #hasTurn = false;
   /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
@@ -917,7 +921,8 @@ export class IterbarBarElement extends ElementBase {
     this.#threads.flushDeletes();
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
-    window.removeEventListener("pagehide", this.#onPageHide);
+    // A save still waiting is written if the page closes first, also without the bar.
+    if (this.#waitingWork.size === 0) window.removeEventListener("pagehide", this.#onPageHide);
     window.removeEventListener("pageshow", this.#onPageShow);
     window.removeEventListener("storage", this.#onStorage);
     this.#heightObserver?.disconnect();
@@ -943,9 +948,13 @@ export class IterbarBarElement extends ElementBase {
     this.#followComposer(false);
   }
 
-  /** Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back. */
+  /**
+   * Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back, and stores the
+   * tray without waiting for its turn, which may not come any more.
+   */
   readonly #onPageHide = (): void => {
     this.#threads.flushDeletes();
+    for (const work of this.#waitingWork) this.#runWaiting(work);
   };
 
   /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
@@ -1488,14 +1497,40 @@ export class IterbarBarElement extends ElementBase {
     this.#announce(`Draft added. ${count} ${count === 1 ? "draft" : "drafts"} waiting; Send all is in the draft tray.`);
   }
 
-  /** Stores the tray as it is now. */
+  /** Runs `work` in this tab's turn at the stored trays. Asked for again while it waits, it still runs once. */
+  #inTurn(work: () => void): void {
+    if (this.#hasTurn) {
+      work();
+      return;
+    }
+    if (this.#waitingWork.has(work)) return;
+    this.#waitingWork.add(work);
+    inDraftsTurn(() => this.#runWaiting(work));
+  }
+
+  /** Runs `work`, unless it no longer waits: the page was left, or an earlier turn included it. */
+  #runWaiting(work: () => void): void {
+    if (!this.#waitingWork.delete(work)) return;
+    this.#hasTurn = true;
+    try {
+      work();
+    } finally {
+      this.#hasTurn = false;
+    }
+  }
+
+  /** Stores the tray, as it is when this tab's turn comes. */
   #saveDrafts(): void {
+    this.#inTurn(this.#storeTray);
+  }
+
+  readonly #storeTray = (): void => {
     const drafts = this.#storedDrafts();
     const saved = this.#draftStore?.save(drafts) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
     for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
     if (saved) this.#movingFrom = [];
-  }
+  };
 
   readonly #onStorage = (event: StorageEvent): void => {
     if (this.#draftStore?.concerns(event)) this.#syncDrafts();
@@ -1567,6 +1602,12 @@ export class IterbarBarElement extends ElementBase {
    * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
    */
   #restoreDrafts(): void {
+    this.#inTurn(this.#restoreTray);
+  }
+
+  readonly #restoreTray = (): void => {
+    // A removal asked for after this must not find its draft loaded again.
+    if (this.#waitingWork.delete(this.#storeTray)) this.#storeTray();
     const previous = this.#draftStore;
     if (previous && previous.project === this.#project) return;
     // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
@@ -1588,8 +1629,9 @@ export class IterbarBarElement extends ElementBase {
     // The project may hold another text of a draft moved to it.
     this.#syncDrafts();
     this.#saveDrafts();
-    if (restored.length > 0) this.#renderDrafts();
-  }
+    // The user may be in the panel already, when the turn came late.
+    if (restored.length > 0) this.#renderDrafts(true);
+  };
 
   /** `draft` was sent: it leaves the tray and storage. */
   #draftSent(draft: Draft): void {
@@ -1725,7 +1767,9 @@ export class IterbarBarElement extends ElementBase {
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
         // Another tab may have edited, sent or removed it since Send all was pressed.
-        const [now] = this.#draftStore?.sync(this.#storedDrafts().filter(({ id }) => id === draft.id)) ?? [];
+        const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
+        // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
+        const [now] = this.#draftStore?.sync(mine) ?? mine;
         if (now) this.#takeOver(draft, now);
         else {
           this.#withdrawDraft(draft);
