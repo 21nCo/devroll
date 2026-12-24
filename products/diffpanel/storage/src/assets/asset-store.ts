@@ -1,15 +1,21 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, realpath, lstat, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, lstat, rename, rm, stat, utimes } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDiffpanelHome } from "../paths.js";
-import { assertDiffable, decodeImage, diffImages } from "./diff.js";
+import { canonicalPath, requireInLibrary } from "./contained.js";
+import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
 const STALE_TEMP_MS = 60 * 60 * 1000;
+/** What the store creates or writes in `<home>`, SQLite's own files included. */
+const LIBRARY_PATHS = [
+  "assets", join("assets", "tmp"), join("assets", "sha256"), join("assets", "diffs"),
+  "assets.sqlite", "assets.sqlite-wal", "assets.sqlite-shm",
+];
 const diffsInProgress = new Map<string, Promise<AssetDiff>>();
 
 export interface AssetRecord {
@@ -85,8 +91,12 @@ export class AssetStore {
   }
 
   static async open(home = defaultDiffpanelHome(), hooks: AssetStoreHooks = {}): Promise<AssetStore> {
-    await mkdir(join(home, "assets", "tmp"), { recursive: true, mode: 0o700 });
-    const resolved = await realpath(home);
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    const resolved = await canonicalPath(home);
+    if (!resolved) throw new AssetError("outside-library", `The real path of ${home} is not valid UTF-8.`);
+    // Checked before anything is created: a link that leads out would have the store change files elsewhere.
+    for (const path of LIBRARY_PATHS) await requireInLibrary(resolved, join(resolved, path));
+    await mkdir(join(resolved, "assets", "tmp"), { recursive: true, mode: 0o700 });
     const database = new Database(join(resolved, "assets.sqlite"));
     try {
       database.pragma("busy_timeout = 30000");
@@ -133,6 +143,8 @@ export class AssetStore {
     const info = inspectImage(bytes);
     const ref = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const path = this.pathFor(ref, info.type);
+    // The image's own path too: its time is set through it below.
+    await requireInLibrary(this.home, path);
     const existing = this.get(ref);
     if (existing && (await fileSize(path)) === bytes.length) {
       await markAdded(path);
@@ -195,13 +207,15 @@ export class AssetStore {
     if (!asset) return false;
     const pairs = this.database.prepare("SELECT before_ref, after_ref FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").all({ ref }) as
       Array<{ before_ref: string; after_ref: string }>;
+    const files = [...pairs.map((pair) => this.maskPathFor(pair.before_ref, pair.after_ref)), this.pathFor(ref, asset.type)];
+    // Checked before the records go, so a refusal leaves the image as it was.
+    for (const file of files) await requireInLibrary(this.home, dirname(file));
     this.database.transaction(() => {
       this.database.prepare("DELETE FROM asset_diffs WHERE before_ref = @ref OR after_ref = @ref").run({ ref });
       this.database.prepare("DELETE FROM assets WHERE ref = @ref").run({ ref });
     }).immediate();
     await this.hooks.afterRecordRemoved?.(ref);
-    for (const pair of pairs) await rm(this.maskPathFor(pair.before_ref, pair.after_ref), { force: true });
-    await rm(this.pathFor(ref, asset.type), { force: true });
+    for (const file of files) await rm(file, { force: true });
     return true;
   }
 
@@ -259,23 +273,33 @@ export class AssetStore {
     return this.pathFor(ref, asset.type);
   }
 
+  /** The path a before/after pair's diff mask has, whether or not it has been computed. */
+  maskPathOf(beforeRef: string, afterRef: string): string {
+    return this.maskPathFor(beforeRef, afterRef);
+  }
+
   /**
    * The diff mask and change score for a before/after pair. They are computed on the first call and stored; later
-   * calls read the stored result.
+   * calls read the stored result. `readSource` reads each image when the diff has to be computed.
    */
-  async getDiff(beforeRef: string, afterRef: string): Promise<AssetDiff> {
+  async getDiff(beforeRef: string, afterRef: string, readSource: (path: string) => Promise<Buffer> = readFile): Promise<AssetDiff> {
     parseRef(beforeRef);
     parseRef(afterRef);
     // Requests for the same pair in this process share one computation.
     const key = `${this.databasePath}\0${beforeRef}\0${afterRef}`;
     const running = diffsInProgress.get(key);
     if (running) return running;
-    const started = this.getDiffOnce(beforeRef, afterRef).finally(() => diffsInProgress.delete(key));
+    const started = this.getDiffOnce(beforeRef, afterRef, readSource).finally(() => diffsInProgress.delete(key));
     diffsInProgress.set(key, started);
     return started;
   }
 
-  private async getDiffOnce(beforeRef: string, afterRef: string): Promise<AssetDiff> {
+  /** The boxes around the changed pixels of a stored diff mask, top to bottom, then left to right. */
+  changedAreas(maskPng: Uint8Array): DiffArea[] {
+    return changedAreas(maskPng);
+  }
+
+  private async getDiffOnce(beforeRef: string, afterRef: string, readSource: (path: string) => Promise<Buffer>): Promise<AssetDiff> {
     const stored = this.findDiff(beforeRef, afterRef);
     if (stored && (await fileSize(stored.maskPath)) !== null) return { ...stored, reused: true };
 
@@ -283,8 +307,8 @@ export class AssetStore {
     const after = this.requireAsset(afterRef);
     assertDiffable([before, after]);
     const result = diffImages(
-      decodeImage(before.type, await readFile(this.pathFor(before.ref, before.type))),
-      decodeImage(after.type, await readFile(this.pathFor(after.ref, after.type))),
+      decodeImage(before.type, await readSource(this.pathFor(before.ref, before.type))),
+      decodeImage(after.type, await readSource(this.pathFor(after.ref, after.type))),
     );
     await this.writeAtomically(this.maskPathFor(beforeRef, afterRef), result.maskPng);
     this.database.prepare(
@@ -330,6 +354,7 @@ export class AssetStore {
    * whole file or no file. When another add of the same bytes finished first, its file stays.
    */
   private async writeAtomically(path: string, bytes: Uint8Array): Promise<void> {
+    await requireInLibrary(this.home, dirname(path));
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const temporaryPath = join(this.assetsPath, "tmp", `${randomUUID()}.partial`);
     try {
@@ -355,7 +380,11 @@ export class AssetStore {
 
   private async removeStaleTemporaryFiles(): Promise<void> {
     const directory = join(this.assetsPath, "tmp");
+    // A link in place of the folder is not followed: the files behind it are not the library's.
+    if (!(await lstat(directory).catch(() => null))?.isDirectory()) return;
     for (const name of await readdir(directory)) {
+      // Only the names this store stages under, so nothing else is removed if `assets` itself points somewhere else.
+      if (!name.endsWith(".partial")) continue;
       const path = join(directory, name);
       const info = await stat(path).catch(() => null);
       if (info && Date.now() - info.mtimeMs > STALE_TEMP_MS) await rm(path, { force: true });

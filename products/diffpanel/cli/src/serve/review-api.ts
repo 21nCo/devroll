@@ -3,6 +3,8 @@ import {
   DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
+import type { ConfirmedDecision } from "diffpanel";
+import { z } from "zod";
 import {
   ReviewStoreError, type BackupStep, type ReviewStore, type StoredDecisionOperation,
 } from "@diffpanel/storage/reviews";
@@ -12,6 +14,7 @@ import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { buildExport, ExportError, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
+import { assetRoutes, handleAssetRoute, isAssetRoute, type AssetRoute } from "./assets-route.js";
 import { streamReviewEvents } from "./events.js";
 
 const MAX_BODY_BYTES = 2_100_000;
@@ -28,7 +31,7 @@ const actions = [
 
 type ReviewAction = typeof actions[number];
 type ArchiveRoute = "archive-review" | "unarchive-review" | "archive-series" | "unarchive-series";
-type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | ReviewAction;
+type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | AssetRoute | ReviewAction;
 export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
@@ -49,7 +52,7 @@ const router = createRouter({
       .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
     endpoint("asset", "HEAD", assetEndpoint),
-    ...hostRoutes.map(({ name, method, path }) => endpoint(name, method, path)),
+    ...[...hostRoutes, ...assetRoutes].map(({ name, method, path }) => endpoint(name, method, path)),
     endpoint("list", "GET", collectionPath),
     endpoint("publish", "POST", collectionPath),
     endpoint("get", "GET", reviewEndpoint),
@@ -125,6 +128,29 @@ function text(value: unknown, field: string): string {
   return value;
 }
 
+function textList(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw invalidRequest(`${field} must be a list of text`);
+  return value.map((entry) => text(entry, field));
+}
+
+/** The stored decisions' timestamp form: a malformed one is a bad request, not a changed decision. */
+const decisionTimestamp = z.iso.datetime({ offset: true });
+
+/** The decisions the owner confirmed, when the caller says which. Older callers send none and are not checked. */
+function confirmedDecisions(value: unknown): ConfirmedDecision[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw invalidRequest("confirmedDecisions must be a list of decisions");
+  return value.map((entry) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw invalidRequest("confirmedDecisions must be a list of decisions");
+    }
+    const { itemId, actionId, decidedAt } = entry as Body;
+    if (!decisionTimestamp.safeParse(decidedAt).success) throw invalidRequest("decidedAt must be an ISO timestamp");
+    return { itemId: text(itemId, "itemId"), actionId: text(actionId, "actionId"), decidedAt: decidedAt as string };
+  });
+}
+
 function searchInteger(raw: string, field: string, minimum = 1): number {
   if (!/^\d+$/.test(raw)) throw invalidRequest(`Invalid ${field}`);
   return integer(Number(raw), field, minimum);
@@ -143,7 +169,7 @@ async function readJson(request: Context["request"]): Promise<Body> {
   return body as Body;
 }
 
-function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status">, body: Body): StoredDecisionOperation {
+function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies" | "refresh" | "recheck" | "backup-status" | "submit">, body: Body): StoredDecisionOperation {
   switch (route) {
     case "decide":
     case "change":
@@ -153,8 +179,10 @@ function operation(route: Exclude<ReviewAction, "events" | "progress" | "replies
         decidedAt: new Date().toISOString(),
       };
     case "clear": return { type: route, itemId: text(body.itemId, "itemId") };
-    case "accept-rest": return { type: route, decidedAt: new Date().toISOString() };
-    case "submit": return { type: route, submittedAt: new Date().toISOString() };
+    case "accept-rest": {
+      const confirmedItemIds = textList(body.confirmedItemIds, "confirmedItemIds");
+      return { type: route, decidedAt: new Date().toISOString(), ...(confirmedItemIds && { confirmedItemIds }) };
+    }
     case "reopen": return { type: route };
     case "read-report":
     case "acknowledge-report":
@@ -185,6 +213,9 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
     case "already-decided":
     case "not-decided":
     case "series-instance-conflict":
+    case "plan-changed":
+    case "decisions-changed":
+    case "no-decisions":
     case "stale-decision": return new DaemonHttpError(409, code, message);
     default: return new DaemonHttpError(400, code, message);
   }
@@ -200,6 +231,7 @@ export async function handleReviewRoute(
   route: ApiRoute, context: Context, store: ReviewStore, shutdown: AbortSignal, host: HostServices, exports: ExportServices,
 ) {
   if (isHostRoute(route)) return handleHostRoute(route, context, host);
+  if (isAssetRoute(route)) return handleAssetRoute(route, context, store.home);
   try {
     await dispatch(route, context, store, shutdown, host, exports);
   } catch (error) {
@@ -216,7 +248,7 @@ export async function handleReviewRoute(
 }
 
 async function dispatch(
-  route: Exclude<ApiRoute, HostRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
+  route: Exclude<ApiRoute, HostRoute | AssetRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
   host: HostServices, exports: ExportServices,
 ) {
   if (route === "list") {
@@ -334,13 +366,17 @@ async function dispatch(
         if (seen !== undefined && (!Array.isArray(seen) || seen.some((id) => typeof id !== "string"))) {
           throw invalidRequest("Expected seenStale to be a list of item IDs");
         }
+        const confirmed = confirmedDecisions(body.confirmedDecisions);
         // Older callers submit directly. The web sheet confirms every stale item before closing the review.
         const checking = recheck(store, host, reviewId, revision, shutdown);
         const checked = await (seen === undefined ? checking.catch(() => null) : checking);
         const seenIds = new Set(seen);
         const unseenStale = seen !== undefined && checked?.stale.some((id) => !seenIds.has(id));
+        // The decisions the owner confirmed must still hold even if the check found more stale items.
         const result = await store.applyDecision(reviewId, revision, {
-          ...(unseenStale ? { type: "recheck" } : operation(route, body)), ...(checked && { freshness: checked.freshness }),
+          ...(unseenStale ? { type: "recheck" } : { type: "submit", submittedAt: new Date().toISOString() }),
+          ...(confirmed && { confirmedDecisions: confirmed }),
+          ...(checked && { freshness: checked.freshness }),
         });
         if (!result.ok) throw reviewError(result.reason);
         return { checked, unseenStale, result };

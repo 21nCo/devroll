@@ -40,6 +40,7 @@ function App(): React.JSX.Element {
       if (event.data.type === "selection") { setSelection(event.data.payload ?? null); setAllFiles(false); }
     };
     window.addEventListener("message", listener);
+    vscodeApi.postMessage({ type: "ready" });
     return () => window.removeEventListener("message", listener);
   }, []);
 

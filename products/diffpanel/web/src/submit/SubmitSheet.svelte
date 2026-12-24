@@ -21,7 +21,8 @@
   const reportRead = $derived(reportReadLabel(review));
 
   let sheet: HTMLElement | undefined = $state();
-  onMount(() => sheet?.querySelector<HTMLButtonElement>("button.primary")?.focus());
+  // Focus the top of the sheet so long open or stale lists are read from the start.
+  onMount(() => sheet?.focus());
 
   /** Escape closes the sheet; Tab stays inside it while it is open. */
   function onkeydown(event: KeyboardEvent) {
@@ -35,7 +36,7 @@
     const first = focusable[0];
     const last = focusable.at(-1);
     if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
