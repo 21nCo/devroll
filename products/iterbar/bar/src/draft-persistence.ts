@@ -164,7 +164,11 @@ export class DraftStore {
       const times = new Map(next.map((entry) => [entry.draft.id, entry.createdAt]));
       const before = this.#known;
       this.#known = new Map();
-      for (const draft of drafts) this.#remember({ draft, createdAt: times.get(draft.id) ?? before.get(draft.id)?.createdAt ?? now });
+      for (const draft of drafts) {
+        const createdAt = times.get(draft.id) ?? before.get(draft.id)?.createdAt ?? now;
+        // One the protocol refuses is not read back, which must not look as if another tab had removed it.
+        if (parseEntry({ ...draft, createdAt }, createdAt)) this.#remember({ draft, createdAt });
+      }
       return true;
     }
     // No room for what is new: the drafts that left the tray still go, which only makes the list shorter.

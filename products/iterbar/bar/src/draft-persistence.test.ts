@@ -443,6 +443,22 @@ describe("the bar's tray", () => {
     expect(entries()).toMatchObject([{ text: "Edited elsewhere" }, { text: "Typed here", ...change }]);
   });
 
+  it("keeps a draft the daemon refuses, such as one from a page with a very long address, in the tray", async () => {
+    const page = location.href;
+    history.replaceState(null, "", `/${"x".repeat(9000)}`);
+    const bar = mount();
+    add(bar, "save", "Typed on a page with a long address");
+    history.replaceState(null, "", page);
+    fail = new Error("Fake refusal");
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect((all(bar, "[data-role=drafts-send]")[0] as HTMLButtonElement).disabled).toBe(false));
+    expect(texts(bar)).toEqual(["Typed on a page with a long address"]);
+    click(bar, "[data-role=draft-remove]");
+    expect(bar.draftCount).toBe(0);
+    expect(storedIds()).toEqual([]);
+  });
+
   it("sends the later drafts of a batch as another tab left them", async () => {
     seed(stored("save"), stored("lead"), stored("gone"));
     const bar = mount();
