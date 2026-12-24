@@ -9,8 +9,8 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 ### Added
 
 - Archive: an Archive page, Archive and Restore on a whole review, and a Settings choice for automatic archiving. 0.0.5
-  already archived a finished review after 30 days (submitted, if it asks for decisions, and every report in it read)
-  and hid it from the lists. Those reviews are now on the Archive page, and Settings changes the age to 14 or 90 days,
+  already archived a finished review after 30 days (submitted, if it asks for decisions, and every report in it read;
+  never one with no items) and hid it from the lists. Those reviews are now on the Archive page, and Settings changes the age to 14 or 90 days,
   or Never.
 - Appearance: System, Light or Dark, with a switch at the foot of the sidebar. Exports carry both colour schemes.
 - Screenshot library: the `add_assets` MCP tool, and routes that serve a stored image or the difference between two

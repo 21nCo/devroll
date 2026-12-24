@@ -75,8 +75,8 @@ confirmed: if the plan or a decision changed in the meantime, they are refused a
 
 - **Archive:** archive or restore a whole review from its header; a run of a series can archive the whole series.
   Archived reviews move to the Archive page and stay readable. By default a review is archived 30 days after it is done:
-  submitted, if it asks for decisions, and every report in it read. Restoring it starts the 30 days again. Settings
-  changes that to 14 or 90 days, or turns it off with Never.
+  submitted, if it asks for decisions, and every report in it read (a review with no items stays). Restoring it starts
+  the 30 days again. Settings changes that to 14 or 90 days, or turns it off with Never.
 - **Appearance:** System, Light or Dark, from the foot of the sidebar or from Settings. Exported files carry both
   colour schemes.
 - **Screenshots:** `npx diffpanel assets add <file...>`, or the `add_assets` tool, stores PNG, JPEG or WebP images in
