@@ -1,0 +1,23 @@
+name: Iterbar browser tests in the merge queue
+# The Ubuntu half of iterbar-browser.yml, on the commit the merge queue is about to land. The job keeps the name of the
+# pull request's check, so one required check covers both. macOS runs on the pull request and nightly, not here.
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    name: Playwright Chromium (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.depot/actions/iterbar-browser-tests
+        with:
+          os: ubuntu-latest
