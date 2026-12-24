@@ -23,16 +23,22 @@ export interface PinLayerOptions {
   readonly onOpen: (ids: readonly string[]) => void;
   /** A draft's pin was clicked: the newest draft on that element (and every draft on it). */
   readonly onOpenDraft: (ids: readonly string[]) => void;
+  /** A restored draft's element was found, or is no longer (see {@link PinLayer.draftElement}). */
+  readonly onDraftElements: () => void;
   /** The page URL threads are filed under, as slot reports file it; `null` for a page the contract cannot name. */
   readonly pageUrl: () => string | null;
   /** Areas the bar draws (the toolbar, an open panel): a pin that would overlap one hides. */
   readonly avoid?: () => readonly DOMRect[];
 }
 
+/** What a comment recorded about its element when it was picked. */
+export type RecordedPick = Pick<Feedback, "target" | "pageUrl" | "activeVariants">;
+
 /** A draft not sent yet, on the element it was picked on. */
-export interface DraftPin {
+export interface DraftPin extends RecordedPick {
   readonly id: string;
-  readonly element: Element;
+  /** The picked element; `null` for a draft restored after a reload, whose element is found as a thread's is. */
+  readonly element: Element | null;
 }
 
 interface Pin {
@@ -115,9 +121,11 @@ export class PinLayer {
   readonly #layer = h("div", { class: "pin-layer", popover: "manual", "data-role": "pin-layer" });
   /** One pin per element: threads whose recorded selectors find the same element share it. */
   readonly #pins = new Map<Element, Pin>();
-  /** Draft pins, one per element, in their own style; they show whatever the connection, as drafts stay in the tab. */
+  /** Draft pins, one per element, in their own style; they show whatever the connection, as drafts stay in the browser. */
   readonly #draftPins = new Map<Element, Pin>();
   #drafts: readonly DraftPin[] = [];
+  /** The element each draft is on, by draft id; none for a restored draft whose element is not on the page. */
+  #draftElements = new Map<string, Element>();
   #threads: readonly Feedback[] = [];
   #active = new Map<string, string>();
   #enabled = true;
@@ -224,7 +232,7 @@ export class PinLayer {
    * Whether `element` shows what `thread` was made on: outside any slot, or in the recorded variant of every slot
    * around it (a slot nested in another one's variant needs the outer variant to match too).
    */
-  #onRecordedVariant(thread: Feedback, element: Element): boolean {
+  #onRecordedVariant(thread: RecordedPick, element: Element): boolean {
     for (let at = element.closest(`[${SLOT_ATTRIBUTE}]`); at; at = at.parentElement?.closest(`[${SLOT_ATTRIBUTE}]`) ?? null) {
       const slot = at.getAttribute(SLOT_ATTRIBUTE)!;
       const recorded = thread.activeVariants?.find((each) => each.slot === slot)?.variant;
@@ -244,6 +252,11 @@ export class PinLayer {
   updateDrafts(drafts: readonly DraftPin[]): void {
     this.#drafts = drafts;
     this.#rebuild();
+  }
+
+  /** The element the draft `id` is on, or `null` when it was restored and its element is not on this page. */
+  draftElement(id: string): Element | null {
+    return this.#draftElements.get(id) ?? null;
   }
 
   /** The draft pins shown now, for tests. */
@@ -272,18 +285,30 @@ export class PinLayer {
       }
     }
     const drafts = new Map<Element, string[]>();
-    if (this.#attached) {
-      // Newest first, like a thread pin's ids.
-      for (const draft of [...this.#drafts].reverse()) {
-        if (!draft.element.isConnected || this.#options.host.contains(draft.element)) continue;
-        const ids = drafts.get(draft.element);
-        if (ids) ids.push(draft.id);
-        else drafts.set(draft.element, [draft.id]);
-      }
+    const before = this.#draftElements;
+    this.#draftElements = new Map();
+    // Newest first, like a thread pin's ids.
+    for (const draft of [...this.#drafts].reverse()) {
+      const { id } = draft;
+      const element = draft.element ?? this.#findRecorded(draft, page);
+      if (!element) continue;
+      this.#draftElements.set(id, element);
+      if (!this.#attached || !element.isConnected || this.#options.host.contains(element)) continue;
+      const ids = drafts.get(element);
+      if (ids) ids.push(id);
+      else drafts.set(element, [id]);
     }
     this.#sync(this.#pins, groups, "thread");
     this.#sync(this.#draftPins, drafts, "draft");
     this.#place();
+    if (this.#drafts.some(({ id }) => before.has(id) !== this.#draftElements.has(id))) this.#options.onDraftElements();
+  }
+
+  /** The element a pick was recorded on, when `page` is its page and shows the variant it was made on. */
+  #findRecorded(pick: RecordedPick, page: string | null): Element | null {
+    if (!pick.target || pick.pageUrl !== page) return null;
+    const element = this.#find(pick.target.selector);
+    return element && this.#onRecordedVariant(pick, element) ? element : null;
   }
 
   /** Makes `pins` match `groups`: one pin per element with its ids, created, updated or removed as needed. */
