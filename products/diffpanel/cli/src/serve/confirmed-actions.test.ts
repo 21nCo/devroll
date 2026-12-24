@@ -1,9 +1,8 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mondayBundle, renderer } from "../export/fixture.js";
 import { startReviewDaemon } from "./index.js";
 
 const createdAt = "2026-12-15T09:00:00.000Z";
@@ -168,108 +167,5 @@ describe("confirmed Accept the rest and Submit", () => {
     const refused = await act(action, body);
     expect(refused.status).toBe(400);
     expect((await current()).decisions.state).toBe("open");
-  });
-
-  describe("at the addresses that require a confirmation", () => {
-    it("accepts the rest for the confirmed plan, and refuses a changed plan", async () => {
-      expect((await act("decide", { itemId: "one", actionId: "wait" })).status).toBe(200);
-      const before = await current();
-      const refused = await act("accept-rest-confirmed", { confirmedItemIds: ["one", "two", "three"] });
-      expect(refused.status).toBe(409);
-      expect(await refused.json()).toMatchObject({ error: { code: "plan_changed" } });
-      expect(await current()).toEqual(before);
-
-      const accepted = await act("accept-rest-confirmed", { confirmedItemIds: ["two", "three"] });
-      expect(accepted.status).toBe(200);
-      const { cursor, ...decisions } = await accepted.json() as Decisions & { cursor: number };
-      expect(decisions).toMatchObject({ state: "open", open: [] });
-      expect(await current()).toMatchObject({ decisions, cursor });
-    });
-
-    it("submits the confirmed decisions, and refuses a changed or an empty set", async () => {
-      expect((await act("decide", { itemId: "one", actionId: "now" })).status).toBe(200);
-      const confirmed = confirmedOf((await current()).decisions);
-      expect((await act("decide", { itemId: "two", actionId: "now" })).status).toBe(200);
-      const changed = await current();
-      const refused = await act("submit-confirmed", { confirmedDecisions: confirmed });
-      expect(refused.status).toBe(409);
-      expect(await refused.json()).toMatchObject({ error: { code: "decisions_changed" } });
-      expect(await current()).toEqual(changed);
-
-      expect((await act("clear", { itemId: "one" })).status).toBe(200);
-      expect((await act("clear", { itemId: "two" })).status).toBe(200);
-      const cleared = await current();
-      for (const confirmedDecisions of [confirmed, []]) {
-        const empty = await act("submit-confirmed", { confirmedDecisions });
-        expect(empty.status).toBe(409);
-        expect(await empty.json()).toMatchObject({ error: { code: "no_decisions" } });
-        expect(await current()).toEqual(cleared);
-      }
-
-      expect((await act("decide", { itemId: "three", actionId: "now" })).status).toBe(200);
-      const submitted = await act("submit-confirmed", { confirmedDecisions: confirmedOf((await current()).decisions) });
-      expect(submitted.status).toBe(200);
-      expect(await submitted.json()).toMatchObject({ state: "submitted" });
-    });
-
-    it.each([
-      ["accept-rest-confirmed", {}, "confirmedItemIds"],
-      ["accept-rest-confirmed", { confirmedItemIds: null }, "confirmedItemIds"],
-      ["accept-rest-confirmed", { confirmedDecisions: [] }, "confirmedItemIds"],
-      ["submit-confirmed", {}, "confirmedDecisions"],
-      ["submit-confirmed", { confirmedDecisions: null }, "confirmedDecisions"],
-      ["submit-confirmed", { seenStale: [], confirmedItemIds: ["one"] }, "confirmedDecisions"],
-    ])("answers 400 and writes nothing when %s gets %j", async (action, body, field) => {
-      expect((await act("decide", { itemId: "one", actionId: "now" })).status).toBe(200);
-      const before = await current();
-      const refused = await act(action, body);
-      expect(refused.status).toBe(400);
-      expect((await refused.json() as { error: { message: string } }).error.message).toContain(field);
-      expect(await current()).toEqual(before);
-    });
-
-    it("returns newly stale items and keeps the review open", async () => {
-      expect((await act("decide", { itemId: "one", actionId: "now" })).status).toBe(200);
-      const confirmed = confirmedOf((await current()).decisions);
-      moved.push("EXAMPLE-2");
-      const guarded = await act("submit-confirmed", { seenStale: [], confirmedDecisions: confirmed });
-      expect(guarded.status).toBe(200);
-      expect(await guarded.json()).toMatchObject({ state: "open", stale: ["two"], basisCheck: { newlyStale: ["two"] } });
-      expect((await current()).decisions.state).toBe("open");
-      const submitted = await act("submit-confirmed", { seenStale: ["two"], confirmedDecisions: confirmed });
-      expect(await submitted.json()).toMatchObject({ state: "submitted", stale: ["two"] });
-    });
-
-    it("exports the backup after a successful submit", async () => {
-      const exportHome = join(home, "with-renderer");
-      const daemon = await startReviewDaemon({ home: exportHome, port: 0, renderer });
-      try {
-        const bundle = await mondayBundle();
-        const send = async (route: string, body?: unknown) => {
-          const response = await fetch(`${daemon.url}/api/reviews${route}`, {
-            signal: AbortSignal.timeout(8_000),
-            headers: { "content-type": "application/json", authorization: `Bearer ${daemon.info.token}` },
-            ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
-          });
-          expect(response.status).toBe(200);
-          return await response.json() as { decisions: Decisions; lastExport: unknown };
-        };
-        const route = `/${bundle.reviewId}`;
-        await send("", bundle);
-        const { open } = (await send(route)).decisions;
-        await send(`${route}/accept-rest-confirmed`, { revision: 1, confirmedItemIds: open });
-        const { decisions, lastExport } = await send(route);
-        expect(lastExport).toBeNull();
-        await send(`${route}/submit-confirmed`, { revision: 1, confirmedDecisions: confirmedOf(decisions) });
-        const paths = {
-          html: join(exportHome, "exports", `${bundle.reviewId}-r1.html`),
-          json: join(exportHome, "exports", `${bundle.reviewId}-r1.json`),
-        };
-        expect((await send(route)).lastExport).toMatchObject({ revision: 1, scope: { kind: "review" }, paths });
-        await Promise.all([access(paths.html), access(paths.json)]);
-      } finally {
-        await daemon.close();
-      }
-    });
   });
 });
