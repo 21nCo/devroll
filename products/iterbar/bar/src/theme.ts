@@ -238,6 +238,11 @@ export const BAR_CSS = String.raw`
 .update-notice { min-width: 0; max-width: 440px; min-height: 30px; margin: 0 2px; padding: 5px 12px; border-radius: 15px; background: var(--ib-accent-soft); color: var(--ib-fg); overflow-wrap: anywhere; }
 .toolbar:has(> .update-notice) { align-items: flex-start; }
 .toolbar:has(> .update-notice) > .divider { margin-block: 6px; }
+/* Expanded, the notice is a row of its own above the controls, as wide as they are. It asks for no width itself (a
+   percentage counts as nothing towards the toolbar's own width, and the negative margin takes back the padding, the
+   other margin and the gap), so with a notice the toolbar is as wide, and keeps its labels, as without one. */
+.dock[data-awake] .update-notice { order: 1; width: 0; min-width: calc(100% - 4px); max-width: none; margin-inline: 2px -28px; }
+.dock[data-awake][data-align="end"] .update-notice { margin-inline: -28px 2px; }
 
 /* Between the icon-only tools and the labelled ones. */
 .divider { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--ib-border); }
