@@ -1,0 +1,170 @@
+{
+  "since": "2026-12-26",
+  "notReports": [
+    "Pulse canary",
+    "Loop weekly review collect (Mon 05:30)",
+    "backlog-disposition",
+    "bot-memory-hygiene",
+    "cx-community-radar",
+    "loop-trace-archive"
+  ],
+  "routines": {
+    "daily-wrap-up": {
+      "title": "Daily wrap-up",
+      "period": "day",
+      "icon": "report",
+      "automations": [
+        "Daily 5 AM wrap-up"
+      ]
+    },
+    "daily-wrap-up-peer": {
+      "title": "Daily wrap-up, second Mac",
+      "period": "day",
+      "icon": "report",
+      "automations": [
+        "Daily 5 AM wrap-up"
+      ],
+      "otherMac": true
+    },
+    "pulse-daily": {
+      "title": "Pulse daily",
+      "period": "day",
+      "icon": "pulse",
+      "automations": [
+        "Pulse daily"
+      ]
+    },
+    "pulse-weekly": {
+      "title": "Pulse weekly",
+      "period": "monday",
+      "icon": "pulse",
+      "automations": [
+        "Pulse weekly"
+      ]
+    },
+    "weekly-roast": {
+      "title": "Weekly roast",
+      "period": "saturday",
+      "icon": "report",
+      "automations": [
+        "Weekly roast",
+        "Wait: Weekly roast quota fallback"
+      ]
+    },
+    "weekly-ai-and-product-review": {
+      "title": "Weekly AI & Product Review",
+      "period": "sunday",
+      "icon": "report",
+      "automations": [
+        "Weekly AI & Product Review"
+      ]
+    },
+    "orca-routine-drift": {
+      "title": "Weekly Orca routine drift",
+      "period": "monday",
+      "icon": "drift",
+      "automations": [
+        "Weekly Orca routine drift"
+      ]
+    },
+    "loop-weekly-review": {
+      "title": "Loop weekly review",
+      "period": "monday",
+      "icon": "loop",
+      "automations": [
+        "Weekly loop review (Mon 06:30)"
+      ]
+    },
+    "weekly-worker-review": {
+      "title": "Weekly worker review",
+      "period": "monday",
+      "icon": "robot",
+      "automations": [
+        "Weekly worker review (Mon 07:00)"
+      ]
+    },
+    "ci-health": {
+      "title": "CI health",
+      "period": "monday",
+      "icon": "ci",
+      "automations": [
+        "CI health weekly (Mon)"
+      ]
+    },
+    "dead-code-sweep": {
+      "title": "Dead-code sweep",
+      "period": "monday",
+      "icon": "diff",
+      "automations": [
+        "Dead-code sweep (Mon 09:00)"
+      ]
+    },
+    "mcp-release-watch": {
+      "title": "MCP release watch",
+      "period": "monday",
+      "icon": "report",
+      "automations": [
+        "MCP release watch (weekly, Mon 09:30)"
+      ]
+    },
+    "owner-decisions-review": {
+      "title": "Owner decisions and lost asks",
+      "period": "monday",
+      "icon": "users",
+      "automations": [
+        "Owner decisions and lost asks weekly review"
+      ]
+    },
+    "aikido-weekly": {
+      "title": "Weekly Aikido security check",
+      "period": "monday",
+      "icon": "report",
+      "automations": [
+        "Weekly Aikido security check"
+      ]
+    },
+    "cx-weekly-review": {
+      "title": "Weekly Cx review",
+      "period": "monday",
+      "icon": "users",
+      "automations": [
+        "Weekly Cx review (Mon)"
+      ]
+    },
+    "architecture-review": {
+      "title": "Monthly architecture review",
+      "period": "month",
+      "icon": "report",
+      "automations": [
+        "Architecture review monthly (1st, 10:00)"
+      ]
+    },
+    "cross-project-extraction": {
+      "title": "Cross-project extraction",
+      "period": "monday",
+      "icon": "merge",
+      "automations": [
+        "Cross-project extraction candidates (weekly)"
+      ],
+      "reviewId": "extraction-<date>",
+      "publishedBy": "21n/cross-project-extraction scripts/diffpanel.mjs"
+    },
+    "superfunctions-nightly": {
+      "title": "Superfunctions nightly test run",
+      "period": "day",
+      "icon": "ci",
+      "automations": [
+        "Superfunctions nightly test run: report red runs (weekdays)"
+      ]
+    },
+    "benchmark-harvest": {
+      "title": "Monthly benchmark harvest",
+      "period": "month",
+      "icon": "report",
+      "automations": [
+        "Monthly benchmark harvest"
+      ],
+      "otherMac": true
+    }
+  }
+}

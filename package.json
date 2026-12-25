@@ -14,7 +14,7 @@
     "dev:vscode": "pnpm --filter diffpanel-vscode dev",
     "lint": "eslint .",
     "test": "turbo run test && pnpm test:release",
-    "test:release": "node --test scripts/*.test.mjs",
+    "test:release": "node --test scripts/*.test.mjs products/diffpanel/skills/*/scripts/*.test.mjs",
     "typecheck": "turbo run typecheck",
     "verify:packages": "node scripts/verify-package-consumer.mjs",
     "validate": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm verify:packages"

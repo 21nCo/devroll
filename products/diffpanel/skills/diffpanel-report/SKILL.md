@@ -15,6 +15,26 @@ Publishing to Diffpanel is additive. Keep the routine's current delivery (Orca i
 
 Fail open: if the Diffpanel MCP tools are missing or publishing fails (for example `daemon_unavailable`), log the error in the run log and still deliver the report the existing way so a Diffpanel error never fails the routine. Diffpanel never posts anywhere; sharing the returned local `url` alongside the routine's update is your job (following any rule that says to ask the owner before posting to a workspace).
 
+## The shared script (use this first)
+
+A report without decisions needs no hand-written request. Run the bundled script once with the finished Markdown report; it needs no Diffpanel tools in the harness:
+
+```bash
+D=$(mktemp -d -t diffpanel-report) && python3 -I ~/.hermes/scripts/skillplane_fetch.py diffpanel-report "$D/skill" --workspace 21n >/dev/null \
+  && node "$D/skill/scripts/publish-report.mjs" --routine <slug> --file <report.md> [--link <archive URL>] [--status success|partial|failed]; rm -rf "$D"
+```
+
+- `--routine` is the series, from `references/routines.json` (title, period, and the scheduled jobs it belongs to). A new report routine gets a row there first.
+- `--item <n>` instead of `--file` publishes the text on the bot's own Orca item. `--date YYYY-MM-DD` names the period when it is not the one the run date falls in. `--dry-run <out.json>` writes the request and publishes nothing.
+- The script turns the Markdown into sections, lists and sortable tables, leaves out excluded subjects, blanks secret-like values, publishes the review `<slug>-<date>`, reads it back and compares it. The same report again changes nothing; a corrected one becomes the next revision. It publishes only on the coordinator host, where the owner reads Diffpanel.
+- It prints one JSON line and always exits 0 (2 for wrong arguments). Put its `message` in the run log (`--checkpoint`, or the output summary). A skip or failure never changes the routine's status or its normal delivery, and is not retried by hand: a lost answer may have been stored.
+- `references/routines.json` is the one list of report routines. Pulse daily reads it through `--pages <days>` and reports a routine that ran without a page as DEGRADED, and also a daily or slower skill routine that is neither a series there nor under `notReports`. `otherMac` marks a series whose job runs on the paired Mac; pages are expected from `since` on.
+- The period's Monday bundle (section 3) is not used by the script: every report stands in its own series.
+
+Host settings, optional: `~/.config/diffpanel-report/config.json` with `exclude` (extra patterns to leave out) and `command` (how to run Diffpanel). Every run is also written to `~/.local/state/diffpanel-report/published.jsonl`. Tests: `node --test scripts/publish-report.test.mjs`.
+
+Follow the sections below only when a report asks the owner for a decision or needs charts.
+
 ## Prerequisites
 
 The Diffpanel MCP server must be connected (`diffpanel mcp`). Publishing a routine report uses `publish_review`, `list_reviews` and `get_decisions` (plus the decision tools from `diffpanel-review` when the report includes decision asks).
