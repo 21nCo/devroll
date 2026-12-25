@@ -1,12 +1,23 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "./index.js";
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// Solid-colour RGB PNGs, each named by its stored width and height.
+const PNG_6X2 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAYAAAACCAIAAAD0PzoJAAAAEElEQVR4nGMQ0bBBQwyYQgBpJgWhzEr7wwAAAABJRU5ErkJggg==",
+  "base64",
+);
+const PNG_4X5 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAFCAIAAADtz9qMAAAAEElEQVR4nGM4oWEDRwxkcAAFFhdxSd+qYgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const PNG_4X6 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAGCAIAAABrW6giAAAAEElEQVR4nGO4oyECRwyUcgATChpB5ovkXwAAAABJRU5ErkJggg==",
+  "base64",
+);
 // A synthetic 8x4 baseline JPEG filled with a solid blue colour.
 const BASELINE_JPEG_8X4 = Buffer.from(
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0o" +
@@ -19,29 +30,6 @@ const BASELINE_JPEG_8X4 = Buffer.from(
   "9vf4+fr/2gAMAwEAAhEDEQA/AOcr9NPz0//Z",
   "base64",
 );
-
-function pngChunk(name: string, data: Buffer): Buffer {
-  const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
-  const head = Buffer.alloc(4);
-  head.writeUInt32BE(data.length, 0);
-  const tail = Buffer.alloc(4);
-  tail.writeUInt32BE(crc32(body), 0);
-  return Buffer.concat([head, body, tail]);
-}
-
-function solidPng(width: number, height: number, rgb: readonly [number, number, number]): Buffer {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr.set([8, 2, 0, 0, 0], 8);
-  const stride = 1 + width * 3;
-  const raw = Buffer.alloc(height * stride);
-  for (let y = 0; y < height; y += 1) {
-    const row = y * stride;
-    for (let x = 0; x < width; x += 1) raw.set(rgb, row + 1 + x * 3);
-  }
-  return Buffer.concat([PNG_SIGNATURE, pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
-}
 
 /** Inserts an EXIF APP1 segment with Orientation=6 (90° CW) and 144 dpi X/Y resolution right after SOI. */
 function withExifOrientationAndResolution(jpeg: Buffer, orientation: number, dpi: number): Buffer {
@@ -107,8 +95,8 @@ describe("library diff stored image sizes", () => {
   };
 
   it("returns each image's stored size alongside the canvas size for a pair of different sizes", async () => {
-    const wide = (await store.addBytes(solidPng(6, 2, [20, 40, 60]))).asset;
-    const tall = (await store.addBytes(solidPng(4, 5, [200, 40, 60]))).asset;
+    const wide = (await store.addBytes(PNG_6X2)).asset;
+    const tall = (await store.addBytes(PNG_4X5)).asset;
 
     const first = await diffJson(wide.ref, tall.ref);
     // On the 6x5 canvas, the 2x3 bottom-right corner lies outside both images, so 24 of 30 pixels differ.
@@ -147,7 +135,7 @@ describe("library diff stored image sizes", () => {
     expect(jpegWithExif.includes(Buffer.from("Exif\0\0", "latin1"))).toBe(true);
 
     const exifAsset = (await store.addBytes(jpegWithExif)).asset;
-    const pngAsset = (await store.addBytes(solidPng(4, 6, [220, 40, 20]))).asset;
+    const pngAsset = (await store.addBytes(PNG_4X6)).asset;
     expect({ width: exifAsset.width, height: exifAsset.height }).toEqual({ width: 8, height: 4 });
 
     expect(await diffJson(exifAsset.ref, pngAsset.ref)).toMatchObject({
