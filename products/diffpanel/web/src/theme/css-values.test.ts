@@ -151,6 +151,38 @@ describe("CSS values read as a browser reads them", () => {
     expect(topLevelRules('/* x */:root/* x */[data-theme/**/=/**/"dark"]/**/ {}')).toEqual([{ selector: dark, body: "" }]);
   });
 
+  it("does not join a selector's word to a bracket or a hash across a comment", () => {
+    for (const [split, joined] of [[":is/**/(.badge)", ":is(.badge)"], ["#/**/badge", "#badge"], [String.raw`.\,/**/a`, String.raw`.\,a`]] as const) {
+      const rules = topLevelRules(`${split} { --dp-a: blue !important } ${joined} { --dp-a: green }`);
+      expect(declarations(joined, rules), split).toEqual({ "--dp-a": "green" });
+    }
+  });
+
+  it("keeps a Unicode space at the edge of a selector, which CSS reads as part of it", () => {
+    for (const space of ["\u1680", "\u00a0", "\ufeff", "\v"]) {
+      const css = `${space}:root { --dp-a: blue !important } :root${space} { --dp-a: red !important } \t\r\n\f:root\f { --dp-a: green }`;
+      expect(declarations(":root", topLevelRules(css)), JSON.stringify(space)).toEqual({ "--dp-a": "green" });
+    }
+  });
+
+  it("reads only a function named url as an unquoted URL", () => {
+    for (const name of ["myurl", "my-url", "éurl", "1url", "#url", String.raw`\6d url`]) {
+      expect(() => parseDeclarations(`--dp-a: ${name}(a/**/b)`), name).toThrow("Cannot read the declaration");
+    }
+    expect(parseDeclarations("--dp-a: url(a/**/b); --dp-b: x,url(a;b)")).toEqual({ "--dp-a": "url(a/**/b)", "--dp-b": "x,url(a;b)" });
+  });
+
+  it("refuses a string with no end on its line instead of hiding the rules after it", () => {
+    for (const quote of ['"', "'"]) {
+      for (const end of ["\n", "\r\n", "\f"]) {
+        const css = `.other { font-family: ${quote}broken${end}} :root { --dp-a: red } /* ${quote} */`;
+        expect(() => topLevelRules(css), JSON.stringify(css)).toThrow("Cannot read the unclosed string");
+        const continued = `.other { font-family: ${quote}a\\${end}b${quote} } :root { --dp-a: red }`;
+        expect(declarations(":root", topLevelRules(continued)), JSON.stringify(continued)).toEqual({ "--dp-a": "red" });
+      }
+    }
+  });
+
   it("ignores what a comment in a stylesheet holds", () => {
     const css = "/* { ; */ :root /* } */ { /* --dp-a: 0; } */ --dp-a: 1 /* !important */; --dp-a: 2 }";
     expect(declarations(":root", topLevelRules(css))).toEqual({ "--dp-a": "2" });
