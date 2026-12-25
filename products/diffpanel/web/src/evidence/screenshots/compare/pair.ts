@@ -1,3 +1,4 @@
+import { plural } from "../../../submit/model";
 import type { Evidence } from "../../model";
 
 // Pure helpers behind the compare modes: each mode draws one before/after pair and its stored diff, and keeps no state.
@@ -83,8 +84,7 @@ export function isChanged(diff: PairDiff, threshold: ScreenshotsEvidence["thresh
 /** "3.2% of pixels changed · 2 areas", or "No visible change" under the threshold. */
 export function compareSummary(diff: PairDiff, threshold?: ScreenshotsEvidence["threshold"]): string {
   if (!isChanged(diff, threshold)) return "No visible change";
-  const count = diff.areas.length;
-  return `${percentText(changedPercent(diff))} of pixels changed · ${count} ${count === 1 ? "area" : "areas"}`;
+  return `${percentText(changedPercent(diff))} of pixels changed · ${plural(diff.areas.length, "area")}`;
 }
 
 /** One SVG path with a box around each changed area, so a pair with thousands of areas is still one element. */
