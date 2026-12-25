@@ -54,6 +54,8 @@ export function place(value: number, start: number, end: number): number {
 
 /**
  * The sum of `values` as written in decimals, so 0.1 + 0.2 - 0.3 is 0. A sum too large for a number is a whole bigint.
+ * A value a report computed, such as -(0.1 + 0.2), carries a rounding error in its last digits; a sum that is no more
+ * than such errors is 0 too.
  */
 export function sum(values: readonly number[]): number | bigint {
   const parts = values.map((value) => {
@@ -64,6 +66,12 @@ export function sum(values: readonly number[]): number | bigint {
   const { min: power } = extent(parts.map((part) => part.power));
   const total = parts.reduce((so, part) => so + part.digits * 10n ** BigInt(part.power - power), 0n);
   const value = Number(`${total}e${power}`);
+  // Only a fraction with many digits can carry such an error. The error is far smaller than the fraction, unless the
+  // fraction is itself what a balanced subtotal left over; plain addition then gives 0.
+  const computed = extent(values.filter((_, index) => parts[index]!.power < 0 && String(parts[index]!.digits).replace("-", "").length > 12).map(Math.abs)).max;
+  const error = values.reduce((so, part) => so + Math.abs(part) * (Number.EPSILON / 4) * values.length, 0);
+  const small = Math.abs(value) <= computed / 1000 || (computed > 0 && values.reduce((so, part) => so + part, 0) === 0);
+  if (small && Math.abs(value) <= error) return 0;
   return Number.isFinite(value) ? value : total / 10n ** BigInt(-power);
 }
 

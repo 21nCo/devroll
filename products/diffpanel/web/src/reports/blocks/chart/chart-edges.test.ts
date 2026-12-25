@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { STYLES } from "../../../export/assets";
 import { topLevelRules } from "../../../theme/tokens";
 import ReportDetail from "../../ReportDetail.svelte";
-import { barScale, chartText, stackColumns, timelineAt, type ChartBlock, type ChartOf } from "./model";
+import { barScale, chartText, stackColumns, sum, timelineAt, type ChartBlock, type ChartOf } from "./model";
 
 // Synthetic charts only: the repository is public.
 
@@ -192,6 +192,28 @@ describe("a stacked chart", () => {
     expect([total(1e15, 0.5, -1e15), total(1e-200, 2e-200), total(1.25, -0.75)]).toEqual([0.5, 3e-200, 0.5]);
     const chart = show(stacked(["W1", "W2", "W3"], [{ label: "net", values: [0.1, 0.2, -0.3] }]));
     expect(chart.querySelector(".legend")!.textContent!.trim()).toBe("net 0");
+  });
+
+  it("shows 0 when a computed offset cancels its own subtotal", () => {
+    const block = stacked(["W1"], [{ label: "a", values: [0.1] }, { label: "b", values: [0.2] }, { label: "c", values: [-(0.1 + 0.2)] }]);
+    expect(show(block).querySelector(".total")!.textContent).toBe("0");
+    expect(chartText(block)).toEqual(["W1: 0 in all (a 0.1, b 0.2, c -0.3)"]);
+    cleanup();
+    const chart = show(stacked(["W1", "W2", "W3"], [{ label: "net", values: [-(0.1 + 0.2), 0.1, 0.2] }]));
+    expect(chart.querySelector(".legend")!.textContent!.trim()).toBe("net 0");
+    const many = Array.from({ length: 100 }, (_, index) => index / 10 + 0.01);
+    expect(sum([...many, -many.reduce((so, value) => so + value, 0)])).toBe(0);
+    const offset = (...values: number[]) => sum([...values, -values.reduce((so, value) => so + value, 0)]);
+    expect([offset(1000.1, -1000), offset(0.1, 0.2, -0.3), offset(286_296.1, 0.1, 1e8, -1e8), sum([1 / 3, 1 / 3, 1 / 3, -1])]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("keeps a small total that is no rounding error", () => {
+    expect(sum([1e15, 0.25, -1e15])).toBe(0.25);
+    expect(sum([Number.MAX_SAFE_INTEGER, 1 - Number.MAX_SAFE_INTEGER])).toBe(1);
+    expect(sum([1e15, -1e15, 0.1 + 0.2])).toBe(0.1 + 0.2);
+    expect(sum([1e17, 1, -1e17])).toBe(1);
+    expect(sum([0.1, 0.2, -(0.1 + 0.2), 1e-12])).toBeCloseTo(1e-12, 15);
+    expect(sum([1e-20 / 3])).toBe(1e-20 / 3);
   });
 
   it("gives each column at least the width of its category and its total", () => {
