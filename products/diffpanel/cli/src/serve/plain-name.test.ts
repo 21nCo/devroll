@@ -573,6 +573,21 @@ describe("one live owner across the shared and separate proxy folders", () => {
     expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
   });
 
+  it("stops its own 8443 proxy and frees the name when DevFn's release fails", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    fakes.release.mockRejectedValue(new Error("routing lock busy (test)"));
+    const proxy = await startOwnProxyServing();
+    expect(await lifecycleHolder()).toMatchObject({ kind: "attach", pid: process.pid });
+
+    expect(await stopReviewDaemon(home)).toBe(true);
+    await serving;
+    expect(stderr).toContain(`could not release ${PLAIN_URL}:8443: Error: routing lock busy (test)`);
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+    expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
+  });
+
   it("ends its shared registration when its own 8443 proxy fails to start", async () => {
     vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
     fakes.ensurePlainNames.mockResolvedValue(DECLINED);

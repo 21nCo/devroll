@@ -348,19 +348,16 @@ async function attachToOwnProxy(
     return {
       ...handle,
       async release() {
-        await handle.release();
-        let stopError: unknown;
-        try {
-          await stopUnusedProxy(stateDir, env);
-        } catch (error) {
-          stopError = error;
+        // Every step runs even when an earlier one fails; the first error is the one to report.
+        const errors: unknown[] = [];
+        for (const step of [() => handle.release(), () => stopUnusedProxy(stateDir, env), () => sharedClaim.release()]) {
+          try {
+            await step();
+          } catch (error) {
+            errors.push(error);
+          }
         }
-        try {
-          await sharedClaim.release();
-        } catch (releaseError) {
-          throw stopError ?? releaseError;
-        }
-        if (stopError !== undefined) throw stopError;
+        if (errors.length > 0) throw errors[0];
       },
     };
   } catch (error) {
