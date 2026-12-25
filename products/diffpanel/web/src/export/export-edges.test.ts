@@ -131,7 +131,10 @@ describe("one report's source file", () => {
 
   it("holds the recommendation of a decided one too, beside its record", () => {
     const request = requestOf([report("main", [{ type: "decision", item: "one" }]), decision("one")]);
-    const record = { itemId: "one", actionId: "no", kind: "reject", label: "No", outcome: "Nothing." } as ReviewDecisions["decisions"][number];
+    const record: ReviewDecisions["decisions"][number] = {
+      itemId: "one", actionId: "no", kind: "reject", label: "No", outcome: "Nothing.",
+      comment: "Not now.", decidedAt: EXPORTED_AT, via: "item", basis: "current",
+    };
     const { json } = renderExport({ request, decisions: { ...undecided(), decisions: [record] }, reportId: "main", exportedAt: EXPORTED_AT });
     expect(JSON.parse(json).decisions).toMatchObject({ items: [{ id: "one", recommendedLabel: "Yes one", recommendationReason: "Reason one" }], decided: [record] });
   });
