@@ -539,6 +539,120 @@ describe("the bar's tray", () => {
     expect(evidenceShown(bar)).toBe(0);
   });
 
+  describe("a text kept as a draft of its own, before it is first stored", () => {
+    const [byEditor, byEdit] = [["typed in an open editor", typeInEditor], ["saved while its store waits", edit]] as const;
+    const editElsewhere = () => otherTab((drafts) =>
+      drafts.map((draft) => (draft.id === "save" ? { ...draft, text: "Edited elsewhere", attemptId: "attempt-theirs" } : draft)));
+    const onlyEvidence = () => otherTab((drafts) =>
+      drafts.map((draft) => (draft.id === "save" ? { ...draft, evidence: false, attemptId: "attempt-elsewhere" } : draft)));
+
+    /** A bar whose text of the draft "save" got an id of its own, as another tab edited the draft, and waits to be stored. */
+    async function keptText(write: (bar: IterbarBarElement, text: string) => void) {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      write(bar, "Kept here");
+      editElsewhere();
+      told();
+      expect(all(bar, ".draft")).toHaveLength(2);
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      return { bar, release };
+    }
+
+    const kept = () => entries().find(({ text }) => text === "Kept here");
+
+    it.each([byEditor, byEdit].flatMap(([name, write]) => [
+      [name, "its turn comes", write, removeEvidenceThenDraft, () => {}],
+      [name, "the bar is told", write, removeEvidenceThenDraft, told],
+      [name, "the page closes", write, removeEvidenceThenDraft, leavePage],
+      [name, "the bar is removed", write, removeEvidenceThenDraft, (bar: IterbarBarElement) => bar.remove()],
+      [name, "its turn comes, with the draft still stored", write, onlyEvidence, () => {}],
+    ] as const))("goes without evidence that other tabs removed from the draft: %s, and %s", async (_name, _when, write, change, settle) => {
+      const { bar, release } = await keptText(write);
+      change();
+      settle(bar);
+      await release();
+      await locks.idle();
+      expect(kept()).toMatchObject({ evidence: false });
+      expect(["attempt-save", "attempt-theirs", "attempt-elsewhere"]).not.toContain(kept()!.attemptId);
+      // Its row is the last one; the draft it was a text of goes once the bar is told.
+      expect(all(bar, ".draft").at(-1)!.querySelector("[data-role=draft-evidence-remove]")).toBeNull();
+    });
+
+    it.each([byEditor, byEdit])("keeps its evidence when the draft does: %s", async (_name, write) => {
+      const { release } = await keptText(write);
+      await release();
+      expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: true }, { text: "Kept here", evidence: true }]);
+      // Stored, it is a draft like any other: what happens to the first one is not about it any more.
+      removeEvidenceThenDraft();
+      told();
+      await locks.idle();
+      expect(entries()).toMatchObject([{ text: "Kept here", evidence: true }]);
+    });
+
+    it("still goes when its edit is cancelled after the evidence went", async () => {
+      const { bar, release } = await keptText(typeInEditor);
+      onlyEvidence();
+      told();
+      click(bar, "[data-role=draft-cancel]");
+      await release();
+      expect(texts(bar)).toEqual(["Edited elsewhere"]);
+      expect(entries()).toMatchObject([{ text: "Edited elsewhere", evidence: false }]);
+    });
+
+    it("goes without evidence when there was no room for it as the page closed", async () => {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      edit(bar, "Kept here");
+      editElsewhere();
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Fake full storage", "QuotaExceededError");
+      });
+      leavePage();
+      full.mockRestore();
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      removeEvidenceThenDraft();
+      leavePage();
+      expect(kept()).toMatchObject({ evidence: false });
+      await release();
+    });
+
+    it.each([
+      ["before the check", false],
+      ["between two reads right before the post", true],
+    ])("is sent without evidence that other tabs removed from the draft %s", async (_name, between) => {
+      const { bar, release } = await keptText(edit);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        // Only the kept text is left to send.
+        click(bar, "[data-role=drafts-send]");
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(post()).not.toHaveBeenCalled();
+        if (between) duringNextRead(removeEvidenceThenDraft);
+        else removeEvidenceThenDraft();
+        await vi.advanceTimersByTimeAsync(10_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(posts).toContain("Kept here"));
+      const [draft, , file] = post().mock.calls.find(([{ text }]) => text === "Kept here")!;
+      expect(draft).toMatchObject({ evidenceWindow: null });
+      expect(file).toBeNull();
+      await release();
+    });
+  });
+
+  /** Runs `change`, by other tabs, right after the next read of the storage. */
+  function duringNextRead(change: () => void): void {
+    const get = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(function (this: Storage, key) {
+      const before = get.call(this, key);
+      change();
+      return before;
+    });
+  }
+
   it("keeps evidence off an edit that gets an id of its own as the page closes, when the project it is leaving lost the draft", async () => {
     seed(stored("save", { evidence: true }));
     const bar = await mounted(true);
@@ -602,6 +716,29 @@ describe("the bar's tray", () => {
       expect(entries()).toMatchObject([{ text: "Edited here", evidence: false }]);
       expect(["attempt-save", "attempt-elsewhere"]).not.toContain(entries()[0]!.attemptId);
       expect(evidenceShown(bar)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the evidence of a draft that is too old after this tab's own saves", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS + 1000);
+      add(bar, "lead", "Added here");
+      await locks.idle();
+      told();
+      await locks.idle();
+      expect(evidenceShown(bar)).toBe(2);
+      edit(bar, "Edited here");
+      await locks.idle();
+      // The edit starts its seven days again.
+      expect(new DraftStore(PROJECT).load(9)).toMatchObject([{ text: "Added here" }, { text: "Edited here", evidence: true }]);
+      click(bar, "[data-role=draft-remove]");
+      await locks.idle();
+      expect(storedTexts()).toEqual(["Added here"]);
     } finally {
       vi.useRealTimers();
     }

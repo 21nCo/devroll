@@ -195,9 +195,9 @@ export class DraftStore {
    * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does one that is
    * only too old to be restored again, and the whole tray when nothing can be read (the page's storage was cleared).
    * One that stays goes without evidence when its stored version does, or is no longer stored: see `withoutEvidence`. All
-   * of it is told from one read of the list, so Send all can rely on it right before a post.
+   * of it is told from one read of the list, so Send all can rely on it right before a post. For `sources`, see there too.
    */
-  sync(drafts: readonly StoredDraft[]): StoredDraft[] {
+  sync(drafts: readonly StoredDraft[], sources: ReadonlyMap<string, string> = new Map()): StoredDraft[] {
     const stored = readEntries(this.#key, true);
     if (stored === null) return [...drafts];
     const current = new Map(stored.map((entry) => [entry.draft.id, entry]));
@@ -205,8 +205,11 @@ export class DraftStore {
     return drafts.flatMap((draft) => {
       const known = this.#known.get(draft.id);
       const entry = current.get(draft.id);
-      // Neither stored nor known: no other tab has seen it.
-      if (!known) return [entry ? withoutRemovedEvidence(draft, entry.draft) : draft];
+      if (!known) {
+        if (entry) return [withoutRemovedEvidence(draft, entry.draft)];
+        // Neither stored nor known: no other tab has seen it.
+        return [this.#sourceLostEvidence(sources.get(draft.id), current) ? evidenceOff(draft) : draft];
+      }
       const edited = draft.text !== known.text;
       if (!entry) return edited || isAged(known.createdAt, now) ? [evidenceOff(draft)] : [];
       // Its text was changed here, and is not stored yet; or only its evidence was removed here, which holds for the text
@@ -238,19 +241,28 @@ export class DraftStore {
    * would come back with a text of this tab that is stored only once that tab's version is gone. A draft stored without
    * it is returned as stored, even when it is too old to be restored again. One changed here that is no longer in the
    * stored list at all is a new attempt: another tab may have taken the evidence off before removing or sending it, which
-   * can no longer be told.
+   * can no longer be told. A text kept under an id of its own, not stored yet, goes by the draft it was a text of: its id
+   * is in `sources`, by the kept text's.
    */
-  withoutEvidence(drafts: readonly StoredDraft[]): StoredDraft[] {
+  withoutEvidence(drafts: readonly StoredDraft[], sources: ReadonlyMap<string, string> = new Map()): StoredDraft[] {
     const attached = drafts.filter(({ evidence }) => evidence);
     const stored = attached.length === 0 ? null : readEntries(this.#key, true);
     if (stored === null) return [];
-    const current = new Map(stored.map((entry) => [entry.draft.id, entry.draft]));
+    const current = new Map(stored.map((entry) => [entry.draft.id, entry]));
     return attached.flatMap((draft) => {
-      const theirs = current.get(draft.id);
+      const theirs = current.get(draft.id)?.draft;
       if (theirs) return theirs.evidence ? [] : [theirs];
       const known = this.#known.get(draft.id);
-      return known && known.text !== draft.text ? [evidenceOff(draft)] : [];
+      const lost = known ? known.text !== draft.text : this.#sourceLostEvidence(sources.get(draft.id), current);
+      return lost ? [evidenceOff(draft)] : [];
     });
+  }
+
+  /** Whether the draft `source` is stored in `current` without evidence, or was stored here and no longer is. */
+  #sourceLostEvidence(source: string | undefined, current: ReadonlyMap<string, Entry>): boolean {
+    if (source === undefined) return false;
+    const entry = current.get(source);
+    return entry ? !entry.draft.evidence : this.#known.has(source);
   }
 
   /** Whether another tab stored a text in `entry` that this tab, which holds it as `draft`, has not seen. */
@@ -271,18 +283,22 @@ export class DraftStore {
    * Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. A text another tab stored that
    * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle, and evidence another tab removed
    * stays removed. So does evidence removed here, from the drafts in `withdrawn`, by id: one of them may have left the tray
-   * since, and stay stored for another tab's text. Whether all of `drafts` was stored.
+   * since, and stay stored for another tab's text. An unchanged draft that is too old to be restored stays stored too, or
+   * this tab would take its own save for a removal by another. Whether all of `drafts` was stored.
    */
   save(drafts: readonly StoredDraft[], withdrawn: ReadonlySet<string> = new Set()): boolean {
-    const stored = readEntries(this.#key);
-    if (stored === null && drafts.length === 0) return true;
+    const now = Date.now();
     const tray = new Map(drafts.map((draft) => [draft.id, draft]));
     const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
+    const stored = readEntries(this.#key, true)?.filter(({ draft: { id }, createdAt }) => {
+      const draft = tray.get(id);
+      return !isAged(createdAt, now) || (draft !== undefined && !changed(draft));
+    }) ?? null;
+    if (stored === null && drafts.length === 0) return true;
     // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
     const kept = (stored ?? []).filter(({ draft: { id, text } }) => tray.has(id) || this.#known.get(id)?.text !== text);
     const left = (entry: Entry) => (withdrawn.has(entry.draft.id) ? { ...entry, draft: evidenceOff(entry.draft) } : entry);
     const keptIds = new Set(kept.map(({ draft }) => draft.id));
-    const now = Date.now();
     const overtaken = new Set<string>();
     const next = [
       ...kept.map((entry) => {
