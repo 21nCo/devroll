@@ -17,11 +17,11 @@
   <div class="sides">
     <figure>
       <figcaption class="xs muted">Before</figcaption>
-      <CompareFrame src={pair.before} alt="{pair.label}, before" diff={pair.diff} {boxes} />
+      <CompareFrame image={pair.before} alt="{pair.label}, before" diff={pair.diff} {boxes} />
     </figure>
     <figure>
       <figcaption class="xs muted">After</figcaption>
-      <CompareFrame src={pair.after} alt="{pair.label}, after" diff={pair.diff} {boxes} />
+      <CompareFrame image={pair.after} alt="{pair.label}, after" diff={pair.diff} {boxes} />
     </figure>
   </div>
 </div>

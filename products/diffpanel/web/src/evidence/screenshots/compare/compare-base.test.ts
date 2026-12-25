@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import Changes from "./Changes.svelte";
 import frameSource from "./CompareFrame.svelte?raw";
 import { areaBoxes, compareSummary, isChanged, libraryPair, type PairDiff } from "./pair";
@@ -20,16 +20,14 @@ const diff = (extra: Partial<PairDiff> = {}): PairDiff => ({
 });
 /** 4 of 20,000 pixels is 0.02%, under the default threshold of 0.05%. */
 const SLIGHT = { changedPixels: 4, areas: [{ x: 1, y: 2, width: 2, height: 2 }] };
-const pair = (extra?: Partial<PairDiff>) => libraryPair("Sample page", BEFORE, AFTER, diff(extra));
+const pair = (extra?: Partial<PairDiff>, before = { width: 200, height: 100 }) =>
+  libraryPair("Sample page", { ref: BEFORE, ...before }, { ref: AFTER, width: 200, height: 100 }, diff(extra));
 
 const summary = (container: HTMLElement) => container.querySelector("[data-compare-summary]")!.textContent;
 const boxes = (container: HTMLElement) => [...container.querySelectorAll("[data-boxes] path")].map((path) => path.getAttribute("d"));
 const mark = () => screen.getByRole<HTMLButtonElement>("button", { name: "Mark changes" });
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+afterEach(cleanup);
 
 describe("compare summary", () => {
   it("states the share of changed pixels and the number of areas", () => {
@@ -84,61 +82,29 @@ describe("Side by side", () => {
     expect(boxes(container)).toEqual([]);
   });
 
-  it("keeps an image narrower than the canvas at its own share, so the boxes stay on its pixels", async () => {
-    render(SideBySide, { pair: pair() });
-    const before = screen.getByRole<HTMLImageElement>("img", { name: "Sample page, before" });
-    Object.defineProperty(before, "naturalWidth", { value: 150 });
-    await fireEvent.load(before);
+  it("keeps an image smaller than the canvas at its own share and shape, so the boxes stay on its pixels", () => {
+    render(SideBySide, { pair: pair({}, { width: 150, height: 60 }) });
+    const before = screen.getByRole("img", { name: "Sample page, before" });
     expect(before.style.width).toBe("75%");
-    expect(screen.getByRole("img", { name: "Sample page, after" }).style.width).toBe("100%");
+    expect(before.style.aspectRatio).toBe("150 / 60");
+    const after = screen.getByRole("img", { name: "Sample page, after" });
+    expect(after.style.width).toBe("100%");
+    expect(after.style.aspectRatio).toBe("200 / 100");
   });
 
-  it("draws an image as its file stores it, also when the browser reports its size turned", async () => {
-    // jsdom applies no EXIF orientation, so the rule is read from the source and the sizes Chromium reports are set.
+  it("draws an image as its file stores it, whatever size the browser reports", async () => {
+    // jsdom applies no EXIF tags, so the orientation rule is read from the source and the reported sizes are set.
     expect(frameSource).toMatch(/\.shot \{[^}]*image-orientation: none;/);
-    render(SideBySide, { pair: pair() });
-    const load = async (name: string, natural: [number, number], drawn: [number, number]) => {
-      const image = screen.getByRole<HTMLImageElement>("img", { name });
-      Object.defineProperty(image, "naturalWidth", { value: natural[0], configurable: true });
-      Object.defineProperty(image, "naturalHeight", { value: natural[1], configurable: true });
-      image.getBoundingClientRect = () => ({ width: drawn[0], height: drawn[1] }) as DOMRect;
-      await fireEvent.load(image);
-      return image.style.width;
-    };
-    // Both files store 150 x 100 pixels; only the first one's reported size has the sides swapped.
-    expect(await load("Sample page, before", [100, 150], [300, 200])).toBe("75%");
-    expect(await load("Sample page, after", [150, 100], [300, 200])).toBe("75%");
-    // A nearly square image, stored as 101 x 100: drawn with sides that round to the same number, then with equal sides.
-    expect(await load("Sample page, before", [101, 100], [30, 29.7])).toBe("50.5%");
-    expect(await load("Sample page, before", [100, 101], [30, 29.7])).toBe("50.5%");
-    expect(await load("Sample page, after", [101, 100], [30, 30])).toBe("50.5%");
-  });
-
-  it("takes the size from the decoded pixels when an EXIF resolution scales the natural size", async () => {
-    // Chromium reports 75 x 50 for a file of 150 x 100 pixels tagged with 144 dpi, and 50 x 75 when it is also turned.
-    let stored: { width: number; height: number } | undefined;
-    const close = vi.fn();
-    vi.stubGlobal("VideoFrame", class {
-      visibleRect = stored;
-      close = close;
-      constructor() { if (!stored) throw new Error("no pixels"); }
-    });
-    render(SideBySide, { pair: pair() });
+    render(SideBySide, { pair: pair({}, { width: 150, height: 100 }) });
     const image = screen.getByRole<HTMLImageElement>("img", { name: "Sample page, before" });
-    image.getBoundingClientRect = () => ({ width: 300, height: 200 }) as DOMRect;
-    const load = async (width: number, height: number) => {
+    // Turned by an orientation, scaled by a resolution, both, and scaled on one side only.
+    for (const [width, height] of [[100, 150], [75, 50], [50, 75], [75, 100]]) {
       Object.defineProperty(image, "naturalWidth", { value: width, configurable: true });
       Object.defineProperty(image, "naturalHeight", { value: height, configurable: true });
       await fireEvent.load(image);
-      return image.style.width;
-    };
-    stored = { width: 150, height: 100 };
-    expect(await load(75, 50)).toBe("75%");
-    expect(await load(50, 75)).toBe("75%");
-    expect(close).toHaveBeenCalledTimes(2);
-    // An image without readable pixels keeps its natural size, not the size of the one before it.
-    stored = undefined;
-    expect(await load(120, 80)).toBe("60%");
+      expect(image.style.width).toBe("75%");
+      expect(image.style.aspectRatio).toBe("150 / 100");
+    }
   });
 
   it("marks nothing under the threshold, and follows a block's own threshold", async () => {

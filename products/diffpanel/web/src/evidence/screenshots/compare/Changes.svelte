@@ -10,7 +10,7 @@
 <div class="compare" data-compare="diff">
   <CompareBar diff={pair.diff} {threshold} />
   <CompareFrame
-    src={pair.after}
+    image={pair.after}
     alt={changed ? `${pair.label}, after, with the changes highlighted` : `${pair.label}, after`}
     diff={pair.diff}
     mask={changed ? pair.mask : undefined}

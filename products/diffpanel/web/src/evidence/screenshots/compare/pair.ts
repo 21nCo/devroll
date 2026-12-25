@@ -14,25 +14,43 @@ export interface PairDiff {
   areas: readonly { x: number; y: number; width: number; height: number }[];
 }
 
+/** An image of the library: its ref, and the size in pixels the library recorded for it (`AssetRecord`). */
+export interface LibraryImage {
+  ref: string;
+  width: number;
+  height: number;
+}
+
+export interface PairImage {
+  src: string;
+  /** The size in pixels as the file stores them, which the canvas counts too. Not a size measured in the browser. */
+  width: number;
+  height: number;
+}
+
 export interface ScreenshotPair {
   /** What the pair shows, for the images' text alternatives. */
   label: string;
-  /** Image addresses. The mask is the size of the canvas, with only the changed pixels filled in. */
-  before: string;
-  after: string;
+  before: PairImage;
+  after: PairImage;
+  /** The mask's address. It is the size of the canvas, with only the changed pixels filled in. */
   mask: string;
   diff: PairDiff;
 }
 
-/** The pair as `diffpanel serve` hands it out: two library refs and their stored diff. */
-export function libraryPair(label: string, before: string, after: string, diff: PairDiff): ScreenshotPair {
+/** The pair as `diffpanel serve` hands it out: two library images and their stored diff. */
+export function libraryPair(label: string, before: LibraryImage, after: LibraryImage, diff: PairDiff): ScreenshotPair {
   return {
     label,
-    before: `/api/assets/${encodeURIComponent(before)}`,
-    after: `/api/assets/${encodeURIComponent(after)}`,
-    mask: `/api/assets/diff?${new URLSearchParams({ before, after })}`,
+    before: pairImage(before),
+    after: pairImage(after),
+    mask: `/api/assets/diff?${new URLSearchParams({ before: before.ref, after: after.ref })}`,
     diff,
   };
+}
+
+function pairImage({ ref, width, height }: LibraryImage): PairImage {
+  return { src: `/api/assets/${encodeURIComponent(ref)}`, width, height };
 }
 
 /** Percent of pixels that must change before a pair counts as changed, unless its block sets `threshold`. */
