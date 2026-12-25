@@ -101,6 +101,41 @@ describe("series that share a palette colour", () => {
     expect(patterns.map((pattern) => pattern.querySelector("rect")!.getAttribute("fill"))).toEqual(drawn.slice(0, 2));
   });
 
+  it.each([6, 9])("show the legend's marks for %i series with a single point", (count) => {
+    const chart = show(line(["Mon"], Array.from({ length: count }, (_, index) => ({ label: `s${index + 1}`, values: [index + 1] }))));
+    const mark = (element: Element, length: number) => `${element.getAttribute("stroke")} ${element.getAttribute("stroke-dasharray")} ${length}`;
+    // A path that only moves to its point draws nothing, so the drawn length counts too.
+    const drawn = all(chart, ".frame > svg path").map((path) => mark(path, Number(path.getAttribute("d")!.match(/ h([\d.]+)$/)?.[1] ?? 0)));
+    expect(new Set(drawn).size).toBe(count);
+    expect(all(chart, ".legend line").map((sample) => mark(sample, num(sample, "x2")))).toEqual(drawn);
+    // The point of a dashed line does not cover its dashes.
+    expect(all(chart, "circle").map((point) => point.getAttribute("fill") === "transparent" && !point.hasAttribute("stroke"))).toEqual(drawn.map((_, index) => index >= 4));
+  });
+
+  it("keep a single point plain while no palette colour repeats", () => {
+    const chart = show(line(["Mon"], six.slice(0, 4).map(({ label, values }) => ({ label, values: values.slice(1) }))));
+    expect(all(chart, ".frame > svg path").map((path) => path.getAttribute("d"))).toEqual(all(chart, "circle").map((point) => `M${num(point, "cx").toFixed(1)},${num(point, "cy").toFixed(1)}`));
+    expect(all(chart, ".legend i")).toHaveLength(4);
+  });
+
+  it("show their colour in however thin a segment", () => {
+    const chart = show(stacked(["W1"], Array.from({ length: 40 }, (_, index) => ({ label: `s${index}`, values: [1] }))));
+    const patterns = all(chart, "pattern");
+    expect(patterns).toHaveLength(36);
+    for (const pattern of patterns) {
+      const [size, stripe] = [num(pattern, "width"), num(pattern.querySelector(".stripe")!, "width")];
+      const angle = (Number(pattern.getAttribute("patternTransform")!.match(/^rotate\((\d+)\)$/)![1]) * Math.PI) / 180;
+      const striped = (x: number, y: number) => {
+        const across = x * Math.cos(angle) + y * Math.sin(angle);
+        return across - size * Math.floor(across / size) < stripe;
+      };
+      // At every height, the 28 units a segment is wide show at least some of its own colour.
+      for (let y = 0; y < size * 2; y += 0.25) {
+        expect(Array.from({ length: 57 }, (_, step) => striped(step / 2, y)), `${pattern.id} at ${y}`).toContain(false);
+      }
+    }
+  });
+
   it("stay plain while no palette colour repeats", () => {
     const series = six.map((entry, index) => (index === 0 ? { ...entry, tone: "danger" as const } : entry)).slice(0, 5);
     const lines = show(line(["Mon", "Tue"], series));

@@ -22,8 +22,11 @@ export function repeats(series: readonly { tone?: Tone | undefined }[]): number[
 /** The dash pattern of a line whose colour is repeated: one long dash, with one more short dash per further repeat. */
 export const dash = (repeat: number): string | undefined => (repeat > 0 ? `8 3${" 2 3".repeat(repeat - 1)}` : undefined);
 
-/** The stripes of a fill whose colour is repeated: four directions, then the same four further apart. */
-export const stripes = (repeat: number): { size: number; angle: number } => ({ size: 5 + 3 * Math.floor((repeat - 1) / 4), angle: (repeat * 45) % 180 });
+/**
+ * The stripes of a fill whose colour is repeated: three directions, then the same three further apart. None runs level,
+ * because a level stripe can cover the whole of a thin segment.
+ */
+export const stripes = (repeat: number): { size: number; angle: number } => ({ size: 5 + 3 * Math.floor((repeat - 1) / 3), angle: [45, 0, 135][(repeat - 1) % 3]! });
 
 const WHOLE = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 });
 const SMALL = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
