@@ -544,26 +544,37 @@ describe("the colour schemes", () => {
   const unspaced = (tokens: TokenMap) => Object.fromEntries(Object.entries(tokens).map(([name, value]) => [name, value.replace(/\s+/g, "")]));
 
   /** The root's tokens, and its `color-scheme`, for a viewer whose system asks for this scheme. */
-  function rootStyle(scheme: "light" | "dark") {
+  function rootStyle(scheme: "light" | "dark", page = window) {
     const tokens: TokenMap = {};
+    const important = new Set<string>();
     let colorScheme = "";
     const apply = (rules: CSSRuleList) => {
       for (const rule of rules) {
-        if (rule instanceof window.CSSMediaRule) {
+        if (rule instanceof page.CSSMediaRule) {
           if (/^\(prefers-color-scheme:\s*dark\)$/.test(rule.media.mediaText) && scheme === "dark") apply(rule.cssRules);
-        } else if (rule instanceof window.CSSStyleRule && rule.selectorText === ":root") {
-          for (const name of rule.style) if (name.startsWith("--dp-")) tokens[name] = rule.style.getPropertyValue(name);
+        } else if (rule instanceof page.CSSStyleRule && rule.selectorText === ":root") {
+          for (const name of rule.style) {
+            if (!name.startsWith("--dp-")) continue;
+            if (rule.style.getPropertyPriority(name) === "important") important.add(name);
+            else if (important.has(name)) continue;
+            tokens[name] = rule.style.getPropertyValue(name);
+          }
           colorScheme = rule.style.getPropertyValue("color-scheme") || colorScheme;
         }
       }
     };
-    for (const sheet of window.document.styleSheets) apply(sheet.cssRules);
+    for (const sheet of page.document.styleSheets) apply(sheet.cssRules);
     return { tokens: unspaced(tokens), colorScheme };
   }
 
   it("are both in the file, and the viewer's system setting picks one", () => {
     expect(rootStyle("light")).toEqual({ tokens: unspaced(light), colorScheme: "light" });
     expect(rootStyle("dark")).toEqual({ tokens: unspaced(dark), colorScheme: "dark" });
+  });
+
+  it("keep an !important value over a later one without the marker", () => {
+    const page = open("<style>:root{--dp-radius:8px !important;--dp-font:a}:root{--dp-radius:9px;--dp-font:b}</style>");
+    expect(rootStyle("light", page).tokens).toEqual({ "--dp-radius": "8px", "--dp-font": "b" });
   });
 
   it("do not depend on the app's Appearance setting", () => {

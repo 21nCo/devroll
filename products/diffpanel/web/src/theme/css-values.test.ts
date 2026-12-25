@@ -70,7 +70,7 @@ describe("CSS values read as a browser reads them", () => {
   });
 
   it("refuses a declaration it cannot separate instead of skipping it", () => {
-    expect(() => parseDeclarations("--dp-a: 1;; --dp-a: 2")).toThrow("Cannot read the declaration");
+    expect(() => parseDeclarations("--dp-a: f(1;; --dp-a: 2)")).toThrow("Cannot read the declaration");
   });
 
   it("skips empty statements around declarations", () => {
