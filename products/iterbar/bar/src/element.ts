@@ -840,7 +840,8 @@ export class IterbarBarElement extends ElementBase {
 
   /**
    * Asked by the dev server's plugin for each full reload of this page. `true` holds it: a comment is open, waits in the
-   * tray or is being sent, and the bar now shows a chip with which the user reloads. `false` lets the page reload.
+   * tray or is being sent, or an earlier reload is still held, and the bar shows a chip with which the user reloads.
+   * `false` lets the page reload.
    */
   holdReload(): boolean {
     return this.#reloadHold.hold();

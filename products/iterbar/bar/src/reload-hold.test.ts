@@ -36,6 +36,19 @@ describe("ReloadHold", () => {
     hold.chip.click();
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  it("holds a further reload while one waits, also once the bar is idle", () => {
+    let state: BusyState = { ...IDLE, posting: true };
+    const onShow = vi.fn();
+    const reload = vi.fn();
+    const hold = new ReloadHold({ state: () => state, onShow, reload });
+    expect(hold.hold()).toBe(true);
+    state = IDLE;
+    expect(hold.hold()).toBe(true);
+    expect(hold.waiting).toBe(true);
+    expect(onShow).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+  });
 });
 
 describe("the bar", () => {
@@ -92,9 +105,9 @@ describe("the bar", () => {
     expect((chips()[0] as HTMLButtonElement).tabIndex).toBe(0);
     await vi.waitFor(() => expect(role("announce").textContent).toContain("Update ready"));
     expect(role("announce").getAttribute("aria-live")).toBe("polite");
-    // Idle again: the chip stays.
+    // Idle again: the chip stays, and a further reload waits with it.
     role("composer-cancel").click();
-    expect(bar.holdReload()).toBe(false);
+    expect(bar.holdReload()).toBe(true);
     expect(chips()).toHaveLength(1);
   });
 
@@ -110,7 +123,7 @@ describe("the bar", () => {
     expect(bar.holdReload()).toBe(true);
     answer();
     await vi.waitFor(() => expect(bar.shadowRoot!.querySelector<HTMLElement>("[data-section=composer]")!.hidden).toBe(true));
-    expect(bar.holdReload()).toBe(false);
+    expect(bar.holdReload()).toBe(true);
     expect(chips()).toHaveLength(1);
   });
 
@@ -124,7 +137,7 @@ describe("the bar", () => {
     expect(bar.holdReload()).toBe(true);
     answer();
     await vi.waitFor(() => expect(bar.draftCount).toBe(0));
-    await vi.waitFor(() => expect(bar.holdReload()).toBe(false));
+    expect(bar.holdReload()).toBe(true);
     expect(chips()).toHaveLength(1);
   });
 });

@@ -45,13 +45,12 @@ export class ReloadHold {
     return this.#waiting;
   }
 
-  /** Asked for each full reload of the page: `true` holds it. */
+  /** Asked for each full reload of the page: `true` holds it, while the bar is busy or an earlier one waits for the user. */
   hold(): boolean {
+    if (this.#waiting) return true;
     if (!isBusy(this.#options.state())) return false;
-    if (!this.#waiting) {
-      this.#waiting = true;
-      this.#options.onShow();
-    }
+    this.#waiting = true;
+    this.#options.onShow();
     return true;
   }
 }

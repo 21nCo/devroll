@@ -123,8 +123,8 @@ rather than `event.target` (the bar itself).
   reload the dev server asks for is held while the composer is open, the draft
   tray holds a draft or a comment is being sent, and the toolbar shows one
   **Update ready, reload** chip, also while it is collapsed. The chip stays
-  until it is clicked, which reloads the page once; the bar never reloads the
-  page on its own. Holding is best effort: a reload that had already begun
+  until it is clicked, which reloads the page once; until then further full
+  reloads are held too, also once the comment is finished. Holding is best effort: a reload that had already begun
   still happens. Hot updates that need no reload are not held.
 - **Draft tray**: comments picked and written but kept in the browser until
   **Send all** posts them, in order, as one batch. Drafts survive a page
