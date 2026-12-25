@@ -150,16 +150,6 @@ export const eventDeliverySchema = z.object({
 
 const deliveryRecordSchema = z.record(eventKeySchema, eventDeliverySchema);
 
-/**
- * Whether a stored `delivery` value is meant as a delivery record: an object that is empty or has a `feedback:` or
- * `reply:` key. Older versions kept record fields they did not know, so an older record may hold something else there.
- */
-function isDeliveryRecord(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  return keys.length === 0 || keys.some((key) => /^(?:feedback|reply):/.test(key));
-}
-
 /** Most actions a {@link devStateSchema dev-state snapshot} keeps: the page's latest runs. */
 export const DEV_STATE_ACTION_LIMIT = 20;
 
@@ -279,18 +269,40 @@ const recordFields = {
   updatedAt: timestampSchema,
   /**
    * What happened to each event of the thread, by {@link eventKeySchema event key}. Absent on an item no delivery was
-   * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both. An
-   * unrelated value an older store kept under this name reads as absent, so it never makes the store unreadable; a
-   * delivery record with a malformed entry is refused.
+   * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both.
+   * Accepts any value here; {@link checkDelivery} validates it, as that takes the item's id.
    */
-  delivery: z.preprocess((value) => (isDeliveryRecord(value) ? value : undefined), deliveryRecordSchema.optional()).optional(),
+  delivery: z.custom<Record<string, EventDelivery>>().optional(),
 };
+
+/**
+ * Validates the `delivery` of a parsed record. A delivery record always lists the item's own event
+ * (`feedback:<id>`, see {@link feedbackDelivery}), and one with a malformed entry is refused. Older versions kept
+ * record fields they did not know, so any value without that key is unrelated: it is dropped, and the record reads as
+ * one without a delivery record. `feedback` is the parser's own copy, never the input.
+ */
+function checkDelivery(feedback: { id: string; delivery?: unknown }, context: z.RefinementCtx): void {
+  const { delivery } = feedback;
+  if (typeof delivery !== "object" || delivery === null || !Object.hasOwn(delivery, feedbackEventKey(feedback.id))) {
+    delete feedback.delivery;
+    return;
+  }
+  const result = deliveryRecordSchema.safeParse(delivery);
+  if (result.success) {
+    feedback.delivery = result.data;
+    return;
+  }
+  for (const { path, message } of result.error.issues) {
+    context.addIssue({ code: "custom", path: ["delivery", ...path], message });
+  }
+}
 
 /** A stored feedback item with its thread: `.iterbar/feedback/<id>/feedback.json` and daemon responses. */
 export const feedbackSchema = z.discriminatedUnion("kind", [
   z.object({ ...contentFields, ...commentFields, ...recordFields }),
   z.object({ ...contentFields, ...chooseVariantFields, ...recordFields }),
 ]).superRefine((feedback, context) => {
+  checkDelivery(feedback, context);
   if (feedback.screenshot && feedback.screenshotUnavailableReason !== null) {
     context.addIssue({
       code: "custom",
@@ -370,8 +382,8 @@ const HANDLED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved
  * `archived` item counts as acknowledged when the item was last updated, and every event of any other item is pending.
  *
  * A writer that adds the first `delivery` record to an item, or a user reply to an item without one, must store this
- * result as it was before the change; otherwise events the status counted as acknowledged would turn pending, or the
- * new reply would count as acknowledged.
+ * whole result as it was before the change; otherwise events the status counted as acknowledged would turn pending, or
+ * the new reply would count as acknowledged. A stored record without the item's own key reads as absent.
  */
 export function feedbackDelivery(feedback: Feedback): Record<string, EventDelivery> {
   const { delivery } = feedback;

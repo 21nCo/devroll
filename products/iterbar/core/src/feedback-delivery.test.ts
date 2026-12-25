@@ -93,7 +93,7 @@ describe("an item with a delivery record", () => {
   });
 
   it("keeps an event pending until it is acknowledged, delivered or not", () => {
-    expect(pendingEventKeys(read({ ...stored, delivery: {} }))).toEqual(allKeys);
+    expect(pendingEventKeys(read({ ...stored, status: "done", delivery: { "feedback:fb_0001": {} } }))).toEqual(allKeys);
     expect(pendingEventKeys(read({
       ...stored,
       delivery: { "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "test-agent" }, "reply:rp_0002": { acknowledgedAt: later } },
@@ -115,18 +115,29 @@ describe("an item with a delivery record", () => {
 
   it.each([
     ["an unknown kind of key", { "feedback:fb_0001": {}, "status:fb_0001": {} }],
-    ["a key without an id", { "reply:": {} }],
-    ["a key with an unsafe id", { "feedback:../fb_0001": {} }],
-    ["a key with a trailing line break", { "feedback:fb_0001\n": {} }],
+    ["a key without an id", { "feedback:fb_0001": {}, "reply:": {} }],
+    ["a key with an unsafe id", { "feedback:fb_0001": {}, "reply:../rp_0002": {} }],
+    ["a key with a trailing line break", { "feedback:fb_0001": {}, "reply:rp_0002\n": {} }],
     ["a malformed time", { "feedback:fb_0001": { acknowledgedAt: "yesterday" } }],
     ["deliveredAt without deliveredTo", { "feedback:fb_0001": { deliveredAt: createdAt } }],
     ["deliveredTo without deliveredAt", { "feedback:fb_0001": { deliveredTo: "test-agent" } }],
     ["an empty agent name", { "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "" } }],
+    ["a malformed entry of a reply", { "feedback:fb_0001": {}, "reply:rp_0002": "sent" }],
+    ["an own entry that is no delivery", { "feedback:fb_0001": "sent" }],
   ])("refuses %s", (_, delivery) => {
     expect(safeParseMessage(feedbackSchema, { ...stored, delivery }).success).toBe(false);
   });
 
-  it.each([["text", "email"], ["a number", 7], ["null", null], ["a list", ["email"]], ["other fields", { channel: "email" }]])(
+  it.each([
+    ["text", "email"],
+    ["a number", 7],
+    ["null", null],
+    ["a list", ["email"]],
+    ["other fields", { channel: "email" }],
+    ["an empty object", {}],
+    ["a key like a reply's", { "reply:email": "sent" }],
+    ["a key like another item's", { "feedback:email": "sent" }],
+  ])(
     "reads an older record that kept an unrelated value (%s) under the name as one without a delivery record",
     (_, delivery) => {
       const open = read({ ...stored, delivery });
