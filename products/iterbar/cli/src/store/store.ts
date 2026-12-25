@@ -42,7 +42,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
+import { assertNotLinked, createFileAtomic, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -163,7 +163,10 @@ export interface FeedbackStore {
   deleteAll(): Promise<{ deleted: string[]; failed: string[]; leftover: string[] }>;
   /** Waits for pending writes, then releases the lock. Idempotent. */
   close(): Promise<void>;
-  /** Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed. */
+  /**
+   * Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed, and
+   * `corrupt_store` when one of the store's folders is a link.
+   */
   assertHeld(): Promise<void>;
 }
 
@@ -196,11 +199,18 @@ function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
+/** Refuses a store whose own folders are links. The project root itself may be reached through one. */
+function assertStoreNotLinked(paths: IterbarPaths): Promise<void> {
+  return assertNotLinked(paths.directory, paths.tmpDirectory, paths.feedbackDirectory);
+}
+
+/** Makes the folder `path` unless it exists; a link to a folder is refused. */
 async function ensureDirectory(path: string): Promise<void> {
   try {
     await mkdir(path);
   } catch (error) {
     if (errnoCode(error) !== "EEXIST") throw error;
+    await assertNotLinked(path);
   }
 }
 
@@ -372,15 +382,17 @@ class FileFeedbackStore implements FeedbackStore {
     if (this.#closed) throw new IterbarStoreError("store_closed", "The feedback store is closed");
   }
 
-  assertHeld(): Promise<void> {
+  async assertHeld(): Promise<void> {
     this.#assertOpen();
-    return this.#lock.assertHeld();
+    await assertStoreNotLinked(this.paths);
+    await this.#lock.assertHeld();
   }
 
-  /** Runs `write` after every earlier write, while this process still holds the lock. */
+  /** Runs `write` after every earlier write, while this process still holds the lock and no store folder is a link. */
   #exclusive<T>(write: () => Promise<T>): Promise<T> {
     this.#assertOpen();
     const run = this.#writes.then(async () => {
+      await assertStoreNotLinked(this.paths);
       await this.#lock.assertHeld();
       return write();
     });
@@ -391,6 +403,7 @@ class FileFeedbackStore implements FeedbackStore {
   /** Reads a record; `null` when its directory or `feedback.json` does not exist (yet). */
   async #read(feedbackId: string): Promise<StoredRecord | null> {
     const path = feedbackRecordPath(this.#root, feedbackId);
+    await assertNotLinked(feedbackDirectoryPath(this.#root, feedbackId));
     let text: string;
     try {
       text = await readFile(path, "utf8");
@@ -480,6 +493,7 @@ class FileFeedbackStore implements FeedbackStore {
       throw new IterbarStoreError("not_found", `Feedback ${feedbackId} has no attachment ${attachmentId}`);
     }
     const path = attachmentPath(this.#root, feedbackId, attachment);
+    await assertNotLinked(attachmentsDirectoryPath(this.#root, feedbackId));
     let data: Buffer;
     try {
       data = await readFile(path);
@@ -1140,6 +1154,7 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
       return attachmentFileName(ref);
     }));
     const attachments = attachmentsDirectoryPath(paths.projectRoot, feedbackId);
+    await assertNotLinked(attachments);
     for (const file of await listDirectory(attachments)) {
       if (!keep.has(file.name)) await rm(join(attachments, file.name), { recursive: true, force: true });
     }
@@ -1150,7 +1165,7 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
 /**
  * Opens the feedback store of an absolute project root, creating `.iterbar/` and its `.gitignore` on first
  * use, and takes the single-writer lock. Throws `store_locked` ({@link StoreLockedError}) while another live
- * process owns the store. The project root must exist.
+ * process owns the store, and `corrupt_store` when a folder of the store is a link. The project root must exist.
  */
 export async function openFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FeedbackStore> {
   const paths = iterbarPaths(projectRoot);
@@ -1169,6 +1184,8 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   const lock = await acquireStoreLock(paths.lockFile, paths.tmpDirectory);
   try {
     const clock = new StoreClock(options.now);
+    // Checked again right before the sweep, which removes files.
+    await assertStoreNotLinked(paths);
     await sweep(paths, clock);
     await lock.confirmAcquired();
     return new FileFeedbackStore(paths, lock, clock, options);

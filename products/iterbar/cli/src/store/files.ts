@@ -3,7 +3,7 @@ import { link, lstat, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { syncDirectory, writeNewFile } from "@devroll/local-daemon";
 import { compareText } from "../compare-text.js";
-import { errnoCode } from "./errors.js";
+import { errnoCode, IterbarStoreError } from "./errors.js";
 
 export { syncDirectory, writeNewFile };
 
@@ -13,6 +13,24 @@ let temporaryCounter = 0;
 export function temporaryPath(tmpDirectory: string, label: string): string {
   temporaryCounter += 1;
   return join(tmpDirectory, `${label}-${process.pid}-${temporaryCounter}-${randomBytes(6).toString("hex")}.tmp`);
+}
+
+/**
+ * Throws `corrupt_store` when one of `paths` is a symbolic link (or a Windows junction): a project can ship one inside
+ * its `.iterbar/`, and writing or cleaning up through it would reach files outside the project. A path that does not
+ * exist passes.
+ */
+export async function assertNotLinked(...paths: readonly string[]): Promise<void> {
+  for (const path of paths) {
+    let linked: boolean;
+    try {
+      linked = (await lstat(path)).isSymbolicLink();
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") continue;
+      throw error;
+    }
+    if (linked) throw new IterbarStoreError("corrupt_store", `${path} is a symbolic link, which Iterbar does not follow; remove it`);
+  }
 }
 
 /** Every file under `directory`, as paths relative to it, sorted by code unit. */

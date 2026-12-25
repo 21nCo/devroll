@@ -26,7 +26,7 @@ import {
 import { WebSocket } from "ws";
 import type { z } from "zod";
 import { errnoCode } from "../store/errors.js";
-import { removeFile, temporaryPath, writeNewFile } from "../store/files.js";
+import { assertNotLinked, removeFile, temporaryPath, writeNewFile } from "../store/files.js";
 import { readJson } from "./http.js";
 import type { RouteContext } from "./routes.js";
 
@@ -343,6 +343,8 @@ export class ControlRunLog {
   async #write(entry: ControlRunEntry): Promise<void> {
     if (this.#closed) return;
     await this.#assertHeld();
+    // An append would follow a link the project ships to a file outside it.
+    await assertNotLinked(this.#file);
     const separator = this.#needsNewline ? "\n" : "";
     // A failed append may leave part of a line behind; the next one then starts on a new line.
     this.#needsNewline = true;

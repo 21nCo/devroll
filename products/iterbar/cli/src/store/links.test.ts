@@ -1,0 +1,119 @@
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { feedbackEventKey } from "@iterbar/core";
+import { attachmentsDirectoryPath, feedbackDirectoryPath, iterbarPaths } from "@iterbar/core/node";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CONTROL_RUNS_FILE, ControlRunLog } from "../daemon/controls.js";
+import { openFeedbackStore, type FeedbackStore } from "./store.js";
+import { commentDraft, temporaryProject } from "./test-support/helpers.js";
+
+const plainDraft = { ...commentDraft, evidenceWindow: null };
+const refused = { code: "corrupt_store", message: expect.stringContaining("symbolic link") };
+
+let root: string;
+let outside: string;
+let cleanup: () => Promise<void>;
+const stores: FeedbackStore[] = [];
+
+/** Links a folder; a junction on Windows, which needs no privilege there. */
+const linkFolder = (target: string, path: string) => symlink(target, path, "junction");
+
+async function open(): Promise<FeedbackStore> {
+  const store = await openFeedbackStore(root);
+  stores.push(store);
+  return store;
+}
+
+/** The folder outside the project holds only what the test put there, unchanged. */
+async function expectOutsideUntouched(): Promise<void> {
+  expect((await readdir(outside)).sort()).toEqual(["folder", "keep.txt"]);
+  expect(await readFile(join(outside, "keep.txt"), "utf8")).toBe("keep\n");
+  expect(await readdir(join(outside, "folder"))).toEqual(["inner.txt"]);
+}
+
+beforeEach(async () => {
+  ({ root, cleanup } = await temporaryProject());
+  outside = await realpath(await mkdtemp(join(tmpdir(), "iterbar-outside-")));
+  await writeFile(join(outside, "keep.txt"), "keep\n");
+  await mkdir(join(outside, "folder"));
+  await writeFile(join(outside, "folder", "inner.txt"), "inner\n");
+});
+
+afterEach(async () => {
+  await Promise.all(stores.splice(0).map((store) => store.close()));
+  await cleanup();
+  await rm(outside, { recursive: true, force: true });
+});
+
+describe("links inside .iterbar/", () => {
+  it.each(["directory", "tmpDirectory", "feedbackDirectory"] as const)("refuses to open a store whose %s is a link", async (name) => {
+    const paths = iterbarPaths(root);
+    if (name !== "directory") await mkdir(paths.directory);
+    await linkFolder(outside, paths[name]);
+    await expect(openFeedbackStore(root)).rejects.toMatchObject(refused);
+    await expectOutsideUntouched();
+  });
+
+  it("does not clean up through an item's linked attachments folder", async () => {
+    const store = await open();
+    const item = await store.create(plainDraft);
+    await store.close();
+    const attachments = attachmentsDirectoryPath(root, item.id);
+    await rm(attachments, { recursive: true });
+    await linkFolder(outside, attachments);
+    await expect(openFeedbackStore(root)).rejects.toMatchObject(refused);
+    await expectOutsideUntouched();
+  });
+
+  it.each(["tmpDirectory", "feedbackDirectory"] as const)("refuses every write once %s became a link", async (name) => {
+    const store = await open();
+    const item = await store.create(plainDraft);
+    const events = [{ feedbackId: item.id, key: feedbackEventKey(item.id) }];
+    await rename(store.paths[name], join(root, "moved"));
+    await linkFolder(outside, store.paths[name]);
+    await expect(store.markDelivered(events, "agent-a")).rejects.toMatchObject(refused);
+    await expect(store.acknowledge(events)).rejects.toMatchObject(refused);
+    await expect(store.reply(item.id, { author: { kind: "user", name: null }, text: "Again" })).rejects.toMatchObject(refused);
+    await expect(store.create(plainDraft)).rejects.toMatchObject(refused);
+    await expect(store.deleteAll()).rejects.toMatchObject(refused);
+    await expect(store.assertHeld()).rejects.toMatchObject(refused);
+    await expectOutsideUntouched();
+  });
+
+  it("neither reads, marks nor deletes an item whose folder is a link", async () => {
+    const store = await open();
+    const item = await store.create(plainDraft);
+    const directory = feedbackDirectoryPath(root, item.id);
+    const moved = join(root, "moved");
+    await rename(directory, moved);
+    await linkFolder(moved, directory);
+    const record = await readFile(join(moved, "feedback.json"), "utf8");
+    await expect(store.get(item.id)).rejects.toMatchObject(refused);
+    await expect(store.markDelivered([{ feedbackId: item.id, key: feedbackEventKey(item.id) }], "agent-a")).rejects.toMatchObject(refused);
+    await expect(store.delete(item.id)).rejects.toMatchObject(refused);
+    expect(await store.list()).toEqual([]);
+    expect(await readFile(join(moved, "feedback.json"), "utf8")).toBe(record);
+  });
+
+  it("opens a project reached through a link", async () => {
+    const link = join(outside, "folder", "project");
+    await linkFolder(root, link);
+    const store = await openFeedbackStore(link);
+    stores.push(store);
+    const item = await store.create(plainDraft);
+    expect((await store.get(item.id)).id).toBe(item.id);
+  });
+
+  // Linking a file needs a privilege on Windows.
+  it.skipIf(process.platform === "win32")("does not append control runs through a linked file", async () => {
+    const { directory, tmpDirectory } = iterbarPaths(root);
+    await mkdir(tmpDirectory, { recursive: true });
+    await symlink(join(outside, "keep.txt"), join(directory, CONTROL_RUNS_FILE));
+    const reported: unknown[] = [];
+    const log = new ControlRunLog(directory, tmpDirectory, { onError: (error) => reported.push(error) });
+    await log.append({ pageUrl: "http://localhost:5173/", controlId: "seed.urgent", ok: true, agent: "agent-a" });
+    expect(reported).toMatchObject([refused]);
+    await expectOutsideUntouched();
+  });
+});
