@@ -122,8 +122,10 @@ const MAIL_FIELD = /^[\w-]+:/;
 const FOLDED_FIELD = /^[ \t]+\S/;
 const DIFFSTAT_ROW = /^ .+ \| +(?:\d+(?: [+-]+)?|Bin(?: .*)?)$/;
 const DIFFSTAT_TOTAL = /^ \d+ files? changed(?:,|$)/;
-/** The rows Git writes after the total for new, deleted, mode-changed, renamed, copied and rewritten files. */
-const SUMMARY_ROW = /^ (?:(?:create|delete) mode \d{6} .|mode change \d{6} => \d{6}(?: |$)|(?:rename|copy|rewrite) .+ \(\d+%\)[ \t]*$)/;
+/** The rows Git writes after the total for new, deleted and mode-changed files. */
+const SUMMARY_MODE_ROW = /^ (?:(?:create|delete) mode \d{6} .|mode change \d{6} => \d{6}(?: |$))/;
+/** The rows Git writes after the total for renamed, copied and rewritten files. */
+const SUMMARY_MOVE_ROW = /^ (?:rename|copy|rewrite) .+ \(\d+%\)[ \t]*$/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
@@ -246,7 +248,7 @@ function hasFileSummary(lines: readonly string[], index: number): boolean {
   while (DIFFSTAT_ROW.test(lines[at] ?? "")) at += 1;
   if (at === index || !DIFFSTAT_TOTAL.test(lines[at] ?? "")) return false;
   at += 1;
-  while (SUMMARY_ROW.test(lines[at] ?? "")) at += 1;
+  while (SUMMARY_MODE_ROW.test(lines[at] ?? "") || SUMMARY_MOVE_ROW.test(lines[at] ?? "")) at += 1;
   return lines[at] === "";
 }
 

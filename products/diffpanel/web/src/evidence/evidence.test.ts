@@ -650,6 +650,10 @@ describe("evidence model edge cases", () => {
       " rename {old => new}/f (90%)",
       " copy e => f (100%)",
       " rewrite f (75%)",
+      // Pasted trailing whitespace does not stop a row from counting.
+      " rename {old => new}/f (90%)  ",
+      " copy e => f (100%)\t",
+      " rewrite f (75%) \t",
     ])("reads a file summary with Git's '%s' row after a quoted hunk header as message text", (summary) => {
       const patch = [
         "Subject: sample", "", "@@ -12,6 +12,5 @@", "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", summary, "",
@@ -717,21 +721,6 @@ describe("evidence model edge cases", () => {
       expect(view.kinds).toEqual([...meta(7), ...EDIT_KINDS]);
       expect(view.counts).toEqual([1, 1]);
       expect(diffView(patch.join("\n")).openLine).toBe(10);
-    });
-
-    it.each([
-      " rename {old => new}/f (90%)  ",
-      " copy e => f (100%)\t",
-      " rewrite f (75%) \t",
-    ])("reads a file summary with trailing whitespace after '%s' as message text", (summary) => {
-      const patch = [
-        "Subject: sample", "", "@@ -12,6 +12,5 @@", "", "---", " f | 2 +-", " 1 file changed, 1 insertion(+), 1 deletion(-)", summary, "",
-        ...FILE, ...EDIT,
-      ];
-      const view = read(...patch);
-      expect(view.texts).toEqual(patch);
-      expect(view.kinds).toEqual([...meta(9), ...EDIT_KINDS]);
-      expect(view.counts).toEqual([1, 1]);
     });
 
     it("leaves out the version footer of a Subject-only excerpt", () => {
