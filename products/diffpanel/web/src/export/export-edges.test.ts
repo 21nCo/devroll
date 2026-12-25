@@ -1,6 +1,6 @@
 import { JSDOM } from "jsdom";
-import { validateReviewRequest, type ReportBlock, type ReviewDecisions, type ReviewReportItem, type ReviewRequest } from "diffpanel";
-import { describe, expect, it } from "vitest";
+import { reportLinks, validateReviewRequest, type ReportBlock, type ReviewDecisions, type ReviewReportItem, type ReviewRequest } from "diffpanel";
+import { describe, expect, it, vi } from "vitest";
 import { sortRows, type TableBlock } from "../reports/blocks/table/model";
 import { anchorId } from "../reports/model";
 import { exportScope, linkedElsewhere } from "./model";
@@ -8,6 +8,12 @@ import { renderExport } from "./render";
 
 // Rare IDs, sort keys and links in an export. Synthetic data only: the repository is public.
 const EXPORTED_AT = "2026-12-20T09:21:00Z";
+
+// `reportLinks` is core's own, wrapped so one test can check that the export asks it.
+vi.mock("diffpanel", async (importOriginal) => {
+  const core = await importOriginal<typeof import("diffpanel")>();
+  return { ...core, reportLinks: vi.fn(core.reportLinks) };
+});
 
 const report = (id: string, blocks: ReportBlock[] = [], glance?: object) =>
   ({ id, type: "report", title: `Report ${JSON.stringify(id)}`, summary: "s", report: { source: "sample", blocks, ...(glance && { glance }) } });
@@ -151,5 +157,13 @@ describe("the items a file does not hold", () => {
     const request = requestOf([item, ...names.map((name) => report(name)), decision("choose")]);
     const main = request.items[0] as ReviewReportItem;
     expect(linkedElsewhere(main, exportScope({ request, reportId: "main" }))).toEqual([...names.slice(0, -1), "choose", "nested"]);
+  });
+
+  it("come from core's link walk, not from one of the export's own", () => {
+    const request = requestOf([report("main", [{ type: "text", text: "See [it](r:other)." }]), report("other")]);
+    const main = request.items[0] as ReviewReportItem;
+    vi.mocked(reportLinks).mockReturnValueOnce([{ to: "from-core" }]);
+    expect(linkedElsewhere(main, exportScope({ request, reportId: "main" }))).toEqual(["from-core"]);
+    expect(reportLinks).toHaveBeenLastCalledWith(main.report);
   });
 });
