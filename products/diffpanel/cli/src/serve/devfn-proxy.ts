@@ -80,7 +80,8 @@ async function exists(path: string): Promise<boolean> {
 
 /**
  * Inspects one DevFn state folder under its routing lock for a live holder of `hostname`, returning the claims to keep
- * when writing a new claim for `hostname` (all claims for other hostnames stay untouched).
+ * when writing a new claim for `hostname`. Claims for other hostnames stay untouched, and so do attach claims whose
+ * process has ended or whose cleanup is pending: DevFn's sweep needs them to remove their route and registration.
  */
 async function inspectStateDirClaims(stateDir: string, hostname: string): Promise<{
   holder: string | null;
@@ -101,6 +102,7 @@ async function inspectStateDirClaims(stateDir: string, hostname: string): Promis
     if (isAttachLocalNameClaim(claim)) {
       if (claim.cleanupPending) {
         deadOrPendingAttachInstances.add(claim.instanceId);
+        keptClaims.push(claim);
         continue;
       }
       const status = await processIdentityStatus(claim.pid, claim.birthSignature, claim.recordedAt);
@@ -108,6 +110,7 @@ async function inspectStateDirClaims(stateDir: string, hostname: string): Promis
         return { holder: `${hostname} is held by attach process pid ${claim.pid}.`, keptClaims };
       }
       deadOrPendingAttachInstances.add(claim.instanceId);
+      keptClaims.push(claim);
       continue;
     }
     const state = await readRegistry();
@@ -155,9 +158,9 @@ async function findLiveNameHolder(stateDir: string, hostname: string, signal?: A
 }
 
 /**
- * Reserves `hostname` in DevFn's shared `local-names.json` using `@devfn/ports`'s routing lock and claim API without
- * touching DevFn's shared proxy or settings, so both `devfn up --name diffpanel` and a second `diffpanel serve` honour
- * the live ownership while Diffpanel's separate 8443 proxy serves the route.
+ * Reserves `hostname` in DevFn's shared state the way DevFn's own attach does, without touching its shared proxy or
+ * settings, while Diffpanel's separate 8443 proxy serves the route. It takes both records: `devfn attach` honours the
+ * claim in `local-names.json` alone, but `devfn up` only one whose invocation is live in `registry.json`.
  */
 async function reserveSharedName(
   sharedDir: string, name: string, hostname: string, target: Target,
@@ -170,6 +173,7 @@ async function reserveSharedName(
   }
   const instanceId = `attach-${name}-pid-${pid}-${randomUUID().slice(0, 8)}`;
   const invocationId = randomUUID();
+  const recordedAt = new Date().toISOString();
   const url = `https://${hostname}:${FALLBACK_HTTPS_PORT}`;
   const entry: StoredLocalNameClaim = {
     hostname,
@@ -179,7 +183,7 @@ async function reserveSharedName(
     kind: "attach",
     pid,
     birthSignature,
-    recordedAt: new Date().toISOString(),
+    recordedAt,
     targetHost: "127.0.0.1",
     targetPort: target.port,
     tls: "internal",
@@ -187,44 +191,54 @@ async function reserveSharedName(
     urls: [url],
   };
 
-  const held = await withRoutingLock(sharedDir, async () => {
-    target.signal?.throwIfAborted();
-    const sharedProxy = new CaddyProxyController(sharedDir, undefined, undefined, undefined, undefined, { env: process.env });
-    await sharedProxy.assertProxyShareable();
-    const { holder, keptClaims } = await inspectStateDirClaims(sharedDir, hostname);
-    if (holder) return holder;
-    target.signal?.throwIfAborted();
-    await writeLocalNameClaims(sharedDir, [...keptClaims, entry]);
-    return null;
-  }, target.signal ? { signal: target.signal } : {});
-
-  if (held) return { held };
-
+  const registry = new FilePortRegistry(join(sharedDir, "registry.json"));
   const own = (claim: StoredLocalNameClaim) => claim.instanceId === instanceId && claim.invocationId === invocationId;
   let released = false;
   let inFlight: Promise<void> | undefined;
-  return {
-    claim: {
-      release() {
-        if (released) return Promise.resolve();
-        if (inFlight) return inFlight;
-        inFlight = (async () => {
-          if (!await exists(sharedDir)) {
-            released = true;
-            return;
-          }
-          await withRoutingLock(sharedDir, async () => {
-            const { claims } = await readLocalNameClaims(sharedDir);
-            if (claims.some(own)) {
-              await writeLocalNameClaims(sharedDir, claims.filter((claim) => !own(claim)));
-            }
-            released = true;
-          });
-        })().finally(() => { inFlight = undefined; });
-        return inFlight;
-      },
-    },
+  const release = () => {
+    if (released) return Promise.resolve();
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      if (!await exists(sharedDir)) {
+        released = true;
+        return;
+      }
+      await withRoutingLock(sharedDir, async () => {
+        await registry.release({ invocationId });
+        const { claims } = await readLocalNameClaims(sharedDir);
+        if (claims.some(own)) {
+          await writeLocalNameClaims(sharedDir, claims.filter((claim) => !own(claim)));
+        }
+        released = true;
+      });
+    })().finally(() => { inFlight = undefined; });
+    return inFlight;
   };
+
+  let reserved = false;
+  try {
+    const held = await withRoutingLock(sharedDir, async () => {
+      target.signal?.throwIfAborted();
+      const sharedProxy = new CaddyProxyController(sharedDir, undefined, undefined, undefined, undefined, { env: process.env });
+      await sharedProxy.assertProxyShareable();
+      const { holder, keptClaims } = await inspectStateDirClaims(sharedDir, hostname);
+      if (holder) return holder;
+      target.signal?.throwIfAborted();
+      // No `proxyListenerPorts`: the shared proxy's listeners stay free for DevFn.
+      await registry.reserve({
+        projectId: "attach", instanceId, invocationId, profile: "attach", requests: [],
+        owners: [{ node: "attach", process: { pid, birthSignature, recordedAt } }],
+        initialState: "ready",
+      });
+      reserved = true;
+      await writeLocalNameClaims(sharedDir, [...keptClaims, entry]);
+      return null;
+    }, target.signal ? { signal: target.signal } : {});
+    return held ? { held } : { claim: { release } };
+  } catch (error) {
+    if (reserved) await release().catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

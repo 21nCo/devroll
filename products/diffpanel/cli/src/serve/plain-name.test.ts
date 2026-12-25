@@ -5,7 +5,7 @@ import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readLocalNameClaims } from "@devfn/ports";
+import { FilePortRegistry, readLocalNameClaims } from "@devfn/ports";
 import { startedProcessBirthSignature } from "@devfn/processes";
 import type * as DevfnAttach from "@devfn/proxy/attach";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
@@ -547,6 +547,102 @@ describe("one live owner across the shared and separate proxy folders", () => {
     const port = await startServing();
     expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+  });
+
+  /** The live holder `devfn up --name diffpanel` finds: it skips a claim without a live invocation in the registry. */
+  async function lifecycleHolder() {
+    const registry = new FilePortRegistry(join(home, "devfn", "registry.json"));
+    const { invocations } = await registry.read();
+    for (const claim of (await readLocalNameClaims(join(home, "devfn"))).claims) {
+      if (claim.hostname !== "diffpanel.localhost" || ("cleanupPending" in claim && claim.cleanupPending)) continue;
+      const invocation = invocations.find((item) => item.id === claim.invocationId && item.instanceId === claim.instanceId);
+      if (!invocation || invocation.state === "stopped" || invocation.state === "failed") continue;
+      if (await registry.instanceMayRun(claim.instanceId)) return claim;
+    }
+    return undefined;
+  }
+  const sharedInvocations = async () => (await new FilePortRegistry(join(home, "devfn", "registry.json")).read()).invocations;
+
+  it("holds the name against devfn up while serving on its own 8443 proxy, and frees it on stop", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    fakes.attach.mockResolvedValue(handle(`${PLAIN_URL}:8443`));
+    await startServing();
+    expect(await lifecycleHolder()).toMatchObject({ kind: "attach", pid: process.pid });
+    const [invocation, ...others] = await sharedInvocations();
+    expect(others).toEqual([]);
+    expect(invocation).toMatchObject({ projectId: "attach", state: "ready", owners: [{ node: "attach", process: { pid: process.pid } }] });
+    // The shared proxy's ports stay free for DevFn.
+    expect(invocation).not.toHaveProperty("proxyListenerPorts");
+
+    expect(await stopReviewDaemon(home)).toBe(true);
+    expect(await lifecycleHolder()).toBeUndefined();
+    expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
+  });
+
+  it("ends its shared registration when its own 8443 proxy fails to start", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    let holderDuringStart: unknown;
+    fakes.attach.mockImplementation(async () => {
+      holderDuringStart = await lifecycleHolder();
+      throw new Error("Caddy listener port 8443 is occupied.");
+    });
+    await startServing();
+    expect(holderDuringStart).toMatchObject({ pid: process.pid });
+    expect(await lifecycleHolder()).toBeUndefined();
+    expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
+  });
+
+  it("ends its shared registration when the name claim cannot be written", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    const reserve = FilePortRegistry.prototype.reserve;
+    vi.spyOn(FilePortRegistry.prototype, "reserve").mockImplementationOnce(async function (this: FilePortRegistry, input) {
+      const planned = await reserve.call(this, input);
+      await mkdir(join(home, "devfn", "local-names.json"));
+      return planned;
+    });
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(fakes.attach).not.toHaveBeenCalled();
+    expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
+  });
+
+  it.each(["exited", "cleanup pending"])("leaves another attach's claim and route to DevFn's sweep (%s)", async (label) => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    fakes.attach.mockResolvedValue(handle(`${PLAIN_URL}:8443`));
+    const other = await startFakeProxy();
+    await recordAttachClaim("devfn", other.pid!, (await startedProcessBirthSignature(other.pid!))!);
+    const names = join(home, "devfn", "local-names.json");
+    if (label === "exited") {
+      const closed = new Promise<void>((resolve) => other.once("exit", () => resolve()));
+      other.kill("SIGKILL");
+      await closed;
+    } else {
+      const state = JSON.parse(await readFile(names, "utf8")) as { claims: object[] };
+      await writeFile(names, JSON.stringify({ ...state, claims: state.claims.map((claim) => ({ ...claim, cleanupPending: true })) }));
+    }
+    const left = (await readLocalNameClaims(join(home, "devfn"))).claims;
+    const routes = join(home, "devfn", "proxy-routes.json");
+    await writeFile(routes, JSON.stringify({ version: 1, routes: [{
+      id: "left:diffpanel", instanceId: left[0]!.instanceId, hostname: "diffpanel.localhost", targetHost: "127.0.0.1",
+      targetPort: 7377, tls: "internal", updatedAt: new Date().toISOString(),
+    }] }));
+    const routesBefore = await readFile(routes, "utf8");
+
+    // The second serve finds the same state: without the claim, the route would count as a live holder.
+    for (let run = 0; run < 2; run += 1) {
+      stdout = "";
+      await startServing();
+      expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+      expect(await lifecycleHolder()).toMatchObject({ pid: process.pid });
+      await stopReviewDaemon(home);
+      await serving;
+      expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual(left);
+      expect(await readFile(routes, "utf8")).toBe(routesBefore);
+    }
   });
 
   it("detects a live service route holder in proxy-routes.pending.json", async () => {
