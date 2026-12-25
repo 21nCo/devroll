@@ -119,7 +119,7 @@ describe("Claude Code adapter", () => {
     const { session, reader } = startSession(claudeCode, cli);
     const turnId = await session.send({ text: "Run the tests." });
     const request = await reader.until("approval.requested");
-    expect(request).toMatchObject({ turnId, toolName: "Bash", summary: "Run the test suite", input: { command: "npm test" } });
+    expect(request).toMatchObject({ turnId, toolName: "Bash", summary: "npm test", input: { command: "npm test" } });
     expect(await rejection(session.respond("no-such-request", decision))).toMatchObject({ code: "HARNESSFN_UNKNOWN_APPROVAL" });
 
     await session.respond(request.approvalId, decision);

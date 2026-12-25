@@ -152,7 +152,8 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     const toolCallId = asString(request.tool_use_id);
     if (toolCallId) startTool(turnId, toolCallId, toolName, request.input);
     approvals.set(requestId, request.input);
-    core.emit({ type: "approval.requested", turnId, approvalId: requestId, toolName, summary: clip(asString(request.description) ?? "") || summarizeToolInput(request.input), input: request.input });
+    // The summary is what the tool would do (its command or path), never the description the model wrote for it.
+    core.emit({ type: "approval.requested", turnId, approvalId: requestId, toolName, summary: summarizeToolInput(request.input) || clip(asString(request.description) ?? ""), input: request.input });
   };
 
   const onResult = (message: JsonRecord) => {
