@@ -63,10 +63,12 @@ function isResidue(total: number, values: readonly number[]): boolean {
   // Only a fraction with many digits can carry an error.
   const computed = rest.filter((value) => !Number.isInteger(value) && value.toExponential().replace(/e.*|\D/g, "").length > 12);
   if (Math.abs(total) <= extent(computed.map(Math.abs)).max / 1000 && Math.abs(total) <= bound(rest)) return true;
-  // The offset of a subtotal carries the errors of all its values, also of those that cancel.
+  // The offset of a subtotal carries the errors of all its values, also of those that cancel. A value about as small as
+  // the total is no such offset: the errors of values that cancel can match it by chance, so they do not count for it.
   return computed.some((offset) => {
-    const at = values.indexOf(offset);
-    return values.reduce((so, value, index) => (index === at ? so : so + value), 0) === -offset;
+    const parts = Math.abs(total) <= Math.abs(offset) / 1000 ? values : rest;
+    const at = parts.indexOf(offset);
+    return parts.reduce((so, value, index) => (index === at ? so : so + value), 0) === -offset;
   });
 }
 

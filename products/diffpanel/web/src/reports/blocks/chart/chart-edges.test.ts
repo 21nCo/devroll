@@ -228,6 +228,20 @@ describe("a stacked chart", () => {
     expect([sum([1 / 3, -(1 / 3), 0.1, 0.2, -(0.1 + 0.2)]), sum([0.1, 0.2, -0.3])]).toEqual([0, 0]);
   });
 
+  it("keeps a small value beside several pairs that cancel, whatever their own rounding error", () => {
+    const tiny = 2 ** -54;
+    const values = [1 / 3, tiny, 0.5, -(1 / 3), -0.5];
+    expect([sum(values), sum(values.map((value) => -value))]).toEqual([tiny, -tiny]);
+    // Also beside parts that balance without an error, and beside a far smaller one.
+    expect([sum([...values, 1, 2, -3]), sum([...values, 2 ** -110])]).toEqual([tiny, tiny]);
+    const block = stacked(["W1"], values.map((value, index) => ({ label: `s${index}`, values: [value] })));
+    expect(show(block).querySelector(".total")!.textContent).toBe("0.0000000000000000555");
+    expect(chartText(block)[0]).toMatch(/^W1: 0\.0000000000000000555 in all /);
+    // An offset computed from such pairs and other parts still gives 0.
+    const offset = (...parts: number[]) => sum([...parts, -parts.reduce((so, value) => so + value, 0)]);
+    expect([offset(1 / 3, 0.5, -(1 / 3), -0.5, 0.2), offset(1000.1, 0.2, -1000.1)]).toEqual([0, 0]);
+  });
+
   it("gives each column at least the width of its category and its total", () => {
     const categories = ["Payments and invoices", "Search", "Customer notifications", "Docs", "Background workers", "Sign-in"];
     const chart = show(stacked(categories, [{ label: "a", values: [1, 1_234_567_890_123, 3, 4, 5, 6] }]));
