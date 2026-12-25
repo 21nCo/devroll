@@ -1,8 +1,10 @@
 import { processExists } from "@devfn/processes";
 import { afterEach } from "vitest";
 
-import { createAgentSession, type AgentAdapter, type AgentEvent, type AgentKind, type AgentSession, type CreateAgentSessionOptions } from "../src/index.js";
-import { createFakeAgentCli, type FakeAgentCli, type FakeAgentScript } from "../src/testing.js";
+import { createAgentSession, type AgentAdapter, type AgentKind, type AgentSession, type CreateAgentSessionOptions } from "../src/index.js";
+import { AgentEventReader as EventReader, createFakeAgentCli, type FakeAgentCli, type FakeAgentScript } from "../src/testing.js";
+
+export { EventReader };
 
 const cleanups: Array<() => unknown> = [];
 
@@ -14,45 +16,6 @@ export function fakeCli(kind: AgentKind, script?: FakeAgentScript): FakeAgentCli
   const cli = createFakeAgentCli({ kind, script });
   cleanups.push(() => cli.cleanup());
   return cli;
-}
-
-type EventOf<T extends AgentEvent["type"]> = Extract<AgentEvent, { type: T }>;
-
-/** Reads a session's events one at a time and keeps everything it has seen. */
-export class EventReader {
-  readonly seen: AgentEvent[] = [];
-  readonly #iterator: AsyncIterator<AgentEvent>;
-
-  constructor(session: AgentSession) {
-    this.#iterator = session.events[Symbol.asyncIterator]();
-  }
-
-  async until<T extends AgentEvent["type"]>(type: T): Promise<EventOf<T>> {
-    for (;;) {
-      const next = await this.#iterator.next();
-      if (next.done) throw new Error(`Events ended before ${type}: ${this.types().join(", ")}`);
-      this.seen.push(next.value);
-      if (next.value.type === type) return next.value as EventOf<T>;
-    }
-  }
-
-  /** Reads until the stream ends. */
-  async rest(): Promise<AgentEvent[]> {
-    for (;;) {
-      const next = await this.#iterator.next();
-      if (next.done) return this.seen;
-      this.seen.push(next.value);
-    }
-  }
-
-  of<T extends AgentEvent["type"]>(type: T): EventOf<T>[] {
-    return this.seen.filter((event): event is EventOf<T> => event.type === type);
-  }
-
-  /** Event types in order, without text deltas: how many of those arrive depends on timing. */
-  types(): string[] {
-    return this.seen.map((event) => event.type).filter((type) => type !== "message.delta");
-  }
 }
 
 export function startSession(adapter: AgentAdapter, cli: FakeAgentCli, options: Partial<Omit<CreateAgentSessionOptions, "adapter">> = {}): { session: AgentSession; reader: EventReader } {

@@ -47,12 +47,26 @@ To continue a conversation later, keep the `resumeToken` from `session.started` 
 | Event | Meaning |
 | --- | --- |
 | `session.started` | The CLI named the conversation. Carries the `resumeToken`, model and CLI version when known. Arrives during the first turn. |
-| `turn.started`, `turn.completed` | One `send`. `status` is `completed`, `cancelled` or `failed`; `usage` holds token counts and, for Claude Code, the cost the CLI reports. |
+| `turn.started`, `turn.completed` | One `send`. `status` is `completed`, `cancelled` or `failed`; `usage` holds token counts and, for Claude Code, the cost the CLI reports. See "Usage and context size". |
 | `message.delta`, `message.completed` | Assistant text. `final` marks the turn's answer, as opposed to commentary between tool calls. |
 | `tool.started`, `tool.completed` | A tool call with a one-line summary, and whether it succeeded. |
 | `approval.requested`, `approval.resolved` | The CLI asks before an action; answer with `respond`. |
+| `context.compacted` | The CLI replaced the conversation so far with a summary. `trigger` is `auto`, `manual` or `null`; `preTokens` and `postTokens` are the conversation's size before and after, or `null`. |
 | `notice` | A warning from the CLI or the adapter. |
 | `session.ended` | `closed`, `cancelled` (the `signal` aborted) or `crashed`, with the reason. |
+
+### Usage and context size
+
+`usage` on `turn.completed` has `inputTokens`, `outputTokens` and, when the CLI says, `cachedInputTokens`, `cacheCreationInputTokens` and `costUsd`. These add up every model call of the turn (Claude Code) or of the whole conversation (Codex), so they are larger than the conversation itself; `adapter.description.usage` says which, so a host can add turns up without a table per CLI.
+
+Two optional fields say how full the model's context is:
+
+- `contextTokens`: every input token of the turn's last model call, cached ones included. That is the size of the conversation now.
+- `contextWindow`: the model's window, when the CLI reports it.
+
+Claude Code reports both: each assistant message in its stream carries the usage of its own model call, and the result line names the model's window. `codex exec --json` reports only running sums, so for Codex both are absent. Show a size or a percentage only when the fields are there.
+
+`context.compacted` comes from Claude Code's `system`/`compact_boundary` line. `codex exec --json` prints nothing when it compacts, so the Codex adapter never emits it.
 
 ## Adapters
 
@@ -72,6 +86,103 @@ To continue a conversation later, keep the `resumeToken` from `session.started` 
 `home` chooses which sign-in and settings the CLI uses, so one machine can hold several accounts; `null` or leaving it out uses the CLI's default home. `probeAgent` reports, for a home, whether the CLI is installed, its version, whether that meets the adapter's floor, and whether it is signed in. It starts no model session.
 
 `createClaudeCodeAdapter` and `createCodexAdapter` build adapters with other timings (the interrupt grace period and how long a process group gets to exit before it is killed).
+
+Every adapter also describes itself in `adapter.description`: the name to show, the home variable and what the home holds, the executable, install, sign-in and update commands, models to offer, whether MCP servers are given per session or read from the home, what a resumed conversation keeps, the permission presets, the version floor, how usage is counted and an optional one-colour mark. A host that reads the description needs no table of its own per CLI. Where servers are read from the home, `adapter.homeMcp` gives the CLI's arguments for adding and listing them (Codex: `codex mcp add <name> -- <command>`).
+
+## Writing an adapter
+
+`AgentKind` is an open string, so another CLI needs only an adapter: an object with a `kind`, `capabilities`, a `description`, `probe` and `start`. Nothing in this package has to change. `@harnessfn/core/kit` exports what the two built-in adapters are made of, and `src/example-adapter.ts` (`@harnessfn/core/example`) is a complete adapter for a made-up CLI in about 200 lines.
+
+```ts
+import {
+  assertNoBypassArgs, buildAgentEnvironment, checkStartOptions, DEFAULT_STOP_TIMEOUT_MS, defineAgentAdapter, describeExit,
+  parseJsonLine, probeCli, SessionCore, spawnAgentProcess,
+} from "@harnessfn/core/kit";
+
+const HOME_VARIABLE = "MYAGENT_HOME";
+const CAPABILITIES = { approvals: false, streamingText: true, sessionMcpServers: true, presetChangeable: false };
+
+export default defineAgentAdapter({
+  kind: "my-agent", // a lower-case slug; not "claude-code" or "codex"
+  capabilities: CAPABILITIES,
+  description: {
+    displayName: "My Agent", shortName: "Mine",
+    home: { variable: HOME_VARIABLE, hint: "The folder My Agent keeps its settings and sign-in in." },
+    executable: "myagent",
+    commands: { install: "npm install -g myagent", signIn: "myagent login", update: null },
+    models: [], mcp: "session", sessionKeeps: { model: true, permission: true }, permissions: ["edit", "read-only"],
+    versionFloor: "1.0.0", usage: { cachedInInput: true, tokens: "turn", cost: "turn" },
+  },
+  probe: (options) => probeCli({
+    options, defaultExecutable: "myagent", homeVariable: HOME_VARIABLE, versionFloor: "1.0.0", statusArgs: ["whoami"],
+    readStatus: (output) => ({ signedIn: output.stdout.includes("signed in"), account: null }),
+  }),
+  start(options) {
+    const checked = checkStartOptions(options, "myagent"); // throws before anything starts
+    const env = buildAgentEnvironment({ homeVariable: HOME_VARIABLE, home: checked.home, envAllowlist: checked.envAllowlist });
+    const core = new SessionCore();
+    const args = ["run", "--json", ...(checked.permission === "read-only" ? ["--read-only"] : [])];
+    assertNoBypassArgs(args);
+    const child = spawnAgentProcess({
+      command: checked.executable, args, cwd: checked.cwd, env, label: "My Agent", stopTimeoutMs: DEFAULT_STOP_TIMEOUT_MS,
+      onLine(line) {
+        const message = parseJsonLine(line);
+        const turnId = core.turnId;
+        if (message?.type === "ready") core.announce(String(message.session), null, null);
+        else if (message?.type === "message" && turnId) core.emit({ type: "message.completed", turnId, messageId: String(message.id), text: String(message.text), final: true });
+        else if (message?.type === "done" && turnId) core.endTurn("completed", null, null);
+      },
+    });
+    void child.exited.then((exit) => { if (!core.closing) core.end("crashed", describeExit("My Agent", exit, child.stderrTail())); });
+    const stopAll = () => child.stop();
+    core.bindSignal(options.signal, stopAll);
+    return {
+      id: core.id, capabilities: CAPABILITIES, events: core.events, closed: core.closed,
+      async send(message) {
+        const turnId = core.beginTurn(); // rejects while a turn runs or after close
+        await child.write(`${JSON.stringify({ type: "prompt", text: message.text })}\n`);
+        return turnId;
+      },
+      async respond() { throw new Error("My Agent does not ask the host."); },
+      async cancelTurn() { /* ask the CLI to stop, then: */ await core.turnSettled(); },
+      close: () => core.close("closed", stopAll),
+    };
+  },
+});
+```
+
+### The event contract
+
+A host relies on these, whichever adapter is underneath:
+
+- `send` resolves with a turn id once the CLI has the message, and rejects with `HARNESSFN_TURN_RUNNING` while a turn runs and `HARNESSFN_SESSION_CLOSED` after the session ended. Every turn gets `turn.started` and exactly one `turn.completed`, with the same id.
+- `session.started` arrives no later than the end of the first turn, with a `resumeToken` that a new session takes as `resumeToken` to continue the conversation. A resumed session reports the token it was resumed with.
+- Text arrives as `message.completed` (whole) and, where `capabilities.streamingText` is true, as `message.delta` events with the same `messageId` whose texts join to the whole message. `final` is true only for the turn's answer.
+- A tool call is `tool.started`, then `tool.completed` with the same `toolCallId` and whether it succeeded.
+- Where `capabilities.approvals` is true, `approval.requested` waits for `respond`, which is followed by `approval.resolved`; an approval is answered once. Where it is false, `respond` rejects.
+- `cancelTurn` ends the running turn as `cancelled` and leaves the session able to take the next message.
+- A turn the CLI could not finish ends as `failed` with an `error`. A CLI that dies ends the turn as `failed` and the stream with `session.ended` and reason `crashed`.
+- `close` stops every process the session started, ends the stream with `session.ended` and reason `closed`, and can be called again.
+- `home` reaches the CLI as its home variable, and nothing outside the allow list reaches its environment.
+- No option, model name or argument may switch off the CLI's permission checks or sandbox: build arguments as a list and pass it to `assertNoBypassArgs`.
+
+Optional, when the CLI has the signal: `context.compacted`, `notice`, and `contextTokens` and `contextWindow` in `usage`.
+
+### Checking an adapter
+
+`runAdapterConformance` runs an adapter through that contract against a scripted stand-in of its CLI and reports each check; `assertAdapterConformance` throws with the failures named. It starts no real CLI.
+
+```ts
+import { assertAdapterConformance, createFakeAgentCli } from "@harnessfn/core/testing";
+import myAgent from "./my-agent.js";
+
+await assertAdapterConformance(myAgent, {
+  oldVersion: "myagent 0.9.0",
+  createCli: (script) => createFakeAgentCli({ kind: "my-agent", script, protocol: { executable: "myagent", version: "myagent 1.0.0", source: MY_FAKE_CLI } }),
+});
+```
+
+`protocol.source` is a short Node program that plays a script (`turns` of text, tool, approval, fail, crash and hang steps) in your CLI's own line format; the stand-ins for `claude`, `codex` and the example's `lineagent` in `src/testing.ts` are three of them.
 
 ## Safety model
 
@@ -93,7 +204,7 @@ This package does not sandbox the agent itself: what the agent may do inside `cw
 
 ## Testing
 
-`@harnessfn/core/testing` has a stand-in for both CLIs, so code built on sessions can be tested with no network, sign-in or model:
+`@harnessfn/core/testing` has a stand-in for both CLIs (and for the example adapter's), so code built on sessions can be tested with no network, sign-in or model:
 
 ```ts
 import { createAgentSession } from "@harnessfn/core";

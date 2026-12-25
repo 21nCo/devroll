@@ -42,8 +42,74 @@ describe("Claude Code adapter", () => {
     expect(reader.of("tool.started")).toMatchObject([{ name: "Read", summary: "/project/notes.txt" }, { name: "Bash", summary: "false" }]);
     expect(reader.of("tool.completed")).toMatchObject([{ ok: true, summary: "three lines" }, { ok: false, summary: "exit 1" }]);
     expect(reader.of("tool.completed").map((event) => event.toolCallId)).toEqual(reader.of("tool.started").map((event) => event.toolCallId));
-    expect(reader.seen.at(-1)).toEqual({ type: "turn.completed", turnId, status: "completed", usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 3, costUsd: 0.01 }, error: null });
+    expect(reader.seen.at(-1)).toEqual({ type: "turn.completed", turnId, status: "completed", usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 3, cacheCreationInputTokens: 0, costUsd: 0.01, contextTokens: 13, contextWindow: 200_000 }, error: null });
     expect(userMessages(cli.inputs())).toEqual([{ type: "user", message: { role: "user", content: "What is in the notes?" } }]);
+  });
+
+  it("reports the conversation's size from the last model call, not from the turn's sums", async () => {
+    const call = (id: string, read: number, created: number, block: unknown) => ({
+      type: "assistant", parent_tool_use_id: null,
+      message: { id, model: "claude-large-1", role: "assistant", content: [block], usage: { input_tokens: 2, cache_read_input_tokens: read, cache_creation_input_tokens: created, output_tokens: 9 } },
+    });
+    const cli = fakeCli("claude-code", { turns: [[
+      { raw: call("msg_a", 14_000, 8_000, { type: "tool_use", id: "toolu_a", name: "Read", input: { file_path: "/project/a.txt" } }) },
+      // A sub-agent's call belongs to another conversation and does not count.
+      { raw: { ...call("msg_sub", 900_000, 0, { type: "text", text: "inside" }), parent_tool_use_id: "toolu_a" } },
+      { raw: call("msg_b", 22_000, 400, { type: "text", text: "Read it." }) },
+      { raw: {
+        type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0.02,
+        usage: { input_tokens: 4, output_tokens: 181, cache_read_input_tokens: 36_000, cache_creation_input_tokens: 8_400 },
+        modelUsage: { "claude-small-1": { contextWindow: 200_000 }, "claude-large-1": { contextWindow: 1_000_000 } },
+      } },
+      { hang: {} },
+    ]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "read" });
+    expect((await reader.until("turn.completed")).usage).toEqual({
+      inputTokens: 4, outputTokens: 181, cachedInputTokens: 36_000, cacheCreationInputTokens: 8_400, costUsd: 0.02, contextTokens: 22_402, contextWindow: 1_000_000,
+    });
+  });
+
+  it("leaves the size and window out when the CLI reports neither", async () => {
+    const cli = fakeCli("claude-code", { turns: [[
+      { raw: { type: "result", subtype: "success", is_error: false, result: "", usage: { input_tokens: 7, output_tokens: 2 }, modelUsage: { a: { contextWindow: 1 }, b: { contextWindow: 2 } } } },
+      { hang: {} },
+    ]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "hello" });
+    expect((await reader.until("turn.completed")).usage).toEqual({ inputTokens: 7, outputTokens: 2 });
+  });
+
+  it("reads the size from the result's last iteration when no message carried one", async () => {
+    const iteration = (read: number) => ({ type: "message", input_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: 0, output_tokens: 3 });
+    const cli = fakeCli("claude-code", { turns: [[
+      { raw: { type: "result", subtype: "success", is_error: false, result: "", usage: { input_tokens: 2, output_tokens: 6, iterations: [iteration(500), iteration(700)] }, modelUsage: { only: { contextWindow: 200_000 } } } },
+      { hang: {} },
+    ]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "hello" });
+    expect((await reader.until("turn.completed")).usage).toEqual({ inputTokens: 2, outputTokens: 6, contextTokens: 701, contextWindow: 200_000 });
+  });
+
+  it("says when the CLI compacted the conversation, and takes the size after it", async () => {
+    const cli = fakeCli("claude-code", { turns: [[
+      { text: "Before." },
+      { raw: { type: "system", subtype: "compact_boundary", session_id: "fake-session-1", compact_metadata: { trigger: "auto", pre_tokens: 167_000, post_tokens: 9_500 } } },
+      { raw: { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "surprise" } } },
+      { raw: { type: "system", subtype: "compact_boundary" } },
+      { raw: { type: "system", subtype: "status", status: "compacting" } },
+    ]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    const turnId = await session.send({ text: "go on" });
+    const done = await reader.until("turn.completed");
+    expect(reader.of("context.compacted")).toEqual([
+      { type: "context.compacted", turnId, trigger: "auto", preTokens: 167_000, postTokens: 9_500 },
+      { type: "context.compacted", turnId, trigger: null, preTokens: null, postTokens: null },
+      { type: "context.compacted", turnId, trigger: null, preTokens: null, postTokens: null },
+    ]);
+    // Nothing was read after the last summary, so the size is unknown rather than the size before it.
+    expect(done.usage).not.toHaveProperty("contextTokens");
+    expect(reader.of("notice")).toEqual([]);
   });
 
   it("starts the CLI as a streaming session that edits files and asks the host", async () => {

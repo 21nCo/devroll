@@ -1,16 +1,39 @@
+import { defineAgentAdapter } from "./adapter.js";
 import { buildAgentEnvironment } from "./environment.js";
 import { HarnessError, errorMessage } from "./errors.js";
+import { OPENAI_MARK } from "./marks.js";
 import { probeCli } from "./probe.js";
 import { DEFAULT_STOP_TIMEOUT_MS, describeExit, spawnAgentProcess, type AgentProcess, type ProcessExit } from "./process.js";
 import { assertNoBypassArgs, checkAttachmentPath, checkStartOptions } from "./safety.js";
 import { SessionCore } from "./session-core.js";
-import type { AgentAdapter, AgentCapabilities, AgentSession, AgentUsage, AgentUserMessage } from "./types.js";
+import type { AgentAdapter, AgentCapabilities, AgentDescription, AgentHomeMcp, AgentSession, AgentUsage, AgentUserMessage } from "./types.js";
 import { asNumber, asRecord, asString, clip, parseJsonLine, type JsonRecord } from "./values.js";
 
 const HOME_VARIABLE = "CODEX_HOME";
 const VERSION_FLOOR = "0.180.0";
 
 const CAPABILITIES: AgentCapabilities = { approvals: false, streamingText: false, sessionMcpServers: false, presetChangeable: false };
+
+const DESCRIPTION: AgentDescription = {
+  displayName: "Codex",
+  shortName: "Codex",
+  home: { variable: HOME_VARIABLE, hint: "The folder Codex keeps its config, MCP servers and sign-in in.", example: "~/.codex-work" },
+  executable: "codex",
+  commands: { install: "npm install -g @openai/codex", signIn: "codex login", update: "npm install -g @openai/codex@latest" },
+  models: [],
+  mcp: "home",
+  // A resumed thread keeps the sandbox it was started with.
+  sessionKeeps: { model: true, permission: false },
+  permissions: ["edit", "read-only"],
+  versionFloor: VERSION_FLOOR,
+  usage: { cachedInInput: true, tokens: "conversation", cost: "turn" },
+  mark: OPENAI_MARK,
+};
+
+const HOME_MCP: AgentHomeMcp = {
+  addArgs: (name, command) => ["mcp", "add", name, "--", ...command],
+  listArgs: ["mcp", "list", "--json"],
+};
 
 export interface CodexAdapterOptions {
   /** How long the process group gets to exit after SIGTERM before SIGKILL. */
@@ -38,7 +61,7 @@ function toolOutcome(item: JsonRecord): { readonly ok: boolean; readonly summary
 }
 
 function startSession(options: StartOptions, config: Required<CodexAdapterOptions>): AgentSession {
-  const checked = checkStartOptions(options, "codex");
+  const checked = checkStartOptions(options, DESCRIPTION.executable);
   const env = buildAgentEnvironment({ homeVariable: HOME_VARIABLE, home: checked.home, envAllowlist: checked.envAllowlist });
   const core = new SessionCore();
   const live = new Set<AgentProcess>();
@@ -98,9 +121,17 @@ function startSession(options: StartOptions, config: Required<CodexAdapterOption
     } else if (message.type === "turn.completed") {
       const usage = asRecord(message.usage);
       const cached = asNumber(usage?.cached_input_tokens);
+      const written = asNumber(usage?.cache_write_input_tokens);
+      // These are sums over the conversation's model calls. `codex exec --json` reports neither the size of the
+      // conversation now nor the model's window, so `contextTokens` and `contextWindow` stay unset.
       outcome = {
         status: "completed",
-        usage: usage ? { inputTokens: asNumber(usage.input_tokens) ?? 0, outputTokens: asNumber(usage.output_tokens) ?? 0, ...(cached === null ? {} : { cachedInputTokens: cached }) } : null,
+        usage: usage ? {
+          inputTokens: asNumber(usage.input_tokens) ?? 0,
+          outputTokens: asNumber(usage.output_tokens) ?? 0,
+          ...(cached === null ? {} : { cachedInputTokens: cached }),
+          ...(written === null ? {} : { cacheCreationInputTokens: written }),
+        } : null,
         error: null,
       };
     } else if (message.type === "turn.failed") {
@@ -209,13 +240,14 @@ function readStatus(output: { readonly stdout: string; readonly stderr: string }
 /** An adapter with its own timing. Most callers use `codex`. */
 export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdapter {
   const config = { stopTimeoutMs: options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS };
-  return {
+  return defineAgentAdapter({
     kind: "codex",
     capabilities: CAPABILITIES,
-    versionFloor: VERSION_FLOOR,
+    description: DESCRIPTION,
+    homeMcp: HOME_MCP,
     start: (startOptions) => startSession(startOptions, config),
-    probe: (probeOptions) => probeCli({ options: probeOptions, defaultExecutable: "codex", homeVariable: HOME_VARIABLE, versionFloor: VERSION_FLOOR, statusArgs: ["login", "status"], readStatus }),
-  };
+    probe: (probeOptions) => probeCli({ options: probeOptions, defaultExecutable: DESCRIPTION.executable, homeVariable: HOME_VARIABLE, versionFloor: VERSION_FLOOR, statusArgs: ["login", "status"], readStatus }),
+  });
 }
 
 /** Codex: one `codex exec` process per turn, resumed by thread id. */

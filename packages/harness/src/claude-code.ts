@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
+import { defineAgentAdapter } from "./adapter.js";
 import { buildAgentEnvironment } from "./environment.js";
 import { HarnessError, errorMessage } from "./errors.js";
+import { CLAUDE_MARK } from "./marks.js";
 import { probeCli } from "./probe.js";
 import { DEFAULT_STOP_TIMEOUT_MS, describeExit, spawnAgentProcess, type AgentProcess, type ProcessExit } from "./process.js";
 import { assertNoBypassArgs, checkAttachmentPath, checkStartOptions } from "./safety.js";
 import { SessionCore } from "./session-core.js";
-import type { AgentAdapter, AgentCapabilities, AgentSession, AgentUsage, AgentUserMessage, ApprovalDecision } from "./types.js";
+import type { AgentAdapter, AgentCapabilities, AgentDescription, AgentSession, AgentUsage, AgentUserMessage, ApprovalDecision } from "./types.js";
 import { asNumber, asRecord, asString, clip, contentText, parseJsonLine, summarizeToolInput, type JsonRecord } from "./values.js";
 
 const HOME_VARIABLE = "CLAUDE_CONFIG_DIR";
@@ -15,6 +17,39 @@ const VERSION_FLOOR = "2.1.314";
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 const CAPABILITIES: AgentCapabilities = { approvals: true, streamingText: true, sessionMcpServers: true, presetChangeable: false };
+
+const DESCRIPTION: AgentDescription = {
+  displayName: "Claude Code",
+  shortName: "Claude",
+  home: { variable: HOME_VARIABLE, hint: "The folder Claude Code keeps its settings and sign-in in.", example: "~/.claude-work" },
+  executable: "claude",
+  commands: { install: "npm install -g @anthropic-ai/claude-code", signIn: "claude /login", update: "claude update" },
+  models: [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }],
+  mcp: "session",
+  // A resumed conversation takes the model and permission mode of the process that resumes it.
+  sessionKeeps: { model: true, permission: true },
+  permissions: ["edit", "read-only"],
+  versionFloor: VERSION_FLOOR,
+  usage: { cachedInInput: false, tokens: "turn", cost: "process" },
+  mark: CLAUDE_MARK,
+};
+
+/** Every input token of one model call, cached ones included: the size of the conversation at that call. */
+function callInputTokens(usage: JsonRecord | null): number | null {
+  if (!usage) return null;
+  const parts = [usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(asNumber);
+  const total = parts.reduce<number>((sum, part) => sum + (part ?? 0), 0);
+  return parts.every((part) => part === null) || total <= 0 ? null : total;
+}
+
+/** The context window the result line reports for `model`, or for the only model it lists. */
+function reportedContextWindow(modelUsage: unknown, model: string | null): number | null {
+  const windows = Object.entries(asRecord(modelUsage) ?? {})
+    .map(([name, figures]) => [name, asNumber(asRecord(figures)?.contextWindow)] as const)
+    .filter((entry): entry is readonly [string, number] => entry[1] !== null && entry[1] > 0);
+  const named = model === null ? undefined : windows.find(([name]) => name === model) ?? windows.find(([name]) => model.startsWith(name) || name.startsWith(model));
+  return (named ?? (windows.length === 1 ? windows[0] : undefined))?.[1] ?? null;
+}
 
 export interface ClaudeCodeAdapterOptions {
   /** How long an interrupted turn may take to end before the child is stopped and resumed on the next send. */
@@ -26,7 +61,7 @@ export interface ClaudeCodeAdapterOptions {
 type StartOptions = Parameters<AgentAdapter["start"]>[0];
 
 function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterOptions>): AgentSession {
-  const checked = checkStartOptions(options, "claude");
+  const checked = checkStartOptions(options, DESCRIPTION.executable);
   const env = buildAgentEnvironment({ homeVariable: HOME_VARIABLE, home: checked.home, envAllowlist: checked.envAllowlist });
   const core = new SessionCore();
   const live = new Set<AgentProcess>();
@@ -43,6 +78,8 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   let graceTimer: NodeJS.Timeout | null = null;
   let streamMessageId: string | null = null;
   let unstreamedTexts = 0;
+  /** The turn's newest model call: how much it read, and the model that answered. */
+  let lastCall: { readonly inputTokens: number; readonly model: string | null } | null = null;
   /** The newest whole message. Whether it is the turn's final answer is known only once the turn goes on or ends. */
   let heldMessage: { readonly messageId: string; readonly text: string } | null = null;
 
@@ -114,6 +151,8 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
 
   const onAssistant = (turnId: string, message: JsonRecord) => {
     const apiMessageId = asString(message.id) ?? "message";
+    const read = callInputTokens(asRecord(message.usage));
+    if (read !== null) lastCall = { inputTokens: read, model: asString(message.model) };
     for (const block of Array.isArray(message.content) ? message.content : []) {
       const record = asRecord(block);
       if (record?.type === "text" && typeof record.text === "string") {
@@ -160,18 +199,42 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     releaseMessage(message.is_error !== true && !cancelRequested);
     const usageRecord = asRecord(message.usage);
     const cached = asNumber(usageRecord?.cache_read_input_tokens);
+    const created = asNumber(usageRecord?.cache_creation_input_tokens);
     const cost = asNumber(message.total_cost_usd);
+    // The result adds a turn's model calls up. The conversation's size is what the last call alone read.
+    const iterations = Array.isArray(usageRecord?.iterations) ? usageRecord.iterations : [];
+    const context = lastCall?.inputTokens ?? callInputTokens(asRecord(iterations.at(-1)));
+    const window = reportedContextWindow(message.modelUsage, lastCall?.model ?? null);
     const usage: AgentUsage | null = usageRecord ? {
       inputTokens: asNumber(usageRecord.input_tokens) ?? 0,
       outputTokens: asNumber(usageRecord.output_tokens) ?? 0,
       ...(cached === null ? {} : { cachedInputTokens: cached }),
+      ...(created === null ? {} : { cacheCreationInputTokens: created }),
       ...(cost === null ? {} : { costUsd: cost }),
+      ...(context === null ? {} : { contextTokens: context }),
+      ...(window === null ? {} : { contextWindow: window }),
     } : null;
     const failed = message.is_error === true;
     const wasCancelled = cancelRequested;
     resetTurnState();
     if (wasCancelled) core.endTurn("cancelled", usage, null);
     else core.endTurn(failed ? "failed" : "completed", usage, failed ? asString(message.result) || `Claude Code ended the turn with ${asString(message.subtype) ?? "an error"}.` : null);
+  };
+
+  /** `system`/`compact_boundary`: the conversation so far was replaced by a summary. */
+  const onCompactBoundary = (message: JsonRecord) => {
+    const metadata = asRecord(message.compact_metadata) ?? asRecord(message.compactMetadata);
+    const trigger = asString(metadata?.trigger);
+    const postTokens = asNumber(metadata?.post_tokens) ?? asNumber(metadata?.postTokens);
+    // What was read before the summary no longer says how large the conversation is.
+    lastCall = postTokens !== null && postTokens > 0 ? { inputTokens: postTokens, model: lastCall?.model ?? null } : null;
+    core.emit({
+      type: "context.compacted",
+      turnId: core.turnId,
+      trigger: trigger === "auto" || trigger === "manual" ? trigger : null,
+      preTokens: asNumber(metadata?.pre_tokens) ?? asNumber(metadata?.preTokens),
+      postTokens,
+    });
   };
 
   const onLine = (child: AgentProcess, line: string) => {
@@ -182,6 +245,8 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
       if (id) {
         sessionId = id;
         core.announce(id, asString(message.model), asString(message.claude_code_version));
+      } else if (message.subtype === "compact_boundary") {
+        onCompactBoundary(message);
       }
       return;
     }
@@ -265,6 +330,7 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     async send(message) {
       const turnId = core.beginTurn();
       cancelRequested = false;
+      lastCall = null;
       try {
         const body = await content(message);
         if (core.ended || core.closing) throw new HarnessError("HARNESSFN_SESSION_CLOSED", "The agent session has ended.");
@@ -314,13 +380,13 @@ function readStatus(output: { readonly stdout: string }): { signedIn: boolean | 
 /** An adapter with its own timing. Most callers use `claudeCode`. */
 export function createClaudeCodeAdapter(options: ClaudeCodeAdapterOptions = {}): AgentAdapter {
   const config = { interruptGraceMs: options.interruptGraceMs ?? 5_000, stopTimeoutMs: options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS };
-  return {
+  return defineAgentAdapter({
     kind: "claude-code",
     capabilities: CAPABILITIES,
-    versionFloor: VERSION_FLOOR,
+    description: DESCRIPTION,
     start: (startOptions) => startSession(startOptions, config),
-    probe: (probeOptions) => probeCli({ options: probeOptions, defaultExecutable: "claude", homeVariable: HOME_VARIABLE, versionFloor: VERSION_FLOOR, statusArgs: ["auth", "status"], readStatus }),
-  };
+    probe: (probeOptions) => probeCli({ options: probeOptions, defaultExecutable: DESCRIPTION.executable, homeVariable: HOME_VARIABLE, versionFloor: VERSION_FLOOR, statusArgs: ["auth", "status"], readStatus }),
+  });
 }
 
 /** Claude Code: one long-lived child for the whole session. */
