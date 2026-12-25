@@ -1,0 +1,26 @@
+<script lang="ts">
+  import CompareBar from "./CompareBar.svelte";
+  import CompareStack from "./CompareStack.svelte";
+  import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
+  import Segments from "./Segments.svelte";
+
+  let { pair, threshold, marked = $bindable(false) }: {
+    pair: ScreenshotPair;
+    threshold?: ScreenshotsEvidence["threshold"];
+    /** Mark changes: boxes around the changed areas on the image shown. */
+    marked?: boolean;
+  } = $props();
+  const boxes = $derived(marked && isChanged(pair.diff, threshold));
+  const sides = [{ id: "before", label: "Before" }, { id: "after", label: "After" }] as const;
+  let side = $state<"before" | "after">("before");
+</script>
+
+<div class="compare" data-compare="toggle">
+  <CompareBar diff={pair.diff} {threshold} {marked} onmark={(next) => (marked = next)} />
+  <Segments label="Image shown" options={sides} value={side} onpick={(next) => (side = next)} />
+  <CompareStack {pair} {boxes} only={side} />
+</div>
+
+<style>
+  .compare { display: grid; gap: 8px; min-width: 0; }
+</style>

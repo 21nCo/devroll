@@ -4,6 +4,25 @@ import type { Evidence } from "../../model";
 
 export type ScreenshotsEvidence = Extract<Evidence, { type: "screenshots" }>;
 
+export type CompareMode = NonNullable<ScreenshotsEvidence["mode"]>;
+
+/** Every compare mode, in the order the viewer chooses from. */
+export const COMPARE_MODES = [
+  { id: "side", label: "Side by side" },
+  { id: "slider", label: "Slider" },
+  { id: "toggle", label: "Toggle" },
+  { id: "onion", label: "Onion skin" },
+  { id: "diff", label: "Changes" },
+] as const satisfies readonly { id: CompareMode; label: string }[];
+
+/** The widest place, in CSS pixels, that counts as narrow: where the review screen drops to one column too. */
+export const NARROW_WIDTH = 720;
+
+/** Side by side at full width, Slider in a narrow place. A width not measured yet counts as full. */
+export function defaultMode(width: number | undefined): CompareMode {
+  return width !== undefined && width <= NARROW_WIDTH ? "slider" : "side";
+}
+
 /** What `GET /api/assets/diff.json` answers, as far as the compare modes read it. Boxes are in pixels of the canvas. */
 export interface PairDiff {
   /** The canvas both images were compared on, from their top left corners: as wide and as high as the larger of them. */
