@@ -11,34 +11,34 @@ import { followSystemScheme } from "./assets";
 // Read from disk, to check the stylesheet as written.
 const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
 
-/** The attribute name as HTML matches it. The parser decodes `\2d ` in a name but keeps the backslash of `\-`. */
-const attributeName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase();
+/** An attribute or pseudo-class name as the browser matches it. The parser decodes `\2d ` but keeps the backslash of `\-`. */
+const plainName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase();
 
 const simpleSelectors = (list: AST.CSS.SelectorList) =>
   list.children.flatMap((selector) => selector.children.flatMap((part) => part.selectors));
 
-/** Every test of the `data-theme` attribute in the list, at any depth, with whether it stands inside a `:not(...)`. */
+/** Every test of the `data-theme` attribute in the list, at any depth, with whether an odd number of `:not(...)` turns it round. */
 const themeTests = (list: AST.CSS.SelectorList, negated = false): { value: string | null; negated: boolean }[] =>
   simpleSelectors(list).flatMap((simple) => {
     if (simple.type === "AttributeSelector") {
-      return attributeName(simple.name) === "data-theme" ? [{ value: simple.value, negated }] : [];
+      return plainName(simple.name) === "data-theme" ? [{ value: simple.value, negated }] : [];
     }
     if ((simple.type !== "PseudoClassSelector" && simple.type !== "PseudoElementSelector") || !simple.args) return [];
-    return themeTests(simple.args, negated || simple.name.toLowerCase() === "not");
+    return themeTests(simple.args, plainName(simple.name) === "not" ? !negated : negated);
   });
 
 /**
- * Whether the list asks for the dark theme. The app always sets `light` or `dark`, so `:not([data-theme="light"])` does.
- * Any other value but a plain `light` counts too, so an unusual spelling is reported, not missed.
+ * Whether the list asks for the dark theme. The app always sets `light` or `dark`, so `:not([data-theme="light"])` does
+ * and `:not([data-theme="dark"])` does not. Any other value counts too, so an unusual spelling is reported, not missed.
  */
 const asksForDark = (list: AST.CSS.SelectorList) =>
-  themeTests(list).some(({ value, negated }) => value !== null && (negated || value !== "light"));
+  themeTests(list).some(({ value, negated }) => value !== null && value !== (negated ? "dark" : "light"));
 
 /** The stylesheet without its byte-order mark, which the parser drops before it counts positions. */
 const withoutBom = (css: string) => css.replace(/^\uFEFF/, "");
 
 /** A comment, or a token that can hold the characters of one: an escape, a string or an unquoted `url(...)`. */
-const commentOrToken = /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|url\([^)"']*\)|\/\*[^]*?\*\//gi;
+const commentOrToken = /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|url\((?:\\[^]|[^)"'\\])*\)|\/\*[^]*?\*\//gi;
 
 /**
  * The parser cannot read a comment inside `[...]`, nor the `*|` of `[*|href]`. Blanks of the same length keep every
@@ -64,6 +64,14 @@ const movedWhole = (css: string, { start, end }: AST.CSS.Rule) => {
   );
 };
 
+/** Whether the rewrite leaves the rule as it was. It can start inside a rule for light, as in `:not(:root[data-theme="dark"])`. */
+const leftAlone = (css: string, { start, end }: AST.CSS.Rule) =>
+  followSystemScheme(css.slice(0, end)) === `${followSystemScheme(css.slice(0, start))}${css.slice(start, end)}`;
+
+/** Whether an export carries the rule intact: moved whole, or left alone when it does not ask for dark. */
+const carriedIntact = (css: string, rule: AST.CSS.Rule) =>
+  movedWhole(css, rule) || (!asksForDark(rule.prelude) && leftAlone(css, rule));
+
 const selectorText = (css: string, { prelude }: AST.CSS.Rule) => css.slice(prelude.start, prelude.end);
 
 const themeSelectors = (stylesheet: string) => {
@@ -71,11 +79,11 @@ const themeSelectors = (stylesheet: string) => {
   return themeRules(css).map((rule) => selectorText(css, rule));
 };
 
-/** The selectors the guard reports: top-level lists that read `data-theme`, and dark rules that the rewrite would not move whole. */
+/** The selectors the guard reports: top-level lists that read `data-theme`, and rules that the rewrite would not carry intact. */
 const listedThemeSelectors = (stylesheet: string) => {
   const css = withoutBom(stylesheet);
   return themeRules(css)
-    .filter((rule) => rule.prelude.children.length > 1 || (asksForDark(rule.prelude) && !movedWhole(css, rule)))
+    .filter((rule) => rule.prelude.children.length > 1 || !carriedIntact(css, rule))
     .map((rule) => selectorText(css, rule));
 };
 
@@ -132,6 +140,11 @@ describe("top-level dark rules in app.css", () => {
     ':root:NOT([data-theme="light"])',
     ':is(:root:not([data-theme="light"]), .x)',
     ':root:not(:is([data-theme="light"], .x))',
+    ':root:n\\ot([data-theme="light"])',
+    ':root:n\\6ft([data-theme="light"])',
+    ':root:not(:not([data-theme="dark"]))',
+    ':not(:root[data-theme="dark"])',
+    ':not(:root[data-theme="dark"], .x) .y',
   ])("reports %j, which the rewrite would not move whole", (selector) => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
@@ -153,6 +166,9 @@ describe("top-level dark rules in app.css", () => {
     ":root[data-theme='dark'] .a",
     ":root[data-theme=dark] .a",
     ':root[data-theme="light"] .a',
+    ':root:not([data-theme="dark"])',
+    ':root:not([data-theme="dark"]) .a',
+    ':root:not(:not([data-theme="light"]))',
     ".badge[data-theme]",
   ])("accepts %j, which the rewrite moves whole or has no need to move", (selector) => {
     expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
@@ -172,9 +188,14 @@ describe("top-level dark rules in app.css", () => {
     expect(listedThemeSelectors(`${unrelated} { color: inherit } ${selector} { color: inherit }`)).toEqual([selector]);
   });
 
-  it("reads past an unquoted address that holds the start of a comment", () => {
+  it.each([
+    "/*.png",
+    "a\\)/*.png",
+    "a\\'b/*.png",
+    'a\\"b/*.png',
+  ])("reads past the unquoted address %j, which holds the start of a comment", (address) => {
     const selector = '.a, :root[data-theme="dark"]';
-    const css = `.x { background: url(/*.png) } ${selector} { color: inherit } /* end */`;
+    const css = `.x { background: url(${address}) } ${selector} { color: inherit } /* end */`;
     expect(listedThemeSelectors(css)).toEqual([selector]);
   });
 
