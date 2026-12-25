@@ -207,19 +207,28 @@ export const acknowledgeRequestSchema = z.object({
   events: eventRefsSchema,
 });
 
-/** One marked event. The mark it was requested for is stored, so its delivery is never empty, as a stored one can be. */
-const markedEventSchema = z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine((event, context) => {
-  checkEventRef(event, context);
-  if (event.delivery.deliveredAt === undefined && event.delivery.acknowledgedAt === undefined) {
-    context.addIssue({ code: "custom", path: ["delivery"], message: "must hold deliveredAt or acknowledgedAt" });
-  }
-});
+/**
+ * Response to a request that sets `mark`: the delivery of each requested event as now stored, without those that no
+ * longer exist. Every event listed must hold the mark, so an answer that lacks it never passes as success.
+ */
+function markedEventsResponse(mark: "deliveredAt" | "acknowledgedAt") {
+  const markedEventSchema = z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine((event, context) => {
+    checkEventRef(event, context);
+    if (event.delivery[mark] === undefined) {
+      context.addIssue({ code: "custom", path: ["delivery", mark], message: "is required: it is what the request marks" });
+    }
+  });
+  return z.object({
+    schemaVersion: schemaVersionSchema,
+    events: z.array(markedEventSchema).max(MAX_DELIVERY_EVENTS),
+  });
+}
 
-/** Response to both: the delivery of each requested event as now stored, without those that no longer exist. */
-export const deliveryResponseSchema = z.object({
-  schemaVersion: schemaVersionSchema,
-  events: z.array(markedEventSchema).max(MAX_DELIVERY_EVENTS),
-});
+/** Response to {@link markDeliveredRequestSchema}: every event holds `deliveredAt`, and with it `deliveredTo`. */
+export const markDeliveredResponseSchema = markedEventsResponse("deliveredAt");
+
+/** Response to {@link acknowledgeRequestSchema}: every event holds `acknowledgedAt`, delivered before or not. */
+export const acknowledgeResponseSchema = markedEventsResponse("acknowledgedAt");
 
 /** Longest update announcement note, in characters. */
 export const MAX_ANNOUNCEMENT_NOTE_LENGTH = 200;
@@ -372,7 +381,8 @@ export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
 export type EventRef = z.infer<typeof eventRefSchema>;
 export type MarkDeliveredRequest = z.infer<typeof markDeliveredRequestSchema>;
 export type AcknowledgeRequest = z.infer<typeof acknowledgeRequestSchema>;
-export type DeliveryResponse = z.infer<typeof deliveryResponseSchema>;
+export type MarkDeliveredResponse = z.infer<typeof markDeliveredResponseSchema>;
+export type AcknowledgeResponse = z.infer<typeof acknowledgeResponseSchema>;
 export type AnnouncementRequest = z.infer<typeof announcementRequestSchema>;
 export type Announcement = z.infer<typeof announcementSchema>;
 export type AnnouncementResponse = z.infer<typeof announcementResponseSchema>;

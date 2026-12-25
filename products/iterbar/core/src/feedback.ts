@@ -148,6 +148,18 @@ export const eventDeliverySchema = z.object({
   }
 });
 
+const deliveryRecordSchema = z.record(eventKeySchema, eventDeliverySchema);
+
+/**
+ * Whether a stored `delivery` value is meant as a delivery record: an object that is empty or has a `feedback:` or
+ * `reply:` key. Older versions kept record fields they did not know, so an older record may hold something else there.
+ */
+function isDeliveryRecord(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 0 || keys.some((key) => /^(?:feedback|reply):/.test(key));
+}
+
 /** Most actions a {@link devStateSchema dev-state snapshot} keeps: the page's latest runs. */
 export const DEV_STATE_ACTION_LIMIT = 20;
 
@@ -267,9 +279,11 @@ const recordFields = {
   updatedAt: timestampSchema,
   /**
    * What happened to each event of the thread, by {@link eventKeySchema event key}. Absent on an item no delivery was
-   * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both.
+   * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both. An
+   * unrelated value an older store kept under this name reads as absent, so it never makes the store unreadable; a
+   * delivery record with a malformed entry is refused.
    */
-  delivery: z.record(eventKeySchema, eventDeliverySchema).optional(),
+  delivery: z.preprocess((value) => (isDeliveryRecord(value) ? value : undefined), deliveryRecordSchema.optional()).optional(),
 };
 
 /** A stored feedback item with its thread: `.iterbar/feedback/<id>/feedback.json` and daemon responses. */

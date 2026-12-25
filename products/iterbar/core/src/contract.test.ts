@@ -377,7 +377,13 @@ const cases: Case[] = [
     path: "events",
   },
   {
-    schema: "deliveryResponseSchema",
+    schema: "markDeliveredResponseSchema",
+    valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { deliveredAt: updatedAt, deliveredTo: null } }] },
+    invalid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { acknowledgedAt: updatedAt } }] },
+    path: "events.0.delivery.deliveredAt",
+  },
+  {
+    schema: "acknowledgeResponseSchema",
     valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { acknowledgedAt: updatedAt } }] },
     invalid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001" }] },
     path: "events.0.delivery",
