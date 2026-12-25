@@ -95,6 +95,28 @@ describe("CSS values read as a browser reads them", () => {
     expect(() => parseDeclarations("--dp-a: 1 !important\u1680; --dp-a: 2")).toThrow("Cannot read the declaration");
   });
 
+  it("refuses a value with another bang before the !important marker", () => {
+    for (const value of [String.raw`red !!\69mportant`, "red !!important", "red ! x !important", "red !x(y)"]) {
+      expect(() => parseDeclarations(`--dp-a: ${value}; --dp-a: green`)).toThrow("Cannot read the declaration");
+    }
+    expect(parseDeclarations(`--dp-a: f(!) "!" !important; --dp-a: green`)).toEqual({ "--dp-a": 'f(!) "!"' });
+  });
+
+  it("reads past a comment between a name and its colon, but not inside the name", () => {
+    expect(parseDeclarations("--dp-a/**/: 1; --dp-b /* : */ /* ; */ : 2; /* x */--dp-c: 3")).toEqual({ "--dp-a": "1", "--dp-b": "2", "--dp-c": "3" });
+    expect(declarations(":root", topLevelRules(":root { --dp-a/* note */: 1 }"))).toEqual({ "--dp-a": "1" });
+    expect(() => parseDeclarations("--dp-/**/a: 1")).toThrow("Cannot read the declaration");
+  });
+
+  it("does not join a selector's words across a comment", () => {
+    for (const split of [":ro/**/ot", ":ro/* x *//**/ot", String.raw`:ro/**/\6ft`]) {
+      const css = `${split} { --dp-a: blue !important } :root { --dp-a: green }`;
+      expect(declarations(":root", topLevelRules(css))).toEqual({ "--dp-a": "green" });
+    }
+    const dark = ':root[data-theme="dark"]';
+    expect(topLevelRules('/* x */:root/* x */[data-theme/**/=/**/"dark"]/**/ {}')).toEqual([{ selector: dark, body: "" }]);
+  });
+
   it("ignores what a comment in a stylesheet holds", () => {
     const css = "/* { ; */ :root /* } */ { /* --dp-a: 0; } */ --dp-a: 1 /* !important */; --dp-a: 2 }";
     expect(declarations(":root", topLevelRules(css))).toEqual({ "--dp-a": "2" });

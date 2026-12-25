@@ -23,6 +23,20 @@ const PIECE = /\/\*[^]*?\*\/|\\[^]|"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|url\(
 
 const isComment = (piece: string) => piece.startsWith("/*");
 
+/** The bracket depth after this piece. */
+const depthAfter = (piece: string, depth: number) =>
+  /^[([{]$/.test(piece) ? depth + 1 : /^[)\]}]$/.test(piece) ? Math.max(0, depth - 1) : depth;
+
+/** The selector without its comments. One that splits a word stays, emptied: CSS reads two words there. */
+const withoutComments = (selector: string) =>
+  selector
+    .replace(PIECE, (piece, at: number) => {
+      if (!isComment(piece)) return piece;
+      const splits = /[\w\-\u{80}-\u{10ffff}]$/u.test(selector.slice(0, at)) && /^(?:\/\*[^]*?\*\/)*[\w\-\\\u{80}-\u{10ffff}]/u.test(selector.slice(at));
+      return splits ? "/**/" : "";
+    })
+    .trim();
+
 /** The declarations of each top-level rule, by selector. A rule inside `@media` or any other block never counts: it would not apply unconditionally. */
 export function topLevelRules(css: string): Array<{ selector: string; body: string }> {
   const rules: Array<{ selector: string; body: string }> = [];
@@ -40,7 +54,7 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
     } else if (piece === "}") {
       depth--;
       if (depth === 0) {
-        const selector = css.slice(start, open).replace(PIECE, (part) => (isComment(part) ? "" : part)).trim();
+        const selector = withoutComments(css.slice(start, open));
         if (!selector.startsWith("@") && !nested) rules.push({ selector, body: css.slice(open + 1, index) });
         start = index + 1;
       }
@@ -51,8 +65,15 @@ export function topLevelRules(css: string): Array<{ selector: string; body: stri
 
 const rules = topLevelRules(appCss);
 
-// An unescaped `!` and the words, spaces and emptied comments that follow it to the end of the value.
-const BANG = /^(?:\\[^]|[^\\])*?!((?:\\[^]|\/\*\*\/|[\w\- \t\r\n\f\u{80}-\u{10ffff}])*)$/u;
+/** What follows the first `!` outside brackets, strings and escapes. CSS allows only the word `important` there. */
+function afterBang(source: string): string | undefined {
+  let depth = 0;
+  for (const { 0: piece, index } of source.matchAll(PIECE)) {
+    if (piece === "!" && depth === 0) return source.slice(index + 1);
+    depth = depthAfter(piece, depth);
+  }
+  return undefined;
+}
 
 const EDGES = /^(?:[ \t\r\n\f]|\/\*\*\/)+|(?:[ \t\r\n\f]|\/\*\*\/)+$/g;
 
@@ -68,23 +89,28 @@ const PROPERTY = /^[\w\-\u{80}-\u{10ffff}]+$/u;
 const NAME_END = /^[ \t\r\n\f]*:/;
 
 // What may stand between two declarations. The parser also skips other Unicode spaces there, which CSS reads as part of a name.
-const GAP = /^(?:[ \t\r\n\f;]|\/\*\*\/)*$/;
+const GAP = /^[ \t\r\n\f;]*$/;
 
-/** The body without its empty statements, which the parser cannot read, and with every comment emptied. */
+/**
+ * The body without its empty statements, which the parser cannot read. A comment in a value is emptied. Any other
+ * becomes a space, which may stand before the colon but still ends the name.
+ */
 function withoutEmptyStatements(body: string): string {
   let empty = true;
+  let inValue = false;
   let depth = 0;
   return body.replace(PIECE, (piece) => {
-    if (isComment(piece)) return "/**/";
+    if (isComment(piece)) return inValue ? "/**/" : " ";
     if (piece === ";") {
       // The parser ends a declaration here; CSS does not.
       if (depth > 0) throw new Error(`Cannot read the declaration with a semicolon inside brackets: ${body.trim()}`);
       const skip = empty;
       empty = true;
+      inValue = false;
       return skip ? " " : piece;
     }
-    if (/^[([{]$/.test(piece)) depth++;
-    else if (/^[)\]}]$/.test(piece)) depth = Math.max(0, depth - 1);
+    depth = depthAfter(piece, depth);
+    if (piece === ":") inValue = true;
     if (!/^[ \t\r\n\f]$/.test(piece)) empty = false;
     return piece;
   });
@@ -93,7 +119,7 @@ function withoutEmptyStatements(body: string): string {
 /**
  * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
  * marked `!important` beats any without it. The marker is not part of the value. An empty statement is skipped. A
- * declaration the parser cannot separate, whose name it cuts short or whose value ends in `!` and anything else, throws.
+ * declaration the parser cannot separate, whose name it cuts short or whose value has a `!` before anything else, throws.
  */
 export function parseDeclarations(...bodies: string[]): TokenMap {
   const tokens: TokenMap = {};
@@ -108,7 +134,7 @@ export function parseDeclarations(...bodies: string[]): TokenMap {
       if (node.type !== "Declaration") continue;
       const { property, value } = node;
       const source = css.slice(node.start + property.length, node.end);
-      const bang = source.match(BANG)?.[1];
+      const bang = afterBang(source);
       const marked = bang !== undefined && unescaped(bang.replace(EDGES, "")).toLowerCase() === "important";
       const whole = GAP.test(gap) && PROPERTY.test(property) && NAME_END.test(source);
       if (!whole || (bang !== undefined && !marked)) throw new Error(`Cannot read the declaration ${property}: ${value}`);
