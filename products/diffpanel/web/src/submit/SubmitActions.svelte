@@ -108,6 +108,8 @@
   /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
   let lastReview: StoredReview | null = null;
+  /** Whether a catch-up was running when this effect last ran: the shell alone decides where focus goes as it ends. */
+  let lastPending = false;
   // Before the snapshot renders: a browser may blur a focused control as soon as it is disabled.
   let focusedBefore: HTMLButtonElement | undefined;
   $effect.pre(() => {
@@ -118,10 +120,11 @@
   $effect(() => {
     const current = review;
     const state = current.decisions.state;
+    const pending = revisionPending;
     if (lastReview !== null && current !== lastReview) {
       if (state !== lastState) {
         if (!keepThroughState) error = null;
-        void refocus();
+        if (!lastPending) void refocus();
       }
       if (!refusalReload) keepThroughState = false;
       // The snapshot may disable the control that has focus, such as Submit once no decision is left.
@@ -129,6 +132,7 @@
     }
     lastState = state;
     lastReview = current;
+    lastPending = pending;
   });
 
   /**

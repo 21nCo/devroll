@@ -786,7 +786,7 @@ describe("review loading", () => {
 
   describe("focus while a newer revision loads", () => {
     /** Renders the routed review with one decision, then lists revision 4 while its load is still pending. */
-    async function behind(focusFirst: () => Promise<void> | void) {
+    async function behind(focusFirst: () => Promise<void> | void, decisions: Partial<StoredReview["decisions"]> = {}) {
       history.replaceState(null, "", reviewPath("open-newer"));
       const older = stored(["one"]);
       const fake = fakeClient(older);
@@ -800,7 +800,8 @@ describe("review loading", () => {
       vi.mocked(fake.client.listReviews).mockResolvedValue(listedAt(4));
       window.dispatchEvent(new Event("focus"));
       await screen.findByText("Loading the newer review revision…");
-      const newer = revised(["one"], { title: "Approve the revised sample plan" });
+      const revision4 = revised(["one"], { title: "Approve the revised sample plan" });
+      const newer = { ...revision4, decisions: { ...revision4.decisions, ...decisions } };
       return { finish: async () => { finish(newer); await screen.findByRole("heading", { name: newer.request.title }); }, fail };
     }
     const notice = () => screen.getByRole("group", { name: "Review update" });
@@ -864,6 +865,31 @@ describe("review loading", () => {
       await finish();
       await new Promise((resolve) => setTimeout(resolve));
       expect(document.activeElement).toBe(document.body);
+    });
+
+    describe("when the newer revision was submitted in another tab", () => {
+      const submitted = { state: "submitted", submittedAt: "2026-07-24T09:30:00Z" } as const;
+      const openSubmit = async () => {
+        await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+        await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
+      };
+
+      it("leaves focus alone after the reader left the notice", async () => {
+        const { finish } = await behind(openSubmit, submitted);
+        await waitFor(() => expect(document.activeElement).toBe(notice()));
+        notice().blur();
+        await finish();
+        expect(screen.getByRole("button", { name: /Reopen/ })).toBeTruthy();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(document.activeElement).toBe(document.body);
+      });
+
+      it("goes to the main action while the reader waits on the notice", async () => {
+        const { finish } = await behind(openSubmit, submitted);
+        await waitFor(() => expect(document.activeElement).toBe(notice()));
+        await finish();
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: /Reopen/ })));
+      });
     });
 
     it("does not take focus from the sidebar", async () => {
