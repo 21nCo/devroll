@@ -111,7 +111,8 @@ describe("library image routes", () => {
     expect(changed.status).toBe(200);
     expect(changed.headers.get("cache-control")).toBe(IMMUTABLE);
     expect(await changed.json()).toEqual({
-      beforeRef: before, afterRef: after, width: 1, height: 1, changedPixels: 1, totalPixels: 1, score: 1,
+      beforeRef: before, afterRef: after, beforeSize: { width: 1, height: 1 }, afterSize: { width: 1, height: 1 },
+      width: 1, height: 1, changedPixels: 1, totalPixels: 1, score: 1,
       areas: [{ x: 0, y: 0, width: 1, height: 1 }],
     });
     expect(await (await pair("/api/assets/diff.json", before, before)).json()).toMatchObject({ score: 0, areas: [] });
