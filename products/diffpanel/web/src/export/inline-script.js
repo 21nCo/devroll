@@ -15,11 +15,14 @@
   };
   const dataRows = (table) => [...table.tBodies[0].rows].filter((row) => row.querySelector("td[data-v]"));
 
+  // A text sort key as exportValue wrote it, with its escaped characters back.
+  const textKey = (value) => value.replace(/\\u([0-9a-f]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
   function sortTable(table, column, dir, kind, order) {
     const key = (row) => {
       const value = row.cells[column]?.dataset.v ?? "";
       if (kind === "number") return value === "" ? undefined : Number(value);
-      return value.trim() === "" ? undefined : value.trim();
+      return textKey(value).trim() || undefined;
     };
     const sign = dir === "asc" ? 1 : -1;
     const rows = dataRows(table).map((row) => ({ row, key: key(row), at: order.get(row) }));

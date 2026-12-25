@@ -301,19 +301,35 @@ function collectAnchors(report: Report, path: Path, issue: Issue): Set<string> {
   return anchors;
 }
 
-/** Each link and inline text link in a report block, with the path to check it at. */
-function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: Path }[] {
-  const links: { link: ReportLink; path: Path }[] = [];
+interface BlockLink {
+  link: ReportLink;
+  path: Path;
+  /** Written inside text, where the path names the whole text. */
+  inline: boolean;
+}
+
+/** Each link and inline text link in a report block, a list line's own link before those in its text, with the path to check it at. */
+function blockLinks(block: ReportBlock, path: Path): BlockLink[] {
+  const links: BlockLink[] = [];
   const add = (link: ReportLink | undefined, linkPath: Path): void => {
-    if (link) links.push({ link, path: linkPath });
+    if (link) links.push({ link, path: linkPath, inline: false });
+  };
+  const addText = (value: string, textPath: Path): void => {
+    for (const link of inlineReportLinks(value)) links.push({ link, path: textPath, inline: true });
   };
   const each = <T extends { link?: ReportLink }>(entries: T[], key: string): void => {
     entries.forEach((entry, index) => add(entry.link, [...path, key, index, "link"]));
   };
   switch (block.type) {
+    case "text": addText(block.text, [...path, "text"]); break;
     case "stats": each(block.items, "items"); break;
-    case "list": each(block.items, "items"); break;
-    case "checklist": each(block.items, "items"); break;
+    case "list":
+    case "checklist":
+      block.items.forEach((line, index) => {
+        add(line.link, [...path, "items", index, "link"]);
+        addText(line.text, [...path, "items", index, "text"]);
+      });
+      break;
     case "table": each(block.rows, "rows"); break;
     case "chart":
       if (block.kind === "bar") each(block.series, "series");
@@ -321,6 +337,20 @@ function blockLinks(block: ReportBlock, path: Path): { link: ReportLink; path: P
       else if (block.kind === "graph") each(block.nodes, "nodes");
       break;
   }
+  return links;
+}
+
+/**
+ * Every link of a report, block by block: its glance link, then its blocks' links and inline text links, with a report
+ * card or decision block as a link to its item. A list line's own link comes before those in its text.
+ */
+export function reportLinks(report: Report): ReportLink[] {
+  const links: ReportLink[] = report.glance?.link ? [report.glance.link] : [];
+  walkBlocks(report.blocks, [], (block, path) => {
+    for (const { link } of blockLinks(block, path)) links.push(link);
+    if (block.type === "report") links.push({ to: block.to });
+    if (block.type === "decision") links.push({ to: block.item });
+  });
   return links;
 }
 
@@ -500,17 +530,10 @@ export function checkReportReferences(
           : "Unknown anchor in the linked report");
       }
     };
-    const checkText = (value: string, textPath: Path): void => {
-      for (const link of inlineReportLinks(value)) checkLink(link, textPath, true);
-    };
 
     if (report.glance?.link) checkLink(report.glance.link, [...reportPath, "glance", "link"], false);
     walkBlocks(report.blocks, [...reportPath, "blocks"], (block, blockPath) => {
-      for (const entry of blockLinks(block, blockPath)) checkLink(entry.link, entry.path, false);
-      if (block.type === "text") checkText(block.text, [...blockPath, "text"]);
-      if (block.type === "list" || block.type === "checklist") {
-        block.items.forEach((line, lineIndex) => checkText(line.text, [...blockPath, "items", lineIndex, "text"]));
-      }
+      for (const { link, path: linkPath, inline } of blockLinks(block, blockPath)) checkLink(link, linkPath, inline);
       if (block.type === "report" && !reportOf(block.to)) {
         issue([...blockPath, "to"], byId.has(block.to) ? "A report card must name a report item, not a decision item" : "Unknown report item");
       }

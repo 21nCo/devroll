@@ -16,7 +16,9 @@ open an attachment file whose `path` a tool gave you.
 
 1. The `iterbar` MCP tools are available (`list_feedback`, `get_feedback`, `get_batch`, `reply`, `set_status`,
    `get_slot_picks`, `list_slots`, `wait_for_feedback`). If they are not, stop and ask the user to add the server; see
-   [references/setup.md](references/setup.md).
+   [references/setup.md](references/setup.md). If only `announce_update` is missing, the project's Iterbar MCP server is
+   older than this skill: work through feedback as usual, without announcing (see
+   [Announce a preview update](#announce-a-preview-update)).
 2. The daemon runs. Call `list_feedback`. If it fails with error code `daemon_unavailable`, ask the user to run
    `iterbar dev` in the project root (or the app's dev server, when its Iterbar plugin starts the daemon), then
    retry. Do not try to start long-running processes yourself unless the user asks you to.
@@ -120,6 +122,13 @@ step 1 and step 7 say.
    `done` too. (`resolved` is an older name for `done`; the bar shows both as Done.) Threads the user archived in the
    bar (`archived`) need nothing from you unless a user reply in them is unanswered.
 
+### Page reloads
+
+Do not warn the user before an edit that makes the dev page reload, and do not wait for them to finish commenting. With
+the Vite plugin, the bar holds a full reload while a comment is open, waiting in the draft tray or being sent, and
+shows an "Update ready, reload" chip the user clicks when ready. Until then their page can still show the code from
+before your change.
+
 ### Batches
 
 The user can collect several comments in the bar's draft tray and send them together. Every item of such a batch has
@@ -182,6 +191,25 @@ check covers an item you acted on after a filtered lookup showed it.
 If any tool fails with `daemon_unavailable` during the loop, the user stopped the dev server or daemon. Tell them to
 run `iterbar dev` again; keep your cursor, and continue with it once it is back. A failed wait may carry a newer
 `cursor` next to its error; use that one when it does.
+
+## Announce a preview update
+
+Before a change that interrupts the running preview (switching branches, installing dependencies, restarting the dev
+server, a migration, a large edit), call `announce_update` with a short `note` and, when you can estimate it,
+`etaSeconds`. The daemon keeps the announcement and sends it to connected bars, but the bar does not show announcements
+yet, so do not count on the user having seen one.
+
+- Announce instead of replying: never post a `reply` in a feedback thread only to say that the preview is about to
+  change. A reply says what you did or asks a question.
+- Once the preview is ready again, call `announce_update` with `clear: true`. If the update takes longer than you said,
+  announce again: a new announcement replaces the current one. If another agent's announcement has replaced yours, the
+  clear leaves it in place and returns it; that agent clears it.
+- An announcement is not feedback: it creates no thread, changes no status and never ends a `wait_for_feedback`. Keep
+  setting statuses and replying on the items you work on as above.
+- If it fails with `daemon_outdated`, nothing was announced. Go on with the change without announcing it, do not reply
+  in a thread instead, and ask the user to update Iterbar and restart the dev server when it suits them.
+- If you have no `announce_update` tool while the other Iterbar tools are there, do the same, but ask the user to update
+  Iterbar in the project and restart the MCP server. Adding the server again does not help.
 
 ## Collapse to a chosen variant
 

@@ -13,7 +13,7 @@ second line of the text block); continue with that cursor.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `daemon_unavailable` | No daemon serves the project: none was started, it stopped, or `.iterbar/daemon.json` is stale or for another project. | Ask the user to run `iterbar dev` in the project root, then retry. |
-| `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`). Nothing was sent. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. |
+| `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`, or `announce_update`). Nothing was sent. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. For `announce_update`, go on without announcing. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
 | `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
@@ -148,6 +148,26 @@ status you last read; the change is made only while the item still has it, check
 
 Result: `{ feedback }`. Setting the current status again changes nothing. With `expectedStatus`, an item whose status
 changed since you read it fails with `status_changed` and is left as it is.
+
+## `announce_update`
+
+Announces to the project's daemon that an update to the preview is coming. Call it before a change that interrupts the
+running preview, instead of posting a `reply` about it. The daemon sends the announcement to connected bars, but the bar
+does not show announcements yet, so do not count on the user having seen one.
+
+Inputs: `note` (plain text, not blank, at most 200 characters; shown as text, never as HTML); `etaSeconds` (optional
+integer, 1 to 600): how long the update should take; `clear` (optional): `true`, sent without the other two, removes the
+current announcement; `false` is the same as leaving it out. `note` is required unless `clear` is `true`; other
+combinations fail with `invalid_request`.
+
+Result: `{ announcement }`: `{ note, etaSeconds?, announcedAt, expiresAt }`, or `null` once cleared. Clearing when there
+is none is not an error. When another agent has replaced the announcement you made, `clear: true` leaves theirs in place
+and returns it. An MCP server that has made no announcement since it started clears whichever one is current.
+
+There is one announcement at a time per daemon, and a new one replaces it. It expires 30 seconds after `etaSeconds` has
+passed, or after 60 seconds without `etaSeconds`. Announcements are not feedback: they are kept in the daemon's memory
+only, create no thread and never end a `wait_for_feedback`. A daemon older than this server fails the call with
+`daemon_outdated` and keeps whatever it had.
 
 ## `get_slot_picks`
 
