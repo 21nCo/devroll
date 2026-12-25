@@ -913,18 +913,18 @@ describe("the bar's tray", () => {
         evidenceOff();
         otherTab(() => []);
       }],
-    ])("goes without evidence when the bar changes project during Send all after another tab turns evidence off and %s", async (_name, elsewhere) => {
+    ])("is not sent when the bar changes project during Send all after another tab turns evidence off and %s", async (_name, elsewhere) => {
       const { bar, release } = await sending();
       elsewhere();
       bar.project = "/fake/third";
       await release();
       await vi.waitFor(() => expect(bar.draftCount).toBe(0));
-      expect(post().mock.calls[0]![0]).toMatchObject({ evidenceWindow: null });
-      expect(post().mock.calls[0]![0].attemptId).toMatch(/^attempt-(?!save$|elsewhere$)/);
-      expect(post().mock.calls[0]![2]).toBeNull();
+      await locks.idle();
+      expect(post()).not.toHaveBeenCalled();
+      expect(new DraftStore("/fake/third").load(9)).toEqual([]);
     });
 
-    it("keeps the other project's evidence when another tab moved the draft there and this bar moves elsewhere during Send all", async () => {
+    it("is left to the other project, with its evidence, when another tab moved it there and this bar moves elsewhere during Send all", async () => {
       const { bar, release } = await sending();
       const [from, to] = [new DraftStore(PROJECT), new DraftStore("/fake/other")];
       to.save(from.load(100));
@@ -932,9 +932,32 @@ describe("the bar's tray", () => {
       bar.project = "/fake/third";
       await release();
       await vi.waitFor(() => expect(bar.draftCount).toBe(0));
-      expect(post().mock.calls[0]![0]).toMatchObject({ evidenceWindow: null });
-      expect(post().mock.calls[0]![2]).toBeNull();
-      expect(JSON.parse(localStorage.getItem(draftsStorageKey("/fake/other")) ?? "[]")).toMatchObject([{ id: "save", evidence: true }]);
+      await locks.idle();
+      expect(post()).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(draftsStorageKey("/fake/other")) ?? "[]")).toMatchObject([{ id: "save", evidence: true, attemptId: "attempt-save" }]);
+    });
+
+    it("counts a draft another tab sent once less in the batch when the bar changes project during Send all", async () => {
+      seed(stored("save"), stored("lead"), stored("gone"));
+      const bar = await mounted();
+      const sizes = vi.spyOn(DaemonConnection.prototype, "setBatchSize").mockResolvedValue(undefined as never);
+      let answer = () => {};
+      const send = post().getMockImplementation()!;
+      post().mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        return send(...args);
+      });
+      click(bar, "[data-role=drafts-send]");
+      await vi.waitFor(() => expect(post()).toHaveBeenCalledTimes(1));
+      otherTab((drafts) => drafts.filter(({ id }) => id !== "gone"));
+      told();
+      bar.project = "/fake/third";
+      await locks.idle();
+      answer();
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(post().mock.calls.map(([{ text, batchSize }]) => [text, batchSize])).toEqual([["Fake text of save", 3], ["Fake text of lead", 3]]);
+      await vi.waitFor(() => expect(sizes).toHaveBeenCalled());
+      expect(sizes.mock.calls.map(([, size]) => size)).toEqual([2]);
     });
 
     it("keeps evidence when this bar moves during Send all to the project that still holds the draft with evidence", async () => {
@@ -1588,6 +1611,247 @@ describe("the bar's tray", () => {
     expect(texts(bar)).toEqual(["Edited here"]);
     expect(shown()).toHaveLength(0);
     expect(entries()).toMatchObject([{ id: "save", text: "Edited here", evidence: false }]);
+  });
+
+  describe("two tabs and one draft, in every order", () => {
+    const [P, R, Q] = [PROJECT, "/fake/right", "/fake/quiet"];
+    type Tab = "A" | "B";
+    interface Tabs {
+      readonly bars: Readonly<Record<Tab, IterbarBarElement>>;
+      /** The stored list of each project. */
+      readonly lists: () => Record<"P" | "R" | "Q", StoredDraft[]>;
+      readonly run: (step: string) => Promise<void>;
+    }
+
+    /**
+     * Two bars on one origin, as two tabs, and what a user or the browser can do to them, by step:
+     * `edit`, `evidence` (removes it), `remove`, `send` (Send all, which collects evidence for 5 s), `to P|R|Q` (project);
+     * `hold` and `free` another tab's lock; `full R` (its list refuses writes), `quota` (every list does), `blocked` (no
+     * storage at all) and `room`; `tell` (both get their storage events); `wait` (4.5 s), `finish` (a send ends) and `week`.
+     *
+     * Then `look` sees the tabs, and the tabs in `last` send whatever is left: what was filed in the end says which texts were
+     * kept, with which evidence, and how often each was filed.
+     */
+    async function play(steps: readonly string[], { evidence = true, last = ["B", "A"], look }: {
+      evidence?: boolean; last?: readonly Tab[]; look?: (tabs: Tabs) => Promise<void>;
+    } = {}): Promise<{ filed: string }> {
+      const filed = new Map<string, { text: string; feedback: Feedback }>();
+      vi.mocked(DaemonConnection.prototype.sendFeedback).mockImplementation(async (draft, _screenshot, file) => {
+        const earlier = filed.get(draft.attemptId!);
+        // As the daemon's store does: a draft sent again as the same attempt is filed once.
+        if (earlier) return earlier.feedback;
+        const now = new Date().toISOString();
+        const feedback = {
+          ...draft, schemaVersion: SCHEMA_VERSION, id: `fake-${filed.size + 1}`, status: "open", screenshot: null, evidence: null, replies: [],
+          createdAt: now, updatedAt: now,
+        } as unknown as Feedback;
+        const text = draft.text!.replace("Fake text of save", "T").replace("Edited in ", "");
+        filed.set(draft.attemptId!, { text: `${text}${file ? "+" : ""}`, feedback });
+        return feedback;
+      });
+      vi.spyOn(DaemonConnection.prototype, "batchFeedback").mockResolvedValue([]);
+      vi.spyOn(DaemonConnection.prototype, "setBatchSize").mockResolvedValue(undefined as never);
+      let refuses: (key: string) => boolean = () => false;
+      let unblock = () => {};
+      const storage = localStorage;
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (this === storage && refuses(key)) throw new DOMException("Fake full storage", "QuotaExceededError");
+        set.call(this, key, value);
+      });
+      seed(stored("save", { evidence }));
+      const bars = { A: mount(true), B: document.createElement("iterbar-bar") };
+      Object.assign(bars.B, { project: P, evidence: true, daemonUrl: "http://127.0.0.1:4555", token: "0".repeat(64) });
+      document.body.append(bars.B);
+      /** What lets go of the lock, for each time another tab took it or asked for it. */
+      const holds: (() => void)[] = [];
+      const idle = async () => {
+        for (let turn = 0; turn < 4; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      };
+      await idle();
+      const listOf = (project: string) => JSON.parse(storage.getItem(draftsStorageKey(project)) ?? "[]") as StoredDraft[];
+      const lists = () => ({ P: listOf(P), R: listOf(R), Q: listOf(Q) });
+      const tell = () => {
+        for (const project of [P, R, Q]) window.dispatchEvent(new StorageEvent("storage", { key: draftsStorageKey(project) }));
+      };
+      /** Clicks the tab's first `selector`, when its user has one to click. */
+      const press = (bar: IterbarBarElement, selector: string) => {
+        const [button] = all(bar, selector) as HTMLButtonElement[];
+        if (button && !button.disabled) button.click();
+      };
+      const run = async (step: string): Promise<void> => {
+        const [first, action, project] = step.split(" ") as [string, string?, string?];
+        const bar = first === "A" || first === "B" ? bars[first] : null;
+        if (bar) {
+          if (action === "edit") {
+            const [button] = all(bar, "[data-role=draft-edit]") as HTMLButtonElement[];
+            if (button && !button.disabled) edit(bar, `Edited in ${first}`);
+          } else if (action === "evidence") press(bar, "[data-role=draft-evidence-remove]");
+          else if (action === "remove") press(bar, "[data-role=draft-remove]");
+          else if (action === "to") bar.project = { P, R, Q }[project!]!;
+          else {
+            press(bar, "[data-role=drafts-send]");
+            await vi.advanceTimersByTimeAsync(400);
+          }
+        } else if (first === "hold") void locks.request("another tab", () => new Promise<void>((resolve) => holds.push(resolve)));
+        else if (first === "free") holds.shift()?.();
+        else if (first === "full") refuses = (key) => key === draftsStorageKey({ P, R, Q }[action!]!);
+        else if (first === "quota") refuses = () => true;
+        else if (first === "blocked") {
+          const access = vi.spyOn(globalThis, "localStorage", "get").mockImplementation(() => {
+            throw new DOMException("Fake refusal", "SecurityError");
+          });
+          unblock = () => access.mockRestore();
+        } else if (first === "room") {
+          refuses = () => false;
+          unblock();
+        }
+        else if (first === "tell") tell();
+        else if (first === "wait") await vi.advanceTimersByTimeAsync(4500);
+        else if (first === "finish") await vi.advanceTimersByTimeAsync(10_000);
+        else if (first === "week") vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS + 1000);
+        else throw new Error(`No step ${step}`);
+        await idle();
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        for (const step of steps) await run(step);
+        await look?.({ bars, lists, run });
+        const end = ["finish", "free", "room", "tell", ...last.flatMap((tab) => [`${tab} send`, "finish", "tell"])];
+        for (const step of end) await run(step);
+      } finally {
+        for (const free of holds) free();
+        unblock();
+        vi.useRealTimers();
+      }
+      return { filed: [...filed.values()].map(({ text }) => text).join(" ") || "-" };
+    }
+
+    /**
+     * What tab B does, with `A` where the other tab acts, and what is filed in the end for each thing A may do there: `T` is the
+     * draft's first text, `A` and `B` the texts typed in those tabs, `+` that evidence came with it, `-` that nothing is filed.
+     *
+     * In the orders with a `week` only B sends what is left. A draft that is only too old stays in a tab whose list lost it, and
+     * goes without evidence as a new attempt: after `send`, `T+ T` is that rule, as whether it was sent can no longer be told.
+     */
+    const ACTS = [[], ["A evidence"], ["A evidence", "A remove"], ["A remove"], ["A send"], ["A edit"]];
+    const TABLE = `
+      order                                           | none  | evid. | both  | rem.  | send  | edit
+      A                                               | T+    | T     | -     | -     | T+    | A+
+      A, B edit                                       | B+    | B     | B     | B     | B+    | A+ B+
+      A, tell, B edit                                 | B+    | B     | -     | -     | B+    | B+
+      B edit, A                                       | B+    | B     | B     | B+    | B+    | B+ A+
+      hold, A, B edit, free                           | B+    | B     | B     | B     | B+    | A+ B+
+      hold, B edit, A, free                           | B+    | B     | B     | B+    | B+    | B+ A+
+      A, B send                                       | T+    | T     | -     | -     | T+    | A+
+      B send, A                                       | T+    | T     | -     | -     | T+    | A+
+      hold, A, B send, free                           | T+    | T     | -     | -     | T+    | A+
+      A, B send, wait, B to R                         | T+    | T     | -     | -     | T+    | A+
+      B send, A, wait, B to R                         | T+    | T     | -     | -     | T+    | T+ A+
+      B send, A, wait, B to R, B to P, B to R, B to P | T+    | T     | -     | -     | T+    | T+ A+
+      B edit, A, B send, wait, B to R                 | B+    | B     | B     | B+    | B+    | B+ A+
+      A, B to R                                       | T+    | T     | -     | -     | T+    | A+
+      A, B to R, B to P, B to R, B to P               | T+    | T     | -     | -     | T+    | A+
+      B to R, A                                       | T+    | T     | T     | T+    | T+    | T+ A
+      B to R, A, B to P                               | T+    | T     | T     | T+    | T+    | A T+
+      hold, B to R, A, free                           | T+    | T     | T     | T+    | T+    | T A
+      full R, B to R, A, room                         | T+    | T     | -     | -     | T+    | T+ A+
+      full R, B to R, A, room, B to P                 | T+    | T     | -     | -     | T+    | A+ T+
+      full R, B to R, A, B to Q, room                 | T+    | T     | -     | -     | T+    | T+ A+
+      full R, B to R, A, B edit, room                 | B+    | B     | B     | B     | B+    | B+ A+
+      full R, B to R, B edit, A, room                 | B+    | B     | B     | B+    | B+    | B+ A+
+      full R, B to R, B send, A, room                 | T+    | T     | -     | -     | T+    | T+ A+
+      full R, B to R, A, B send, wait, room, B to Q   | T+    | T     | -     | -     | T+    | T+ A+
+      full P, A, B edit, room                         | B+    | B     | B+    | B+    | T+ B  | A+ B+
+      quota, A, B edit, room                          | B+    | B     | B+    | B+    | T+ B  | A+ B+
+      quota, B to R, room, A                          | T+    | T     | -     | -     | T+    | T+ A+
+      blocked, A, B edit, room                        | B+    | B     | B+    | B+    | T+ B  | A+ B+
+      blocked, A, B to R, room                        | T+    | T     | T+    | T+    | T+    | T+ A+
+      hold, A, hold, B edit, free, week, free         | B+    | B     | B     | B     | B+    | A+ B+
+      hold, A, hold, B to R, free, week, free         | T     | T     | T     | T     | T     | A
+      hold, A, hold, B evidence, free, week, free     | T     | T     | T     | T     | T     | A
+      A, week, B edit                                 | B+    | B     | B     | B     | B+    | A+ B+
+      A, week, B send                                 | T+    | T     | T     | T     | T+ T  | A+
+      A, week, B to R                                 | T     | T     | T     | T     | T     | A
+      week, A, B edit                                 | B+    | B     | B     | B     | B+    | A+ B+
+      week, A, B send                                 | T+    | T     | T     | T     | T+ T  | A+
+    `;
+    const orders = TABLE.trim().split("\n").slice(1).flatMap((row) => {
+      const [order, ...results] = row.split("|").map((cell) => cell.trim());
+      return ACTS.map((act, index) => {
+        const steps = order!.split(", ").flatMap((step) => (step === "A" ? act : [step]));
+        return [steps.join(", ") || "nothing", steps, results[index]!] as const;
+      });
+    });
+
+    it.each(orders)("%s", async (_name, steps, filed) => {
+      expect((await play(steps, steps.includes("week") ? { last: ["B"] } : {})).filed).toBe(filed);
+    });
+
+    it.each<[order: string, filed: string, evidence?: boolean]>([
+      // Moved away and back, the draft is not B's to remove any more once B let go of it.
+      ["A to R, B send, A to P, B to R", "T+"],
+      ["B send, A to R, finish, A to P, B to R", "T+"],
+      // Both tabs take the evidence off, each on its own: one attempt, filed once.
+      ["hold, B to R, A evidence, A send, free", "T"],
+      ["hold, A evidence, B evidence, A send, B send, free", "T"],
+      // Moved by the other tab while this one sends: to a project this tab does not go to, and to one it does.
+      ["B send, A to R, B to Q", "T+"],
+      ["B send, A to R, tell, B to R", "T+"],
+      // The stored edit of a draft that was too old stays when its evidence is removed, so an older text does not replace it.
+      ["B edit, week, B evidence, A edit", "B A"],
+      // Sent without evidence from the start, it is the same attempt in every tab, also after a week.
+      ["A send, week, B send", "T", false],
+    ])("%s files %s", async (order, filed, evidence = true) => {
+      expect((await play(order.split(", "), { evidence })).filed).toBe(filed);
+    });
+
+    describe("evidence removed here that a stored list does not let go of", () => {
+      const shown = ({ B }: Tabs["bars"]) => ({
+        buttons: evidenceShown(B),
+        errors: all(B, ".draft .composer-error").map((line) => line.textContent),
+        said: all(B, "[data-role=announce]")[0]!.textContent,
+      });
+      const refused = { buttons: 1, errors: [expect.stringMatching(/^Evidence not removed everywhere: .* Press Remove evidence to try again\.$/)] };
+      /** A moves the draft to R, whose list then refuses B's removal, before B is told of the move. */
+      const movedFirst = ["hold", "A to R", "hold", "B evidence", "free", "full R", "free"];
+      const said = () => vi.advanceTimersByTimeAsync(100);
+
+      it.each([
+        ["in another project", movedFirst, "R"],
+        ["in another project, and B is told of the move", [...movedFirst, "tell"], "R"],
+        ["in another project, and B is told before its turn", [...movedFirst.slice(0, -1), "tell", "free"], "R"],
+        ["in its own project", ["full P", "B evidence"], "P"],
+      ] as const)("says so, and a second click tries again: %s", async (_name, steps, list) => {
+        await play(steps, { last: [], async look({ bars, lists, run }) {
+          await said();
+          expect(shown(bars)).toMatchObject(refused);
+          expect(shown(bars).said).toMatch(/^Evidence not removed everywhere/);
+          expect(lists()[list]).toMatchObject([{ evidence: true }]);
+          await run("B evidence");
+          expect(shown(bars)).toMatchObject(refused);
+          await run("room");
+          await run("B evidence");
+          await said();
+          expect(shown(bars)).toEqual({ buttons: 0, errors: [], said: "Evidence removed from the draft." });
+          expect(lists()[list]).toMatchObject([{ evidence: false }]);
+        } });
+      });
+
+      it.each([
+        ["B sends it without, in its own project", ["full P", "B evidence", "B send", "finish"], "T"],
+        ["B does not send what A moved, and A does", [...movedFirst, "tell", "B send", "finish", "A send", "finish"], "T+"],
+      ])("%s", async (_name, steps, filed) => {
+        expect((await play(steps, { last: [] })).filed).toBe(filed);
+      });
+
+      it("is removed at once when there is no storage, and so no stored draft", async () => {
+        await play(["blocked", "B evidence"], { last: ["B"], async look({ bars }) {
+          await said();
+          expect(shown(bars)).toEqual({ buttons: 0, errors: [], said: "Evidence removed from the draft." });
+        } });
+      });
+    });
   });
 
   it("stores a draft at once without locks", () => {
