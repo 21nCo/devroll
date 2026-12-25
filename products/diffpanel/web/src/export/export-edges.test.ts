@@ -48,6 +48,7 @@ describe("IDs that HTML cannot carry", () => {
   it.each([
     ["a carriage return", ["day\rone", "day\none"]],
     ["an unpaired surrogate", ["day\ud800", "day\ud801", "day\udc00"]],
+    ["a NUL", ["day\0one", "day\ufffdone", "dayone"]],
   ])("reaches each report of its own from the contents when an ID holds %s", (_name, ids) => {
     const { document } = saved(requestOf(ids.map((id) => report(id))));
     const reached = ids.map((id) => {
@@ -59,10 +60,11 @@ describe("IDs that HTML cannot carry", () => {
   });
 
   it("gives IDs that differ only in such a character, or spell its escape, their own ASCII anchor", () => {
-    const ids = ["a\rb", "a\nb", "a~2b", "a~02b", "a\ud800b", "a\ud801b", "a\udc00b", "a~3d800b", "a\ufffdb"];
+    const ids = ["a\rb", "a\nb", "a~2b", "a~02b", "a\ud800b", "a\ud801b", "a\udc00b", "a~3d800b", "a\ufffdb", "a\0b", "a~30000b"];
     const anchors = ids.map((id) => anchorId(id));
     expect(new Set(anchors).size).toBe(ids.length);
     expect(anchorId("a\rb", "c\ud800")).toBe("r-a~2b--c~3d800");
+    expect(anchorId("a\0b")).toBe("r-a~30000b");
   });
 
   it("leaves every other ID as it was", () => {
@@ -91,6 +93,21 @@ describe("text sort keys", () => {
     // The two keys differ, so turning the order round must turn them round too.
     expect(shown.indexOf("r-main--lf") < shown.indexOf("r-main--cr")).toBe(dir === "asc");
   });
+
+  it.each([
+    ["lone surrogates", ["k\ud803", "k\ud801", "k\udc01", "k\ud802", "k\ufffd"]],
+    ["a NUL", ["k\0b", "k\ufffda", "ka", "kc"]],
+    ["the spelling of an escape", ["k\\u000d", "k\r", "k\\", "k\\ud801", "k\ud801"]],
+  ])("sort in the export as in the app when they hold %s", (_name, keys) => {
+    const table: TableBlock = { ...block, rows: keys.map((key, index) => ({ id: `row-${index}`, cells: [key] })) };
+    const { document } = saved(requestOf([report("main", [table])]));
+    const button = document.querySelector<HTMLButtonElement>("[data-sort-col]")!;
+    for (const dir of ["asc", "desc"] as const) {
+      button.click();
+      const shown = [...document.querySelectorAll("[data-table] tbody tr[id]")].map((row) => row.id);
+      expect(shown).toEqual(sortRows(table, { column: 0, dir }).map((row) => anchorId("main", row.id)));
+    }
+  });
 });
 
 describe("one report's source file", () => {
@@ -105,10 +122,17 @@ describe("one report's source file", () => {
     })));
     for (const hidden of ["Summary other", "Reason other", "Proposal"]) expect(json).not.toContain(hidden);
   });
+
+  it("holds the recommendation of a decided one too, beside its record", () => {
+    const request = requestOf([report("main", [{ type: "decision", item: "one" }]), decision("one")]);
+    const record = { itemId: "one", actionId: "no", kind: "reject", label: "No", outcome: "Nothing." } as ReviewDecisions["decisions"][number];
+    const { json } = renderExport({ request, decisions: { ...undecided(), decisions: [record] }, reportId: "main", exportedAt: EXPORTED_AT });
+    expect(JSON.parse(json).decisions).toMatchObject({ items: [{ id: "one", recommendedLabel: "Yes one", recommendationReason: "Reason one" }], decided: [record] });
+  });
 });
 
 describe("the items a file does not hold", () => {
-  it("names the target of every kind of link, in reading order", () => {
+  it("names the target of every kind of link, block by block, a line's own link before those in its text", () => {
     const names = ["glance", "text", "stat", "line-one", "line-one-text", "line-two", "check", "check-text", "row", "bar", "time", "node", "card", "nested"];
     const to = (name: string) => ({ link: { to: name } });
     const item = report("main", [

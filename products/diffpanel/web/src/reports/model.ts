@@ -49,14 +49,19 @@ export const goodness = (good: boolean | undefined): "good" | "bad" | "neutral" 
 /** Half of a surrogate pair on its own, which UTF-8 can only write as U+FFFD. */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
+/** Every UTF-16 unit a saved HTML file reads back as another: NUL, a carriage return and a lone surrogate. */
+export const HTML_LOSSY = new RegExp(`[\\0\\r]|${LONE_SURROGATE.source}`, "g");
+
+/** The four hex digits of a UTF-16 unit. */
+export const unitHex = (unit: string): string => unit.charCodeAt(0).toString(16).padStart(4, "0");
+
 /**
  * One part of a DOM id. The result never holds "--" and never starts or ends with "-", so it cannot blur the join, and
- * a carriage return ("~2") or a lone surrogate ("~3" and its four hex digits) is escaped, as HTML cannot carry either.
+ * what HTML cannot carry is escaped: a carriage return as "~2", a NUL or a lone surrogate as "~3" and its hex digits.
  */
 const idPart = (id: string): string =>
   id.replaceAll("~", "~0")
-    .replaceAll("\r", "~2")
-    .replace(LONE_SURROGATE, (half) => `~3${half.charCodeAt(0).toString(16)}`)
+    .replace(HTML_LOSSY, (unit) => (unit === "\r" ? "~2" : `~3${unitHex(unit)}`))
     .replace(/^-|-$|-(?=-)|(?<=-)-/g, "~1");
 
 /** DOM id of a report or decision, or of an anchor inside a report; the same in the app and in an HTML export. */

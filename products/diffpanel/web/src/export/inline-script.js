@@ -15,8 +15,8 @@
   };
   const dataRows = (table) => [...table.tBodies[0].rows].filter((row) => row.querySelector("td[data-v]"));
 
-  // A text sort key as exportValue wrote it, with its carriage returns and backslashes back.
-  const textKey = (value) => value.replace(/\\([\\r])/g, (_, char) => (char === "r" ? "\r" : char));
+  // A text sort key as exportValue wrote it, with its escaped characters back.
+  const textKey = (value) => value.replace(/\\u([0-9a-f]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 
   function sortTable(table, column, dir, kind, order) {
     const key = (row) => {

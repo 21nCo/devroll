@@ -87,7 +87,10 @@ function* shownDecisions(blocks: readonly ReportBlock[]): Generator<string> {
   }
 }
 
-/** What a report's page can show of a decision, and no more: its evidence and proposal are not on the page. */
+/**
+ * What a report's page can show of a decision: its evidence and proposal are not on the page. The recommendation is
+ * there for a decided one too, as the app's page shows it beside the choice made.
+ */
 function shownItem(item: ReviewDecisionItem) {
   const { id, title, summary, recommended, recommendationReason } = item;
   return { id, title, summary, recommended, recommendedLabel: actionLabel(item, recommended), recommendationReason };

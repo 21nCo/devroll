@@ -308,7 +308,7 @@ interface BlockLink {
   inline: boolean;
 }
 
-/** Each link and inline text link in a report block, in reading order, with the path to check it at. */
+/** Each link and inline text link in a report block, a list line's own link before those in its text, with the path to check it at. */
 function blockLinks(block: ReportBlock, path: Path): BlockLink[] {
   const links: BlockLink[] = [];
   const add = (link: ReportLink | undefined, linkPath: Path): void => {
@@ -341,8 +341,8 @@ function blockLinks(block: ReportBlock, path: Path): BlockLink[] {
 }
 
 /**
- * Every link of a report in reading order: its glance link, then its blocks' links and inline text links, with a report
- * card or decision block as a link to its item.
+ * Every link of a report, block by block: its glance link, then its blocks' links and inline text links, with a report
+ * card or decision block as a link to its item. A list line's own link comes before those in its text.
  */
 export function reportLinks(report: Report): ReportLink[] {
   const links: ReportLink[] = report.glance?.link ? [report.glance.link] : [];
