@@ -53,14 +53,15 @@ function originOf(address: string): string {
 }
 
 /**
- * Reads one stored entry, or `null` for one that is malformed, too old, or that the daemon would refuse. A page address
- * that is only too long is let through: the daemon refuses that draft at Send all, but its text is the user's to keep.
+ * Reads one stored entry, or `null` for one that is malformed, too old (when `now` is given), or that the daemon would
+ * refuse. A page address that is only too long is let through: the daemon refuses that draft at Send all, but its text is
+ * the user's to keep.
  */
-function parseEntry(value: unknown, now: number): Entry | null {
+function parseEntry(value: unknown, now: number | null): Entry | null {
   if (typeof value !== "object" || value === null) return null;
   const { id, text, attemptId, evidence, target, pageUrl, activeVariants, sending, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
-  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > MAX_DRAFT_AGE_MS) return null;
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || (now !== null && now - createdAt > MAX_DRAFT_AGE_MS)) return null;
   if (typeof pageUrl !== "string") return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
   const comment = safeParseMessage(feedbackDraftSchema, {
@@ -80,7 +81,7 @@ function parseEntry(value: unknown, now: number): Entry | null {
 }
 
 /** The entries stored under `key`; `null` when nothing is, or nothing readable. */
-function readEntries(key: string): Entry[] | null {
+function readEntries(key: string, includeAged = false): Entry[] | null {
   let stored: unknown;
   try {
     const text = localStorage.getItem(key);
@@ -90,7 +91,7 @@ function readEntries(key: string): Entry[] | null {
     return null;
   }
   if (!Array.isArray(stored)) return null;
-  const now = Date.now();
+  const now = includeAged ? null : Date.now();
   const entries = new Map<string, Entry>();
   for (const value of stored) {
     const entry = parseEntry(value, now);
@@ -225,20 +226,20 @@ export class DraftStore {
   /**
    * The `drafts` that lose their evidence through another tab, without it. The caller takes it off its own too, or it
    * would come back with a text of this tab that is stored only once that tab's version is gone. A draft stored without
-   * it is returned as stored. One changed here that another tab sent or removed is a new attempt: that tab may have taken
-   * the evidence off first, which can no longer be told.
+   * it is returned as stored, even when it is too old to be restored again. One changed here that is no longer in the
+   * stored list at all is a new attempt: another tab may have taken the evidence off before removing or sending it, which
+   * can no longer be told.
    */
   withoutEvidence(drafts: readonly StoredDraft[]): StoredDraft[] {
     const attached = drafts.filter(({ evidence }) => evidence);
-    const stored = attached.length === 0 ? null : readEntries(this.#key);
+    const stored = attached.length === 0 ? null : readEntries(this.#key, true);
     if (stored === null) return [];
     const current = new Map(stored.map((entry) => [entry.draft.id, entry.draft]));
     return attached.flatMap((draft) => {
       const theirs = current.get(draft.id);
       if (theirs) return theirs.evidence ? [] : [theirs];
       const known = this.#known.get(draft.id);
-      const left = known && known.text !== draft.text && Date.now() - known.createdAt <= MAX_DRAFT_AGE_MS;
-      return left ? [{ ...draft, attemptId: localId("attempt"), evidence: false }] : [];
+      return known && known.text !== draft.text ? [{ ...draft, attemptId: localId("attempt"), evidence: false }] : [];
     });
   }
 

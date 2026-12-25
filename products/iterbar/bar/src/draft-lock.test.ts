@@ -2,7 +2,7 @@
 import { SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnection } from "./connection.js";
-import { DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, type StoredDraft } from "./draft-persistence.js";
+import { DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, MAX_DRAFT_AGE_MS, type StoredDraft } from "./draft-persistence.js";
 import { mountIterbarBar, type IterbarBarElement } from "./element.js";
 
 const PROJECT = "/fake/project";
@@ -568,6 +568,43 @@ describe("the bar's tray", () => {
     }
   });
 
+  it("stores a waiting edit without evidence when other tabs removed it just before seven days and its turn comes just after", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      edit(bar, "Edited here");
+      vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS - 1000);
+      removeEvidenceThenDraft();
+      vi.setSystemTime(Date.now() + 2000);
+      await release();
+      expect(entries()).toMatchObject([{ text: "Edited here", evidence: false }]);
+      expect(["attempt-save", "attempt-elsewhere"]).not.toContain(entries()[0]!.attemptId);
+      expect(evidenceShown(bar)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops evidence from an edit whose aged stored entry already has evidence off", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      edit(bar, "Edited here");
+      otherTab(([draft]) => [{ ...draft!, evidence: false, attemptId: "attempt-elsewhere" }]);
+      vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS + 1000);
+      await release();
+      expect(entries()).toMatchObject([{ text: "Edited here", evidence: false }]);
+      expect(["attempt-save", "attempt-elsewhere"]).not.toContain(entries()[0]!.attemptId);
+      expect(evidenceShown(bar)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["at the first restore", null],
     ["at a change of project", "/fake/other"],
@@ -656,6 +693,76 @@ describe("the bar's tray", () => {
     expect(stopped()).toBe(0);
     await release();
     expect(storedTexts()).toEqual(["Added before the bar went"]);
+    expect(stopped()).toBe(1);
+  });
+
+  it("stores evidence turned off on a removed bar when the page closes, and stops listening afterwards", async () => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    bar.remove();
+    await locks.idle();
+    const release = await locks.hold();
+    try {
+      const remove = vi.spyOn(window, "removeEventListener");
+      const stopped = () => remove.mock.calls.filter(([type]) => type === "pagehide").length;
+      bar.evidence = false;
+      expect(entries()).toMatchObject([{ id: "save", evidence: true }]);
+      expect(stopped()).toBe(0);
+      leavePage();
+      expect(entries()).toMatchObject([{ id: "save", evidence: false }]);
+      expect(entries()[0]!.attemptId).not.toBe("attempt-save");
+      expect(stopped()).toBe(1);
+    } finally {
+      await release();
+    }
+    expect(entries()).toMatchObject([{ id: "save", evidence: false }]);
+  });
+
+  it("forgets a draft whose Send all answers after the bar was removed when the page closes, and stops listening afterwards", async () => {
+    seed(stored("save"));
+    const bar = await mounted();
+    let answer = () => {};
+    const send = post().getMockImplementation()!;
+    post().mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return send(...args);
+    });
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(post()).toHaveBeenCalledTimes(1));
+    bar.remove();
+    await locks.idle();
+    const release = await locks.hold();
+    try {
+      const remove = vi.spyOn(window, "removeEventListener");
+      const stopped = () => remove.mock.calls.filter(([type]) => type === "pagehide").length;
+      answer();
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(entries()).toMatchObject([{ id: "save" }]);
+      expect(stopped()).toBe(0);
+      leavePage();
+      expect(entries()).toEqual([]);
+      expect(stopped()).toBe(1);
+    } finally {
+      await release();
+    }
+    expect(entries()).toEqual([]);
+  });
+
+  it("stops listening again once a late save on a removed bar finishes its turn without pagehide", async () => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    bar.remove();
+    await locks.idle();
+    const release = await locks.hold();
+    const remove = vi.spyOn(window, "removeEventListener");
+    const stopped = () => remove.mock.calls.filter(([type]) => type === "pagehide").length;
+    try {
+      bar.evidence = false;
+      expect(stopped()).toBe(0);
+    } finally {
+      await release();
+    }
+    expect(entries()).toMatchObject([{ id: "save", evidence: false }]);
     expect(stopped()).toBe(1);
   });
 

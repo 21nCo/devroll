@@ -1551,6 +1551,8 @@ export class IterbarBarElement extends ElementBase {
     if (this.#waitingWork.has(work)) return;
     this.#waitingWork.add(work);
     inDraftsTurn(() => this.#runWaiting(work));
+    // A removed bar took the listener off once nothing waited; late work needs it again until its turn comes.
+    if (!this.isConnected && this.#waitingWork.size > 0) window.addEventListener("pagehide", this.#onPageHide);
   }
 
   /** Runs `work`, unless it no longer waits: the page was left, or an earlier turn included it. */
