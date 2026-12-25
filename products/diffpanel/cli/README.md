@@ -54,9 +54,11 @@ says why on stderr:
   about the certificate.
 - `http://127.0.0.1:<port>` when the proxy cannot run, or another running process holds the name.
 
-Run `npx @devfn/cli setup` to do the setup later. On Linux, first stop DevFn's proxy (Caddy), or restart the computer, if
-the proxy already runs on port 8443. A `serve` that runs outside a terminal, such as the one
-`diffpanel mcp` starts, never asks and never opens a browser. Links in MCP results keep the `http://127.0.0.1:<port>` address.
+Run `npx @devfn/cli setup` to do the setup later. On Linux without the setup, `serve` uses DevFn's proxy when it already
+runs, or when `DEVFN_PROXY_HTTPS_PORT` gives it a port of 1024 or above. Otherwise it starts a separate proxy on port 8443
+and stops it again with `serve`, so your DevFn projects keep their own proxy and ports. A `serve` that runs outside a
+terminal, such as the one `diffpanel mcp` starts, uses the same addresses but never asks and never opens a browser. Links
+in MCP results keep the `http://127.0.0.1:<port>` address.
 
 The daemon also serves the stored images, read-only, to the review app and to callers with its token:
 `GET /api/assets/<ref>` returns an image, `GET /api/assets/diff?before=<ref>&after=<ref>` the PNG mask of the pixels that

@@ -1,4 +1,5 @@
 import type * as ChildProcess from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startedProcessBirthSignature } from "@devfn/processes";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, stopReviewDaemon } from "./index.js";
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
@@ -25,6 +26,7 @@ let stdout: string;
 let stderr: string;
 let tty: PropertyDescriptor | undefined;
 let serving: Promise<void> | undefined;
+const proxies: ChildProcess.ChildProcess[] = [];
 
 function setTerminal(isTTY: boolean) {
   Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: isTTY });
@@ -57,6 +59,7 @@ afterEach(async () => {
     await serving;
   } finally {
     serving = undefined;
+    for (const proxy of proxies.splice(0)) proxy.kill("SIGKILL");
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
@@ -73,6 +76,22 @@ async function startServing(): Promise<number> {
   void serving.catch(() => undefined);
   await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
   return (await discovery()).port;
+}
+
+/** A process in a group of its own, standing in for DevFn's Caddy. */
+async function startFakeProxy() {
+  const { spawn } = await vi.importActual<typeof ChildProcess>("node:child_process");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+  proxies.push(child);
+  return child;
+}
+
+/** Records a running proxy the way DevFn does in a state folder. */
+async function recordProxy(folder: string, pid: number, ports: { adminPort: number; httpPort: number; httpsPort: number }) {
+  await mkdir(join(home, folder), { recursive: true });
+  await writeFile(join(home, folder, "proxy-owner.json"), JSON.stringify({
+    pid, birthSignature: await startedProcessBirthSignature(pid), startedAt: new Date().toISOString(), ports,
+  }));
 }
 
 /** The proxy ports `serve` asked DevFn for: admin, HTTP and HTTPS. */
@@ -106,7 +125,7 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
   expect(fakes.release).toHaveBeenCalledTimes(1);
 });
 
-it.each(["SIGINT", "SIGTERM"] as const)("releases the name on %s", async (signal) => {
+it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("releases the name on %s", async (signal) => {
   const before = process.listeners(signal);
   await startServing();
   const added = process.listeners(signal).filter((listener) => !before.includes(listener));
@@ -144,30 +163,84 @@ it("prints DevFn's port and the reason when the setup is declined", async () => 
   expect(fakes.attach.mock.calls[0]![0]).not.toHaveProperty("plainNames");
 });
 
-it("asks for ports that need no administrator when the setup is declined, and keeps the ones the user set", async () => {
-  vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "18080");
-  fakes.ensurePlainNames.mockResolvedValue(DECLINED);
-  await startServing();
-  expect(requestedPorts()).toEqual(["2019", "18080", "8443"]);
-});
-
 it.each([true, false])("shares DevFn's running proxy on its ports without the setup (terminal: %s)", async (isTTY) => {
   setTerminal(isTTY);
-  await mkdir(join(home, "devfn"));
-  await writeFile(join(home, "devfn", "proxy-owner.json"), JSON.stringify({
-    pid: process.pid, birthSignature: await startedProcessBirthSignature(process.pid), startedAt: new Date().toISOString(),
-    ports: { adminPort: 12019, httpPort: 10080, httpsPort: 10443 },
-  }));
+  await recordProxy("devfn", process.pid, { adminPort: 12019, httpPort: 10080, httpsPort: 10443 });
   fakes.ensurePlainNames.mockResolvedValue(DECLINED);
   await startServing();
   expect(requestedPorts()).toEqual(["12019", "10080", "10443"]);
+  expect(fakes.attach.mock.calls[0]![0]).not.toHaveProperty("stateDir");
 });
 
-it("leaves DevFn's default ports alone in the background, where the setup could not be offered", async () => {
-  setTerminal(false);
+it("starts DevFn's shared proxy only on the ports its projects ask for", async () => {
+  vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "18080");
+  vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "18443");
   fakes.ensurePlainNames.mockResolvedValue(DECLINED);
   await startServing();
-  expect(requestedPorts()).toEqual([undefined, undefined, undefined]);
+  expect(requestedPorts()).toEqual(["2019", "18080", "18443"]);
+  expect(fakes.attach.mock.calls[0]![0]).not.toHaveProperty("stateDir");
+});
+
+// Port 443 is DevFn's default on Linux; asking for it gives the same case on every system.
+describe("without the setup, where DevFn's shared proxy would need port 443", () => {
+  beforeEach(() => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+  });
+
+  it.each([true, false])("serves the name on 8443 with a proxy of its own, and stops that one (terminal: %s)", async (isTTY) => {
+    setTerminal(isTTY);
+    const proxy = await startFakeProxy();
+    fakes.attach.mockImplementation(async () => {
+      await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+      return handle(`${PLAIN_URL}:8443`);
+    });
+    await startServing();
+    expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+    expect(fakes.attach.mock.calls[0]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
+    const [adminPort, httpPort, httpsPort] = requestedPorts();
+    expect(httpsPort).toBe("8443");
+    for (const port of [adminPort, httpPort]) {
+      expect(["80", "443", "2019"]).not.toContain(port);
+      expect(Number(port)).toBeGreaterThanOrEqual(1024);
+    }
+
+    expect(proxy.signalCode).toBeNull();
+    expect(await stopReviewDaemon(home)).toBe(true);
+    expect(fakes.release).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    // DevFn's shared state stays as it was, so a later `devfn up` finds no other ports recorded.
+    expect(existsSync(join(home, "devfn"))).toBe(false);
+  });
+
+  it("reuses the ports of its own proxy that an earlier serve left running", async () => {
+    const proxy = await startFakeProxy();
+    await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+    await startServing();
+    expect(requestedPorts()).toEqual(["12019", "10080", "8443"]);
+  });
+
+  it("keeps the proxy running while another serve has its name there, and stops it after a failed attach", async () => {
+    const proxy = await startFakeProxy();
+    await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+    const routes = join(home, "devfn-diffpanel", "proxy-routes.json");
+    await writeFile(routes, JSON.stringify({ version: 1, routes: [{
+      id: "other:diffpanel", instanceId: "other", hostname: "diffpanel.localhost", targetHost: "127.0.0.1", targetPort: 7377,
+      tls: "internal", updatedAt: new Date().toISOString(),
+    }] }));
+    fakes.attach.mockRejectedValue(new Error("diffpanel.localhost is held by attach process pid 12345."));
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain("is held by attach process pid 12345.");
+    expect(proxy.signalCode).toBeNull();
+    await stopReviewDaemon(home);
+    await serving;
+
+    await rm(routes);
+    stdout = "";
+    await startServing();
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+  });
 });
 
 it("prints the loopback address and the reason when DevFn has no route for the name", async () => {

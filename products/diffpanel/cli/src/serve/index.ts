@@ -5,10 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
-import {
-  ADMIN_PORT_ENV, defaultProxySettings, defaultStateDir, effectiveProxySettings, HTTP_PORT_ENV, HTTPS_PORT_ENV,
-  isFetchBlockedPort,
-} from "@devfn/ports";
+import { isFetchBlockedPort } from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
 import { attach, ensurePlainNames, type AttachFallback, type AttachHandle } from "@devfn/proxy/attach";
 import {
@@ -26,6 +23,7 @@ import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
+import { attachWithoutSetup } from "./devfn-proxy.js";
 import { startAutoArchive, type AutoArchiveSchedule } from "./auto-archive.js";
 
 const PLAIN_NAME = "diffpanel";
@@ -407,25 +405,6 @@ interface ServedAddress {
 
 type Attached = AttachHandle | AttachFallback;
 
-/**
- * The environment of an attach without the setup: the ports of DevFn's running proxy, else ports that need no
- * administrator, because DevFn defaults to 80 and 443 on Linux. Ports the user set stay as they are.
- */
-async function proxyEnvironment(interactive: boolean): Promise<NodeJS.ProcessEnv> {
-  const { env } = process;
-  const { running, settings } = await effectiveProxySettings(defaultStateDir(env), env);
-  // A proxy on 8443 keeps running and stops DevFn from offering the setup on Linux, so only a `serve` that could
-  // offer it first starts one.
-  if (!running && !interactive) return env;
-  const { httpPort, httpsPort } = running ? settings : defaultProxySettings("darwin");
-  return {
-    ...env,
-    [ADMIN_PORT_ENV]: env[ADMIN_PORT_ENV] || String(settings.adminPort),
-    [HTTP_PORT_ENV]: env[HTTP_PORT_ENV] || String(httpPort),
-    [HTTPS_PORT_ENV]: env[HTTPS_PORT_ENV] || String(httpsPort),
-  };
-}
-
 /** Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that. */
 async function attachPlainName(
   daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
@@ -442,7 +421,7 @@ async function attachPlainName(
     // still serves the name on DevFn's https port, and throws when no proxy can run.
     const claim: Promise<Attached> = plainNames.ready
       ? attach({ ...target, plainNames })
-      : attach({ ...target, env: await proxyEnvironment(interactive) });
+      : attachWithoutSetup(target);
     onClaim(claim);
     const attached = await claim;
     if (attached.fallback) return loopback(attached.reason);
@@ -505,8 +484,9 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
       process.exitCode = 1;
     });
   };
-  process.once("SIGINT", close);
-  process.once("SIGTERM", close);
+  // SIGHUP is a closing terminal: without this, DevFn's own handler would end the process before the daemon closes.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.once(signal, close);
   try {
     // A daemon started in the background, as `diffpanel mcp` does, neither asks for the setup nor opens a browser.
     const interactive = process.stdout.isTTY === true;
@@ -518,7 +498,6 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
     }
     await daemon.closed;
   } finally {
-    process.removeListener("SIGINT", close);
-    process.removeListener("SIGTERM", close);
+    for (const signal of signals) process.removeListener(signal, close);
   }
 }
