@@ -173,6 +173,9 @@ export function afterOtherDraftsTurns<T>(work: () => Promise<T>): Promise<T> {
   });
 }
 
+const ATTEMPT_PREFIX = "attempt-";
+const ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+
 /** A lowercase id that is unique enough for a page's batches and drafts. */
 export function localId(prefix: string): string {
   // getRandomValues works on plain http origins too, where randomUUID is missing.
@@ -180,9 +183,20 @@ export function localId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${random}`;
 }
 
+/**
+ * A new attempt id for a draft whose evidence is taken off. Shorter than `previous` when it can be, keeping the
+ * `attempt-` prefix, so `"false"` fits in a full stored list where `"true"` did.
+ */
+export function attemptWithoutEvidence(previous: string): string {
+  const fresh = `${ATTEMPT_PREFIX}${[...crypto.getRandomValues(new Uint8Array(12))].map((byte) => ID_ALPHABET[byte % ID_ALPHABET.length]).join("")}`;
+  const limit = previous.length - 1;
+  if (fresh.length <= limit) return fresh;
+  return limit >= ATTEMPT_PREFIX.length + 2 ? fresh.slice(0, limit) : localId("attempt");
+}
+
 /** `draft` without evidence: a new attempt when it had some, as the tab that removed it may have sent its own with another text. */
 function evidenceOff(draft: StoredDraft): StoredDraft {
-  return draft.evidence ? { ...draft, attemptId: localId("attempt"), evidence: false } : draft;
+  return draft.evidence ? { ...draft, attemptId: attemptWithoutEvidence(draft.attemptId), evidence: false } : draft;
 }
 
 /** `draft`, one tab's version of a draft, without the evidence that was removed from `other`, another tab's version. */
@@ -193,22 +207,26 @@ function withoutRemovedEvidence(draft: StoredDraft, other: StoredDraft): StoredD
 /**
  * Takes the evidence off the drafts `removed`, by id, in every project's stored list: another tab may have moved one to a
  * project this tab does not know of. Entries too old to be restored count too, and go when a list has no room otherwise.
+ * Whether every stored list could be checked and updated.
  */
-export function removeStoredEvidence(removed: ReadonlySet<string>): void {
-  if (removed.size === 0) return;
+export function removeStoredEvidence(removed: ReadonlySet<string>): boolean {
+  if (removed.size === 0) return true;
   let keys: string[];
   try {
     keys = Object.keys(localStorage).filter((key) => key === DRAFTS_STORAGE_KEY || key.startsWith(`${DRAFTS_STORAGE_KEY}:`));
   } catch {
-    return;
+    return false;
   }
   const now = Date.now();
+  let ok = true;
   for (const key of keys) {
     const stored = readEntries(key, true) ?? [];
     if (!stored.some(({ draft }) => draft.evidence && removed.has(draft.id))) continue;
     const next = stored.map((entry) => (removed.has(entry.draft.id) ? { ...entry, draft: evidenceOff(entry.draft) } : entry));
-    if (!writeEntries(key, next)) writeEntries(key, next.filter(({ createdAt }) => !isAged(createdAt, now)));
+    const fresh = next.filter(({ createdAt }) => !isAged(createdAt, now));
+    if (!writeEntries(key, next) && (fresh.length === next.length || !writeEntries(key, fresh))) ok = false;
   }
+  return ok;
 }
 
 /**
@@ -328,6 +346,11 @@ export class DraftStore {
   /** Whether the draft `id` is (or was) stored here, so another tab may have changed it. */
   knows(id: string): boolean {
     return this.#known.has(id);
+  }
+
+  /** The ids currently in this project's stored list, aged entries included. */
+  storedIds(): Set<string> {
+    return new Set((readEntries(this.#key, true) ?? []).map(({ draft }) => draft.id));
   }
 
   /** Whether a `storage` event is about this tray. */

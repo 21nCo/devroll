@@ -2,7 +2,7 @@
 import { SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnection } from "./connection.js";
-import { DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, MAX_DRAFT_AGE_MS, type StoredDraft } from "./draft-persistence.js";
+import { DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, localId, MAX_DRAFT_AGE_MS, MAX_STORED_DRAFTS_LENGTH, type StoredDraft } from "./draft-persistence.js";
 import { mountIterbarBar, type IterbarBarElement } from "./element.js";
 
 const PROJECT = "/fake/project";
@@ -901,6 +901,53 @@ describe("the bar's tray", () => {
       await vi.waitFor(() => expect(bar.draftCount).toBe(0));
       expect(post().mock.calls[0]![2]).not.toBeNull();
     });
+
+    it.each([
+      ["moves it to another project", () => {
+        const [from, to] = [new DraftStore(PROJECT), new DraftStore("/fake/other")];
+        const [draft] = from.load(100);
+        to.save([{ ...draft!, evidence: false, attemptId: "attempt-elsewhere" }]);
+        from.save([]);
+      }],
+      ["removes it without moving it", () => {
+        evidenceOff();
+        otherTab(() => []);
+      }],
+    ])("goes without evidence when the bar changes project during Send all after another tab turns evidence off and %s", async (_name, elsewhere) => {
+      const { bar, release } = await sending();
+      elsewhere();
+      bar.project = "/fake/third";
+      await release();
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(post().mock.calls[0]![0]).toMatchObject({ evidenceWindow: null });
+      expect(post().mock.calls[0]![0].attemptId).toMatch(/^attempt-(?!save$|elsewhere$)/);
+      expect(post().mock.calls[0]![2]).toBeNull();
+    });
+
+    it("keeps the other project's evidence when another tab moved the draft there and this bar moves elsewhere during Send all", async () => {
+      const { bar, release } = await sending();
+      const [from, to] = [new DraftStore(PROJECT), new DraftStore("/fake/other")];
+      to.save(from.load(100));
+      from.save([]);
+      bar.project = "/fake/third";
+      await release();
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(post().mock.calls[0]![0]).toMatchObject({ evidenceWindow: null });
+      expect(post().mock.calls[0]![2]).toBeNull();
+      expect(JSON.parse(localStorage.getItem(draftsStorageKey("/fake/other")) ?? "[]")).toMatchObject([{ id: "save", evidence: true }]);
+    });
+
+    it("keeps evidence when this bar moves during Send all to the project that still holds the draft with evidence", async () => {
+      const { bar, release } = await sending();
+      const [from, to] = [new DraftStore(PROJECT), new DraftStore("/fake/other")];
+      to.save(from.load(100));
+      from.save([]);
+      bar.project = "/fake/other";
+      await release();
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(post().mock.calls[0]![0].evidenceWindow).not.toBeNull();
+      expect(post().mock.calls[0]![2]).not.toBeNull();
+    });
   });
 
   describe("evidence turned off here on a draft that then leaves the tray, all in one turn", () => {
@@ -1088,6 +1135,56 @@ describe("the bar's tray", () => {
       await locks.idle();
       expect(entries()).toMatchObject([{ evidence: false }]);
       expect(localStorage.getItem(draftsStorageKey(OTHER))).toBe(untouched);
+    });
+
+    it("goes off in a destination list that is already at the storage length limit", async () => {
+      const attempt = localId("attempt");
+      seed(stored("save", { evidence: true, attemptId: attempt }));
+      const bar = await mounted(true);
+      const said = () => all(bar, "[data-role=announce]")[0]!.textContent;
+      const release = await locks.hold();
+      inDraftsTurn(() => {
+        moveElsewhere();
+        const key = draftsStorageKey(OTHER);
+        const [moved] = listOf(OTHER);
+        const filler = { ...stored("other", { evidence: true }), createdAt: Date.now() };
+        const base = JSON.stringify([filler, moved]);
+        const pad = MAX_STORED_DRAFTS_LENGTH - base.length;
+        const full = JSON.stringify([{ ...filler, pageUrl: `${filler.pageUrl}${"a".repeat(pad)}` }, moved]);
+        expect(full.length).toBe(MAX_STORED_DRAFTS_LENGTH);
+        localStorage.setItem(key, full);
+      });
+      removeEvidence(bar);
+      await release();
+      await locks.idle();
+      expect(entries()).toEqual([]);
+      expect(listOf(OTHER)).toMatchObject([
+        { id: "other", evidence: true },
+        { id: "save", text: "Fake text of save", evidence: false },
+      ]);
+      expect(listOf(OTHER)[1]!.attemptId).toMatch(/^attempt-/);
+      expect(listOf(OTHER)[1]!.attemptId).not.toBe(attempt);
+      await vi.waitFor(() => expect(said()).toContain("Evidence removed"));
+    });
+
+    it("does not announce removal when the destination list still refuses the write", async () => {
+      seedBoth();
+      const bar = await mounted(true);
+      const said = () => all(bar, "[data-role=announce]")[0]!.textContent;
+      const release = await locks.hold();
+      moveElsewhere();
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+        if (name === draftsStorageKey(OTHER)) throw new DOMException("Fake full storage", "QuotaExceededError");
+        set.call(this, name, value);
+      });
+      removeEvidence(bar);
+      await release();
+      await locks.idle();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(listOf(OTHER)).toMatchObject([{ id: "other", evidence: true }, { id: "save", evidence: true }]);
+      expect(said()).not.toContain("Evidence removed");
+      expect(evidenceShown(bar)).toBe(1);
     });
   });
 
