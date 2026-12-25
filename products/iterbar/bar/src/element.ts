@@ -33,6 +33,7 @@ import { reportPageUrl, SlotsPanel } from "./slots.js";
 import { applyBarStyles } from "./theme.js";
 import { installCrosshair } from "./pick/crosshair.js";
 import { ElementPicker } from "./pick/picker.js";
+import { ReloadHold } from "./reload-hold.js";
 import { captureScreenshot, RenderSlot, type ScreenshotResult } from "./pick/screenshot.js";
 import { describeTarget, labelElement, labelTarget, readActiveVariants, type TargetLabel } from "./pick/target.js";
 import { PinLayer } from "./pins.js";
@@ -452,6 +453,22 @@ export class IterbarBarElement extends ElementBase {
   readonly #batches = new Map<string, BatchState>();
   #sendingBatch = false;
   #batchError: string | null = null;
+  readonly #reloadHold = new ReloadHold({
+    state: () => ({
+      composerOpen: this.#composer.open,
+      composerText: this.#composer.text,
+      drafts: this.#drafts.length,
+      posting: this.#postingPick !== null,
+      sendingBatch: this.#sendingBatch,
+    }),
+    onShow: () => {
+      this.#logo.parentElement!.append(this.#reloadHold.chip);
+      this.#announce("Update ready. Reload the page from the Iterbar toolbar when you are done.");
+      // The chip makes the toolbar wider, or a row taller, which the composer keeps clear of.
+      this.#layout();
+      if (this.#composer.open) this.#queuePlaceComposer();
+    },
+  });
   #daemonUrl: string | null = null;
   #token: string | null = null;
   #connection: DaemonConnection | null = null;
@@ -571,7 +588,8 @@ export class IterbarBarElement extends ElementBase {
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
       // Two groups: the icon-only tools next to the logo, then the labelled sheets and popover, whose counts and the
-      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where nothing follows.
+      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only the
+      // chip of a held reload follows, once there is one (see #reloadHold).
       this.#logo, this.#comment, this.#settingsButton, this.#helpButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
       this.#inboxButton, this.#variantsButton, this.#devButton);
@@ -579,6 +597,7 @@ export class IterbarBarElement extends ElementBase {
     const mod = modKey();
     this.#updateCommentShortcut();
     tip(this.#variantsButton, "Variants", null, "Switch between the variants of each slot on this page");
+    tip(this.#reloadHold.chip, "Reload the page", null, "The dev server has an update that needs a reload. Iterbar held it so it does not interrupt your comments.");
     tip(this.#settingsButton, "Settings", null, "The daemon, updates, the toolbar and this project's Iterbar data");
     this.#toggleKeys = `${mod} .`;
     this.#pins = new PinLayer({
@@ -817,6 +836,14 @@ export class IterbarBarElement extends ElementBase {
 
   set collapsed(value: boolean) {
     this.expanded = !value;
+  }
+
+  /**
+   * Asked by the dev server's plugin for each full reload of this page. `true` holds it: a comment is open, waits in the
+   * tray or is being sent, and the bar now shows a chip with which the user reloads. `false` lets the page reload.
+   */
+  holdReload(): boolean {
+    return this.#reloadHold.hold();
   }
 
   /** How many comments wait in the draft tray. */
@@ -2404,7 +2431,9 @@ export class IterbarBarElement extends ElementBase {
     const matched = !this.#panel.hidden && this.#panel.dataset.mode === "popover";
     this.#dock.style.minWidth = matched ? `${Math.min(VARIANTS_MIN_WIDTH_PX, viewport.width - 2 * BAR_MARGIN_PX)}px` : "";
     this.#dock.toggleAttribute("data-matched", matched);
-    if (this.#dock.hasAttribute("data-awake")) {
+    // Collapsed, the toolbar is its logo alone, or the logo and the chip of a held reload.
+    const wide = this.#dock.hasAttribute("data-awake") || this.#reloadHold.waiting;
+    if (wide) {
       this.#dock.style.maxWidth = "";
       this.#dock.removeAttribute("data-narrow");
       let natural = this.#dock.getBoundingClientRect().width;
@@ -2427,7 +2456,7 @@ export class IterbarBarElement extends ElementBase {
     // follows a drag across the middle.
     this.#dock.dataset.side = logoLeft + anchor / 2 < viewport.width / 2 ? "left" : "right";
     const width = this.#dock.getBoundingClientRect().width;
-    const left = this.#dock.hasAttribute("data-awake")
+    const left = wide
       ? toolbarLeft(x, anchor, width, viewport.width, end)
       : leftForPosition(x, anchor, viewport.width);
     this.#dock.style.setProperty("--ib-left", `${Math.round(viewport.left + left)}px`);

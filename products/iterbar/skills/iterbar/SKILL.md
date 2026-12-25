@@ -120,6 +120,13 @@ step 1 and step 7 say.
    `done` too. (`resolved` is an older name for `done`; the bar shows both as Done.) Threads the user archived in the
    bar (`archived`) need nothing from you unless a user reply in them is unanswered.
 
+### Page reloads
+
+Do not warn the user before an edit that makes the dev page reload, and do not wait for them to finish commenting. With
+the Vite plugin, the bar holds a full reload while a comment is open, waiting in the draft tray or being sent, and
+shows an "Update ready, reload" chip the user clicks when ready. Until then their page can still show the code from
+before your change.
+
 ### Batches
 
 The user can collect several comments in the bar's draft tray and send them together. Every item of such a batch has
