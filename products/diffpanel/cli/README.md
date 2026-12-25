@@ -50,9 +50,11 @@ The address is `https://diffpanel.localhost`, served by the local proxy of
 lists the setup this needs on your computer and asks once before doing it. When the address is a different one, `serve`
 says why on stderr:
 
-- `https://diffpanel.localhost:8443` when you decline the setup, or port 443 does not reach the proxy. Your browser may warn
-  about the certificate.
-- `http://127.0.0.1:<port>` when the proxy cannot run, or another running process holds the name.
+- `https://diffpanel.localhost:8443` when you decline the setup, or port 443 does not reach the proxy. This address needs
+  a usable Caddy binary (one on `PATH`, or one that an earlier DevFn setup downloaded); without it, `serve` uses
+  `http://127.0.0.1:<port>`. Your browser may warn about the certificate.
+- `http://127.0.0.1:<port>` when no usable Caddy binary is present, the proxy cannot run, or another running process holds
+  the name.
 
 Run `npx @devfn/cli setup` to do the setup later. On Linux without the setup, `serve` uses DevFn's proxy when it already
 runs, or when its configured ports (`DEVFN_PROXY_ADMIN_PORT`, `DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT`) are
