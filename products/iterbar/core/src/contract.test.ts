@@ -351,6 +351,43 @@ const cases: Case[] = [
     invalid: { schemaVersion: 2, size: 0 },
     path: "size",
   },
+  { schema: "eventKeySchema", valid: "reply:rp_0001", invalid: "status:fb_0001", path: "" },
+  {
+    schema: "eventDeliverySchema",
+    valid: { deliveredAt: createdAt, deliveredTo: null, acknowledgedAt: updatedAt },
+    invalid: { deliveredAt: createdAt },
+    path: "deliveredTo",
+  },
+  {
+    schema: "eventRefSchema",
+    valid: { feedbackId: "fb_0001", key: "feedback:fb_0001" },
+    invalid: { feedbackId: "fb_0001", key: "feedback:fb_0002" },
+    path: "key",
+  },
+  {
+    schema: "markDeliveredRequestSchema",
+    valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "reply:rp_0001" }], deliveredTo: "test-agent" },
+    invalid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "reply:rp_0001" }] },
+    path: "deliveredTo",
+  },
+  {
+    schema: "acknowledgeRequestSchema",
+    valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "reply:rp_0001" }] },
+    invalid: { schemaVersion: 2, events: [] },
+    path: "events",
+  },
+  {
+    schema: "markDeliveredResponseSchema",
+    valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { deliveredAt: updatedAt, deliveredTo: null } }] },
+    invalid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { acknowledgedAt: updatedAt } }] },
+    path: "events.0.delivery.deliveredAt",
+  },
+  {
+    schema: "acknowledgeResponseSchema",
+    valid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001", delivery: { acknowledgedAt: updatedAt } }] },
+    invalid: { schemaVersion: 2, events: [{ feedbackId: "fb_0001", key: "feedback:fb_0001" }] },
+    path: "events.0.delivery",
+  },
   {
     schema: "announcementRequestSchema",
     variant: "longest note, no etaSeconds",
