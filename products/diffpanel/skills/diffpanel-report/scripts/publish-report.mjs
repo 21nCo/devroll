@@ -7,6 +7,8 @@
 //   publish-report.mjs --routine <slug> --item <n>            the report is the text of the bot's own Orca item
 //   publish-report.mjs --routine daily-wrap-up-peer --peer-config <daily-wrap-up config> [--wait-minutes 20]
 //                      the other Mac's wrap-up, read from its Orca item: today's, and the two days before if missing
+//   publish-report.mjs --routine benchmark-harvest --peer-config <daily-wrap-up config>
+//                      this period's report of a routine on the other Mac, from the comment on its item (`otherMacItem`)
 //   publish-report.mjs --pages <days>    prints the list of routines and, for each of the last days, whether the page
 //                      a run of that day belongs to exists (Pulse reads this). Fails with exit 1 if Diffpanel is unreadable.
 //
@@ -15,8 +17,9 @@
 // next revision. Publishes only on the host whose own Orca runs the coordinator bot. Leaves out lines about
 // excluded subjects and blanks secrets. Routines and their periods: references/routines.json.
 import { execFile, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -60,6 +63,7 @@ export function pagesByDay(list, reviewIds, today, count) {
 
 // ---------- the request ----------
 export function buildRequest({ slug, markdown, date, at, status = "success", link, summary, exclude = [] }) {
+  if (link && redact(link).removed) link = undefined; // a signed link is a secret
   const routine = ROUTINES[slug];
   const patterns = [/serro/i, ...exclude.map((source) => new RegExp(source, "i"))];
   const excluded = (text) => patterns.some((pattern) => pattern.test(text));
@@ -110,23 +114,25 @@ export function buildRequest({ slug, markdown, date, at, status = "success", lin
 }
 
 // ---------- publishing ----------
-const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
-/** What a re-run may change without it being another report: the time of the run. */
-const content = ({ title, items }) => ({ title, items: items.map((item) => (item.report?.run ? { ...item, report: { ...item.report, run: { ...item.report.run, at: null } } } : item)) });
+/** Diffpanel's own fingerprint of a stored request: SHA-256 of its JSON with sorted keys. */
+export const snapshot = (request) => createHash("sha256").update(JSON.stringify(sorted(request))).digest("hex");
+/** The same report as if it had run at `at`: a re-run at another time is not another report. */
+const ranAt = (request, at, revision) => ({ ...request, revision, createdAt: at, items: request.items.map((item) => ({ ...item, report: { ...item.report, run: { ...item.report.run, at } } })) });
 
-/** publisher.read(id) -> null | { request, decisions, url }, publisher.publish(request) -> { url }. */
+/** publisher.read(id) -> null | { revision, snapshot, state, createdAt, decisionItems, url }, publisher.publish(request) -> { url }. */
 export async function publish(request, publisher) {
   const { reviewId } = request;
   for (let attempt = 1; ; attempt++) {
     const prior = await publisher.read(reviewId);
-    if (prior && same(content(prior.request), content(request))) return { status: "unchanged", reviewId, revision: prior.request.revision, url: prior.url };
-    if (prior?.decisions?.state === "submitted") return { status: "submitted", reviewId, revision: prior.request.revision, url: prior.url };
-    const next = { ...request, revision: (prior?.request.revision ?? 0) + 1 };
+    if (prior?.snapshot === (prior && snapshot(ranAt(request, prior.createdAt, prior.revision)))) return { status: "unchanged", reviewId, revision: prior.revision, url: prior.url };
+    if (prior?.state === "submitted") return { status: "submitted", reviewId, revision: prior.revision, url: prior.url };
+    if (prior?.decisionItems) return { status: "skipped", reviewId, url: prior.url, reason: `${prior.url} holds decisions and is not replaced` };
+    const next = { ...request, revision: (prior?.revision ?? 0) + 1 };
     try {
       const { url } = await publisher.publish(next);
       const stored = await publisher.read(reviewId);
-      if (!stored || stored.request.revision !== next.revision || !same(content(stored.request), content(next))) {
+      if (stored?.snapshot !== snapshot(next)) {
         throw Object.assign(new Error("the stored report differs from the one sent"), { code: "read_back_mismatch" });
       }
       return { status: "published", reviewId, revision: next.revision, url };
@@ -143,7 +149,7 @@ function findCommand(configured) {
   return onPath ? [onPath] : ["npx", "--yes", DIFFPANEL_PACKAGE];
 }
 
-/** A publisher over `diffpanel mcp` (the tools an agent uses; it starts the daemon if needed) and `diffpanel export`. */
+/** A publisher over `diffpanel mcp`, the tools an agent uses; it starts the daemon if needed. */
 export function diffpanelPublisher([command, ...prefix], { timeoutMs = 60_000 } = {}) {
   let child = null, ready = null, stderr = "", buffer = "", lastId = 0, dead = null;
   const waiting = new Map();
@@ -194,22 +200,12 @@ export function diffpanelPublisher([command, ...prefix], { timeoutMs = 60_000 } 
   return {
     async read(reviewId) {
       try {
-        await tool("get_decisions", { reviewId });
+        const { decisions } = await tool("get_decisions", { reviewId });
+        const { createdAt, decisionItems, url } = (await tool("list_reviews", { includeArchived: true })).reviews.find((r) => r.reviewId === reviewId);
+        return { revision: decisions.revision, snapshot: decisions.snapshot, state: decisions.state, createdAt, decisionItems, url };
       } catch (error) {
         if (error.code === "review_not_found") return null;
         throw error;
-      }
-      // Only the export carries the stored request.
-      const dir = mkdtempSync(join(tmpdir(), "diffpanel-report-"));
-      try {
-        await run(command, [...prefix, "export", reviewId, "--out", dir], { cwd: homedir(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1e7 });
-        const file = readdirSync(dir).find((name) => name.endsWith(".json"));
-        if (!file) throw new Error(`the export of ${reviewId} wrote no JSON source`);
-        const { request, decisions } = JSON.parse(readFileSync(join(dir, file), "utf8"));
-        const { reviews } = await tool("list_reviews", { includeArchived: true });
-        return { request, decisions, url: reviews.find((r) => r.reviewId === reviewId)?.url };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
       }
     },
     publish: (request) => tool("publish_review", { request }),
@@ -240,6 +236,12 @@ async function peerWrapUp({ environment, bot }, day) {
   }
   const best = found.sort((a, b) => b.markdown.length - a.markdown.length)[0];
   return best?.markdown.length > 200 ? best : null;
+}
+
+/** The newest comment since `date` that is a whole report: it starts with a "# " title. */
+export function itemReport({ events }, date) {
+  const found = events.filter((e) => e.kind === "commented" && /^\s*# \S/.test(e.data?.text ?? "") && dayOf(e.at) >= date).at(-1);
+  return found ? { markdown: found.data.text, at: new Date(found.at).toISOString() } : null;
 }
 
 const reason = (error) => redact(`${error.code ? `${error.code}: ` : ""}${String(error.message ?? error).replace(/\s+/g, " ")}`).text.slice(0, 400);
@@ -303,7 +305,14 @@ async function main(argv) {
     if (!local) results.push({ status: "skipped", reason: "the coordinator host publishes" });
     else if (args["peer-config"]) {
       const peer = JSON.parse(readFileSync(args["peer-config"].replace(/^~(?=\/)/, homedir()), "utf8")).approvedWork?.paired?.[0];
+      const number = ROUTINES[slug].otherMacItem;
       if (!peer) results.push({ status: "skipped", reason: "no paired host in the config" });
+      else if (number) {
+        const date = args.date ?? periodDate(ROUTINES[slug].period, dayOf(Date.now()));
+        const found = itemReport(await orca(["bot", "item", "show", String(number), "--environment", peer.environment]), date);
+        if (found) await one(async () => ({ ...found, date }));
+        else results.push({ status: "skipped", reason: `no report since ${date} on the other Mac` });
+      }
       else {
         const today = args.date ?? dayOf(Date.now());
         const deadline = Date.now() + Number(args["wait-minutes"] ?? 0) * 60_000;

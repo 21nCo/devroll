@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inline, redact, toBlocks } from "./markdown.mjs";
-import { buildRequest, itemText, periodDate, publish, pagesByDay } from "./publish-report.mjs";
+import { buildRequest, itemReport, itemText, periodDate, publish, pagesByDay, snapshot } from "./publish-report.mjs";
 
 const at = "2026-12-25T00:00:00.000Z";
 const build = (markdown, more = {}) => buildRequest({ slug: "ci-health", markdown, date: "2026-12-21", at, ...more });
 const fake = (stored = null) => {
   const calls = [];
-  return { calls, get stored() { return stored; }, read: async () => stored, publish: async (request) => { calls.push(request); stored = { request, decisions: { state: "open" }, url: "http://x/r" }; return { url: "http://x/r" }; } };
+  const asRead = () => stored && { revision: stored.revision, snapshot: snapshot(stored), state: stored.state ?? "open", createdAt: stored.createdAt, decisionItems: stored.decisionItems ?? 0, url: "http://x/r" };
+  return { calls, get stored() { return stored; }, read: async () => asRead(), publish: async (request) => { calls.push(request); stored = structuredClone(request); return { url: "http://x/r" }; }, set state(state) { stored = Object.defineProperty(stored, "state", { value: state }); }, set decisionItems(n) { Object.defineProperty(stored, "decisionItems", { value: n }); } };
 };
 
 test("inline text keeps http links and drops the marks", () => {
@@ -75,7 +76,7 @@ test("publish: new, same again, corrected, submitted", async () => {
   assert.equal((await publish(build("One line of text", { at: "2026-12-26T00:00:00.000Z" }).request, lib)).status, "unchanged");
   const second = await publish(build("Another line").request, lib);
   assert.deepEqual([second.status, second.revision, lib.calls.length], ["published", 2, 2]);
-  lib.stored.decisions.state = "submitted";
+  lib.state = "submitted";
   assert.equal((await publish(build("Third line").request, lib)).status, "submitted");
   assert.equal(lib.calls.length, 2);
 });
@@ -89,4 +90,50 @@ test("a lost answer is not sent again, and a wrong read-back is an error", async
 
 test("the report on an item is its longest text without the question", () => {
   assert.equal(itemText({ item: { description: "short" }, events: [{ data: { text: "a long report\n\nRead?", ask: { context: "a long report" } } }, {}] }), "a long report");
+});
+
+test("a report on the other Mac's item is the newest titled comment of the period", () => {
+  const at = Date.parse("2027-01-01T04:10:00Z");
+  const events = [{ kind: "commented", at: at - 864e5 * 31, data: { text: "# Old\n\nx" } }, { kind: "commented", at, data: { text: "# New\n\nx" } }, { kind: "commented", at: at + 1, data: { text: "a note" } }];
+  assert.equal(itemReport({ events }, "2027-01-01").markdown, "# New\n\nx");
+  assert.equal(itemReport({ events: events.slice(0, 1) }, "2027-01-01"), null);
+});
+
+test("what belongs to an excluded line goes with it", () => {
+  const word = "Ser" + "ro";
+  const text = (markdown) => JSON.stringify(toBlocks(markdown, { excluded: (t) => t.includes(word) }).blocks);
+  for (const markdown of [
+    `# a\n## b\n### c\n#### d\n##### ${word}\nhidden\n##### ok\nshown`, `- w\n  - ${word}\n    - hidden\n  - shown`,
+    `${word} runs:\n\n| A |\n|---|\n| hidden |\n\nshown`, `${word} PRs:\n- hidden\n\nshown`, `${"w ".repeat(70)}${word}\nhidden\n\nshown`,
+  ]) {
+    assert.ok(!text(markdown).includes("hidden"), markdown);
+    assert.ok(text(markdown).includes("shown"), markdown);
+  }
+});
+
+test("labelled secrets go in every usual form, and a signed link is left out", () => {
+  const value = "q1".repeat(8);
+  for (const form of [`**API key:** ${value}`, `**Password**: ${value.slice(0, 7)}`, `api_key=${value}`]) assert.ok(!redact(form).text.includes("q1q1"), form);
+  assert.equal(redact("max token: 128000").removed, 0);
+  assert.ok(!JSON.stringify(build("Hello there", { link: `https://x.test/a?token=${value}` }).request).includes("x.test"));
+});
+
+test("nothing makes Diffpanel refuse a whole report: broken links, links deep down", () => {
+  assert.equal(inline("see http://localhost:$PORT/x"), "see http://localhost:$PORT/x");
+  const { blocks } = toBlocks("# a\n## b\n### c\n#### d\n| A |\n|---|\n| [x](https://x.test) [y](https://y.test) |\n");
+  const depth = (list) => Math.max(0, ...list.map((b) => (b.type === "section" ? 1 + depth(b.blocks) : 0)));
+  assert.equal(depth(blocks), 4);
+});
+
+test("a column with mixed units sorts as text, and C# keeps its mark", () => {
+  assert.equal(toBlocks("| T |\n|---|\n| 1 h |\n| 45 min |").blocks[0].columns[0].sort, "text");
+  assert.equal(toBlocks("## C#\nx").blocks[0].title, "C#");
+});
+
+test("a page that holds decisions is not replaced", async () => {
+  const lib = fake();
+  await publish(build("One").request, lib);
+  lib.decisionItems = 2;
+  assert.equal((await publish(build("Two").request, lib)).status, "skipped");
+  assert.equal(lib.calls.length, 1);
 });

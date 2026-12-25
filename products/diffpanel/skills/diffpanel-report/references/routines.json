@@ -1,12 +1,13 @@
 {
   "since": "2026-12-26",
   "notReports": [
-    "Pulse canary",
     "Loop weekly review collect (Mon 05:30)",
+    "Pulse canary",
     "backlog-disposition",
     "bot-memory-hygiene",
     "cx-community-radar",
-    "loop-trace-archive"
+    "loop-trace-archive",
+    "morning-brief-router-trial"
   ],
   "routines": {
     "daily-wrap-up": {
@@ -154,7 +155,7 @@
       "period": "day",
       "icon": "ci",
       "automations": [
-        "Superfunctions nightly test run: report red runs (weekdays)"
+        "Superfunctions nightly test run (weekdays)"
       ]
     },
     "benchmark-harvest": {
@@ -164,7 +165,8 @@
       "automations": [
         "Monthly benchmark harvest"
       ],
-      "otherMac": true
+      "otherMac": true,
+      "otherMacItem": 277
     }
   }
 }
