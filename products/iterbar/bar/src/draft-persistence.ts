@@ -144,20 +144,33 @@ export function inDraftsTurn(work: () => void): void {
 }
 
 /**
- * Resolves once no other tab is in its turn or waits for one, so all they have asked to store by then is stored. At once
- * where work runs without locks.
+ * Runs `work` once no other tab is in its turn or waits for one, so all they have asked to store by then is stored, and
+ * settles as it does. Its synchronous part runs in this tab's turn, so no other tab stores anything before that is done;
+ * the lock is not kept for the rest. At once where work runs without locks.
  */
-export async function otherDraftsTurnsDone(): Promise<void> {
-  const locks = navigator.locks as LockManager | undefined;
-  if (!locks) return;
-  try {
-    // A tab may ask while this one waits, and is behind it then: only a lock that is free at once has nobody waiting.
-    while (!(await locks.request(DRAFTS_STORAGE_KEY, { ifAvailable: true }, (lock) => lock !== null))) {
-      await locks.request(DRAFTS_STORAGE_KEY, () => {});
-    }
-  } catch {
+export function afterOtherDraftsTurns<T>(work: () => Promise<T>): Promise<T> {
+  return new Promise((resolve) => {
+    const locks = navigator.locks as LockManager | undefined;
+    let started = false;
+    const start = () => {
+      started = true;
+      resolve(work());
+    };
+    const request = async (granting: LockManager) => {
+      while (!started) {
+        // A tab may ask while this one waits, and is behind it then: only a lock that is free at once has nobody waiting.
+        await granting.request(DRAFTS_STORAGE_KEY, { ifAvailable: true }, (lock) => {
+          if (lock) start();
+        });
+        if (!started) await granting.request(DRAFTS_STORAGE_KEY, () => {});
+      }
+    };
+    if (!locks) start();
     // Refused: turns run at once then, so nothing waits.
-  }
+    else request(locks).catch(() => {
+      if (!started) start();
+    });
+  });
 }
 
 /** A lowercase id that is unique enough for a page's batches and drafts. */
@@ -186,7 +199,7 @@ export class DraftStore {
   readonly project: string | null;
   readonly #key: string;
   /** This tab's drafts that are (or were) stored, by id, each as it was then. */
-  #known = new Map<string, { readonly json: string; readonly text: string; readonly createdAt: number }>();
+  #known = new Map<string, { readonly json: string; readonly text: string; readonly attemptId: string; readonly createdAt: number }>();
 
   constructor(project: string | null) {
     this.project = project;
@@ -288,7 +301,7 @@ export class DraftStore {
   }
 
   #remember({ draft, createdAt }: Entry): void {
-    this.#known.set(draft.id, { json: JSON.stringify(draft), text: draft.text, createdAt });
+    this.#known.set(draft.id, { json: JSON.stringify(draft), text: draft.text, attemptId: draft.attemptId, createdAt });
   }
 
   /** Whether the draft `id` is (or was) stored here, so another tab may have changed it. */
@@ -305,11 +318,12 @@ export class DraftStore {
    * Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. A text another tab stored that
    * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle, and evidence another tab removed
    * stays removed. So does evidence removed here, from the drafts in `withdrawn`, by id: one of them may have left the tray
-   * since, and stay stored for another tab's text. An unchanged draft that is too old to be restored stays stored too, or
-   * this tab would take its own save for a removal by another; it goes when what is new needs the room. Whether all of
-   * `drafts` was stored, apart from those.
+   * since, and stay stored for another tab's text. One in `cancelled`, by id, left as the edit it was kept for was
+   * cancelled: it stays stored when another tab changed anything of it, even only its evidence. An unchanged draft that is
+   * too old to be restored stays stored too, or this tab would take its own save for a removal by another; it goes when
+   * what is new needs the room. Whether all of `drafts` was stored, apart from those.
    */
-  save(drafts: readonly StoredDraft[], withdrawn: ReadonlySet<string> = new Set()): boolean {
+  save(drafts: readonly StoredDraft[], withdrawn: ReadonlySet<string> = new Set(), cancelled: ReadonlySet<string> = new Set()): boolean {
     const now = Date.now();
     const tray = new Map(drafts.map((draft) => [draft.id, draft]));
     const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
@@ -319,7 +333,11 @@ export class DraftStore {
     }) ?? null;
     if (stored === null && drafts.length === 0) return true;
     // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
-    const kept = (stored ?? []).filter(({ draft: { id, text } }) => tray.has(id) || this.#known.get(id)?.text !== text);
+    const kept = (stored ?? []).filter(({ draft: { id, text, attemptId } }) => {
+      const known = this.#known.get(id);
+      // Every change makes a new attempt.
+      return tray.has(id) || known?.text !== text || (cancelled.has(id) && known.attemptId !== attemptId);
+    });
     const left = (entry: Entry) => (withdrawn.has(entry.draft.id) ? { ...entry, draft: evidenceOff(entry.draft) } : entry);
     const keptIds = new Set(kept.map(({ draft }) => draft.id));
     const overtaken = new Set<string>();

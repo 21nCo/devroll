@@ -32,13 +32,19 @@ class FakeLocks {
   #last: Promise<unknown> = Promise.resolve();
   /** The requests granted or waiting. */
   #open = 0;
+  /** Whether a request has the lock now. */
+  held = false;
 
   request(name: string, ...rest: [work: () => unknown] | [options: { ifAvailable: true }, work: (lock: object | null) => unknown]): Promise<unknown> {
     this.names.push(name);
     if (rest.length === 2 && this.#open > 0) return Promise.resolve(null).then(rest[1]);
     this.#open += 1;
     const work = rest.length === 2 ? () => rest[1]({ name }) : rest[0];
-    const done = this.#last.then(work).finally(() => {
+    const done = this.#last.then(() => {
+      this.held = true;
+      return work();
+    }).finally(() => {
+      this.held = false;
       this.#open -= 1;
     });
     this.#last = done.catch(() => {});
@@ -844,6 +850,28 @@ describe("the bar's tray", () => {
       expect(post().mock.calls[0]![2]).not.toBeNull();
     });
 
+    it("is posted while it has the lock, and does not keep it until the answer", async () => {
+      const { release } = await sending();
+      let held: boolean | null = null;
+      post().mockImplementationOnce(() => {
+        held = locks.held;
+        return new Promise(() => {});
+      });
+      await release();
+      await vi.waitFor(() => expect(post()).toHaveBeenCalledTimes(1));
+      expect(held).toBe(true);
+      await locks.idle();
+      expect(post().mock.calls[0]![2]).not.toBeNull();
+    });
+
+    it("stays in the tray with the reason when the daemon refuses it", async () => {
+      const { bar, release } = await sending();
+      post().mockImplementationOnce(() => Promise.reject(new Error("Fake refusal")));
+      await release();
+      await vi.waitFor(() => expect(all(bar, ".draft .composer-error").map(({ textContent }) => textContent)).toEqual(["Fake refusal"]));
+      expect(entries()).toMatchObject([{ id: "save", evidence: true }]);
+    });
+
     it.each([
       ["the page closes", leavePage],
       ["the bar is removed", (bar: IterbarBarElement) => bar.remove()],
@@ -999,6 +1027,87 @@ describe("the bar's tray", () => {
     await locks.idle();
     expect(storedTexts()).toEqual(["Edited elsewhere", "Typed here", ...(saveFirst ? ["Added here"] : [])]);
     expect(entries()[1]).toMatchObject({ evidence: false, attemptId: "attempt-kept" });
+  });
+
+  it("says that a draft's evidence is removed once that is stored", async () => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    const said = () => all(bar, "[data-role=announce]")[0]!.textContent;
+    const release = await locks.hold();
+    click(bar, "[data-role=draft-evidence-remove]");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(evidenceShown(bar)).toBe(1);
+    expect(said()).not.toContain("Evidence removed");
+    await release();
+    await locks.idle();
+    expect(entries()).toMatchObject([{ evidence: false }]);
+    expect(evidenceShown(bar)).toBe(0);
+    await vi.waitFor(() => expect(said()).toContain("Evidence removed"));
+  });
+
+  describe("Cancel of the edit a stored text was kept for, while the lock is held", () => {
+    /** A bar with an open editor on the stored text "Typed here", which was kept as another tab edited its draft. */
+    async function keptAndStored(): Promise<IterbarBarElement> {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      typeInEditor(bar, "Typed here");
+      otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-theirs" }]);
+      told();
+      await locks.idle();
+      expect(storedTexts()).toEqual(["Edited elsewhere", "Typed here"]);
+      return bar;
+    }
+
+    const evidenceOffKept = () => otherTab(([theirs, kept]) => [theirs!, { ...kept!, evidence: false, attemptId: "attempt-kept" }]);
+    const cancel = (bar: IterbarBarElement) => click(bar, "[data-role=draft-cancel]");
+    const removeKept = (bar: IterbarBarElement) => all(bar, "[data-role=draft-remove]").at(-1)!.click();
+
+    it.each([
+      ["its turn comes", () => {}],
+      ["the page closes", leavePage],
+      ["the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+    ])("leaves it stored as another tab changed it before %s", async (_name, settle) => {
+      const bar = await keptAndStored();
+      const release = await locks.hold();
+      cancel(bar);
+      evidenceOffKept();
+      settle(bar);
+      await release();
+      await locks.idle();
+      expect(entries()).toMatchObject([{ text: "Edited elsewhere" }, { text: "Typed here", evidence: false, attemptId: "attempt-kept" }]);
+    });
+
+    it("shows it as another tab changed it when the bar changes project and back meanwhile", async () => {
+      const bar = await keptAndStored();
+      const release = await locks.hold();
+      bar.project = "/fake/other";
+      bar.project = PROJECT;
+      cancel(bar);
+      evidenceOffKept();
+      await release();
+      await locks.idle();
+      expect(entries().find(({ text }) => text === "Typed here")).toMatchObject({ evidence: false, attemptId: "attempt-kept" });
+    });
+
+    it("drops it when no other tab changed it", async () => {
+      const bar = await keptAndStored();
+      const release = await locks.hold();
+      cancel(bar);
+      await release();
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+    });
+
+    it("is not Remove, which drops it with its evidence removed elsewhere too", async () => {
+      const bar = await keptAndStored();
+      // Saved, so its row has Remove again.
+      click(bar, "[data-role=draft-save]");
+      await locks.idle();
+      const release = await locks.hold();
+      removeKept(bar);
+      evidenceOffKept();
+      await release();
+      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+    });
   });
 
   it("does not drop a stored text of an open editor on Cancel once another tab removed its evidence, when its first save met a conflict", async () => {
