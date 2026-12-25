@@ -4,8 +4,10 @@ import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import {
+  acknowledgeRequestSchema,
   assertSafeId,
   attachmentFileName,
+  feedbackDelivery,
   feedbackDraftSchema,
   feedbackListQuerySchema,
   feedbackSchema,
@@ -13,11 +15,16 @@ import {
   InvalidMessageError,
   isSafeId,
   iterbarLayout,
+  markDeliveredRequestSchema,
   MAX_ATTACHMENT_BYTES,
   parseMessage,
   parseMessageJson,
+  pendingEventKeys,
   replySchema,
+  SCHEMA_VERSION,
   type AttachmentRef,
+  type EventDelivery,
+  type EventRef,
   type EvidenceAttachment,
   type Feedback,
   type FeedbackDraft,
@@ -49,6 +56,17 @@ export interface FeedbackFiles {
 }
 
 export interface CreateOptions {
+  readonly announce?: (feedback: Feedback) => void;
+}
+
+/** One event's stored delivery state after a delivery or acknowledgement mark. */
+export interface MarkedEvent {
+  readonly feedbackId: string;
+  readonly key: string;
+  readonly delivery: EventDelivery;
+}
+
+export interface DeliveryMarkOptions {
   readonly announce?: (feedback: Feedback) => void;
 }
 
@@ -119,6 +137,22 @@ export interface FeedbackStore {
    * before a later write fails is still announced.
    */
   setBatchSize(batchId: string, size: number, options?: { readonly announce?: (feedback: Feedback) => void }): Promise<Feedback[]>;
+  /**
+   * Marks events as received by `deliveredTo`, through the single write queue. Keeps each event's first `deliveredAt`
+   * and records `deliveredTo` as the last agent to receive it. Skips events whose item or event does not exist.
+   * `options.announce` is called for each item whose delivery changed, as soon as it is written.
+   */
+  markDelivered(
+    events: readonly EventRef[],
+    deliveredTo: ReplyAuthor["name"],
+    options?: DeliveryMarkOptions,
+  ): Promise<MarkedEvent[]>;
+  /**
+   * Marks events as acknowledged, for all agents, through the single write queue. Keeps each event's first
+   * `acknowledgedAt`. Skips events whose item or event does not exist. `options.announce` is called for each item
+   * whose delivery changed, as soon as it is written.
+   */
+  acknowledge(events: readonly EventRef[], options?: DeliveryMarkOptions): Promise<MarkedEvent[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -707,7 +741,20 @@ class FileFeedbackStore implements FeedbackStore {
         "reply",
       );
       // The schema has checked that the stored replies are an array.
-      return this.#update(current, { replies: [...(current.json.replies as unknown[]), reply], updatedAt: timestamp });
+      const changes: Partial<Record<keyof Feedback, unknown>> = {
+        replies: [...(current.json.replies as unknown[]), reply],
+        updatedAt: timestamp,
+      };
+      // A legacy handled item has no delivery record yet: preserve its prior events as acknowledged before appending
+      // the new user reply, so only the new reply becomes pending.
+      if (
+        reply.author.kind === "user"
+        && current.feedback.delivery === undefined
+        && pendingEventKeys(current.feedback).length === 0
+      ) {
+        changes.delivery = feedbackDelivery(current.feedback);
+      }
+      return this.#update(current, changes);
     });
   }
 
@@ -757,6 +804,98 @@ class FileFeedbackStore implements FeedbackStore {
         options.announce?.(feedback);
       }
       return sized;
+    });
+  }
+
+  async markDelivered(
+    events: readonly EventRef[],
+    deliveredTo: ReplyAuthor["name"],
+    options: DeliveryMarkOptions = {},
+  ): Promise<MarkedEvent[]> {
+    this.#assertOpen();
+    const request = parseMessage(
+      markDeliveredRequestSchema,
+      { schemaVersion: SCHEMA_VERSION, events, deliveredTo },
+      "mark delivered request",
+    );
+    return this.#markDelivery(request.events, (entry, now) => {
+      if (entry.deliveredAt !== undefined && entry.deliveredTo === request.deliveredTo) return null;
+      return {
+        ...entry,
+        deliveredAt: entry.deliveredAt ?? now(),
+        deliveredTo: request.deliveredTo,
+      };
+    }, options);
+  }
+
+  async acknowledge(events: readonly EventRef[], options: DeliveryMarkOptions = {}): Promise<MarkedEvent[]> {
+    this.#assertOpen();
+    const request = parseMessage(
+      acknowledgeRequestSchema,
+      { schemaVersion: SCHEMA_VERSION, events },
+      "acknowledge request",
+    );
+    return this.#markDelivery(request.events, (entry, now) => {
+      if (entry.acknowledgedAt !== undefined) return null;
+      return { ...entry, acknowledgedAt: now() };
+    }, options);
+  }
+
+  /**
+   * Applies `apply` to each requested event through the single write queue, grouping by item so each changed item is
+   * written and announced once, and deduplicating returned events in first-seen request order.
+   */
+  async #markDelivery(
+    events: readonly EventRef[],
+    apply: (entry: EventDelivery, now: () => string) => EventDelivery | null,
+    options: DeliveryMarkOptions,
+  ): Promise<MarkedEvent[]> {
+    const order: EventRef[] = [];
+    const keysByFeedback = new Map<string, Set<string>>();
+    for (const ref of events) {
+      let keys = keysByFeedback.get(ref.feedbackId);
+      if (!keys) {
+        keys = new Set();
+        keysByFeedback.set(ref.feedbackId, keys);
+      }
+      if (keys.has(ref.key)) continue;
+      keys.add(ref.key);
+      order.push(ref);
+    }
+
+    return this.#exclusive(async () => {
+      const stored = new Map<string, Record<string, EventDelivery>>();
+      for (const [feedbackId, keys] of keysByFeedback) {
+        const current = await this.#read(feedbackId);
+        if (!current) continue;
+        const delivery = feedbackDelivery(current.feedback);
+        let timestamp: string | undefined;
+        const now = () => (timestamp ??= formatTimestamp(this.#clock.tick()));
+        let changed = false;
+        for (const key of keys) {
+          if (!Object.hasOwn(delivery, key)) continue;
+          const next = apply(delivery[key]!, now);
+          if (!next) continue;
+          delivery[key] = next;
+          changed = true;
+        }
+        if (changed) {
+          const updatedAt = timestamp ?? formatTimestamp(this.#clock.tick());
+          const feedback = await this.#update(current, { delivery, updatedAt });
+          stored.set(feedbackId, feedbackDelivery(feedback));
+          options.announce?.(feedback);
+        } else {
+          stored.set(feedbackId, delivery);
+        }
+      }
+      const marked: MarkedEvent[] = [];
+      for (const ref of order) {
+        const itemDelivery = stored.get(ref.feedbackId);
+        if (itemDelivery && Object.hasOwn(itemDelivery, ref.key)) {
+          marked.push({ feedbackId: ref.feedbackId, key: ref.key, delivery: itemDelivery[ref.key]! });
+        }
+      }
+      return marked;
     });
   }
 
@@ -904,6 +1043,10 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
     for (const reply of feedback.replies) {
       clock.observeId(reply.id);
       clock.observeTimestamp(reply.createdAt);
+    }
+    for (const entry of Object.values(feedback.delivery ?? {})) {
+      if (entry.deliveredAt !== undefined) clock.observeTimestamp(entry.deliveredAt);
+      if (entry.acknowledgedAt !== undefined) clock.observeTimestamp(entry.acknowledgedAt);
     }
     const keep = new Set(referencedAttachments(feedback).map((ref) => {
       clock.observeId(ref.id);

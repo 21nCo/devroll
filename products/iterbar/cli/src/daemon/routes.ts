@@ -14,12 +14,14 @@ import {
   type RouteMatch,
 } from "@devroll/local-daemon";
 import {
+  acknowledgeRequestSchema,
   announcementRequestSchema,
   daemonEndpoints,
   FEEDBACK_MULTIPART_PARTS,
   feedbackDraftSchema,
   feedbackListQuerySchema,
   isSafeId,
+  markDeliveredRequestSchema,
   MAX_ATTACHMENT_BYTES,
   parseMessage,
   parseMessageJson,
@@ -29,13 +31,16 @@ import {
   slotReportSchema,
   statusRequestSchema,
   batchSizeRequestSchema,
+  type AcknowledgeResponse,
   type AnnouncementResponse,
   type DaemonEndpointName,
   type DaemonErrorCode,
   type DaemonInfo,
   type DaemonStatus,
   type DeleteAllFeedbackResponse,
+  type Feedback,
   type FeedbackListResponse,
+  type MarkDeliveredResponse,
   type RegisterOriginsResponse,
   type SlotListResponse,
   type SlotReport,
@@ -224,6 +229,10 @@ function listQuery(url: URL) {
   return parseMessage(feedbackListQuerySchema, query, "feedback list query");
 }
 
+function publishFeedbackUpdated(context: RouteContext): (feedback: Feedback) => void {
+  return (feedback) => context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback });
+}
+
 const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
   async registerOrigins(context) {
     const { origins } = await readJson(context.request, registerOriginsRequestSchema, "origins request");
@@ -286,7 +295,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     const { size } = await readJson(context.request, batchSizeRequestSchema, "batch size request");
     // Each comment is announced as it is rewritten: one changed before a later write fails is announced too.
     const changed = await context.store.setBatchSize(param(context, "batchId"), size, {
-      announce: (feedback) => context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback }),
+      announce: publishFeedbackUpdated(context),
     });
     sendJson(context.response, 200, changed, context.headers);
   },
@@ -372,6 +381,26 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     } catch (error) {
       return Promise.reject(error);
     }
+  },
+
+  /** Marks events as received by an agent and publishes `feedback.updated` for each changed item. */
+  async markDelivered(context) {
+    const { events, deliveredTo } = await readJson(context.request, markDeliveredRequestSchema, "mark delivered request");
+    const marked = await context.store.markDelivered(events, deliveredTo, {
+      announce: publishFeedbackUpdated(context),
+    });
+    const body: MarkDeliveredResponse = { schemaVersion: SCHEMA_VERSION, events: marked };
+    sendJson(context.response, 200, body, context.headers);
+  },
+
+  /** Marks events as acknowledged for all agents and publishes `feedback.updated` for each changed item. */
+  async acknowledge(context) {
+    const { events } = await readJson(context.request, acknowledgeRequestSchema, "acknowledge request");
+    const marked = await context.store.acknowledge(events, {
+      announce: publishFeedbackUpdated(context),
+    });
+    const body: AcknowledgeResponse = { schemaVersion: SCHEMA_VERSION, events: marked };
+    sendJson(context.response, 200, body, context.headers);
   },
 
   /** Rejects a plain HTTP request so the dispatcher sends the required upgrade response. */
