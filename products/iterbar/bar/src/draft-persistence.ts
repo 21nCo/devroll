@@ -43,6 +43,11 @@ interface Entry {
   readonly createdAt: number;
 }
 
+/** Whether a draft first stored at `createdAt` is too old to be restored. */
+function isAged(createdAt: number, now: number): boolean {
+  return now - createdAt > MAX_DRAFT_AGE_MS;
+}
+
 /** The origin of `address`, or `address` itself when it is not one. */
 function originOf(address: string): string {
   try {
@@ -61,7 +66,7 @@ function parseEntry(value: unknown, now: number | null): Entry | null {
   if (typeof value !== "object" || value === null) return null;
   const { id, text, attemptId, evidence, target, pageUrl, activeVariants, sending, createdAt } = value as Record<string, unknown>;
   if (!idSchema.safeParse(id).success || typeof attemptId !== "string" || typeof evidence !== "boolean") return null;
-  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || (now !== null && now - createdAt > MAX_DRAFT_AGE_MS)) return null;
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || (now !== null && isAged(createdAt, now))) return null;
   if (typeof pageUrl !== "string") return null;
   // Checked as the comment it will be sent as, so the protocol's own limits apply.
   const comment = safeParseMessage(feedbackDraftSchema, {
@@ -145,12 +150,14 @@ export function localId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${random}`;
 }
 
-/**
- * `draft`, one tab's version of a draft, without the evidence that was removed from `other`, another tab's version: a new
- * attempt, as the tab that removed it may have sent its own with another text.
- */
+/** `draft` without evidence: a new attempt when it had some, as the tab that removed it may have sent its own with another text. */
+function evidenceOff(draft: StoredDraft): StoredDraft {
+  return draft.evidence ? { ...draft, attemptId: localId("attempt"), evidence: false } : draft;
+}
+
+/** `draft`, one tab's version of a draft, without the evidence that was removed from `other`, another tab's version. */
 function withoutRemovedEvidence(draft: StoredDraft, other: StoredDraft): StoredDraft {
-  return draft.evidence && !other.evidence ? { ...draft, attemptId: localId("attempt"), evidence: false } : draft;
+  return other.evidence ? draft : evidenceOff(draft);
 }
 
 /**
@@ -187,25 +194,28 @@ export class DraftStore {
    * `drafts`, the tab's tray, brought up to date with what another tab did to the ones both hold: without those it sent
    * or removed, and with its edits. A draft this tab changed and could not store stays as it is, and so does one that is
    * only too old to be restored again, and the whole tray when nothing can be read (the page's storage was cleared).
+   * One that stays goes without evidence when its stored version does, or is no longer stored: see `withoutEvidence`. All
+   * of it is told from one read of the list, so Send all can rely on it right before a post.
    */
   sync(drafts: readonly StoredDraft[]): StoredDraft[] {
-    const stored = readEntries(this.#key);
+    const stored = readEntries(this.#key, true);
     if (stored === null) return [...drafts];
     const current = new Map(stored.map((entry) => [entry.draft.id, entry]));
+    const now = Date.now();
     return drafts.flatMap((draft) => {
       const known = this.#known.get(draft.id);
       const entry = current.get(draft.id);
-      // Its text was changed here, and is not stored yet.
-      if (draft.text !== known?.text) return [entry && !entry.draft.evidence && draft.evidence ? { ...draft, evidence: false } : draft];
-      if (entry && known.json !== JSON.stringify(draft)) {
-        // Only its evidence was removed here: that holds for the text another tab stored meanwhile.
-        if (!this.#overtaken(entry, draft)) return [draft];
-        this.#remember(entry);
-        return [withoutRemovedEvidence(entry.draft, draft)];
+      // Neither stored nor known: no other tab has seen it.
+      if (!known) return [entry ? withoutRemovedEvidence(draft, entry.draft) : draft];
+      const edited = draft.text !== known.text;
+      if (!entry) return edited || isAged(known.createdAt, now) ? [evidenceOff(draft)] : [];
+      // Its text was changed here, and is not stored yet; or only its evidence was removed here, which holds for the text
+      // another tab stored meanwhile.
+      if (edited || isAged(entry.createdAt, now) || (known.json !== JSON.stringify(draft) && !this.#overtaken(entry, draft))) {
+        return [withoutRemovedEvidence(draft, entry.draft)];
       }
-      if (!entry) return Date.now() - known.createdAt > MAX_DRAFT_AGE_MS ? [draft] : [];
       this.#remember(entry);
-      return [entry.draft];
+      return [withoutRemovedEvidence(entry.draft, draft)];
     });
   }
 
@@ -239,7 +249,7 @@ export class DraftStore {
       const theirs = current.get(draft.id);
       if (theirs) return theirs.evidence ? [] : [theirs];
       const known = this.#known.get(draft.id);
-      return known && known.text !== draft.text ? [{ ...draft, attemptId: localId("attempt"), evidence: false }] : [];
+      return known && known.text !== draft.text ? [evidenceOff(draft)] : [];
     });
   }
 
@@ -260,22 +270,24 @@ export class DraftStore {
   /**
    * Stores `drafts`, the tab's whole tray in order, and drops the ones that have left it. A text another tab stored that
    * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle, and evidence another tab removed
-   * stays removed. Whether all of `drafts` was stored.
+   * stays removed. So does evidence removed here, from the drafts in `withdrawn`, by id: one of them may have left the tray
+   * since, and stay stored for another tab's text. Whether all of `drafts` was stored.
    */
-  save(drafts: readonly StoredDraft[]): boolean {
+  save(drafts: readonly StoredDraft[], withdrawn: ReadonlySet<string> = new Set()): boolean {
     const stored = readEntries(this.#key);
     if (stored === null && drafts.length === 0) return true;
     const tray = new Map(drafts.map((draft) => [draft.id, draft]));
     const changed = (draft: StoredDraft) => this.#known.get(draft.id)?.json !== JSON.stringify(draft);
     // A draft that left this tray goes, unless another tab edited it since: that edit was not what this tab sent.
     const kept = (stored ?? []).filter(({ draft: { id, text } }) => tray.has(id) || this.#known.get(id)?.text !== text);
+    const left = (entry: Entry) => (withdrawn.has(entry.draft.id) ? { ...entry, draft: evidenceOff(entry.draft) } : entry);
     const keptIds = new Set(kept.map(({ draft }) => draft.id));
     const now = Date.now();
     const overtaken = new Set<string>();
     const next = [
       ...kept.map((entry) => {
         const draft = tray.get(entry.draft.id);
-        if (!draft || !changed(draft)) return entry;
+        if (!draft || !changed(draft)) return left(entry);
         if (!this.#overtaken(entry, draft)) return { draft: withoutRemovedEvidence(draft, entry.draft), createdAt: entry.createdAt };
         overtaken.add(draft.id);
         return { draft: withoutRemovedEvidence(entry.draft, draft), createdAt: entry.createdAt };
@@ -301,7 +313,7 @@ export class DraftStore {
       return overtaken.size === 0;
     }
     // No room for what is new: evidence removed here still goes, and so do the drafts that left the tray.
-    const without = kept.map((entry) => ({ ...entry, draft: withoutRemovedEvidence(entry.draft, tray.get(entry.draft.id) ?? entry.draft) }));
+    const without = kept.map(left).map((entry) => ({ ...entry, draft: withoutRemovedEvidence(entry.draft, tray.get(entry.draft.id) ?? entry.draft) }));
     if (stored !== null && !writeEntries(this.#key, without)) writeEntries(this.#key, kept);
     return false;
   }

@@ -446,6 +446,11 @@ export class IterbarBarElement extends ElementBase {
   #ready = false;
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
   #movingFrom: DraftStore[] = [];
+  /**
+   * The drafts, by id, whose evidence was removed here, or seen to be removed by another tab. Kept when they leave the
+   * tray: another tab's text of one may still be stored, or come from another project, and goes without evidence too.
+   */
+  readonly #evidenceRemoved = new Set<string>();
   /** The tray was last stored as it was then, whole; not when another tab's text was in the way, or there was no room. */
   #traySaved = true;
   /** The projects the bar was given whose stored drafts are not in the tray yet, in order. */
@@ -796,9 +801,7 @@ export class IterbarBarElement extends ElementBase {
     this.#sendEvidence?.remove();
     this.#batchEvidence?.capture.remove();
     for (const draft of this.#drafts) {
-      // Without its evidence a draft is a new attempt: a copy already filed with it does not stand in for it.
-      if (draft.evidence) draft.attemptId = localId("attempt");
-      draft.evidence = false;
+      if (draft.evidence) this.#takeEvidenceOff(draft);
     }
     // The ones still waiting to be restored lose theirs too, also when it is on again by then.
     for (const move of this.#moves) move.evidence = false;
@@ -1580,9 +1583,9 @@ export class IterbarBarElement extends ElementBase {
   #writeTray(): void {
     this.#dropRemovedEvidence();
     const drafts = this.#storedDrafts();
-    const saved = this.#draftStore?.save(drafts) ?? false;
+    const saved = this.#draftStore?.save(drafts, this.#evidenceRemoved) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
-    for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
+    for (const store of this.#movingFrom) store.save(saved ? [] : drafts, this.#evidenceRemoved);
     if (saved) this.#movingFrom = [];
     this.#traySaved = saved;
   }
@@ -1598,6 +1601,7 @@ export class IterbarBarElement extends ElementBase {
         const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
         draft.evidence = false;
         draft.attemptId = theirs.text === draft.text ? theirs.attemptId : localId("attempt");
+        this.#evidenceRemoved.add(draft.id);
         // The next sync sees no difference any more, and cancelling an edit must not remove what another tab changed.
         this.#tray.releaseEdit(draft.id);
         dropped = true;
@@ -1738,14 +1742,17 @@ export class IterbarBarElement extends ElementBase {
     const held = new Map(this.#drafts.map(({ id, text }) => [id, text]));
     // What the tray held when the change was asked for and no longer does: removed, or edited since.
     const replaced = new Map([...before].filter(([id, text]) => removed.has(id) || (held.get(id) ?? text) !== text));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced).map((stored): Draft => ({
-      id: stored.id,
-      // Without its evidence a draft is a new attempt, as when evidence is turned off.
-      attemptId: stored.evidence && !evidence ? localId("attempt") : stored.attemptId,
-      pick: restoredPick(stored),
-      text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
-      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && evidence,
-    }));
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced).map((stored): Draft => {
+      const attached = stored.evidence && evidence && !this.#evidenceRemoved.has(stored.id);
+      return {
+        id: stored.id,
+        // Without its evidence a draft is a new attempt, as when evidence is turned off.
+        attemptId: stored.evidence && !attached ? localId("attempt") : stored.attemptId,
+        pick: restoredPick(stored),
+        text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
+        mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: attached,
+      };
+    });
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
     this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== target);
@@ -1803,13 +1810,18 @@ export class IterbarBarElement extends ElementBase {
     (button ?? this.#panelClose).focus();
   }
 
+  /** `draft` goes without evidence: a new attempt, so a copy already filed with it does not stand in for the draft without. */
+  #takeEvidenceOff(draft: Draft): void {
+    draft.evidence = false;
+    draft.attemptId = localId("attempt");
+    this.#evidenceRemoved.add(draft.id);
+  }
+
   /** Removes a draft's evidence: Send all posts it without. */
   #removeDraftEvidence(id: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft?.evidence || this.#sendingBatch) return;
-    draft.evidence = false;
-    // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
-    draft.attemptId = localId("attempt");
+    this.#takeEvidenceOff(draft);
     this.#saveDrafts();
     // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
     // the same draft's Remove.
@@ -1896,7 +1908,8 @@ export class IterbarBarElement extends ElementBase {
       this.#renderDrafts(true);
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
-        // Another tab may have edited, sent or removed it since Send all was pressed.
+        // Another tab may have edited, sent or removed it, or its evidence, since Send all was pressed. `sync` has the last
+        // word on both, from one read: what another tab does between these two is not missed.
         this.#dropRemovedEvidence();
         const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
         // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
