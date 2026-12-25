@@ -38,7 +38,7 @@ async function events(daemon: RunningDaemon): Promise<EventClient> {
 }
 
 describe("announce_update", { timeout: 60_000 }, () => {
-  it("returns the announcement the bar shows, replaces it with a new one and clears it", async () => {
+  it("returns the announcement connected bars receive, replaces it with a new one and clears it", async () => {
     const daemon = await start();
     const bar = await events(daemon);
     const agent = await project.connectAgent();
@@ -72,7 +72,7 @@ describe("announce_update", { timeout: 60_000 }, () => {
     await announced(agent, { note: "Rebuilding" });
     const listed = (await agent.callTool({ name: "list_feedback", arguments: {} })) as CallToolResult;
     expect(listed.structuredContent).toMatchObject({ items: [] });
-    expect(await readdir(iterbarPaths(project.root).feedbackDirectory).catch(() => [])).toEqual([]);
+    expect(await readdir(iterbarPaths(project.root).feedbackDirectory)).toEqual([]);
   });
 
   it.each([

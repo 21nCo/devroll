@@ -127,8 +127,8 @@ export const ANNOUNCE_RULE =
   "dev server, a migration, a large edit), call announce_update with a short note and, when you can estimate it, " +
   "etaSeconds. Announce instead of replying: never post a reply in a feedback thread only to say that the preview is " +
   "about to change; a reply says what you did or asks a question. Once the preview is ready again, call " +
-  "announce_update with clear: true. An announcement is not feedback: it creates no thread, changes no status and " +
-  "never ends a wait_for_feedback.";
+  "announce_update with clear: true. The bar does not show announcements yet, so do not count on the user having seen " +
+  "one. An announcement is not feedback: it creates no thread, changes no status and never ends a wait_for_feedback.";
 
 const cursorInput = z.string().max(1_000_000).optional();
 
@@ -385,7 +385,7 @@ export function registerTools(context: ToolContext): void {
   server.registerTool("announce_update", {
     title: "Announce a preview update",
     description:
-      "Tell the user, in the dev bar, that an update to the preview is coming. " + ANNOUNCE_RULE + " There is one " +
+      "Announce to the project's daemon that an update to the preview is coming. " + ANNOUNCE_RULE + " There is one " +
       "announcement at a time: a new one replaces it. It goes away on its own " +
       `${ANNOUNCEMENT_GRACE_SECONDS} seconds after etaSeconds has passed, or after ${DEFAULT_ANNOUNCEMENT_SECONDS} ` +
       "seconds without etaSeconds. Returns the current announcement, or null once cleared. Fails with " +

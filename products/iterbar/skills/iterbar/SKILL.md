@@ -189,7 +189,8 @@ run `iterbar dev` again; keep your cursor, and continue with it once it is back.
 
 Before a change that interrupts the running preview (switching branches, installing dependencies, restarting the dev
 server, a migration, a large edit), call `announce_update` with a short `note` and, when you can estimate it,
-`etaSeconds`. The user sees it in the bar, so a page that reloads or stops answering is expected.
+`etaSeconds`. The daemon keeps the announcement and sends it to connected bars, but the bar does not show announcements
+yet, so do not count on the user having seen one.
 
 - Announce instead of replying: never post a `reply` in a feedback thread only to say that the preview is about to
   change. A reply says what you did or asks a question.

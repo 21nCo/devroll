@@ -151,12 +151,14 @@ changed since you read it fails with `status_changed` and is left as it is.
 
 ## `announce_update`
 
-Tells the user, in the bar, that an update to the preview is coming. Call it before a change that interrupts the
-running preview, instead of posting a `reply` about it.
+Announces to the project's daemon that an update to the preview is coming. Call it before a change that interrupts the
+running preview, instead of posting a `reply` about it. The daemon sends the announcement to connected bars, but the bar
+does not show announcements yet, so do not count on the user having seen one.
 
 Inputs: `note` (plain text, not blank, at most 200 characters; shown as text, never as HTML); `etaSeconds` (optional
 integer, 1 to 600): how long the update should take; `clear` (optional): `true`, sent without the other two, removes the
-current announcement. `note` is required unless `clear` is `true`; other combinations fail with `invalid_request`.
+current announcement; `false` is the same as leaving it out. `note` is required unless `clear` is `true`; other
+combinations fail with `invalid_request`.
 
 Result: `{ announcement }`: `{ note, etaSeconds?, announcedAt, expiresAt }`, or `null` once cleared. Clearing when there
 is none is not an error.
