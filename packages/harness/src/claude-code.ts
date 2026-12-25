@@ -1,0 +1,326 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+import { buildAgentEnvironment } from "./environment.js";
+import { HarnessError, errorMessage } from "./errors.js";
+import { probeCli } from "./probe.js";
+import { DEFAULT_STOP_TIMEOUT_MS, describeExit, spawnAgentProcess, type AgentProcess, type ProcessExit } from "./process.js";
+import { assertNoBypassArgs, checkAttachmentPath, checkStartOptions } from "./safety.js";
+import { SessionCore } from "./session-core.js";
+import type { AgentAdapter, AgentCapabilities, AgentSession, AgentUsage, AgentUserMessage, ApprovalDecision } from "./types.js";
+import { asNumber, asRecord, asString, clip, contentText, parseJsonLine, summarizeToolInput, type JsonRecord } from "./values.js";
+
+const HOME_VARIABLE = "CLAUDE_CONFIG_DIR";
+const VERSION_FLOOR = "2.1.314";
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+const CAPABILITIES: AgentCapabilities = { approvals: true, streamingText: true, sessionMcpServers: true, presetChangeable: false };
+
+export interface ClaudeCodeAdapterOptions {
+  /** How long an interrupted turn may take to end before the child is stopped and resumed on the next send. */
+  readonly interruptGraceMs?: number;
+  /** How long the child group gets to exit after SIGTERM before SIGKILL. */
+  readonly stopTimeoutMs?: number;
+}
+
+type StartOptions = Parameters<AgentAdapter["start"]>[0];
+
+function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterOptions>): AgentSession {
+  const checked = checkStartOptions(options, "claude");
+  const env = buildAgentEnvironment({ homeVariable: HOME_VARIABLE, home: checked.home, envAllowlist: checked.envAllowlist });
+  const core = new SessionCore();
+  const live = new Set<AgentProcess>();
+  /** Pending permission prompts: request id to the tool input the CLI asked about. */
+  const approvals = new Map<string, unknown>();
+  const startedTools = new Set<string>();
+  /** Streamed text blocks waiting for their whole message, by the API message they belong to. */
+  const streamed = new Map<string, string[]>();
+  const openBlocks = new Map<number, string>();
+
+  let current: AgentProcess | null = null;
+  let sessionId = checked.resumeToken;
+  let cancelRequested = false;
+  let graceTimer: NodeJS.Timeout | null = null;
+  let streamMessageId: string | null = null;
+  let unstreamedTexts = 0;
+  /** The newest whole message. Whether it is the turn's final answer is known only once the turn goes on or ends. */
+  let heldMessage: { readonly messageId: string; readonly text: string } | null = null;
+
+  const args = (): string[] => {
+    const list = ["-p"];
+    if (options.mcpServers && Object.keys(options.mcpServers).length > 0) list.push("--mcp-config", JSON.stringify({ mcpServers: options.mcpServers }));
+    list.push(
+      "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+      "--permission-mode", checked.permission === "edit" ? "acceptEdits" : "plan",
+      "--permission-prompt-tool", "stdio",
+    );
+    if (checked.model) list.push("--model", checked.model);
+    if (sessionId) list.push("--resume", sessionId);
+    assertNoBypassArgs(list);
+    // Free text, joined to its flag so it can never be read as an option of its own.
+    if (options.appendSystemPrompt) list.push(`--append-system-prompt=${options.appendSystemPrompt}`);
+    return list;
+  };
+
+  const clearGrace = () => {
+    if (graceTimer) clearTimeout(graceTimer);
+    graceTimer = null;
+  };
+
+  const resetTurnState = () => {
+    clearGrace();
+    approvals.clear();
+    startedTools.clear();
+    streamed.clear();
+    openBlocks.clear();
+    streamMessageId = null;
+    heldMessage = null;
+  };
+
+  const releaseMessage = (final: boolean) => {
+    const turnId = core.turnId;
+    if (heldMessage && turnId) core.emit({ type: "message.completed", turnId, messageId: heldMessage.messageId, text: heldMessage.text, final });
+    heldMessage = null;
+  };
+
+  const startTool = (turnId: string, toolCallId: string, name: string, input: unknown) => {
+    if (startedTools.has(toolCallId)) return;
+    startedTools.add(toolCallId);
+    releaseMessage(false);
+    core.emit({ type: "tool.started", turnId, toolCallId, name, summary: summarizeToolInput(input) });
+  };
+
+  const send = (child: AgentProcess, value: unknown) => child.write(`${JSON.stringify(value)}\n`);
+
+  const onStreamEvent = (turnId: string, event: JsonRecord) => {
+    const index = asNumber(event.index) ?? 0;
+    if (event.type === "message_start") {
+      releaseMessage(false);
+      openBlocks.clear();
+      streamMessageId = asString(asRecord(event.message)?.id);
+    } else if (event.type === "content_block_start" && asRecord(event.content_block)?.type === "text" && streamMessageId) {
+      const messageId = `${streamMessageId}:${index}`;
+      openBlocks.set(index, messageId);
+      streamed.set(streamMessageId, [...(streamed.get(streamMessageId) ?? []), messageId]);
+      const text = asString(asRecord(event.content_block)?.text);
+      if (text) core.emit({ type: "message.delta", turnId, messageId, text });
+    } else if (event.type === "content_block_delta") {
+      const delta = asRecord(event.delta);
+      const messageId = openBlocks.get(index);
+      const text = delta?.type === "text_delta" ? asString(delta.text) : null;
+      if (messageId && text) core.emit({ type: "message.delta", turnId, messageId, text });
+    }
+  };
+
+  const onAssistant = (turnId: string, message: JsonRecord) => {
+    const apiMessageId = asString(message.id) ?? "message";
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      const record = asRecord(block);
+      if (record?.type === "text" && typeof record.text === "string") {
+        releaseMessage(false);
+        const messageId = streamed.get(apiMessageId)?.shift() ?? `${apiMessageId}:whole-${unstreamedTexts += 1}`;
+        heldMessage = { messageId, text: record.text };
+      } else if (record?.type === "tool_use" && typeof record.id === "string") {
+        startTool(turnId, record.id, asString(record.name) ?? "tool", record.input);
+      }
+    }
+  };
+
+  const onToolResults = (turnId: string, message: JsonRecord) => {
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      const record = asRecord(block);
+      if (record?.type !== "tool_result" || typeof record.tool_use_id !== "string") continue;
+      releaseMessage(false);
+      core.emit({ type: "tool.completed", turnId, toolCallId: record.tool_use_id, ok: record.is_error !== true, summary: clip(contentText(record.content)) });
+    }
+  };
+
+  const onControlRequest = (child: AgentProcess, message: JsonRecord) => {
+    const requestId = asString(message.request_id);
+    const request = asRecord(message.request);
+    if (!requestId || !request) return;
+    const turnId = core.turnId;
+    if (request.subtype !== "can_use_tool" || !turnId) {
+      // Answer anything else at once, so the CLI is never left waiting for a host that will not reply.
+      const response = request.subtype === "can_use_tool"
+        ? { subtype: "success", request_id: requestId, response: { behavior: "deny", message: "No turn is running." } }
+        : { subtype: "error", request_id: requestId, error: "This host does not handle that request." };
+      void send(child, { type: "control_response", response }).catch(() => { /* the child is going away */ });
+      return;
+    }
+    const toolName = asString(request.tool_name) ?? "tool";
+    const toolCallId = asString(request.tool_use_id);
+    if (toolCallId) startTool(turnId, toolCallId, toolName, request.input);
+    approvals.set(requestId, request.input);
+    core.emit({ type: "approval.requested", turnId, approvalId: requestId, toolName, summary: clip(asString(request.description) ?? "") || summarizeToolInput(request.input), input: request.input });
+  };
+
+  const onResult = (message: JsonRecord) => {
+    releaseMessage(message.is_error !== true && !cancelRequested);
+    const usageRecord = asRecord(message.usage);
+    const cached = asNumber(usageRecord?.cache_read_input_tokens);
+    const cost = asNumber(message.total_cost_usd);
+    const usage: AgentUsage | null = usageRecord ? {
+      inputTokens: asNumber(usageRecord.input_tokens) ?? 0,
+      outputTokens: asNumber(usageRecord.output_tokens) ?? 0,
+      ...(cached === null ? {} : { cachedInputTokens: cached }),
+      ...(cost === null ? {} : { costUsd: cost }),
+    } : null;
+    const failed = message.is_error === true;
+    const wasCancelled = cancelRequested;
+    resetTurnState();
+    if (wasCancelled) core.endTurn("cancelled", usage, null);
+    else core.endTurn(failed ? "failed" : "completed", usage, failed ? asString(message.result) || `Claude Code ended the turn with ${asString(message.subtype) ?? "an error"}.` : null);
+  };
+
+  const onLine = (child: AgentProcess, line: string) => {
+    const message = parseJsonLine(line);
+    if (!message || current !== child) return;
+    if (message.type === "system") {
+      const id = message.subtype === "init" ? asString(message.session_id) : null;
+      if (id) {
+        sessionId = id;
+        core.announce(id, asString(message.model), asString(message.claude_code_version));
+      }
+      return;
+    }
+    if (message.type === "control_request") { onControlRequest(child, message); return; }
+    const turnId = core.turnId;
+    if (!turnId) return;
+    if (message.type === "control_cancel_request") {
+      const requestId = asString(message.request_id);
+      if (requestId && approvals.delete(requestId)) core.emit({ type: "approval.resolved", turnId, approvalId: requestId, behavior: "deny" });
+    } else if (message.type === "result") {
+      onResult(message);
+    } else if (message.type === "rate_limit_event") {
+      const status = asString(asRecord(message.rate_limit_info)?.status);
+      if (status && status !== "allowed") core.emit({ type: "notice", turnId, level: "warning", text: `Rate limit status: ${clip(status, 80)}` });
+    } else if (message.parent_tool_use_id === null || message.parent_tool_use_id === undefined) {
+      // Output of sub-agents carries a parent tool id and is left out: the parent's tool result reports it.
+      const body = asRecord(message.type === "stream_event" ? message.event : message.message);
+      if (!body) return;
+      if (message.type === "stream_event") onStreamEvent(turnId, body);
+      else if (message.type === "assistant") onAssistant(turnId, body);
+      else if (message.type === "user") onToolResults(turnId, body);
+    }
+  };
+
+  const onExit = (child: AgentProcess, exit: ProcessExit) => {
+    live.delete(child);
+    if (current !== child) return;
+    current = null;
+    releaseMessage(false);
+    resetTurnState();
+    if (!core.closing) core.end("crashed", describeExit("Claude Code", exit, child.stderrTail()));
+  };
+
+  const spawn = (): AgentProcess => {
+    const child: AgentProcess = spawnAgentProcess({
+      command: checked.executable, args: args(), cwd: checked.cwd, env, label: "Claude Code", stopTimeoutMs: config.stopTimeoutMs,
+      onLine: (line) => { onLine(child, line); },
+    });
+    live.add(child);
+    current = child;
+    void child.exited.then((exit) => { onExit(child, exit); });
+    return child;
+  };
+
+  const content = async (message: AgentUserMessage): Promise<unknown> => {
+    if (typeof message?.text !== "string") throw new HarnessError("HARNESSFN_INVALID_OPTION", "A message needs text.");
+    if (!message.attachments?.length) return message.text;
+    const images = await Promise.all(message.attachments.map(async (attachment) => {
+      if (attachment.mediaType !== "image/png" && attachment.mediaType !== "image/jpeg") throw new HarnessError("HARNESSFN_INVALID_OPTION", "Attachments must be PNG or JPEG images.");
+      const bytes = await readFile(checkAttachmentPath(attachment.path));
+      if (bytes.length > MAX_ATTACHMENT_BYTES) throw new HarnessError("HARNESSFN_INVALID_OPTION", "An attachment is larger than 10 MB.");
+      return { type: "image", source: { type: "base64", media_type: attachment.mediaType, data: bytes.toString("base64") } };
+    }));
+    return [{ type: "text", text: message.text }, ...images];
+  };
+
+  /** The interrupt was not honoured in time: stop the child. The next send resumes the conversation in a new one. */
+  const forceCancel = async (child: AgentProcess) => {
+    if (current !== child || !core.turnId || core.closing) return;
+    current = null;
+    try { await child.stop(); }
+    catch (error) { core.end("crashed", errorMessage(error)); return; }
+    resetTurnState();
+    core.endTurn("cancelled", null, null);
+  };
+
+  const stopAll = async () => {
+    clearGrace();
+    const processes = [...live];
+    current = null;
+    await Promise.all(processes.map((child) => child.stop()));
+  };
+
+  if (core.bindSignal(options.signal, stopAll)) spawn();
+
+  return {
+    id: core.id,
+    capabilities: CAPABILITIES,
+    events: core.events,
+    closed: core.closed,
+    async send(message) {
+      const turnId = core.beginTurn();
+      cancelRequested = false;
+      try {
+        const body = await content(message);
+        if (core.ended || core.closing) throw new HarnessError("HARNESSFN_SESSION_CLOSED", "The agent session has ended.");
+        const child = current ?? spawn();
+        if (!await child.started) throw (await child.exited).error ?? new Error("it could not be started");
+        await send(child, { type: "user", message: { role: "user", content: body } });
+      } catch (error) {
+        core.endTurn("failed", null, errorMessage(error));
+        throw error instanceof HarnessError ? error : new HarnessError("HARNESSFN_SEND_FAILED", `Claude Code did not take the message: ${errorMessage(error)}`);
+      }
+      return turnId;
+    },
+    async respond(approvalId: string, decision: ApprovalDecision) {
+      const child = current;
+      const turnId = core.turnId;
+      if (!child || !turnId || !approvals.has(approvalId)) throw new HarnessError("HARNESSFN_UNKNOWN_APPROVAL", "No permission request with that id is waiting.");
+      if (decision?.behavior !== "allow" && decision?.behavior !== "deny") throw new HarnessError("HARNESSFN_INVALID_OPTION", "A decision is \"allow\" or \"deny\".");
+      const input = approvals.get(approvalId);
+      approvals.delete(approvalId);
+      const response = decision.behavior === "allow"
+        ? { behavior: "allow", updatedInput: input }
+        : { behavior: "deny", message: decision.message || "The user denied this action." };
+      await send(child, { type: "control_response", response: { subtype: "success", request_id: approvalId, response } });
+      core.emit({ type: "approval.resolved", turnId, approvalId, behavior: decision.behavior });
+    },
+    async cancelTurn() {
+      const child = current;
+      if (!core.turnId || !child) return;
+      if (!cancelRequested) {
+        cancelRequested = true;
+        const interrupted = await send(child, { type: "control_request", request_id: randomUUID(), request: { subtype: "interrupt" } }).then(() => true, () => false);
+        if (core.turnId && current === child) graceTimer = setTimeout(() => { void forceCancel(child); }, interrupted ? config.interruptGraceMs : 0);
+      }
+      await core.turnSettled();
+    },
+    close: () => core.close("closed", stopAll),
+  };
+}
+
+function readStatus(output: { readonly stdout: string }): { signedIn: boolean | null; account: string | null } {
+  const start = output.stdout.indexOf("{");
+  const status = start < 0 ? null : parseJsonLine(output.stdout.slice(start));
+  if (!status || typeof status.loggedIn !== "boolean") return { signedIn: null, account: null };
+  return { signedIn: status.loggedIn, account: status.loggedIn ? asString(status.email) ?? asString(status.orgName) : null };
+}
+
+/** An adapter with its own timing. Most callers use `claudeCode`. */
+export function createClaudeCodeAdapter(options: ClaudeCodeAdapterOptions = {}): AgentAdapter {
+  const config = { interruptGraceMs: options.interruptGraceMs ?? 5_000, stopTimeoutMs: options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS };
+  return {
+    kind: "claude-code",
+    capabilities: CAPABILITIES,
+    versionFloor: VERSION_FLOOR,
+    start: (startOptions) => startSession(startOptions, config),
+    probe: (probeOptions) => probeCli({ options: probeOptions, defaultExecutable: "claude", homeVariable: HOME_VARIABLE, versionFloor: VERSION_FLOOR, statusArgs: ["auth", "status"], readStatus }),
+  };
+}
+
+/** Claude Code: one long-lived child for the whole session. */
+export const claudeCode: AgentAdapter = createClaudeCodeAdapter();

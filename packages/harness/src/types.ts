@@ -114,6 +114,3 @@ export interface AgentAdapter {
   readonly start: (options: Omit<CreateAgentSessionOptions, "adapter">) => AgentSession;
   readonly probe: (options: { readonly home?: string | null; readonly executable?: string; readonly signal?: AbortSignal }) => Promise<AgentProbe>;
 }
-
-export declare function createAgentSession(options: CreateAgentSessionOptions): AgentSession;
-export declare function probeAgent(options: { readonly adapter: AgentAdapter; readonly home?: string | null; readonly executable?: string; readonly signal?: AbortSignal }): Promise<AgentProbe>;
