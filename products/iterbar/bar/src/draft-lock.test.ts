@@ -398,6 +398,59 @@ describe("the bar's tray", () => {
     expect([...storedTexts()].sort()).toEqual(["Edited here", "Fake text of lead"]);
   });
 
+  const told = () => void window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+
+  it.each([
+    ["the page closes", leavePage],
+    ["the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+    ["the bar is told late", told],
+  ])("keeps evidence off an edit when the tab that removed it then removes the draft, and %s", async (_name, settle) => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", evidence: false, attemptId: "attempt-elsewhere" }]);
+    await release();
+    expect(all(bar, "[data-role=draft-evidence-remove]")).toHaveLength(0);
+    otherTab(() => []);
+    settle(bar);
+    await locks.idle();
+    expect(entries()).toMatchObject([{ text: "Edited here", evidence: false }]);
+    // Not the attempt that may have been filed with the evidence.
+    expect(["attempt-save", "attempt-elsewhere"]).not.toContain(entries()[0]!.attemptId);
+  });
+
+  it.each([
+    ["the save's turn came", true, "the page closes", leavePage],
+    ["the save's turn came", true, "the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+    ["the bar was told", false, "the page closes", leavePage],
+    ["the bar was told", false, "the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+  ])("keeps evidence off an edit during Send all, once %s (%s), when the draft is then removed elsewhere and %s", async (_name, turn, _leaving, leave) => {
+    seed(stored("lead"), stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    let release = await locks.hold();
+    const editor = all(bar, "[data-role=draft-edit]")[1]!;
+    editor.click();
+    (all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement).value = "Edited here";
+    click(bar, "[data-role=draft-save]");
+    vi.mocked(DaemonConnection.prototype.sendFeedback).mockImplementationOnce(() => new Promise(() => {}));
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
+    otherTab(([lead, draft]) => [lead!, { ...draft!, text: "Edited elsewhere", evidence: false, attemptId: "attempt-elsewhere" }]);
+    if (turn) {
+      await release();
+      release = async () => {};
+    } else told();
+    otherTab(([lead]) => [lead!]);
+    told();
+    leave(bar);
+    await release();
+    await locks.idle();
+    const kept = entries().find(({ text }) => text === "Edited here");
+    expect(kept).toMatchObject({ evidence: false });
+    expect(["attempt-save", "attempt-elsewhere"]).not.toContain(kept!.attemptId);
+  });
+
   it("gives up on an edit there is no room for once the bar is removed", async () => {
     seed(stored("save"));
     const bar = await mounted();

@@ -1544,12 +1544,27 @@ export class IterbarBarElement extends ElementBase {
   };
 
   #writeTray(): void {
+    this.#dropRemovedEvidence();
     const drafts = this.#storedDrafts();
     const saved = this.#draftStore?.save(drafts) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
     for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
     if (saved) this.#movingFrom = [];
     this.#traySaved = saved;
+  }
+
+  /** Takes evidence another tab removed off this tab's drafts at once: that tab's version may be gone when they are stored. */
+  #dropRemovedEvidence(): void {
+    let dropped = false;
+    for (const store of [this.#draftStore, ...this.#movingFrom]) {
+      for (const theirs of store?.withoutEvidence(this.#storedDrafts()) ?? []) {
+        const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
+        draft.evidence = false;
+        draft.attemptId = theirs.text === draft.text ? theirs.attemptId : localId("attempt");
+        dropped = true;
+      }
+    }
+    if (dropped) this.#refreshDraftEvidence();
   }
 
   /**
@@ -1591,7 +1606,8 @@ export class IterbarBarElement extends ElementBase {
 
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
   #syncDrafts(): void {
-    // Nothing in the tray changes while a batch is sent; Send all syncs again before the next one.
+    // Only removed evidence goes while a batch is sent; Send all syncs again before the next one.
+    if (this.#sendingBatch) this.#dropRemovedEvidence();
     if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
     const before = this.#storedDrafts();
     const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));

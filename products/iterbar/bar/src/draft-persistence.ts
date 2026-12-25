@@ -222,6 +222,16 @@ export class DraftStore {
     });
   }
 
+  /**
+   * The stored versions of the `drafts` that lost their evidence in another tab. The caller takes it off its own too, or
+   * it would come back with a text of this tab that is stored only once that version is gone.
+   */
+  withoutEvidence(drafts: readonly StoredDraft[]): StoredDraft[] {
+    const attached = new Set(drafts.filter(({ evidence }) => evidence).map(({ id }) => id));
+    if (attached.size === 0) return [];
+    return (readEntries(this.#key) ?? []).map(({ draft }) => draft).filter(({ id, evidence }) => !evidence && attached.has(id));
+  }
+
   /** Whether another tab stored a text in `entry` that this tab, which holds it as `draft`, has not seen. */
   #overtaken(entry: Entry, draft: StoredDraft): boolean {
     return entry.draft.text !== this.#known.get(draft.id)?.text && entry.draft.text !== draft.text;
