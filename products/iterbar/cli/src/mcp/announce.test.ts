@@ -66,6 +66,34 @@ describe("announce_update", { timeout: 60_000 }, () => {
     expect(await announced(agent, { clear: true })).toBeNull();
   });
 
+  it("leaves another agent's newer announcement in place when an agent clears its own", async () => {
+    const daemon = await start();
+    const first = await project.connectAgent();
+    const second = await project.connectAgent();
+    await announced(first, { note: "Switching branches" });
+    const newer = await announced(second, { note: "Running migrations", etaSeconds: 60 });
+    const bar = await events(daemon);
+
+    expect(await announced(first, { clear: true })).toEqual(newer);
+    expect(await currentAnnouncement(daemon)).toEqual(newer);
+    await expect(bar.next(300)).rejects.toThrow("No daemon event arrived");
+
+    expect(await announced(second, { clear: true })).toBeNull();
+    expect(await currentAnnouncement(daemon)).toBeNull();
+
+    // A repeated clear spares a newer announcement as well.
+    const next = await announced(first, { note: "Installing dependencies" });
+    expect(await announced(second, { clear: true })).toEqual(next);
+    expect(await currentAnnouncement(daemon)).toEqual(next);
+  });
+
+  it("clears the current announcement for an agent whose MCP server has made none", async () => {
+    const daemon = await start();
+    await announced(await project.connectAgent(), { note: "Switching branches" });
+    expect(await announced(await project.connectAgent(), { clear: true })).toBeNull();
+    expect(await currentAnnouncement(daemon)).toBeNull();
+  });
+
   it("creates no feedback", async () => {
     await start();
     const agent = await project.connectAgent();

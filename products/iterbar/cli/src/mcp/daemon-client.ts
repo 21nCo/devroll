@@ -306,6 +306,13 @@ export class DaemonClient {
     });
   }
 
+  /** The current update announcement, or `null` when there is none. */
+  getAnnouncement(): Promise<Announcement | null> {
+    return this.#json("getAnnouncement", {}, (json) => parseMessage(announcementResponseSchema, json, "announcement response").announcement, {
+      requires: "announcement",
+    });
+  }
+
   listSlots(): Promise<SlotReport[]> {
     return this.#json("listSlots", {}, (json) => parseMessage(slotListResponseSchema, json, "slot list").pages);
   }

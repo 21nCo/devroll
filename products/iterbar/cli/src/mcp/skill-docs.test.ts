@@ -154,8 +154,10 @@ describe("the shipped Iterbar skill", () => {
     // An MCP server older than the skill lacks only this tool, which must not stop the feedback loop.
     expect(guide).toContain("If only announce_update is missing, the project's Iterbar MCP server is older than this skill: work through feedback as usual, without announcing");
     expect(guide).toContain("If you have no announce_update tool while the other Iterbar tools are there, do the same, but ask the user to update Iterbar in the project and restart the MCP server");
+    expect(guide).toContain("If another agent's announcement has replaced yours, the clear leaves it in place and returns it");
     const reference = plain(await readFile(skill("references/tools.md"), "utf8"));
     expect(reference).toContain("## announce_update");
+    expect(reference).toContain("When another agent has replaced the announcement you made, clear: true leaves theirs in place and returns it.");
     expect(reference).toContain("so do not count on the user having seen one");
     expect(reference).toContain("lacks what the call needs (expectedStatus on set_status, or announce_update). Nothing was sent.");
   });

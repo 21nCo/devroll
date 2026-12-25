@@ -12,6 +12,7 @@ import {
   MAX_ANNOUNCEMENT_NOTE_LENGTH,
   pageUrlSchema,
   timestampSchema,
+  type Announcement,
   type AttachmentRef,
   type Feedback,
   type ReplyAuthor,
@@ -159,6 +160,11 @@ async function readAttachments(
     attachments.push({ id: ref.id, kind: ref.kind, mediaType: ref.mediaType, byteLength: ref.byteLength, path, inlined });
   }
   return { attachments, blocks };
+}
+
+/** Whether `a` and `b` are the same announcement; the daemon gives announcements no id. */
+function sameAnnouncement(a: Announcement, b: Announcement): boolean {
+  return a.note === b.note && a.announcedAt === b.announcedAt && a.expiresAt === b.expiresAt;
 }
 
 /** Registers the nine Iterbar feedback tools on `context.server`; each one is a client of the project's daemon. */
@@ -382,29 +388,40 @@ export function registerTools(context: ToolContext): void {
     return success({ ...picks });
   }));
 
+  /** The last announcement made through this server, kept once cleared so a repeated clear spares a newer one too. */
+  let lastAnnounced: Announcement | null = null;
+
   server.registerTool("announce_update", {
     title: "Announce a preview update",
     description:
       "Announce to the project's daemon that an update to the preview is coming. " + ANNOUNCE_RULE + " There is one " +
       "announcement at a time: a new one replaces it. It goes away on its own " +
       `${ANNOUNCEMENT_GRACE_SECONDS} seconds after etaSeconds has passed, or after ${DEFAULT_ANNOUNCEMENT_SECONDS} ` +
-      "seconds without etaSeconds. Returns the current announcement, or null once cleared. Fails with " +
+      "seconds without etaSeconds. Returns the current announcement, or null once cleared. When another agent has " +
+      "replaced your announcement, clear: true leaves theirs in place and returns it. Fails with " +
       "daemon_outdated, sending nothing, when the running daemon is older than this tool: go on without announcing.",
     inputSchema: {
       note: announcementRequestSchema.shape.note.describe(
         `What is coming, plain text, at most ${MAX_ANNOUNCEMENT_NOTE_LENGTH} characters. Required unless clear is true.`),
       etaSeconds: announcementRequestSchema.shape.etaSeconds.describe(
         `How many seconds the update should take (1 to ${MAX_ANNOUNCEMENT_ETA_SECONDS}).`),
-      clear: z.boolean().optional().describe("true removes the current announcement; pass it without note and etaSeconds."),
+      clear: z.boolean().optional().describe(
+        "true removes the current announcement, unless another agent's has replaced yours; pass it without note and etaSeconds."),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (input) => run(context, async () => {
+    if (input.clear && input.note === undefined && input.etaSeconds === undefined && lastAnnounced) {
+      // Another agent's newer announcement is about its own update, which may still be running.
+      const current = await client.getAnnouncement();
+      if (current && !sameAnnouncement(current, lastAnnounced)) return success({ announcement: current });
+    }
     // The daemon checks how the fields combine and answers invalid_request.
     const announcement = await client.announceUpdate({
       ...(input.note === undefined ? {} : { note: input.note }),
       ...(input.etaSeconds === undefined ? {} : { etaSeconds: input.etaSeconds }),
       ...(input.clear ? { clear: true as const } : {}),
     });
+    if (announcement && !input.clear) lastAnnounced = announcement;
     return success({ announcement });
   }));
 

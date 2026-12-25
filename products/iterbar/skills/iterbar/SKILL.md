@@ -195,7 +195,8 @@ yet, so do not count on the user having seen one.
 - Announce instead of replying: never post a `reply` in a feedback thread only to say that the preview is about to
   change. A reply says what you did or asks a question.
 - Once the preview is ready again, call `announce_update` with `clear: true`. If the update takes longer than you said,
-  announce again: a new announcement replaces the current one.
+  announce again: a new announcement replaces the current one. If another agent's announcement has replaced yours, the
+  clear leaves it in place and returns it; that agent clears it.
 - An announcement is not feedback: it creates no thread, changes no status and never ends a `wait_for_feedback`. Keep
   setting statuses and replying on the items you work on as above.
 - If it fails with `daemon_outdated`, nothing was announced. Go on with the change without announcing it, do not reply

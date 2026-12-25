@@ -161,7 +161,8 @@ current announcement; `false` is the same as leaving it out. `note` is required 
 combinations fail with `invalid_request`.
 
 Result: `{ announcement }`: `{ note, etaSeconds?, announcedAt, expiresAt }`, or `null` once cleared. Clearing when there
-is none is not an error.
+is none is not an error. When another agent has replaced the announcement you made, `clear: true` leaves theirs in place
+and returns it. An MCP server that has made no announcement since it started clears whichever one is current.
 
 There is one announcement at a time per daemon, and a new one replaces it. It expires 30 seconds after `etaSeconds` has
 passed, or after 60 seconds without `etaSeconds`. Announcements are not feedback: they are kept in the daemon's memory
