@@ -106,6 +106,25 @@ function requestedPorts() {
   return PROXY_PORTS.map((name) => env[name]);
 }
 
+/** Starts serve on its own 8443 proxy and verifies the printed URL, isolated state folder and unprivileged ports. */
+async function startOwnProxyServing() {
+  const proxy = await startFakeProxy();
+  fakes.attach.mockImplementation(async () => {
+    await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+    return handle(`${PLAIN_URL}:8443`);
+  });
+  await startServing();
+  expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+  expect(fakes.attach.mock.calls[0]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
+  const [adminPort, httpPort, httpsPort] = requestedPorts();
+  expect(httpsPort).toBe("8443");
+  for (const port of [adminPort, httpPort]) {
+    expect(["80", "443", "2019"]).not.toContain(port);
+    expect(Number(port)).toBeGreaterThanOrEqual(1024);
+  }
+  return proxy;
+}
+
 const opened = () => fakes.spawn.mock.calls.map(([, args]) => (args as string[]).at(-1));
 
 /** Native HTTP, so Host and Origin reach the daemon as DevFn's proxy forwards them. */
@@ -196,20 +215,7 @@ describe("without the setup, where DevFn's shared proxy would need port 443", ()
 
   it.each([true, false])("serves the name on 8443 with a proxy of its own, and stops that one (terminal: %s)", async (isTTY) => {
     setTerminal(isTTY);
-    const proxy = await startFakeProxy();
-    fakes.attach.mockImplementation(async () => {
-      await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
-      return handle(`${PLAIN_URL}:8443`);
-    });
-    await startServing();
-    expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
-    expect(fakes.attach.mock.calls[0]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
-    const [adminPort, httpPort, httpsPort] = requestedPorts();
-    expect(httpsPort).toBe("8443");
-    for (const port of [adminPort, httpPort]) {
-      expect(["80", "443", "2019"]).not.toContain(port);
-      expect(Number(port)).toBeGreaterThanOrEqual(1024);
-    }
+    const proxy = await startOwnProxyServing();
 
     expect(proxy.signalCode).toBeNull();
     // Shared state holds the live name claim without writing proxy-owner.json or proxy-routes.json, so `devfn up`
@@ -366,20 +372,7 @@ it("uses its own 8443 proxy when only DEVFN_PROXY_HTTPS_PORT is unprivileged and
   vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "80");
   vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "8443");
   fakes.ensurePlainNames.mockResolvedValue(DECLINED);
-  const proxy = await startFakeProxy();
-  fakes.attach.mockImplementation(async () => {
-    await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
-    return handle(`${PLAIN_URL}:8443`);
-  });
-  await startServing();
-  expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
-  expect(fakes.attach.mock.calls[0]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
-  const [adminPort, httpPort, httpsPort] = requestedPorts();
-  expect(httpsPort).toBe("8443");
-  for (const port of [adminPort, httpPort]) {
-    expect(["80", "443", "2019"]).not.toContain(port);
-    expect(Number(port)).toBeGreaterThanOrEqual(1024);
-  }
+  const proxy = await startOwnProxyServing();
   expect(await stopReviewDaemon(home)).toBe(true);
   await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
   expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
