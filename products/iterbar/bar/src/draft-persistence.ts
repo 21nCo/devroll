@@ -223,13 +223,23 @@ export class DraftStore {
   }
 
   /**
-   * The stored versions of the `drafts` that lost their evidence in another tab. The caller takes it off its own too, or
-   * it would come back with a text of this tab that is stored only once that version is gone.
+   * The `drafts` that lose their evidence through another tab, without it. The caller takes it off its own too, or it
+   * would come back with a text of this tab that is stored only once that tab's version is gone. A draft stored without
+   * it is returned as stored. One changed here that another tab sent or removed is a new attempt: that tab may have taken
+   * the evidence off first, which can no longer be told.
    */
   withoutEvidence(drafts: readonly StoredDraft[]): StoredDraft[] {
-    const attached = new Set(drafts.filter(({ evidence }) => evidence).map(({ id }) => id));
-    if (attached.size === 0) return [];
-    return (readEntries(this.#key) ?? []).map(({ draft }) => draft).filter(({ id, evidence }) => !evidence && attached.has(id));
+    const attached = drafts.filter(({ evidence }) => evidence);
+    const stored = attached.length === 0 ? null : readEntries(this.#key);
+    if (stored === null) return [];
+    const current = new Map(stored.map((entry) => [entry.draft.id, entry.draft]));
+    return attached.flatMap((draft) => {
+      const theirs = current.get(draft.id);
+      if (theirs) return theirs.evidence ? [] : [theirs];
+      const known = this.#known.get(draft.id);
+      const left = known && known.text !== draft.text && Date.now() - known.createdAt <= MAX_DRAFT_AGE_MS;
+      return left ? [{ ...draft, attemptId: localId("attempt"), evidence: false }] : [];
+    });
   }
 
   /** Whether another tab stored a text in `entry` that this tab, which holds it as `draft`, has not seen. */

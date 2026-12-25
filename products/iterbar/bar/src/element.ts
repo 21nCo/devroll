@@ -454,6 +454,8 @@ export class IterbarBarElement extends ElementBase {
     readonly held: ReadonlyMap<string, string>;
     /** The ones of `held` that were removed or sent here since. */
     readonly removed: Set<string>;
+    /** Evidence was on then and has not been turned off since; otherwise its drafts are restored without. */
+    evidence: boolean;
   }[] = [];
   /** What waits for this tab's turn to read and write the stored trays, in the order it was asked for. */
   readonly #waitingWork = new Set<() => void>();
@@ -779,6 +781,8 @@ export class IterbarBarElement extends ElementBase {
       if (draft.evidence) draft.attemptId = localId("attempt");
       draft.evidence = false;
     }
+    // The ones still waiting to be restored lose theirs too, also when it is on again by then.
+    for (const move of this.#moves) move.evidence = false;
     this.#saveDrafts();
     if (!this.#sendingPick) this.#composerChanged();
     // In place: a draft being edited keeps its editor.
@@ -1553,7 +1557,10 @@ export class IterbarBarElement extends ElementBase {
     this.#traySaved = saved;
   }
 
-  /** Takes evidence another tab removed off this tab's drafts at once: that tab's version may be gone when they are stored. */
+  /**
+   * Takes evidence another tab removed, or may have removed before it sent or removed the draft, off this tab's drafts at
+   * once: that tab's version may be gone when they are stored.
+   */
   #dropRemovedEvidence(): void {
     let dropped = false;
     for (const store of [this.#draftStore, ...this.#movingFrom]) {
@@ -1561,6 +1568,8 @@ export class IterbarBarElement extends ElementBase {
         const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
         draft.evidence = false;
         draft.attemptId = theirs.text === draft.text ? theirs.attemptId : localId("attempt");
+        // The next sync sees no difference any more, and cancelling an edit must not remove what another tab changed.
+        this.#tray.releaseEdit(draft.id);
         dropped = true;
       }
     }
@@ -1574,6 +1583,8 @@ export class IterbarBarElement extends ElementBase {
    * other tab's text kept out of storage is also stored when that text is gone by now, or changed back.
    */
   readonly #keepConflicts = (): void => {
+    // Before a draft gets a new id, by which no store knows it.
+    this.#dropRemovedEvidence();
     let settled = false;
     for (const store of [this.#draftStore, ...this.#movingFrom]) {
       for (const theirs of store?.takeConflicts(this.#storedDrafts()) ?? []) {
@@ -1607,7 +1618,7 @@ export class IterbarBarElement extends ElementBase {
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
   #syncDrafts(): void {
     // Only removed evidence goes while a batch is sent; Send all syncs again before the next one.
-    if (this.#sendingBatch) this.#dropRemovedEvidence();
+    this.#dropRemovedEvidence();
     if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
     const before = this.#storedDrafts();
     const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
@@ -1625,8 +1636,8 @@ export class IterbarBarElement extends ElementBase {
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
       if (now?.text !== draft.text) {
-        // Evidence another tab removed is off for the texts kept here too.
-        if (now && !now.evidence) draft.evidence = false;
+        // Evidence another tab removed is off for the texts kept here too, and so is that of a draft it sent or removed.
+        if (!now?.evidence) draft.evidence = false;
         // Each goes right after `draft`, so the text being typed comes last.
         if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
         if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
@@ -1673,7 +1684,7 @@ export class IterbarBarElement extends ElementBase {
    * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
    */
   #restoreDrafts(): void {
-    this.#moves.push({ project: this.#project, held: new Map(this.#drafts.map(({ id, text }) => [id, text])), removed: new Set() });
+    this.#moves.push({ project: this.#project, held: new Map(this.#drafts.map(({ id, text }) => [id, text])), removed: new Set(), evidence: this.#evidence });
     this.#inTurn(this.#restoreTray);
   }
 
@@ -1685,7 +1696,9 @@ export class IterbarBarElement extends ElementBase {
   };
 
   /** Moves the tray to the project `target`, and adds its stored drafts, except the ones removed since it was asked for. */
-  #moveTray({ project: target, held: before, removed }: { project: string | null; held: ReadonlyMap<string, string>; removed: ReadonlySet<string> }): void {
+  #moveTray({ project: target, held: before, removed, evidence }: {
+    project: string | null; held: ReadonlyMap<string, string>; removed: ReadonlySet<string>; evidence: boolean;
+  }): void {
     const previous = this.#draftStore;
     if (previous && previous.project === target) return;
     // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
@@ -1698,10 +1711,10 @@ export class IterbarBarElement extends ElementBase {
     const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced).map((stored): Draft => ({
       id: stored.id,
       // Without its evidence a draft is a new attempt, as when evidence is turned off.
-      attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
+      attemptId: stored.evidence && !evidence ? localId("attempt") : stored.attemptId,
       pick: restoredPick(stored),
       text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
-      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
+      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && evidence,
     }));
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
@@ -1854,6 +1867,7 @@ export class IterbarBarElement extends ElementBase {
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
         // Another tab may have edited, sent or removed it since Send all was pressed.
+        this.#dropRemovedEvidence();
         const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
         // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
         const [now] = this.#draftStore?.sync(mine) ?? mine;
