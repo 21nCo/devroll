@@ -1,4 +1,5 @@
 import type { ReportBlock } from "diffpanel";
+import { HTML_LOSSY, unitHex } from "../../model";
 
 // The table block's model: sorting and filtering as plain functions, so the component only holds state.
 
@@ -79,9 +80,16 @@ export function nextSort(table: TableBlock, current: TableSort | undefined, colu
   return { column, dir: table.columns[column]?.sort === "number" ? "desc" : "asc" };
 }
 
-/** The value a static HTML export sorts a cell by: the number for number columns, else the cell's text. */
+/**
+ * The value a static HTML export sorts a cell by: the number for number columns, else the cell's text. A text
+ * column's key writes a backslash, and each character a saved HTML file would read back as another, as "\u" and four
+ * hex digits; export/inline-script.js reads them back.
+ */
 export function exportValue(row: TableRow, column: number, kind: SortKind | undefined): string {
-  if (kind !== "number") return row.cells[column] ?? "";
+  if (kind !== "number") {
+    const cell = row.cells[column] ?? "";
+    return kind === "text" ? cell.replaceAll("\\", "\\u005c").replace(HTML_LOSSY, (unit) => `\\u${unitHex(unit)}`) : cell;
+  }
   const key = sortKey(row, column, kind);
   return key === undefined ? "" : String(key);
 }
