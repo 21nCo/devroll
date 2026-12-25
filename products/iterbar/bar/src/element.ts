@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { ComposerStore, DraftStore, inDraftsTurn, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { ComposerStore, DraftStore, inDraftsTurn, localId, otherDraftsTurnsDone, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -1605,14 +1605,15 @@ export class IterbarBarElement extends ElementBase {
   #dropRemovedEvidence(): void {
     let dropped = false;
     for (const store of [this.#draftStore, ...this.#movingFrom]) {
-      for (const theirs of store?.withoutEvidence(this.#storedDrafts(), this.#keptFrom) ?? []) {
+      if (!store) continue;
+      for (const theirs of store.withoutEvidence(this.#storedDrafts(), this.#keptFrom)) {
         const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
         draft.evidence = false;
         draft.attemptId = theirs.text === draft.text ? theirs.attemptId : localId("attempt");
         this.#evidenceRemoved.add(draft.id);
         // The next sync sees no difference any more, and cancelling an edit must not remove what another tab changed. A text
-        // kept here that no other tab has seen still goes with its edit.
-        if (!this.#keptFrom.has(draft.id)) this.#tray.releaseEdit(draft.id);
+        // kept here that no other tab has seen still goes with its edit; one may be stored while the tray is not, whole.
+        if (!this.#keptFrom.has(draft.id) || store.knows(draft.id)) this.#tray.releaseEdit(draft.id);
         dropped = true;
       }
     }
@@ -1922,6 +1923,11 @@ export class IterbarBarElement extends ElementBase {
         // Another tab may have edited, sent or removed it, or its evidence, since Send all was pressed. `sync` has the last
         // word on both, from one read: what another tab does between these two is not missed.
         this.#dropRemovedEvidence();
+        if (draft.evidence) {
+          // A removal that still waits to be stored counts too. A page that closes meanwhile posts nothing.
+          await otherDraftsTurnsDone();
+          this.#dropRemovedEvidence();
+        }
         const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
         // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
         const [now] = this.#draftStore?.sync(mine, this.#keptFrom) ?? mine;

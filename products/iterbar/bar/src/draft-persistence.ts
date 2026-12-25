@@ -143,6 +143,23 @@ export function inDraftsTurn(work: () => void): void {
   });
 }
 
+/**
+ * Resolves once no other tab is in its turn or waits for one, so all they have asked to store by then is stored. At once
+ * where work runs without locks.
+ */
+export async function otherDraftsTurnsDone(): Promise<void> {
+  const locks = navigator.locks as LockManager | undefined;
+  if (!locks) return;
+  try {
+    // A tab may ask while this one waits, and is behind it then: only a lock that is free at once has nobody waiting.
+    while (!(await locks.request(DRAFTS_STORAGE_KEY, { ifAvailable: true }, (lock) => lock !== null))) {
+      await locks.request(DRAFTS_STORAGE_KEY, () => {});
+    }
+  } catch {
+    // Refused: turns run at once then, so nothing waits.
+  }
+}
+
 /** A lowercase id that is unique enough for a page's batches and drafts. */
 export function localId(prefix: string): string {
   // getRandomValues works on plain http origins too, where randomUUID is missing.
@@ -274,6 +291,11 @@ export class DraftStore {
     this.#known.set(draft.id, { json: JSON.stringify(draft), text: draft.text, createdAt });
   }
 
+  /** Whether the draft `id` is (or was) stored here, so another tab may have changed it. */
+  knows(id: string): boolean {
+    return this.#known.has(id);
+  }
+
   /** Whether a `storage` event is about this tray. */
   concerns(event: StorageEvent): boolean {
     return event.key === this.#key;
@@ -284,7 +306,8 @@ export class DraftStore {
    * this tab has not seen is left as it is, for `sync` and `takeConflicts` to settle, and evidence another tab removed
    * stays removed. So does evidence removed here, from the drafts in `withdrawn`, by id: one of them may have left the tray
    * since, and stay stored for another tab's text. An unchanged draft that is too old to be restored stays stored too, or
-   * this tab would take its own save for a removal by another. Whether all of `drafts` was stored.
+   * this tab would take its own save for a removal by another; it goes when what is new needs the room. Whether all of
+   * `drafts` was stored, apart from those.
    */
   save(drafts: readonly StoredDraft[], withdrawn: ReadonlySet<string> = new Set()): boolean {
     const now = Date.now();
@@ -312,7 +335,8 @@ export class DraftStore {
       // storage was cleared, and the tray is stored again.
       ...drafts.filter(({ id, text }) => !keptIds.has(id) && (stored === null || this.#known.get(id)?.text !== text)).map((draft) => ({ draft, createdAt: now })),
     ];
-    if (writeEntries(this.#key, next)) {
+    const fresh = next.filter(({ createdAt }) => !isAged(createdAt, now));
+    if (writeEntries(this.#key, next) || (fresh.length < next.length && writeEntries(this.#key, fresh))) {
       const times = new Map(next.map((entry) => [entry.draft.id, entry.createdAt]));
       const before = this.#known;
       this.#known = new Map();
