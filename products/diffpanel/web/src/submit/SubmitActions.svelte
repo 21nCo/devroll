@@ -59,7 +59,7 @@
    */
   let refusalReload = 0;
   let reloads = 0;
-  /** Opener to focus once a revision catch-up finishes and the bar is no longer inert. */
+  /** Opener of a confirmation dismissed during a revision catch-up, kept until the shell takes it when that ends. */
   let restoreOnReady: HTMLButtonElement | undefined;
   /**
    * Counts the owner's openings and dismissals of a confirmation. A request's answer shows its failure, or moves
@@ -103,18 +103,13 @@
       refuseChanged(submitButton);
     }
   });
-  $effect(() => {
-    if (!revisionPending && restoreOnReady) {
-      const preferred = restoreOnReady;
-      restoreOnReady = undefined;
-      void refocus(preferred);
-    }
-  });
   // An error from before a submit or a reopen no longer applies once the review's state has changed, and the
   // control that had focus may be gone.
   /** The state and snapshot this effect last handled: a newer snapshot may already be in the prop, waiting for it. */
   let lastState: string | null = null;
   let lastReview: StoredReview | null = null;
+  /** Whether a catch-up was running when this effect last ran: the shell alone decides where focus goes as it ends. */
+  let lastPending = false;
   // Before the snapshot renders: a browser may blur a focused control as soon as it is disabled.
   let focusedBefore: HTMLButtonElement | undefined;
   $effect.pre(() => {
@@ -125,10 +120,11 @@
   $effect(() => {
     const current = review;
     const state = current.decisions.state;
+    const pending = revisionPending;
     if (lastReview !== null && current !== lastReview) {
       if (state !== lastState) {
         if (!keepThroughState) error = null;
-        void refocus();
+        if (!lastPending) void refocus();
       }
       if (!refusalReload) keepThroughState = false;
       // The snapshot may disable the control that has focus, such as Submit once no decision is left.
@@ -136,6 +132,7 @@
     }
     lastState = state;
     lastReview = current;
+    lastPending = pending;
   });
 
   /**
@@ -152,9 +149,18 @@
     else void refocus(opener);
   }
 
+  /** Hands over the opener saved during a catch-up. The shell knows whether the reader is still waiting for it. */
+  export function takeSavedOpener(): HTMLButtonElement | undefined {
+    const opener = restoreOnReady;
+    restoreOnReady = undefined;
+    return opener;
+  }
+
   /** After a re-render, gives focus to the dismissed confirmation's opener or the bar's main action when focus fell to the body. */
-  async function refocus(preferred?: HTMLButtonElement) {
+  export async function refocus(preferred?: HTMLButtonElement) {
     await tick();
+    // The review is inert while a newer revision loads, and the shell's catch-up notice holds focus.
+    if (revisionPending) return;
     if (document.activeElement && document.activeElement !== document.body) return;
     const target = [preferred, reopenButton, submitButton, restButton, jsonButton].find((button) => button?.isConnected && !button.disabled);
     target?.focus();
