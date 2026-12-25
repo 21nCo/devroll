@@ -17,6 +17,7 @@ const SEARCHES: [query: string, found: string[]][] = [
   ["stra\u00dfe", STREETS],
   ["STRA\u1e9eE", STREETS],
   ["οδος", ["ΟΔΟΣ"]],
+  ["σ", ["ΟΔΟΣ"]],
   ["STRASE", []],
 ];
 

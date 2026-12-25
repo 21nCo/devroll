@@ -341,6 +341,7 @@ describe("the inline script's case folding on the server-drawn page", () => {
     ["stra\u00dfe", streets],
     ["STRA\u1e9eE", streets],
     ["οδος", ["ΟΔΟΣ"]],
+    ["σ", ["ΟΔΟΣ"]],
     ["STRASE", []],
   ])("finds the expected words for %s", (query, found) => {
     const window = open(html);
