@@ -2,7 +2,7 @@ import { z } from "zod";
 import { legacyUpgrade, withLegacyUpgrade } from "./errors.js";
 import { activeVariantSchema, activeVariantsSchema } from "./registry.js";
 import { controlIdSchema } from "./controls.js";
-import { idSchema, pageUrlSchema, schemaVersionSchema, sha256Schema, timestampSchema } from "./primitives.js";
+import { idSchema, isSafeId, pageUrlSchema, schemaVersionSchema, sha256Schema, timestampSchema } from "./primitives.js";
 
 /** Attribute stamped on rendered elements in dev: `data-iterbar-src="src/App.tsx:12:5"`. */
 export const SOURCE_ATTRIBUTE = "data-iterbar-src";
@@ -116,6 +116,39 @@ export const replySchema = z.object({
   text: nonBlankText,
   createdAt: timestampSchema,
 });
+
+/** The key of the event a new feedback item is: `feedback:<id>`. */
+export function feedbackEventKey(feedbackId: string): string {
+  return `feedback:${feedbackId}`;
+}
+
+/** The key of the event a user reply is: `reply:<id>`. */
+export function replyEventKey(replyId: string): string {
+  return `reply:${replyId}`;
+}
+
+/** `feedback:<id>` or `reply:<id>`: one thing the user did that an agent has to handle. */
+export const eventKeySchema = z.string().refine((key) => {
+  const [, id] = /^(?:feedback|reply):(.*)$/s.exec(key) ?? [];
+  return id !== undefined && isSafeId(id);
+}, "must be feedback:<id> or reply:<id>");
+
+/** What happened to one event so far. An event without `acknowledgedAt` is pending, delivered or not. */
+export const eventDeliverySchema = z.object({
+  /** When an agent first received the event; a later delivery keeps it. */
+  deliveredAt: timestampSchema.optional(),
+  /** The last agent to receive the event, `null` when it gave no name; set together with `deliveredAt`. */
+  deliveredTo: replyAuthorSchema.shape.name.optional(),
+  /** When an agent acknowledged the event, for all agents. It may never have been marked delivered. */
+  acknowledgedAt: timestampSchema.optional(),
+}).superRefine((delivery, context) => {
+  if ((delivery.deliveredAt === undefined) !== (delivery.deliveredTo === undefined)) {
+    const missing = delivery.deliveredAt === undefined ? "deliveredAt" : "deliveredTo";
+    context.addIssue({ code: "custom", path: [missing], message: "deliveredAt and deliveredTo must be set together" });
+  }
+});
+
+const deliveryRecordSchema = z.record(eventKeySchema, eventDeliverySchema);
 
 /** Most actions a {@link devStateSchema dev-state snapshot} keeps: the page's latest runs. */
 export const DEV_STATE_ACTION_LIMIT = 20;
@@ -234,13 +267,50 @@ const recordFields = {
   status: feedbackStatusSchema,
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
+  /**
+   * What happened to each event of the thread, by {@link eventKeySchema event key}. Absent on an item no delivery was
+   * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both.
+   * Accepts any value here; {@link checkDelivery} validates it, as that takes the item's events.
+   */
+  delivery: z.custom<Record<string, EventDelivery>>().optional(),
 };
+
+/**
+ * Validates the `delivery` of a parsed record. A delivery record holds at least one event key of this item (see
+ * {@link feedbackEvents}), and one with a malformed entry is refused. Older versions kept record fields they did not
+ * know, so any value with none of this item's event keys is unrelated: it is dropped, and the record reads as one
+ * without a delivery record. A well-formed entry whose key is none of this item's events, such as an agent reply's, is
+ * left out rather than refused, so it never makes a stored record unreadable. `feedback` is the parser's own copy,
+ * never the input.
+ */
+function checkDelivery(feedback: Feedback, context: z.RefinementCtx): void {
+  const delivery: unknown = feedback.delivery;
+  const eventKeys = new Set(feedbackEvents(feedback).map(({ key }) => key));
+  if (
+    typeof delivery !== "object"
+    || delivery === null
+    || Array.isArray(delivery)
+    || ![...eventKeys].some((key) => Object.hasOwn(delivery, key))
+  ) {
+    delete feedback.delivery;
+    return;
+  }
+  const result = deliveryRecordSchema.safeParse(delivery);
+  if (result.success) {
+    feedback.delivery = Object.fromEntries(Object.entries(result.data).filter(([key]) => eventKeys.has(key)));
+    return;
+  }
+  for (const { path, message } of result.error.issues) {
+    context.addIssue({ code: "custom", path: ["delivery", ...path], message });
+  }
+}
 
 /** A stored feedback item with its thread: `.iterbar/feedback/<id>/feedback.json` and daemon responses. */
 export const feedbackSchema = z.discriminatedUnion("kind", [
   z.object({ ...contentFields, ...commentFields, ...recordFields }),
   z.object({ ...contentFields, ...chooseVariantFields, ...recordFields }),
 ]).superRefine((feedback, context) => {
+  checkDelivery(feedback, context);
   if (feedback.screenshot && feedback.screenshotUnavailableReason !== null) {
     context.addIssue({
       code: "custom",
@@ -272,6 +342,7 @@ export type EvidenceWindow = z.infer<typeof evidenceWindowSchema>;
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>;
 export type ReplyAuthor = z.infer<typeof replyAuthorSchema>;
 export type Reply = z.infer<typeof replySchema>;
+export type EventDelivery = z.infer<typeof eventDeliverySchema>;
 export type DevStateControlKind = z.infer<typeof devStateControlKindSchema>;
 export type DevStateControl = z.infer<typeof devStateControlSchema>;
 export type DevStateAction = z.infer<typeof devStateActionSchema>;
@@ -279,6 +350,63 @@ export type DevStateClock = z.infer<typeof devStateClockSchema>;
 export type DevState = z.infer<typeof devStateSchema>;
 export type FeedbackDraft = z.infer<typeof feedbackDraftSchema>;
 export type Feedback = z.infer<typeof feedbackSchema>;
+
+/**
+ * Something a user did that an agent waits for: a new feedback item (`created`) or a user reply in an existing
+ * thread. Agent replies and status changes are not events, so an agent never wakes itself up.
+ */
+export interface FeedbackEvent {
+  /** `feedback:<id>` or `reply:<id>`. */
+  readonly key: string;
+  readonly feedbackId: string;
+  /** Epoch milliseconds. */
+  readonly at: number;
+  readonly kind: "created" | "user_reply";
+  readonly replyId?: string;
+}
+
+/** Every event of `feedback`: the item itself, then its user replies in thread order. */
+export function feedbackEvents(feedback: Feedback): FeedbackEvent[] {
+  const events: FeedbackEvent[] = [
+    { key: feedbackEventKey(feedback.id), feedbackId: feedback.id, at: Date.parse(feedback.createdAt), kind: "created" },
+  ];
+  for (const reply of feedback.replies) {
+    if (reply.author.kind !== "user") continue;
+    events.push({
+      key: replyEventKey(reply.id), feedbackId: feedback.id, at: Date.parse(reply.createdAt), kind: "user_reply", replyId: reply.id,
+    });
+  }
+  return events;
+}
+
+/** Statuses that count as handled on an item without a `delivery` record. */
+const HANDLED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved", "archived"]);
+
+/**
+ * The delivery of every event of `feedback`, by event key, in the order of {@link feedbackEvents}.
+ *
+ * With a `delivery` record, the record alone decides: an event it does not list is pending, whatever the status, so a
+ * new user reply on a done thread is. Without one the status decides: every event of a `done`, `resolved` or
+ * `archived` item counts as acknowledged when the item was last updated, and every event of any other item is pending.
+ *
+ * A writer that adds the first `delivery` record to an item, or a user reply to an item without one, must store this
+ * whole result as it was before the change; otherwise events the status counted as acknowledged would turn pending, or
+ * the new reply would count as acknowledged. A stored record with none of the item's event keys reads as absent.
+ */
+export function feedbackDelivery(feedback: Feedback): Record<string, EventDelivery> {
+  const { delivery } = feedback;
+  const unrecorded: EventDelivery = !delivery && HANDLED_STATUSES.has(feedback.status)
+    ? { acknowledgedAt: feedback.updatedAt }
+    : {};
+  return Object.fromEntries(feedbackEvents(feedback).map(({ key }) => [key, { ...(delivery?.[key] ?? unrecorded) }]));
+}
+
+/** The keys of the events of `feedback` no agent has acknowledged, in thread order (see {@link feedbackDelivery}). */
+export function pendingEventKeys(feedback: Feedback): string[] {
+  return Object.entries(feedbackDelivery(feedback))
+    .filter(([, delivery]) => delivery.acknowledgedAt === undefined)
+    .map(([key]) => key);
+}
 
 /** Formats a {@link SOURCE_ATTRIBUTE} value. */
 export function formatSourceLocation(location: SourceLocation): string {

@@ -140,15 +140,12 @@ describe("resuming a review after an interruption", () => {
   });
 
   it("replays a change made while the agent was offline from the saved cursor, before acting on it", async () => {
-    // What the agent did outside Diffpanel: the side effect of A that B's start must follow a reconciliation of.
-    const ledger: string[] = [];
     const first = await session();
     await first("publish_review", { request: request() });
     await owner("decide", { itemId: "nightly", actionId: "move" });
     await first("get_decisions", { reviewId });
     const saved = (await first("wait_for_decisions", { reviewId })).cursor;
     await first("mark_working", { reviewId, itemId: "nightly" });
-    ledger.push("ran the export today");
     await first("mark_applied", { reviewId, itemId: "nightly" });
     await owner("change", { itemId: "nightly", actionId: "later" });
 
@@ -163,12 +160,8 @@ describe("resuming a review after an interruption", () => {
     expect(replay.outcome).toBe("events");
     expect(replay.events).toMatchObject([{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }]);
 
-    // The agent reconciles A's side effect first, then starts B.
-    expect(ledger).toEqual(["ran the export today"]);
     await second("mark_working", { reviewId, itemId: "nightly", note: "Reconciling the first move, then delaying." });
-    ledger.push("undid the export", "scheduled the export next week");
     await applyAndCheck(second);
-    expect(ledger).toEqual(["ran the export today", "undid the export", "scheduled the export next week"]);
   });
 
   it("keeps the saved cursor through a fresh read, so the read does not consume the events", async () => {
@@ -182,6 +175,179 @@ describe("resuming a review after an interruption", () => {
     const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
     expect(replay.events).toMatchObject([{ kind: "decided", itemId: "nightly" }]);
     expect(replay.cursor).not.toBe(saved);
+  });
+
+  interface Call { name: string; result: Body }
+
+  /** Records what an agent called and what it got back, in order. */
+  function recorded(agent: Session): { agent: Session; calls: Call[] } {
+    const calls: Call[] = [];
+    return { calls, agent: async (name, args) => {
+      const result = await agent(name, args);
+      calls.push({ name, result });
+      return result;
+    } };
+  }
+
+  const position = ({ decisions: { revision, state, decisions } }: Body) => JSON.stringify({ revision, state, decisions });
+
+  /**
+   * The skill's rule: a replay is complete once a wait times out with the same decisions as the read before it.
+   * A fresh read after that keeps it complete only while it shows the same decisions.
+   */
+  function workBeforeReplay(calls: Call[]): string[] {
+    const early: string[] = [];
+    let complete = false;
+    let previous: string | undefined;
+    for (const { name, result } of calls) {
+      if (name === "mark_working" || name === "mark_applied") {
+        if (!complete) early.push(name);
+      } else {
+        const current = position(result);
+        complete = current === previous && (name === "get_decisions" ? complete : result.outcome === "timeout");
+        previous = current;
+      }
+    }
+    return early;
+  }
+
+  /** A ran and was applied, then the owner chose B offline, and chose A again after the first replay batch. */
+  async function changedTwice(startAfterFirstBatch: boolean): Promise<{ calls: Call[]; batches: Body[] }> {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    const saved = (await first("wait_for_decisions", { reviewId })).cursor;
+    await first("mark_applied", { reviewId, itemId: "nightly" });
+    await owner("change", { itemId: "nightly", actionId: "later" });
+
+    const { agent, calls } = recorded(await session());
+    expectDecision(await agent("get_decisions", { reviewId }), "later");
+    const batches = [await agent("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 })];
+    if (startAfterFirstBatch) await agent("mark_working", { reviewId, itemId: "nightly", note: "Postponing the export." });
+    await owner("change", { itemId: "nightly", actionId: "move" });
+    while (batches.at(-1)!.outcome === "events") {
+      batches.push(await agent("wait_for_decisions", { reviewId, cursor: batches.at(-1)!.cursor, timeoutSeconds: 1 }));
+    }
+    // The replay is complete, so the agent reads the latest decision. A already ran, so it records A without running it again.
+    expectDecision(await agent("get_decisions", { reviewId }), "move");
+    await applyAndCheck(agent);
+    return { calls, batches };
+  }
+
+  it("replays a second batch before any work, so a superseded action never starts", async () => {
+    const { calls, batches } = await changedTwice(false);
+    expect(batches.map(({ outcome }) => outcome)).toEqual(["events", "events", "timeout"]);
+    expect(batches.slice(0, 2).map(({ events }) => events)).toMatchObject([
+      [{ kind: "changed", itemId: "nightly", decision: { actionId: "later" } }],
+      [{ kind: "changed", itemId: "nightly", decision: { actionId: "move" } }],
+    ]);
+    expect(workBeforeReplay(calls)).toEqual([]);
+    expect(calls.map(({ name }) => name)).not.toContain("mark_working");
+  });
+
+  it("rejects a transcript that starts the corrective move before the second batch", async () => {
+    const { calls } = await changedTwice(true);
+    expect(workBeforeReplay(calls)).toEqual(["mark_working"]);
+  });
+
+  it("does not take a timeout as a complete replay when its snapshot is newer than its events", async () => {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    await first("mark_applied", { reviewId, itemId: "nightly" });
+    const saved = (await first("wait_for_decisions", { reviewId })).cursor;
+
+    const { agent: second, calls } = recorded(await session());
+    const before = await second("get_decisions", { reviewId });
+    expectDecision(before, "move");
+
+    // The owner clears the applied item and submits after the wait stops listening and before it reads its snapshot.
+    const realFetch = globalThis.fetch;
+    let listening = false;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("/events?")) listening = true;
+      else if (listening) {
+        listening = false;
+        await owner("clear", { itemId: "nightly" });
+        await owner("submit", {});
+      }
+      return realFetch(input, init);
+    };
+    let raced: Body;
+    try {
+      raced = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(raced).toMatchObject({ outcome: "timeout", events: [], cursor: saved, decisions: { state: "submitted", decisions: [] } });
+    expect(position(raced)).not.toBe(position(before));
+    // Work started on this timeout is too early.
+    const progress: Call = { name: "mark_working", result: {} };
+    expect(workBeforeReplay([...calls, progress])).toEqual(["mark_working"]);
+
+    // The same cursor still holds the events, and only the call after them completes the replay.
+    const replay = await second("wait_for_decisions", { reviewId, cursor: saved, timeoutSeconds: 1 });
+    expect(replay.events.map(({ kind }: Body) => kind)).toEqual(["cleared", "submitted"]);
+    const last = await second("wait_for_decisions", { reviewId, cursor: replay.cursor, timeoutSeconds: 1 });
+    expect(last.outcome).toBe("timeout");
+    expect(position(last)).toBe(position(replay));
+    expect(workBeforeReplay([...calls, progress])).toEqual([]);
+
+    // An unchanged fresh read keeps the replay complete; one that shows another decision needs a new replay.
+    await second("get_decisions", { reviewId });
+    expect(workBeforeReplay([...calls, progress])).toEqual([]);
+    expect(workBeforeReplay([...calls, { name: "get_decisions", result: before }, progress])).toEqual(["mark_working"]);
+  });
+
+  it("tells agents to recover a cleared item's hold from where the ask lives, because the review no longer shows it", async () => {
+    const first = await session();
+    await first("publish_review", { request: request() });
+    await decideAndStart(first);
+    const started = (await first("wait_for_decisions", { reviewId })).cursor;
+    await owner("clear", { itemId: "nightly" });
+    const cleared = await first("wait_for_decisions", { reviewId, cursor: started, timeoutSeconds: 1 });
+    expect(cleared.events).toMatchObject([{ kind: "cleared", itemId: "nightly" }]);
+    await owner("submit", {});
+    const submitted = await first("wait_for_decisions", { reviewId, cursor: cleared.cursor, timeoutSeconds: 1 });
+
+    // The agent held the item, saved this cursor and exited. The next session's read and replay show nothing left to do.
+    const second = await session();
+    const read = await second("get_decisions", { reviewId });
+    expect(read).toMatchObject({ decisions: { state: "submitted", decisions: [] }, progress: [] });
+    const replay = await second("wait_for_decisions", { reviewId, cursor: submitted.cursor, timeoutSeconds: 1 });
+    expect(replay).toMatchObject({ outcome: "timeout", events: [] });
+    expect(position(replay)).toBe(position(read));
+
+    // So the skill has to send the agent to the reports before it acts or resolves the ask.
+    const recover = "Also recover the holds an earlier session left, before you act on any item or check whether the ask can be resolved";
+    expect(skill).toContain(recover);
+    expect(skill.indexOf(recover)).toBeGreaterThan(skill.indexOf("When you resume in a new session"));
+    expect(skill.indexOf(recover)).toBeLessThan(skill.indexOf("First handle items with `changed` or `cleared` events"));
+    expect(skill).toMatch(/Read where the ask lives and hold again every item reported there as held, for a correction or for unverified work, with no later note there that the hold ended/);
+    expect(skill).toMatch(/If you cannot read those reports, ask the owner which items are held and do not resolve the ask until they answer/);
+    expect(skill).toMatch(/name the item where the ask lives when you hold it, before you save a cursor past the event that led to it, and post there when the hold ends/);
+  });
+
+  it("tells agents when a replay is complete and how unverified work is held and released", () => {
+    const steps = [
+      /call it again with each returned cursor until a call times out with the same `revision`, `state` and decisions \(including each `decidedAt`\) as your read before it/,
+      /Only then is the replay complete/,
+      /If a call times out and anything differs, call again with the same cursor/,
+      /Once the replay is complete, handle those events as described next/,
+      /If you cannot verify what it did, report that where the ask lives and hold the item as unverified \(item 2 of the list below\), even when the decision is now cleared/,
+      /Rule out or reconcile the effects of every other action first, both before you finish partial work and before you record the current action as applied\. Take the first of these that applies:/,
+      /Recheck an item held as unverified when the owner changes or clears the decision, when they answer where the ask lives with what the earlier work did, or when you find new evidence/,
+      /repeat this check, using the answer as evidence\. A changed or cleared decision alone does not verify the earlier work/,
+      /The hold is released only when you can verify what that work did; for a cleared item, also report any side effects before you end the hold/,
+      /read the review once more with `get_decisions`, and replay from your cursor until the replay is complete \(section 3\)/,
+      /no item is held, post the summary\. Check those conditions only once the replay after that read is complete, as in the final check above: handle any `changed` or `cleared` event it delivers first, then start again from the read/,
+    ];
+    for (const step of steps) expect(skill).toMatch(step);
+    // The choices are taken in order: the two about other actions come before the two that finish or record the current one.
+    const choices = ["If you cannot verify the result, or cannot rule out", "If the effects of an earlier action are present", "If the current action already succeeded", "If only part of it is done", "If you can verify that no action has run"]
+      .map((text) => skill.indexOf(text));
+    expect(choices).not.toContain(-1);
+    expect(choices).toEqual([...choices].sort((a, b) => a - b));
   });
 
   it("tells agents the resume steps the transcripts above follow", () => {

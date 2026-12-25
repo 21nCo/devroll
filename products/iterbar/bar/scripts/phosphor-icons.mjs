@@ -17,6 +17,7 @@ const ICONS = {
   close: "x-light",
   check: "check-light",
   reopen: "arrow-counter-clockwise-light",
+  reload: "arrow-clockwise-light",
   archive: "archive-light",
   trash: "trash-light",
   caret: "caret-down-light",

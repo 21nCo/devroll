@@ -1,20 +1,9 @@
-import type { Feedback } from "@iterbar/core";
+import { type Feedback, type FeedbackEvent, feedbackEvents } from "@iterbar/core";
 import { z } from "zod";
 import { compareText } from "../compare-text.js";
 import { IterbarToolError } from "./errors.js";
 
-/**
- * Something a user did that an agent waits for: a new feedback item (`created`) or a user reply in an existing
- * thread. Agent replies and status changes are not events, so an agent never wakes itself up.
- */
-export interface FeedbackEvent {
-  /** `feedback:<id>` or `reply:<id>`. */
-  readonly key: string;
-  readonly feedbackId: string;
-  readonly at: number;
-  readonly kind: "created" | "user_reply";
-  readonly replyId?: string;
-}
+export type { FeedbackEvent };
 
 /**
  * A position in the feedback history.
@@ -61,25 +50,12 @@ const encodedCursorSchema = z.object({
   s: z.array(z.string().min(1).max(256)).max(MAX_CURSOR_SEEN),
 });
 
-export function feedbackEvents(feedback: Feedback): FeedbackEvent[] {
-  const events: FeedbackEvent[] = [
-    { key: `feedback:${feedback.id}`, feedbackId: feedback.id, at: Date.parse(feedback.createdAt), kind: "created" },
-  ];
-  for (const reply of feedback.replies) {
-    if (reply.author.kind !== "user") continue;
-    events.push({
-      key: `reply:${reply.id}`, feedbackId: feedback.id, at: Date.parse(reply.createdAt), kind: "user_reply", replyId: reply.id,
-    });
-  }
-  return events;
-}
-
 /** The empty history: everything is new. */
 export const ORIGIN_CURSOR: FeedbackCursor = Object.freeze({ watermark: 0, seen: new Set<string>(), committed: 0 });
 
 /** The events of `items` that `cursor` has not seen. */
 export function unseenEvents(cursor: FeedbackCursor, items: readonly Feedback[]): FeedbackEvent[] {
-  return items.flatMap(feedbackEvents).filter((event) => event.at >= cursor.watermark && !cursor.seen.has(event.key));
+  return items.flatMap((item) => feedbackEvents(item)).filter((event) => event.at >= cursor.watermark && !cursor.seen.has(event.key));
 }
 
 /** The newest committed write a listing observed, or `since` when it observed none newer. */
@@ -98,7 +74,7 @@ function newestCommit(items: readonly Feedback[], since: number): number {
  * after it are remembered by key, and this listing's newest write becomes the proof for the next one.
  */
 export function observeListing(cursor: FeedbackCursor, items: readonly Feedback[]): FeedbackCursor {
-  const events = items.flatMap(feedbackEvents);
+  const events = items.flatMap((item) => feedbackEvents(item));
   const watermark = Math.max(cursor.watermark, cursor.committed);
   const seen = new Set<string>(cursor.seen);
   for (const event of events) seen.add(event.key);
@@ -119,7 +95,7 @@ export function observeListing(cursor: FeedbackCursor, items: readonly Feedback[
 export function baselineCursor(items: readonly Feedback[]): FeedbackCursor {
   return {
     watermark: 0,
-    seen: new Set(items.flatMap(feedbackEvents).map((event) => event.key)),
+    seen: new Set(items.flatMap((item) => feedbackEvents(item)).map((event) => event.key)),
     committed: newestCommit(items, 0),
   };
 }

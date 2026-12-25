@@ -46,8 +46,23 @@ export const directionWord = (dir: Direction | undefined): string => DIRECTION_W
 export const goodness = (good: boolean | undefined): "good" | "bad" | "neutral" =>
   good === true ? "good" : good === false ? "bad" : "neutral";
 
-/** One part of a DOM id. The result never holds "--" and never starts or ends with "-", so it cannot blur the join. */
-const idPart = (id: string): string => id.replaceAll("~", "~0").replace(/^-|-$|-(?=-)|(?<=-)-/g, "~1");
+/** Half of a surrogate pair on its own, which UTF-8 can only write as U+FFFD. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Every UTF-16 unit a saved HTML file reads back as another: NUL, a carriage return and a lone surrogate. */
+export const HTML_LOSSY = new RegExp(`[\\0\\r]|${LONE_SURROGATE.source}`, "g");
+
+/** The four hex digits of a UTF-16 unit. */
+export const unitHex = (unit: string): string => unit.charCodeAt(0).toString(16).padStart(4, "0");
+
+/**
+ * One part of a DOM id. The result never holds "--" and never starts or ends with "-", so it cannot blur the join, and
+ * what HTML cannot carry is escaped: a carriage return as "~2", a NUL or a lone surrogate as "~3" and its hex digits.
+ */
+const idPart = (id: string): string =>
+  id.replaceAll("~", "~0")
+    .replace(HTML_LOSSY, (unit) => (unit === "\r" ? "~2" : `~3${unitHex(unit)}`))
+    .replace(/^-|-$|-(?=-)|(?<=-)-/g, "~1");
 
 /** DOM id of a report or decision, or of an anchor inside a report; the same in the app and in an HTML export. */
 export const anchorId = (report: string, at?: string): string => (at === undefined ? `r-${idPart(report)}` : `r-${idPart(report)}--${idPart(at)}`);
@@ -96,7 +111,7 @@ export function linkHref(link: ReportLink, reviewId?: string, includes?: (itemId
 }
 
 /** An in-page link to a DOM id. The id is URL-encoded, so an ID with a space, a "#" or a "%" still reads back as itself. */
-export const fragment = (domId: string): string => `#${encodeURIComponent(domId.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd"))}`;
+export const fragment = (domId: string): string => `#${encodeURIComponent(domId.replace(LONE_SURROGATE, "\ufffd"))}`;
 
 /** Whether a link has an address in this context: not a link into an item an export leaves out, or to an unsafe URL. */
 export const opens = (context: RenderContext, link: ReportLink | undefined): boolean =>

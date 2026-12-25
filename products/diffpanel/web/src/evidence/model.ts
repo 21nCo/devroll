@@ -115,15 +115,17 @@ export interface DiffView {
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const FILE_HEADER = /^(?:diff |index |new file|deleted file|similarity |dissimilarity |rename |copy |old mode|new mode|Index: |={5,}|Binary files )/;
 const FORMAT_PATCH_FROM = /^From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001$/;
-const MAIL_HEADER = /^(?:From|Date|Subject|To|Cc|Message-ID|In-Reply-To|References): /i;
+const MAIL_HEADER = /^(?:From|Date|Subject|To|Cc|Message-ID|In-Reply-To|References):./i;
 /** Git's own metadata rows, matched closely enough to leave out message prose such as "rename the helper". */
 const GIT_METADATA = /^(?:(?:dis)?similarity index \d+%$|(?:rename|copy) (?:from|to) |(?:old|new|new file|deleted file) mode \d{6}$|index [0-9a-f]+\.\.[0-9a-f]+|Binary files )/;
-const MAIL_FIELD = /^[\w-]+:(?: |$)/;
+const MAIL_FIELD = /^[\w-]+:/;
 const FOLDED_FIELD = /^[ \t]+\S/;
 const DIFFSTAT_ROW = /^ .+ \| +(?:\d+(?: [+-]+)?|Bin(?: .*)?)$/;
 const DIFFSTAT_TOTAL = /^ \d+ files? changed(?:,|$)/;
-/** The rows Git writes after the total for new, deleted, mode-changed, renamed, copied and rewritten files. */
-const SUMMARY_ROW = /^ (?:(?:create|delete) mode \d{6} .|mode change \d{6} => \d{6}(?: |$)|(?:rename|copy|rewrite) .+ \(\d+%\)$)/;
+/** The rows Git writes after the total for new, deleted and mode-changed files. */
+const SUMMARY_MODE_ROW = /^ (?:(?:create|delete) mode \d{6} .|mode change \d{6} => \d{6}(?: |$))/;
+/** The rows Git writes after the total for renamed, copied and rewritten files. */
+const SUMMARY_MOVE_ROW = /^ (?:rename|copy|rewrite) .+ \(\d+%\)[ \t]*$/;
 const GIT_VERSION = /^\d+\.\d+\.(?:\d+|GIT)(?:[.-][\w.-]+)?(?: \([^)]*\))?$/;
 
 /** The initial dot segment is common in evidence paths from command output. */
@@ -222,6 +224,11 @@ function hasFileNames(lines: readonly string[], index: number, end: number): boo
   return index + 1 < end && !!lines[index]?.startsWith("--- ") && !!lines[index + 1]?.startsWith("+++ ");
 }
 
+/** Whether two file header lines have Git's a/ and b/ prefixes, unlike edits such as "--- old" and "+++ new". */
+function hasGitFileNames(lines: readonly string[], index: number): boolean {
+  return /^--- (?:"?a\/|\/dev\/null)/.test(lines[index] ?? "") && /^\+\+\+ (?:"?b\/|\/dev\/null)/.test(lines[index + 1] ?? "");
+}
+
 function startsFilePatch(lines: readonly string[], index: number, end: number): boolean {
   return index + 2 < end && hasFileNames(lines, index, end) && HUNK.test(lines[index + 2]!);
 }
@@ -241,7 +248,7 @@ function hasFileSummary(lines: readonly string[], index: number): boolean {
   while (DIFFSTAT_ROW.test(lines[at] ?? "")) at += 1;
   if (at === index || !DIFFSTAT_TOTAL.test(lines[at] ?? "")) return false;
   at += 1;
-  while (SUMMARY_ROW.test(lines[at] ?? "")) at += 1;
+  while (SUMMARY_MODE_ROW.test(lines[at] ?? "") || SUMMARY_MOVE_ROW.test(lines[at] ?? "")) at += 1;
   return lines[at] === "";
 }
 
@@ -254,7 +261,6 @@ function isQuotedEnvelope(lines: readonly string[], start: number, index: number
   }
   let patchFollows = false;
   for (let after = index + 1; after < lines.length && !FORMAT_PATCH_FROM.test(lines[after]!); after += 1) {
-    if (lines[after]!.startsWith("diff --git ")) return false;
     patchFollows ||= startsFilePatch(lines, after, lines.length);
   }
   return patchFollows;
@@ -269,6 +275,10 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
   let oldLeft = 0;
   let newLeft = 0;
   let edited = false;
+  // Rows the latest header declares, less its edits. More edits than declared rows are message text.
+  let deletionsLeft = 0;
+  let additionsLeft = 0;
+  const overfull = () => deletionsLeft < 0 || additionsLeft < 0;
   // Message text after any header so far, and after the latest one only.
   let prose = false;
   let ownProse = false;
@@ -287,7 +297,8 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       // The two header lines can instead be the last deletion and addition of a real hunk.
       const completesHunk = oldLeft === 1 && newLeft === 1;
       const quoted = edited
-        ? (oldLeft > 0 || newLeft > 0) && (ownProse || (prose && !completesHunk))
+        ? overfull() || ((oldLeft > 0 || newLeft > 0)
+          && (ownProse || (prose && (!completesHunk || hasGitFileNames(lines, index)))))
         : prose || !completesHunk;
       return quoted ? index + 2 : hunk;
     }
@@ -296,17 +307,24 @@ function firstSubjectHunk(lines: readonly string[], hunk: number, end: number): 
       if (edited || !counts) return hunk;
       oldLeft = Number(counts[1] ?? 1);
       newLeft = Number(counts[3] ?? 1);
+      deletionsLeft = oldLeft;
+      additionsLeft = newLeft;
       ownProse = false;
       dashes = 0;
       onlyRows = true;
     } else if (FILE_HEADER.test(line)) {
-      if (edited) return hunk;
+      if (edited && !overfull()) return hunk;
       prose = ownProse = true;
       onlyRows = false;
     } else if (/^[+-]/.test(line) && line !== "---") {
       edited = true;
-      if (line.startsWith("+")) newLeft -= 1;
-      else oldLeft -= 1;
+      if (line.startsWith("+")) {
+        newLeft -= 1;
+        additionsLeft -= 1;
+      } else {
+        oldLeft -= 1;
+        deletionsLeft -= 1;
+      }
     } else if (!line.startsWith("\\")) {
       // Hunk rows start with a space or are blank, so other text and the mail's "---" line belong to the message.
       const row = line === "" || line.startsWith(" ");
