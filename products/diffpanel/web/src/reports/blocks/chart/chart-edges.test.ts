@@ -216,6 +216,18 @@ describe("a stacked chart", () => {
     expect(sum([1e-20 / 3])).toBe(1e-20 / 3);
   });
 
+  it("keeps a small value beside equal and opposite ones", () => {
+    const tiny = 2 ** -54;
+    expect(sum([1 / 3, -(1 / 3), tiny])).toBe(tiny);
+    expect([sum([tiny, 1 / 3, -(1 / 3)]), sum([1 / 3, tiny, -(1 / 3)]), sum([1 / 3, 1 / 7, tiny, -(1 / 7), -(1 / 3)])]).toEqual([tiny, tiny, tiny]);
+    expect(sum([1e15, -1e15, 1 / 3, -0.3333])).toBeCloseTo(1 / 30000, 12);
+    const block = stacked(["W1"], [{ label: "a", values: [1 / 3] }, { label: "b", values: [-(1 / 3)] }, { label: "c", values: [tiny] }]);
+    expect(show(block).querySelector(".total")!.textContent).toBe("0.0000000000000000555");
+    expect(chartText(block)[0]).toMatch(/^W1: 0\.0000000000000000555 in all /);
+    // A computed offset still cancels its subtotal beside such a pair.
+    expect([sum([1 / 3, -(1 / 3), 0.1, 0.2, -(0.1 + 0.2)]), sum([0.1, 0.2, -0.3])]).toEqual([0, 0]);
+  });
+
   it("gives each column at least the width of its category and its total", () => {
     const categories = ["Payments and invoices", "Search", "Customer notifications", "Docs", "Background workers", "Sign-in"];
     const chart = show(stacked(categories, [{ label: "a", values: [1, 1_234_567_890_123, 3, 4, 5, 6] }]));
