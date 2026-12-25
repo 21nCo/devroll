@@ -36,28 +36,62 @@ const themeTests = (list: AST.CSS.SelectorList, negated = false): { value: strin
 const asksForDark = (list: AST.CSS.SelectorList) =>
   themeTests(list).some(({ value, negated }) => value !== null && value !== (negated ? "dark" : "light"));
 
+const isRoot = (simple: AST.CSS.SimpleSelector) =>
+  simple.type === "PseudoClassSelector" && plainName(simple.name) === "root";
+
+/** Whether the compound can match the root without naming it, as `[data-theme]` and `:is(:root)` do. A class, id or type rules it out. */
+const fitsRoot = (compound: AST.CSS.SimpleSelector[]): boolean =>
+  compound.every((simple) => {
+    if (simple.type === "AttributeSelector") return true;
+    if (simple.type === "TypeSelector") return simple.name === "*";
+    if (simple.type !== "PseudoClassSelector") return false;
+    // The root has no ancestors, so only a selector of one compound can match it.
+    const alone = (simple.args?.children ?? []).flatMap(({ children }) =>
+      children.length === 1 ? children.map(({ selectors }) => selectors) : [],
+    );
+    const name = plainName(simple.name);
+    if (name === "is" || name === "where") return alone.some(fitsRoot);
+    return name !== "not" || !alone.some((selectors) => selectors.every(isRoot));
+  });
+
 /**
- * The value, or null, of every `data-theme` test on `:root` itself, at any depth. The root of an export has no
- * `data-theme`, so such a test can turn out differently there. The arguments of `:has(...)` are other elements.
+ * What a list is matched against: the root itself, any element, an element that is not the root, or, inside `:has(...)`,
+ * only what is below another element.
  */
-const rootThemeValues = (list: AST.CSS.SelectorList, insideRoot = false): (string | null)[] =>
-  list.children.flatMap((selector) =>
-    selector.children.flatMap(({ selectors }) => {
-      const onRoot =
-        insideRoot ||
-        selectors.some((simple) => simple.type === "PseudoClassSelector" && plainName(simple.name) === "root");
+type Subject = "root" | "any" | "other" | "below";
+
+/**
+ * The value, or null, of every `data-theme` test that can be on the root, at any depth. The root of an export has no
+ * `data-theme`, so such a test can turn out differently there.
+ */
+const rootThemeValues = (list: AST.CSS.SelectorList, subject: Subject = "any"): (string | null)[] =>
+  list.children.flatMap(({ children }) =>
+    children.flatMap(({ selectors }, index) => {
+      const next = children[1]?.combinator?.name;
+      // Only the first compound can be the root, which has no siblings either.
+      const canLead = next === undefined ? subject === "any" : subject !== "below" && (next === " " || next === ">");
+      const onRoot = subject === "root" || selectors.some(isRoot);
+      const reachesRoot = onRoot || (index === 0 && canLead && fitsRoot(selectors));
+      const inner: Subject = onRoot ? "root" : reachesRoot ? "any" : "other";
       return selectors.flatMap((simple) => {
-        if (simple.type === "AttributeSelector") return onRoot && readsTheme(simple) ? [simple.value] : [];
+        if (simple.type === "AttributeSelector") return reachesRoot && readsTheme(simple) ? [simple.value] : [];
         if (simple.type !== "PseudoClassSelector" || !simple.args) return [];
-        return rootThemeValues(simple.args, onRoot && plainName(simple.name) !== "has");
+        return rootThemeValues(simple.args, plainName(simple.name) === "has" ? "below" : inner);
       });
     }),
   );
 
-/** Whether a list of several selectors, at any depth, asks for a particular theme, so only some of it depends on the theme. */
-const listsTheme = (list: AST.CSS.SelectorList): boolean =>
-  (list.children.length > 1 && themeTests(list).some(({ value }) => value !== null)) ||
-  simpleSelectors(list).some((simple) => ("args" in simple && simple.args ? listsTheme(simple.args) : false));
+/**
+ * Whether only some of a list, at any depth, depends on a particular theme: a list of several selectors that asks for one,
+ * or a `:not(...)` that asks for one along with something else, since `:not(.a.b)` means `:not(.a)` or `:not(.b)`.
+ */
+const listsTheme = (list: AST.CSS.SelectorList, negated = false): boolean =>
+  ((list.children.length > 1 || (negated && simpleSelectors(list).length > 1)) &&
+    themeTests(list).some(({ value }) => value !== null)) ||
+  simpleSelectors(list).some(
+    (simple) =>
+      "args" in simple && simple.args && listsTheme(simple.args, (plainName(simple.name) === "not") !== negated),
+  );
 
 /** The stylesheet without its byte-order mark, which the parser drops before it counts positions. */
 const withoutBom = (css: string) => css.replace(/^\uFEFF/, "");
@@ -154,53 +188,59 @@ describe("top-level dark rules in app.css", () => {
     expect(listedThemeSelectors(`${selector} { & > .y { color: inherit } }`)).toEqual([selector]);
   });
 
-  it.each([
-    '.x, ::slotted([data-theme="dark"])',
-    ':root[data-theme="light"], .x',
-    ':root[*|data-theme="dark"], .x',
-  ])("reports the list %j wherever it reads the theme", (selector) => {
-    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
-  });
-
-  it.each([
-    ':is(:root[data-theme="dark"])',
-    '.a :root[data-theme="dark"]',
-    '::slotted([data-theme="dark"])',
-    '[data-theme="dark"] .a',
-    ':root[data-theme="dark" i]',
-    ':root[data-theme="\\64 ark"]',
-    ':root:not([data-theme="light"]) .a',
-    ':root:NOT([data-theme="light"])',
-    ':is(:root:not([data-theme="light"]), .x)',
-    ':root:not(:is([data-theme="light"], .x))',
-    ':root:n\\ot([data-theme="light"])',
-    ':root:n\\6ft([data-theme="light"])',
-    ':root:not(:not([data-theme="dark"]))',
-    ':not(:root[data-theme="dark"])',
-    ':not(:root[data-theme="dark"], .x) .y',
-  ])("reports %j, which the rewrite would not move whole", (selector) => {
-    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
-  });
-
-  it.each([
-    ':root[data-theme="dark"]:is([data-theme="dark"], .fallback)',
-    ':root[data-theme="dark"][data-theme]',
-    ':root[data-theme="dark"]:not([data-theme="dark"])',
-    ':root[data-theme="dark"] :is(:root[data-theme="dark"] .a, .b)',
-  ])("reports %j, which still tests the theme of the root once moved", (selector) => {
-    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
-  });
-
-  it.each([
-    ':is(:root:not([data-theme="dark"]), .x)',
-    ':is(:root[data-theme="light"], .x) .y',
-    ':where(:is(.x, :root[data-theme="light"]))',
-    ":root[data-theme]",
-    ":root[data-theme] .a",
-    ":root:not([data-theme])",
-    ":is(:root[data-theme], .x)",
-  ])("reports %j, which the rewrite leaves alone but an export matches differently", (selector) => {
-    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+  // One table with one body, so the reasons differ and the check does not.
+  describe.each(
+    Object.entries({
+      "is a list, wherever it reads the theme": [
+        '.x, ::slotted([data-theme="dark"])',
+        ':root[data-theme="light"], .x',
+        ':root[*|data-theme="dark"], .x',
+      ],
+      "the rewrite would not move whole": [
+        ':is(:root[data-theme="dark"])',
+        '.a :root[data-theme="dark"]',
+        '::slotted([data-theme="dark"])',
+        '[data-theme="dark"] .a',
+        ':root[data-theme="dark" i]',
+        ':root[data-theme="\\64 ark"]',
+        ':root:not([data-theme="light"]) .a',
+        ':root:NOT([data-theme="light"])',
+        ':is(:root:not([data-theme="light"]), .x)',
+        ':root:not(:is([data-theme="light"], .x))',
+        ':root:n\\ot([data-theme="light"])',
+        ':root:n\\6ft([data-theme="light"])',
+        ':root:not(:not([data-theme="dark"]))',
+        ':not(:root[data-theme="dark"])',
+        ':not(:root[data-theme="dark"], .x) .y',
+      ],
+      "still tests the theme of the root once moved": [
+        ':root[data-theme="dark"]:is([data-theme="dark"], .fallback)',
+        ':root[data-theme="dark"][data-theme]',
+        ':root[data-theme="dark"]:not([data-theme="dark"])',
+        ':root[data-theme="dark"] :is(:root[data-theme="dark"] .a, .b)',
+        ':root[data-theme="dark"] :is([data-theme="dark"] .a, .b)',
+      ],
+      "the rewrite leaves alone but an export matches differently": [
+        ':is(:root:not([data-theme="dark"]), .x)',
+        ':is(:root[data-theme="light"], .x) .y',
+        ':where(:is(.x, :root[data-theme="light"]))',
+        ":root[data-theme]",
+        ":root[data-theme] .a",
+        ":root:not([data-theme])",
+        ":is(:root[data-theme], .x)",
+        ":where(:root)[data-theme]",
+        ":is(:root)[data-theme] .a",
+        "[data-theme] .badge",
+        ":is([data-theme] .badge, .fallback)",
+        ":is([data-theme], .x) > .badge",
+        ':root:not([data-theme="dark"].compact)',
+        ':root:not(.compact[data-theme="dark"]) .a',
+      ],
+    }),
+  )("reports a rule that %s", (_reason, selectors) => {
+    it.each(selectors)("%j", (selector) => {
+      expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+    });
   });
 
   it("reports a lone dark rule with CSS nested in its body", () => {
@@ -228,6 +268,13 @@ describe("top-level dark rules in app.css", () => {
     ':root[data-theme="dark"]:is([data-theme="light"], .a)',
     ':root[data-theme="dark"]:has(.badge[data-theme])',
     ":root:has(.badge[data-theme])",
+    ":root:has([data-theme] .badge)",
+    ':root[data-theme="dark"] [data-theme] .a',
+    ".a :is([data-theme], .b)",
+    "[data-theme] + .a",
+    ":not(:root)[data-theme] .a",
+    ":is(.badge, .chip)[data-theme]",
+    ':root:not(:not([data-theme="light"].compact))',
   ])("accepts %j, which the rewrite moves whole or has no need to move", (selector) => {
     expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
   });
