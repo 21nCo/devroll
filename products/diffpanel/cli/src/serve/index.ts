@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
 import { isFetchBlockedPort } from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
-import { attach, ensurePlainNames, type AttachFallback, type AttachHandle } from "@devfn/proxy/attach";
+import { ensurePlainNames } from "@devfn/proxy/attach";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
@@ -23,7 +23,7 @@ import type { HostServices } from "../host/api.js";
 import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
 import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
-import { attachWithoutSetup } from "./devfn-proxy.js";
+import { attachToDevFn, type Attached } from "./devfn-proxy.js";
 import { startAutoArchive, type AutoArchiveSchedule } from "./auto-archive.js";
 
 const PLAIN_NAME = "diffpanel";
@@ -403,8 +403,6 @@ interface ServedAddress {
   readonly reason?: string;
 }
 
-type Attached = AttachHandle | AttachFallback;
-
 /** Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that. */
 async function attachPlainName(
   daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
@@ -417,11 +415,7 @@ async function attachPlainName(
     const plainNames = await ensurePlainNames({ app: PLAIN_NAME, interactive, signal });
     if (!plainNames.ready) setupReason = plainNames.reason;
     const target = { name: PLAIN_NAME, port: daemon.info.port, signal };
-    // Without the setup, attach would answer with http and the daemon's own port when given `plainNames`. Left out, it
-    // still serves the name on DevFn's https port, and throws when no proxy can run.
-    const claim: Promise<Attached> = plainNames.ready
-      ? attach({ ...target, plainNames })
-      : attachWithoutSetup(target);
+    const claim = attachToDevFn(target, plainNames);
     onClaim(claim);
     const attached = await claim;
     if (attached.fallback) return loopback(attached.reason);

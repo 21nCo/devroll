@@ -55,7 +55,8 @@ says why on stderr:
 - `http://127.0.0.1:<port>` when the proxy cannot run, or another running process holds the name.
 
 Run `npx @devfn/cli setup` to do the setup later. On Linux without the setup, `serve` uses DevFn's proxy when it already
-runs, or when `DEVFN_PROXY_HTTPS_PORT` gives it a port of 1024 or above. Otherwise it starts a separate proxy on port 8443
+runs, or when its configured ports (`DEVFN_PROXY_ADMIN_PORT`, `DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT`) are
+all 1024 or above. Otherwise it starts a separate proxy on port 8443
 and stops it again with `serve`, so your DevFn projects keep their own proxy and ports. A `serve` that runs outside a
 terminal, such as the one `diffpanel mcp` starts, uses the same addresses but never asks and never opens a browser. Links
 in MCP results keep the `http://127.0.0.1:<port>` address.
