@@ -42,7 +42,7 @@ const isRoot = (simple: AST.CSS.SimpleSelector) =>
 /** Whether the compound can match the root without naming it, as `[data-theme]` and `:is(:root)` do. A class, id or type rules it out. */
 const fitsRoot = (compound: AST.CSS.SimpleSelector[]): boolean =>
   compound.every((simple) => {
-    if (simple.type === "AttributeSelector") return true;
+    if (simple.type === "AttributeSelector" || simple.type === "PseudoElementSelector") return true;
     if (simple.type === "TypeSelector") return simple.name === "*";
     if (simple.type !== "PseudoClassSelector") return false;
     // The root has no ancestors, so only a selector of one compound can match it.
@@ -66,19 +66,22 @@ type Subject = "root" | "any" | "other" | "below";
  */
 const rootThemeValues = (list: AST.CSS.SelectorList, subject: Subject = "any"): (string | null)[] =>
   list.children.flatMap(({ children }) =>
-    children.flatMap(({ selectors }, index) => {
-      const next = children[1]?.combinator?.name;
-      // Only the first compound can be the root, which has no siblings either.
-      const canLead = next === undefined ? subject === "any" : subject !== "below" && (next === " " || next === ">");
-      const onRoot = subject === "root" || selectors.some(isRoot);
-      const reachesRoot = onRoot || (index === 0 && canLead && fitsRoot(selectors));
-      const inner: Subject = onRoot ? "root" : reachesRoot ? "any" : "other";
-      return selectors.flatMap((simple) => {
-        if (simple.type === "AttributeSelector") return reachesRoot && readsTheme(simple) ? [simple.value] : [];
-        if (simple.type !== "PseudoClassSelector" || !simple.args) return [];
-        return rootThemeValues(simple.args, plainName(simple.name) === "has" ? "below" : inner);
-      });
-    }),
+    subject === "root" && children.length > 1
+      ? []
+      : children.flatMap(({ selectors }, index) => {
+          const next = children[1]?.combinator?.name;
+          // Only the first compound can be the root, which has no siblings either.
+          const canLead =
+            next === undefined ? subject === "any" : subject !== "below" && (next === " " || next === ">");
+          const onRoot = subject === "root" || selectors.some(isRoot);
+          const reachesRoot = onRoot || (index === 0 && canLead && fitsRoot(selectors));
+          const inner: Subject = onRoot ? "root" : reachesRoot ? "any" : "other";
+          return selectors.flatMap((simple) => {
+            if (simple.type === "AttributeSelector") return reachesRoot && readsTheme(simple) ? [simple.value] : [];
+            if (simple.type !== "PseudoClassSelector" || !simple.args) return [];
+            return rootThemeValues(simple.args, plainName(simple.name) === "has" ? "below" : inner);
+          });
+        }),
   );
 
 /**
@@ -235,6 +238,7 @@ describe("top-level dark rules in app.css", () => {
         ":is([data-theme], .x) > .badge",
         ':root:not([data-theme="dark"].compact)',
         ':root:not(.compact[data-theme="dark"]) .a',
+        "[data-theme]::before",
       ],
     }),
   )("reports a rule that %s", (_reason, selectors) => {
@@ -275,6 +279,7 @@ describe("top-level dark rules in app.css", () => {
     ":not(:root)[data-theme] .a",
     ":is(.badge, .chip)[data-theme]",
     ':root:not(:not([data-theme="light"].compact))',
+    ":root:is(.panel [data-theme])",
   ])("accepts %j, which the rewrite moves whole or has no need to move", (selector) => {
     expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
   });
