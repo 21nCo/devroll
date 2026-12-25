@@ -30,10 +30,11 @@ export async function removeFile(path: string): Promise<void> {
 }
 
 /**
- * Atomically replaces `target`: writes a temporary file in `tmpDirectory` (same file system as `.iterbar/`),
- * flushes it, then renames it into place. Readers see the old or the new contents, never a partial file.
+ * Atomically replaces `target` on disk without syncing its parent directory yet: writes a temporary file in
+ * `tmpDirectory` (same file system as `.iterbar/`), flushes it, then renames it into place. Readers see the old or
+ * the new contents, never a partial file. Callers must sync `dirname(target)` before confirming the write.
  */
-export async function writeFileAtomic(tmpDirectory: string, target: string, data: string | Uint8Array): Promise<void> {
+export async function replaceFileAtomic(tmpDirectory: string, target: string, data: string | Uint8Array): Promise<void> {
   const temporary = temporaryPath(tmpDirectory, "write");
   await writeNewFile(temporary, data);
   try {
@@ -42,6 +43,15 @@ export async function writeFileAtomic(tmpDirectory: string, target: string, data
     await removeFile(temporary);
     throw error;
   }
+}
+
+/**
+ * Atomically replaces `target`: writes a temporary file in `tmpDirectory` (same file system as `.iterbar/`),
+ * flushes it, then renames it into place and syncs its parent directory. Readers see the old or the new contents,
+ * never a partial file.
+ */
+export async function writeFileAtomic(tmpDirectory: string, target: string, data: string | Uint8Array): Promise<void> {
+  await replaceFileAtomic(tmpDirectory, target, data);
   await syncDirectory(dirname(target));
 }
 

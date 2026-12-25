@@ -19,7 +19,6 @@ import {
   MAX_ATTACHMENT_BYTES,
   parseMessage,
   parseMessageJson,
-  pendingEventKeys,
   replySchema,
   SCHEMA_VERSION,
   type AttachmentRef,
@@ -43,7 +42,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, renameDirectory, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
+import { createFileAtomic, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -140,7 +139,8 @@ export interface FeedbackStore {
   /**
    * Marks events as received by `deliveredTo`, through the single write queue. Keeps each event's first `deliveredAt`
    * and records `deliveredTo` as the last agent to receive it. Skips events whose item or event does not exist.
-   * `options.announce` is called for each item whose delivery changed, as soon as it is written.
+   * `options.announce` is called once a change is visible (even if flushing it fails), or on retry if the first
+   * attempt could not announce it.
    */
   markDelivered(
     events: readonly EventRef[],
@@ -149,8 +149,9 @@ export interface FeedbackStore {
   ): Promise<MarkedEvent[]>;
   /**
    * Marks events as acknowledged, for all agents, through the single write queue. Keeps each event's first
-   * `acknowledgedAt`. Skips events whose item or event does not exist. `options.announce` is called for each item
-   * whose delivery changed, as soon as it is written.
+   * `acknowledgedAt`, persisting a legacy handled item's implied acknowledgement when confirmed. Skips events whose
+   * item or event does not exist. `options.announce` is called once a change is visible (even if flushing it fails),
+   * or on retry if the first attempt could not announce it.
    */
   acknowledge(events: readonly EventRef[], options?: DeliveryMarkOptions): Promise<MarkedEvent[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
@@ -183,6 +184,10 @@ function batchChanged(feedbackId: string, batchId: string): IterbarStoreError {
 /** The file's identity, `null` when it does not exist, or `undefined` when it can't be told. */
 async function statOrNull(path: string): Promise<BigIntStats | null | undefined> {
   return stat(path, { bigint: true }).catch((error: unknown) => (errnoCode(error) === "ENOENT" ? null : undefined));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
@@ -336,6 +341,10 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   /** Private folders of failed writes that Delete all removed but could not flush yet. */
   #unflushedStaging: string[] = [];
+  /** Items whose latest delivery rewrite is visible on disk, but whose directory sync has not succeeded yet. */
+  readonly #pendingDeliveryFlush = new Set<string>();
+  /** Items whose latest delivery rewrite is visible on disk, but has not been announced yet. */
+  readonly #pendingDeliveryAnnounce = new Set<string>();
   #closing: Promise<void> | undefined;
 
   constructor(paths: IterbarPaths, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
@@ -408,6 +417,7 @@ class FileFeedbackStore implements FeedbackStore {
 
   async #writeRecord(id: string, record: object): Promise<void> {
     await writeFileAtomic(this.paths.tmpDirectory, feedbackRecordPath(this.#root, id), `${JSON.stringify(record, null, 2)}\n`);
+    this.#pendingDeliveryFlush.delete(id);
   }
 
   /**
@@ -745,13 +755,10 @@ class FileFeedbackStore implements FeedbackStore {
         replies: [...(current.json.replies as unknown[]), reply],
         updatedAt: timestamp,
       };
-      // A legacy handled item has no delivery record yet: preserve its prior events as acknowledged before appending
-      // the new user reply, so only the new reply becomes pending.
-      if (
-        reply.author.kind === "user"
-        && current.feedback.delivery === undefined
-        && pendingEventKeys(current.feedback).length === 0
-      ) {
+      // Adding a user reply to an item without a delivery record stores its prior delivery state first, so a later
+      // status change (such as done) cannot implicitly acknowledge the new reply and a legacy handled item keeps its
+      // prior events acknowledged.
+      if (reply.author.kind === "user" && current.feedback.delivery === undefined) {
         changes.delivery = feedbackDelivery(current.feedback);
       }
       return this.#update(current, changes);
@@ -818,8 +825,8 @@ class FileFeedbackStore implements FeedbackStore {
       { schemaVersion: SCHEMA_VERSION, events, deliveredTo },
       "mark delivered request",
     );
-    return this.#markDelivery(request.events, (entry, now) => {
-      if (entry.deliveredAt !== undefined && entry.deliveredTo === request.deliveredTo) return null;
+    return this.#markDelivery(request.events, (entry, storedEntry, now) => {
+      if (storedEntry?.deliveredAt !== undefined && storedEntry.deliveredTo === request.deliveredTo) return null;
       return {
         ...entry,
         deliveredAt: entry.deliveredAt ?? now(),
@@ -835,10 +842,43 @@ class FileFeedbackStore implements FeedbackStore {
       { schemaVersion: SCHEMA_VERSION, events },
       "acknowledge request",
     );
-    return this.#markDelivery(request.events, (entry, now) => {
-      if (entry.acknowledgedAt !== undefined) return null;
-      return { ...entry, acknowledgedAt: now() };
+    return this.#markDelivery(request.events, (entry, storedEntry, now) => {
+      if (storedEntry?.acknowledgedAt !== undefined) return null;
+      return { ...entry, acknowledgedAt: entry.acknowledgedAt ?? now() };
     }, options);
+  }
+
+  /**
+   * Completes any pending directory sync and announcement for a visible delivery write on `feedbackId`.
+   * Like `create`, a visible change is announced even if the directory sync fails; if `announce` throws or is absent
+   * while the sync failed, it stays pending for the next retry. Only succeeds once the directory sync has succeeded.
+   */
+  async #finishDeliveryWrite(feedbackId: string, feedback: Feedback, options: DeliveryMarkOptions): Promise<void> {
+    let flushError: unknown = null;
+    let flushFailed = false;
+    if (this.#pendingDeliveryFlush.has(feedbackId)) {
+      try {
+        await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
+        this.#pendingDeliveryFlush.delete(feedbackId);
+      } catch (error) {
+        flushError = error;
+        flushFailed = true;
+      }
+    }
+    if (this.#pendingDeliveryAnnounce.has(feedbackId)) {
+      if (options.announce !== undefined) {
+        try {
+          options.announce(feedback);
+          this.#pendingDeliveryAnnounce.delete(feedbackId);
+        } catch (error) {
+          if (!flushFailed) throw error;
+          // Both failed: keep both pending and report the flush failure below.
+        }
+      } else if (!flushFailed) {
+        this.#pendingDeliveryAnnounce.delete(feedbackId);
+      }
+    }
+    if (flushFailed) throw flushError;
   }
 
   /**
@@ -847,7 +887,7 @@ class FileFeedbackStore implements FeedbackStore {
    */
   async #markDelivery(
     events: readonly EventRef[],
-    apply: (entry: EventDelivery, now: () => string) => EventDelivery | null,
+    apply: (entry: EventDelivery, storedEntry: EventDelivery | undefined, now: () => string) => EventDelivery | null,
     options: DeliveryMarkOptions,
   ): Promise<MarkedEvent[]> {
     const order: EventRef[] = [];
@@ -867,24 +907,53 @@ class FileFeedbackStore implements FeedbackStore {
       const stored = new Map<string, Record<string, EventDelivery>>();
       for (const [feedbackId, keys] of keysByFeedback) {
         const current = await this.#read(feedbackId);
-        if (!current) continue;
+        if (!current) {
+          this.#pendingDeliveryFlush.delete(feedbackId);
+          this.#pendingDeliveryAnnounce.delete(feedbackId);
+          continue;
+        }
         const delivery = feedbackDelivery(current.feedback);
+        const storedDelivery = current.feedback.delivery;
+        const rawDelivery = storedDelivery !== undefined && isRecord(current.json.delivery)
+          ? current.json.delivery
+          : undefined;
+        const nextDelivery: Record<string, unknown> = rawDelivery ? { ...rawDelivery } : { ...delivery };
         let timestamp: string | undefined;
         const now = () => (timestamp ??= formatTimestamp(this.#clock.tick()));
+        let matched = false;
         let changed = false;
         for (const key of keys) {
           if (!Object.hasOwn(delivery, key)) continue;
-          const next = apply(delivery[key]!, now);
+          matched = true;
+          const storedEntry = storedDelivery && Object.hasOwn(storedDelivery, key) ? storedDelivery[key] : undefined;
+          const next = apply(delivery[key]!, storedEntry, now);
           if (!next) continue;
+          const rawEntry = rawDelivery && Object.hasOwn(rawDelivery, key) && isRecord(rawDelivery[key])
+            ? rawDelivery[key]
+            : undefined;
+          nextDelivery[key] = rawEntry ? { ...rawEntry, ...next } : next;
           delivery[key] = next;
           changed = true;
         }
         if (changed) {
           const updatedAt = timestamp ?? formatTimestamp(this.#clock.tick());
-          const feedback = await this.#update(current, { delivery, updatedAt });
+          const json = { ...current.json, delivery: nextDelivery, updatedAt };
+          const feedback = parseMessage(feedbackSchema, json, "feedback");
+          await replaceFileAtomic(
+            this.paths.tmpDirectory,
+            feedbackRecordPath(this.#root, feedbackId),
+            `${JSON.stringify(json, null, 2)}\n`,
+          );
+          // Once renamed into place, the updated record is visible to readers: track both durability and announcement
+          // so a failed directory sync or failed announcement is completed on retry instead of skipped as a no-op.
+          this.#pendingDeliveryFlush.add(feedbackId);
+          this.#pendingDeliveryAnnounce.add(feedbackId);
+          await this.#finishDeliveryWrite(feedbackId, feedback, options);
           stored.set(feedbackId, feedbackDelivery(feedback));
-          options.announce?.(feedback);
         } else {
+          if (matched && (this.#pendingDeliveryFlush.has(feedbackId) || this.#pendingDeliveryAnnounce.has(feedbackId))) {
+            await this.#finishDeliveryWrite(feedbackId, current.feedback, options);
+          }
           stored.set(feedbackId, delivery);
         }
       }
@@ -970,6 +1039,8 @@ class FileFeedbackStore implements FeedbackStore {
       // The delete is made durable before it is reported: if the sync fails, the removal could still be lost to a
       // crash, so the delete fails (the record may or may not be back after a restart; a listing shows which).
       await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
+      this.#pendingDeliveryFlush.delete(feedbackId);
+      this.#pendingDeliveryAnnounce.delete(feedbackId);
       // The record is gone for good: what follows is cleanup. If it fails, the next open sweeps the directory, which no
       // longer has a record.
       try {

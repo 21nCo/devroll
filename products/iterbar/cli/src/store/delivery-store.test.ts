@@ -1,3 +1,4 @@
+import * as fs from "node:fs/promises";
 import { readFile, writeFile } from "node:fs/promises";
 import {
   acknowledgeResponseSchema,
@@ -16,12 +17,28 @@ import {
   type Feedback,
 } from "@iterbar/core";
 import { feedbackRecordPath } from "@iterbar/core/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startDaemon, type RunningDaemon } from "../daemon/daemon.js";
 import { acceptedEvents } from "../daemon/test-support/announcement.js";
 import { bearer, json, multipart, send, type EventClient } from "../daemon/test-support/client.js";
 import { openFeedbackStore, type FeedbackStore, type OpenFeedbackStoreOptions } from "./store.js";
 import { chooseVariantDraft, commentDraft, temporaryProject } from "./test-support/helpers.js";
+
+const disk = vi.hoisted(() => ({ failFlushOf: null as RegExp | null }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return {
+    ...actual,
+    open: (async (path: string, flags?: string | number, mode?: number) => {
+      if (disk.failFlushOf !== null && flags === "r" && disk.failFlushOf.test(String(path))) {
+        disk.failFlushOf = null;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      return actual.open(path, flags, mode);
+    }) as typeof actual.open,
+  };
+});
 
 const START = Date.parse("2026-11-05T10:00:00.000Z");
 const plainDraft = { ...commentDraft, evidenceWindow: null };
@@ -42,6 +59,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  disk.failFlushOf = null;
   for (const client of eventClients.splice(0)) client.close();
   await Promise.all(daemons.splice(0).map((daemon) => daemon.close()));
   await Promise.all(stores.splice(0).map((store) => store.close()));
@@ -234,7 +252,7 @@ describe("store delivery and acknowledgement marks", () => {
     expect(await store.acknowledge([{ feedbackId: "fb_missing", key: "feedback:fb_missing" }])).toEqual([]);
   });
 
-  it("preserves legacy handled items on user reply and delivery marks, and keeps unknown extension fields", async () => {
+  it("persists a legacy handled item's implied acknowledgement so reopening cannot undo it", async () => {
     let store = await openStore();
     const item = await store.create(plainDraft);
     setClock("2026-11-05T10:01:00.000Z");
@@ -249,38 +267,248 @@ describe("store delivery and acknowledgement marks", () => {
     const firstKey = feedbackEventKey(item.id);
     expect(pendingEventKeys(await store.get(item.id))).toEqual([]);
 
-    // Acknowledging an already-handled legacy item changes nothing and leaves the foreign field untouched.
+    // Confirming a legacy handled item persists its implied acknowledgement timestamp and announces the update.
+    setClock("2026-11-05T10:02:00.000Z");
     const announced: Feedback[] = [];
-    const ackNoop = await store.acknowledge([{ feedbackId: item.id, key: firstKey }], {
+    const acked = await store.acknowledge([{ feedbackId: item.id, key: firstKey }], {
       announce: (feedback) => announced.push(feedback),
     });
-    expect(ackNoop).toEqual([{ feedbackId: item.id, key: firstKey, delivery: { acknowledgedAt: done.updatedAt } }]);
-    expect(announced).toEqual([]);
-    expect((JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>).delivery).toBe("legacy-foreign-value");
-
-    // A new user reply on the legacy done item preserves the prior acknowledgement and makes only the new reply pending.
-    setClock("2026-11-05T10:02:00.000Z");
-    const replied = await store.reply(item.id, { author: userAuthor, text: "Please also check mobile." });
-    const replyKey = replyEventKey(replied.replies[0]!.id);
-    expect(pendingEventKeys(replied)).toEqual([replyKey]);
-    expect(feedbackDelivery(replied)).toEqual({
-      [firstKey]: { acknowledgedAt: done.updatedAt },
-      [replyKey]: {},
-    });
-
-    // Marking the item delivered preserves both its earlier acknowledgement and unknown extension fields.
-    setClock("2026-11-05T10:03:00.000Z");
-    await store.markDelivered(
-      [{ feedbackId: item.id, key: firstKey }, { feedbackId: item.id, key: replyKey }],
-      "agent-a",
-    );
+    expect(acked).toEqual([{ feedbackId: item.id, key: firstKey, delivery: { acknowledgedAt: done.updatedAt } }]);
+    expect(announced).toHaveLength(1);
     const onDisk = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
     expect(onDisk.labels).toEqual(["triage"]);
-    expect(feedbackDelivery(await store.get(item.id))).toEqual({
-      [firstKey]: { acknowledgedAt: done.updatedAt, deliveredAt: "2026-11-05T10:03:00.000Z", deliveredTo: "agent-a" },
-      [replyKey]: { deliveredAt: "2026-11-05T10:03:00.000Z", deliveredTo: "agent-a" },
+    expect(onDisk.delivery).toEqual({ [firstKey]: { acknowledgedAt: done.updatedAt } });
+
+    // A second acknowledgement is now a no-op with no second announcement.
+    setClock("2026-11-05T10:03:00.000Z");
+    const ackAgain = await store.acknowledge([{ feedbackId: item.id, key: firstKey }], {
+      announce: (feedback) => announced.push(feedback),
     });
-    expect(pendingEventKeys(await store.get(item.id))).toEqual([replyKey]);
+    expect(ackAgain).toEqual(acked);
+    expect(announced).toHaveLength(1);
+
+    // Reopening the thread keeps the confirmed acknowledgement and does not make the event pending again.
+    setClock("2026-11-05T10:04:00.000Z");
+    const reopened = await store.setStatus(item.id, "open");
+    expect(pendingEventKeys(reopened)).toEqual([]);
+    expect(feedbackDelivery(reopened)).toEqual({ [firstKey]: { acknowledgedAt: done.updatedAt } });
+  });
+
+  it("persists prior delivery state on user replies for both legacy handled and open items", async () => {
+    const store = await openStore();
+
+    // Legacy done item with no delivery record: a user reply preserves the prior acknowledgement and makes only the reply pending.
+    const legacyDone = await store.create(plainDraft);
+    setClock("2026-11-05T10:01:00.000Z");
+    const done = await store.setStatus(legacyDone.id, "done");
+    const doneKey = feedbackEventKey(legacyDone.id);
+    setClock("2026-11-05T10:02:00.000Z");
+    const doneReplied = await store.reply(legacyDone.id, { author: userAuthor, text: "Please also check mobile." });
+    const doneReplyKey = replyEventKey(doneReplied.replies[0]!.id);
+    expect(pendingEventKeys(doneReplied)).toEqual([doneReplyKey]);
+    expect(feedbackDelivery(doneReplied)).toEqual({
+      [doneKey]: { acknowledgedAt: done.updatedAt },
+      [doneReplyKey]: {},
+    });
+
+    // Open item with no delivery record: a user reply persists the prior delivery state so marking the item done
+    // before the agent sees the reply does not implicitly acknowledge the unseen reply.
+    setClock("2026-11-05T10:03:00.000Z");
+    const openItem = await store.create(plainDraft);
+    const openKey = feedbackEventKey(openItem.id);
+    setClock("2026-11-05T10:04:00.000Z");
+    const openReplied = await store.reply(openItem.id, { author: userAuthor, text: "Also check dark mode." });
+    const openReplyKey = replyEventKey(openReplied.replies[0]!.id);
+    expect(openReplied.delivery).toEqual({ [openKey]: {} });
+
+    setClock("2026-11-05T10:05:00.000Z");
+    const closedWithoutSeeingReply = await store.setStatus(openItem.id, "done");
+    expect(pendingEventKeys(closedWithoutSeeingReply)).toEqual([openKey, openReplyKey]);
+
+    setClock("2026-11-05T10:06:00.000Z");
+    await store.acknowledge([{ feedbackId: openItem.id, key: openKey }]);
+    expect(pendingEventKeys(await store.get(openItem.id))).toEqual([openReplyKey]);
+  });
+
+  it("keeps unknown fields inside delivery entries and unrelated well-formed entries when marking delivery", async () => {
+    let store = await openStore();
+    const item = await store.create(plainDraft);
+    const withAgentReply = await store.reply(item.id, { author: agentAuthor, text: "Checking" });
+    const withUserReply = await store.reply(item.id, { author: userAuthor, text: "One more note" });
+    const firstKey = feedbackEventKey(item.id);
+    const agentReplyKey = replyEventKey(withAgentReply.replies[0]!.id);
+    const userReplyKey = replyEventKey(withUserReply.replies[1]!.id);
+
+    setClock("2026-11-05T10:01:00.000Z");
+    await store.markDelivered([{ feedbackId: item.id, key: firstKey }], "agent-a");
+
+    const recordPath = feedbackRecordPath(root, item.id);
+    const raw = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
+    raw.labels = ["triage"];
+    raw.delivery = {
+      [firstKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        seenCount: 2,
+        meta: { origin: "future-v1" },
+      },
+      [userReplyKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        extra: "keep-on-untouched-entry",
+      },
+      [agentReplyKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        note: "non-event-entry",
+      },
+    };
+    await writeFile(recordPath, JSON.stringify(raw));
+
+    store = await reopenStore(store);
+    setClock("2026-11-05T10:02:00.000Z");
+    const acked = await store.acknowledge([{ feedbackId: item.id, key: firstKey }]);
+    expect(acked).toEqual([
+      {
+        feedbackId: item.id,
+        key: firstKey,
+        delivery: {
+          deliveredAt: "2026-11-05T10:01:00.000Z",
+          deliveredTo: "agent-a",
+          acknowledgedAt: "2026-11-05T10:02:00.000Z",
+        },
+      },
+    ]);
+
+    const onDisk = JSON.parse(await readFile(recordPath, "utf8")) as {
+      labels?: unknown;
+      delivery?: Record<string, Record<string, unknown>>;
+    };
+    expect(onDisk.labels).toEqual(["triage"]);
+    expect(onDisk.delivery).toEqual({
+      [firstKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        acknowledgedAt: "2026-11-05T10:02:00.000Z",
+        seenCount: 2,
+        meta: { origin: "future-v1" },
+      },
+      [userReplyKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        extra: "keep-on-untouched-entry",
+      },
+      [agentReplyKey]: {
+        deliveredAt: "2026-11-05T10:01:00.000Z",
+        deliveredTo: "agent-a",
+        note: "non-event-entry",
+      },
+    });
+  });
+
+  it("finishes pending directory sync and announcement on retry after a failed flush without losing the original timestamp", async () => {
+    const store = await openStore();
+    const item = await store.create(plainDraft);
+    const key = feedbackEventKey(item.id);
+    const itemDirPattern = new RegExp(`[/\\\\]feedback[/\\\\]${item.id}$`);
+
+    // Case 1: rename succeeds, directory sync fails, announcement runs once the change is visible; retry must finish
+    // the directory sync before confirming and keeps the original timestamp without a duplicate announcement.
+    const announced: Feedback[] = [];
+    setClock("2026-11-05T10:01:00.000Z");
+    disk.failFlushOf = itemDirPattern;
+    await expect(
+      store.markDelivered([{ feedbackId: item.id, key }], "agent-a", {
+        announce: (feedback) => announced.push(feedback),
+      }),
+    ).rejects.toMatchObject({ code: "EIO" });
+    expect(disk.failFlushOf).toBeNull();
+    expect(announced).toHaveLength(1);
+    expect(announced[0]?.delivery?.[key]).toEqual({ deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a" });
+
+    // A retry while directory sync still fails must fail again rather than confirm an unflushed mark.
+    setClock("2026-11-05T10:02:00.000Z");
+    disk.failFlushOf = itemDirPattern;
+    await expect(
+      store.markDelivered([{ feedbackId: item.id, key }], "agent-a", {
+        announce: (feedback) => announced.push(feedback),
+      }),
+    ).rejects.toMatchObject({ code: "EIO" });
+    expect(disk.failFlushOf).toBeNull();
+    expect(announced).toHaveLength(1);
+
+    // Once directory sync succeeds, the retry confirms with the original timestamp and does not double-announce.
+    setClock("2026-11-05T10:03:00.000Z");
+    const confirmed = await store.markDelivered([{ feedbackId: item.id, key }], "agent-a", {
+      announce: (feedback) => announced.push(feedback),
+    });
+    expect(confirmed).toEqual([
+      { feedbackId: item.id, key, delivery: { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a" } },
+    ]);
+    expect(announced).toHaveLength(1);
+
+    // Case 2: first attempt fails directory sync without announcing (no announce callback); retry completes sync and
+    // announces the visible change with the original acknowledgement timestamp.
+    setClock("2026-11-05T10:04:00.000Z");
+    disk.failFlushOf = itemDirPattern;
+    await expect(store.acknowledge([{ feedbackId: item.id, key }])).rejects.toMatchObject({ code: "EIO" });
+    expect(disk.failFlushOf).toBeNull();
+
+    setClock("2026-11-05T10:05:00.000Z");
+    const ackAnnounced: Feedback[] = [];
+    const ackConfirmed = await store.acknowledge([{ feedbackId: item.id, key }], {
+      announce: (feedback) => ackAnnounced.push(feedback),
+    });
+    expect(ackConfirmed).toEqual([
+      {
+        feedbackId: item.id,
+        key,
+        delivery: {
+          deliveredAt: "2026-11-05T10:01:00.000Z",
+          deliveredTo: "agent-a",
+          acknowledgedAt: "2026-11-05T10:04:00.000Z",
+        },
+      },
+    ]);
+    expect(ackAnnounced).toHaveLength(1);
+    expect(ackAnnounced[0]?.delivery?.[key]?.acknowledgedAt).toBe("2026-11-05T10:04:00.000Z");
+
+    // A further retry after both sync and announcement completed is a no-op.
+    setClock("2026-11-05T10:06:00.000Z");
+    expect(
+      await store.acknowledge([{ feedbackId: item.id, key }], {
+        announce: (feedback) => ackAnnounced.push(feedback),
+      }),
+    ).toEqual(ackConfirmed);
+    expect(ackAnnounced).toHaveLength(1);
+
+    // Case 3: if announce throws after the write is visible, a retry announces it without losing the original timestamp.
+    const secondItem = await store.create(plainDraft);
+    const secondKey = feedbackEventKey(secondItem.id);
+    let failAnnounce = true;
+    const secondAnnounced: Feedback[] = [];
+    const announceSecond = (feedback: Feedback) => {
+      if (failAnnounce) throw new Error("test announcement failure");
+      secondAnnounced.push(feedback);
+    };
+    setClock("2026-11-05T10:07:00.000Z");
+    await expect(
+      store.markDelivered([{ feedbackId: secondItem.id, key: secondKey }], "agent-a", { announce: announceSecond }),
+    ).rejects.toThrow("test announcement failure");
+
+    failAnnounce = false;
+    setClock("2026-11-05T10:08:00.000Z");
+    const secondConfirmed = await store.markDelivered([{ feedbackId: secondItem.id, key: secondKey }], "agent-a", {
+      announce: announceSecond,
+    });
+    expect(secondConfirmed).toEqual([
+      {
+        feedbackId: secondItem.id,
+        key: secondKey,
+        delivery: { deliveredAt: "2026-11-05T10:07:00.000Z", deliveredTo: "agent-a" },
+      },
+    ]);
+    expect(secondAnnounced).toHaveLength(1);
   });
 
   it("serializes concurrent acknowledgements and delivery marks through the single write queue", async () => {
@@ -585,5 +813,54 @@ describe("daemon delivery routes", () => {
     );
     expect(stored.delivery).toBeUndefined();
     expect(pendingEventKeys(stored)).toEqual([key]);
+  });
+
+  it("refuses HTTP 200 on retried delivery mark until the pending directory sync succeeds", async () => {
+    const errors: unknown[] = [];
+    const daemon = await startDaemon({
+      projectRoot: root,
+      now: () => clockMs,
+      onError: (error) => errors.push(error),
+    });
+    daemons.push(daemon);
+
+    const item = await createOverHttp(daemon);
+    const key = feedbackEventKey(item.id);
+    const stream = await openEvents(daemon);
+    const itemDirPattern = new RegExp(`[/\\\\]feedback[/\\\\]${item.id}$`);
+    const payload = {
+      schemaVersion: SCHEMA_VERSION,
+      events: [{ feedbackId: item.id, key }],
+      deliveredTo: "agent-a",
+    };
+
+    // First attempt: rename makes the mark visible and announces feedback.updated, but sync fails -> HTTP 500.
+    setClock("2026-11-05T10:01:00.000Z");
+    disk.failFlushOf = itemDirPattern;
+    const first = await postDelivery(daemon, "markDelivered", payload);
+    expect(first.status).toBe(500);
+    expect(disk.failFlushOf).toBeNull();
+    expect(await stream.next()).toMatchObject({
+      type: "feedback.updated",
+      feedback: { id: item.id, delivery: { [key]: { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a" } } },
+    });
+
+    // Retry while sync still fails -> still HTTP 500, never confirming an unflushed mark.
+    setClock("2026-11-05T10:02:00.000Z");
+    disk.failFlushOf = itemDirPattern;
+    const second = await postDelivery(daemon, "markDelivered", payload);
+    expect(second.status).toBe(500);
+    expect(disk.failFlushOf).toBeNull();
+
+    // Retry once sync succeeds -> HTTP 200 with original timestamp and no duplicate feedback.updated.
+    setClock("2026-11-05T10:03:00.000Z");
+    const third = await postDelivery(daemon, "markDelivered", payload);
+    expect(third.status).toBe(200);
+    const confirmed = parseMessage(markDeliveredResponseSchema, await third.json(), "confirmed delivery");
+    expect(confirmed.events).toEqual([
+      { feedbackId: item.id, key, delivery: { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a" } },
+    ]);
+    await expect(stream.next(250)).rejects.toThrow("No daemon event arrived");
+    expect(errors).toHaveLength(2);
   });
 });
