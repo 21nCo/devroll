@@ -39,6 +39,7 @@ import { describeTarget, labelElement, labelTarget, readActiveVariants, type Tar
 import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
+import { UpdateNotice } from "./update-notice.js";
 
 /** The first pause before a batch size the daemon could not record is tried again; it doubles up to the maximum. */
 const SIZE_RETRY_MS = 5_000;
@@ -469,6 +470,17 @@ export class IterbarBarElement extends ElementBase {
       if (this.#composer.open) this.#queuePlaceComposer();
     },
   });
+  /** An agent's "Update coming" notice, after the toolbar's tools and before the chip of a held reload. */
+  readonly #updateNotice = new UpdateNotice((text) => {
+    if (text === null) this.#updateNotice.element.remove();
+    else {
+      if (this.#reloadHold.waiting) this.#reloadHold.chip.before(this.#updateNotice.element);
+      else this.#logo.parentElement!.append(this.#updateNotice.element);
+      this.#announce(text);
+    }
+    this.#layout();
+    if (this.#composer.open) this.#queuePlaceComposer();
+  });
   #daemonUrl: string | null = null;
   #token: string | null = null;
   #connection: DaemonConnection | null = null;
@@ -588,8 +600,8 @@ export class IterbarBarElement extends ElementBase {
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
       // Two groups: the icon-only tools next to the logo, then the labelled sheets and popover, whose counts and the
-      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only the
-      // chip of a held reload follows, once there is one (see #reloadHold).
+      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only an agent's
+      // notice and the chip of a held reload follow, once there is one (see #updateNotice and #reloadHold).
       this.#logo, this.#comment, this.#settingsButton, this.#helpButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
       this.#inboxButton, this.#variantsButton, this.#devButton);
@@ -961,6 +973,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dev.detach();
     this.#connection?.stop();
     this.#connection = null;
+    this.#updateNotice.update(null);
     this.#agentRuns.disconnected();
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
@@ -2237,6 +2250,7 @@ export class IterbarBarElement extends ElementBase {
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
       this.#threads.clear();
+      this.#updateNotice.update(null);
       // The page list came from the old daemon (or none): drop it, and any answer still on its way.
       this.#slots.resetPages();
     }
@@ -2273,6 +2287,9 @@ export class IterbarBarElement extends ElementBase {
       },
       onSlotsReported: () => {
         if (this.#connection === connection && this.#state.panel === "variants") void this.#slots.refreshPages();
+      },
+      onAnnouncement: (announcement) => {
+        if (this.#connection === connection) this.#updateNotice.update(announcement);
       },
       onControlRequest: (request) => {
         if (this.#connection === connection) void this.#agentRuns.handle(request);
@@ -2432,8 +2449,8 @@ export class IterbarBarElement extends ElementBase {
     const matched = !this.#panel.hidden && this.#panel.dataset.mode === "popover";
     this.#dock.style.minWidth = matched ? `${Math.min(VARIANTS_MIN_WIDTH_PX, viewport.width - 2 * BAR_MARGIN_PX)}px` : "";
     this.#dock.toggleAttribute("data-matched", matched);
-    // Collapsed, the toolbar is its logo alone, or the logo and the chip of a held reload.
-    const wide = this.#dock.hasAttribute("data-awake") || this.#reloadHold.waiting;
+    // Collapsed, the toolbar is its logo alone, or the logo with an agent's notice or the chip of a held reload.
+    const wide = this.#dock.hasAttribute("data-awake") || this.#reloadHold.waiting || this.#updateNotice.showing;
     if (wide) {
       this.#dock.style.maxWidth = "";
       this.#dock.removeAttribute("data-narrow");

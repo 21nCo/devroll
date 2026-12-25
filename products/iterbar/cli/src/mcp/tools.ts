@@ -128,8 +128,9 @@ export const ANNOUNCE_RULE =
   "dev server, a migration, a large edit), call announce_update with a short note and, when you can estimate it, " +
   "etaSeconds. Announce instead of replying: never post a reply in a feedback thread only to say that the preview is " +
   "about to change; a reply says what you did or asks a question. Once the preview is ready again, call " +
-  "announce_update with clear: true. The bar does not show announcements yet, so do not count on the user having seen " +
-  "one. An announcement is not feedback: it creates no thread, changes no status and never ends a wait_for_feedback.";
+  "announce_update with clear: true. The bar shows the note until then, until it expires or until the page loads " +
+  "again; the user may not be looking, so do not count on the user having seen one. An announcement is not feedback: " +
+  "it creates no thread, changes no status and never ends a wait_for_feedback.";
 
 const cursorInput = z.string().max(1_000_000).optional();
 

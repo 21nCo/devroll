@@ -187,7 +187,7 @@ export const BAR_CSS = String.raw`
 }
 /* Collapsed: only the logo. Expanded (or while a panel, the composer or comment mode needs it): everything. Hovering
    never expands it; clicking the logo does. */
-.dock:not([data-awake]) .toolbar > :not(.logo, .update-chip) { display: none; }
+.dock:not([data-awake]) .toolbar > :not(.logo, .update-chip, .update-notice) { display: none; }
 
 /* The Iterbar logo: the collapsed toolbar, the expanded toolbar's first control, and the handle that moves it. */
 .logo {
@@ -232,6 +232,12 @@ export const BAR_CSS = String.raw`
 
 /* A held reload, at the toolbar's far end; collapsed, next to the logo. */
 .update-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; margin: 0 2px; padding: 0 12px 0 9px; border-radius: 999px; font-weight: 500; white-space: nowrap; }
+
+/* An agent's "Update coming" notice, in the same place. A long note wraps instead of being cut off; the controls then
+   stay in line along the bottom (the cross axis starts there, see .toolbar), so the logo does not move. */
+.update-notice { min-width: 0; max-width: 440px; min-height: 30px; margin: 0 2px; padding: 5px 12px; border-radius: 15px; background: var(--ib-accent-soft); color: var(--ib-fg); overflow-wrap: anywhere; }
+.toolbar:has(> .update-notice) { align-items: flex-start; }
+.toolbar:has(> .update-notice) > .divider { margin-block: 6px; }
 
 /* Between the icon-only tools and the labelled ones. */
 .divider { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--ib-border); }

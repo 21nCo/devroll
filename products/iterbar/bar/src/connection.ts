@@ -1,4 +1,5 @@
 import {
+  announcementResponseSchema,
   bearerAuthorization,
   controlsRequestSchema,
   DAEMON_HOST,
@@ -19,6 +20,7 @@ import {
   slotReportSchema,
   tokenSchema,
   webSocketProtocols,
+  type Announcement,
   type ControlsRequest,
   type DaemonEndpointName,
   type Feedback,
@@ -105,6 +107,8 @@ export interface ConnectionCallbacks {
   onDeleted?(feedbackId: string): void;
   /** A page (this one or another) reported its slots to the daemon. */
   onSlotsReported?(report: SlotReport): void;
+  /** The current update announcement (read on each connection, then as it changes), or `null` when there is none. */
+  onAnnouncement?(announcement: Announcement | null): void;
   /** The daemon relays an agent's request for this page's dev controls; answer it with {@link DaemonConnection.sendPageMessage}. */
   onControlRequest?(request: ControlsRequest): void;
   /**
@@ -186,6 +190,8 @@ export class DaemonConnection {
   #reportGeneration = 0;
   /** Ids of current events since the in-flight listing was requested; `null` when no listing is in flight. */
   #touched: Set<string> | null = null;
+  /** Counts the socket's update announcements, so an answer to an earlier read never replaces a newer one. */
+  #announcementEvents = 0;
   /** A listing was asked for while one was in flight; it runs once that one ends. */
   #listAgain = false;
 
@@ -462,6 +468,7 @@ export class DaemonConnection {
       this.#connected = true;
       this.#callbacks.onStatus({ kind: "connected" });
       void this.#list(socket);
+      void this.#readAnnouncement(socket);
       this.#flushReport();
     });
     socket.addEventListener("message", (event) => {
@@ -492,6 +499,9 @@ export class DaemonConnection {
         this.#callbacks.onDeleted?.(parsed.data.feedbackId);
       } else if (parsed.data.type === "slots.reported") {
         this.#callbacks.onSlotsReported?.(parsed.data.report);
+      } else {
+        this.#announcementEvents += 1;
+        this.#callbacks.onAnnouncement?.(parsed.data.announcement);
       }
     });
     socket.addEventListener("close", () => {
@@ -504,6 +514,18 @@ export class DaemonConnection {
       // A refused upgrade looks like any other failure to a page, so ask over HTTP why.
       else void this.#diagnose();
     });
+  }
+
+  /**
+   * Reads the announcement made before the socket opened. A failure is left alone: the listing beside it finds a lost
+   * daemon or a wrong token, and a daemon from before announcements has none.
+   */
+  async #readAnnouncement(socket: WebSocket): Promise<void> {
+    const events = this.#announcementEvents;
+    const body = await this.#request("getAnnouncement").catch(() => null);
+    const parsed = safeParseMessage(announcementResponseSchema, body, "announcement");
+    if (!parsed.success || this.#socket !== socket || this.#announcementEvents !== events) return;
+    this.#callbacks.onAnnouncement?.(parsed.data.announcement);
   }
 
   /**

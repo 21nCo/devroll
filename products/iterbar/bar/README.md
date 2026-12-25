@@ -126,6 +126,12 @@ rather than `event.target` (the bar itself).
   until it is clicked, which reloads the page once; until then further full
   reloads are held too, also once the comment is finished. Holding is best effort: a reload that had already begun
   still happens. Hot updates that need no reload are not held.
+- **Update coming**: when a coding agent announces a preview update with the
+  `announce_update` MCP tool, the toolbar shows **Update coming:** and the
+  agent's note, also while it is collapsed, and announces it to screen
+  readers. A bar that connects later shows the current announcement too. The
+  notice goes away when the agent clears it, when it expires, and when the page
+  loads again in that tab. The note is shown as plain text.
 - **Draft tray**: comments picked and written but kept in the browser until
   **Send all** posts them, in order, as one batch. Drafts survive a page
   reload: they are kept in `localStorage`, per project and page origin, and
