@@ -43,6 +43,19 @@ function open(itemId?: string, anchor?: string, review = stored(request)) {
   return client;
 }
 
+/** Decides the open retry decision, leaves it for a report card, and checks that Back returns to it. */
+async function decideLeaveAndReturn() {
+  const title = "Retry the nightly build once when it stops early";
+  await screen.findByRole("heading", { name: title });
+  await fireEvent.click(detail().getByRole("button", { name: /^Retry once/ }));
+  await waitFor(() => expect(detail().getByTestId("outcome").textContent).toMatch(/^Decided:/));
+  await fireEvent.click(within(screen.getByRole("region", { name: "Report cards" })).getByRole("button", { name: /^Weekly pulse/ }));
+  await screen.findByRole("heading", { name: "Weekly pulse" });
+  history.back();
+  await screen.findByRole("heading", { name: title });
+  expect(location.pathname).toBe(path("retry-nightly"));
+}
+
 afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");
@@ -69,32 +82,16 @@ describe("review item URLs", () => {
 describe("linked reports", () => {
   it("returns to the item that was selected on the base review page even after it was decided", async () => {
     open();
-    const title = "Retry the nightly build once when it stops early";
     await screen.findByRole("heading", { name: "Weekly pulse" });
     await fireEvent.click(within(screen.getByRole("region", { name: "Needs your decision" })).getByRole("button", { name: /^Retry the nightly build/ }));
-    await screen.findByRole("heading", { name: title });
-    await fireEvent.click(detail().getByRole("button", { name: /^Retry once/ }));
-    await waitFor(() => expect(detail().getByTestId("outcome").textContent).toMatch(/^Decided:/));
-    await fireEvent.click(within(screen.getByRole("region", { name: "Report cards" })).getByRole("button", { name: /^Weekly pulse/ }));
-    await screen.findByRole("heading", { name: "Weekly pulse" });
-    history.back();
-    await screen.findByRole("heading", { name: title });
-    expect(location.pathname).toBe(path("retry-nightly"));
+    await decideLeaveAndReturn();
   });
 
   it("returns to the decision a review without a bundle opened on, even after it was decided", async () => {
     const withoutBundle = { ...request };
     delete withoutBundle.bundle;
     open(undefined, undefined, stored(withoutBundle));
-    const title = "Retry the nightly build once when it stops early";
-    await screen.findByRole("heading", { name: title });
-    await fireEvent.click(detail().getByRole("button", { name: /^Retry once/ }));
-    await waitFor(() => expect(detail().getByTestId("outcome").textContent).toMatch(/^Decided:/));
-    await fireEvent.click(within(screen.getByRole("region", { name: "Report cards" })).getByRole("button", { name: /^Weekly pulse/ }));
-    await screen.findByRole("heading", { name: "Weekly pulse" });
-    history.back();
-    await screen.findByRole("heading", { name: title });
-    expect(location.pathname).toBe(path("retry-nightly"));
+    await decideLeaveAndReturn();
   });
 
   it("returns to the main report a bundle opened on", async () => {
