@@ -92,6 +92,15 @@ describe("an item with a delivery record", () => {
     expect(feedbackDelivery(feedback)).toEqual(delivery);
   });
 
+  it("keeps a reply-only record, clearing only that reply while the item stays pending", () => {
+    const delivery = { "reply:rp_0002": { acknowledgedAt: later } };
+    const feedback = read({ ...stored, delivery });
+    expect(feedback).toEqual({ ...stored, delivery });
+    expect(read(feedback)).toEqual(feedback);
+    expect(feedbackDelivery(feedback)).toEqual({ "feedback:fb_0001": {}, "reply:rp_0002": { acknowledgedAt: later } });
+    expect(pendingEventKeys(feedback)).toEqual(["feedback:fb_0001"]);
+  });
+
   it("keeps an event pending until it is acknowledged, delivered or not", () => {
     expect(pendingEventKeys(read({ ...stored, status: "done", delivery: { "feedback:fb_0001": {} } }))).toEqual(allKeys);
     expect(pendingEventKeys(read({
@@ -124,6 +133,8 @@ describe("an item with a delivery record", () => {
     ["an empty agent name", { "feedback:fb_0001": { deliveredAt: createdAt, deliveredTo: "" } }],
     ["a malformed entry of a reply", { "feedback:fb_0001": {}, "reply:rp_0002": "sent" }],
     ["an own entry that is no delivery", { "feedback:fb_0001": "sent" }],
+    ["a reply-only entry that is no delivery", { "reply:rp_0002": "sent" }],
+    ["a reply-only record with a malformed entry", { "reply:rp_0002": { acknowledgedAt: later }, "status:fb_0001": {} }],
   ])("refuses %s", (_, delivery) => {
     expect(safeParseMessage(feedbackSchema, { ...stored, delivery }).success).toBe(false);
   });

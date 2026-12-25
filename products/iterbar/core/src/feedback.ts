@@ -270,20 +270,25 @@ const recordFields = {
   /**
    * What happened to each event of the thread, by {@link eventKeySchema event key}. Absent on an item no delivery was
    * recorded for yet, as in stores that predate it; read it through {@link feedbackDelivery}, which covers both.
-   * Accepts any value here; {@link checkDelivery} validates it, as that takes the item's id.
+   * Accepts any value here; {@link checkDelivery} validates it, as that takes the item's events.
    */
   delivery: z.custom<Record<string, EventDelivery>>().optional(),
 };
 
 /**
- * Validates the `delivery` of a parsed record. A delivery record always lists the item's own event
- * (`feedback:<id>`, see {@link feedbackDelivery}), and one with a malformed entry is refused. Older versions kept
- * record fields they did not know, so any value without that key is unrelated: it is dropped, and the record reads as
- * one without a delivery record. `feedback` is the parser's own copy, never the input.
+ * Validates the `delivery` of a parsed record. A delivery record holds at least one event key of this item (see
+ * {@link feedbackEvents}), and one with a malformed entry is refused. Older versions kept record fields they did not
+ * know, so any value with none of this item's event keys is unrelated: it is dropped, and the record reads as one
+ * without a delivery record. `feedback` is the parser's own copy, never the input.
  */
-function checkDelivery(feedback: { id: string; delivery?: unknown }, context: z.RefinementCtx): void {
-  const { delivery } = feedback;
-  if (typeof delivery !== "object" || delivery === null || !Object.hasOwn(delivery, feedbackEventKey(feedback.id))) {
+function checkDelivery(feedback: Feedback, context: z.RefinementCtx): void {
+  const delivery: unknown = feedback.delivery;
+  if (
+    typeof delivery !== "object"
+    || delivery === null
+    || Array.isArray(delivery)
+    || !feedbackEvents(feedback).some(({ key }) => Object.hasOwn(delivery, key))
+  ) {
     delete feedback.delivery;
     return;
   }
@@ -383,7 +388,7 @@ const HANDLED_STATUSES: ReadonlySet<FeedbackStatus> = new Set(["done", "resolved
  *
  * A writer that adds the first `delivery` record to an item, or a user reply to an item without one, must store this
  * whole result as it was before the change; otherwise events the status counted as acknowledged would turn pending, or
- * the new reply would count as acknowledged. A stored record without the item's own key reads as absent.
+ * the new reply would count as acknowledged. A stored record with none of the item's event keys reads as absent.
  */
 export function feedbackDelivery(feedback: Feedback): Record<string, EventDelivery> {
   const { delivery } = feedback;
