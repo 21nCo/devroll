@@ -113,7 +113,7 @@ export function toBlocks(markdown, { excluded = () => false } = {}) {
       continue;
     }
     if (isHeading(line)) {
-      const hash = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      const hash = line.match(/^(#+)\s+(.*?)\s*#*\s*$/); // isHeading allows one to six
       // A line that is only bold text is a heading below any "#" heading.
       open(hash ? hash[1].length : 7, hash ? hash[2] : line.trim());
       i += 1;
