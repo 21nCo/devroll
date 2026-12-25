@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { afterOtherDraftsTurns, ComposerStore, DraftStore, inDraftsTurn, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { afterOtherDraftsTurns, ComposerStore, DraftStore, inDraftsTurn, localId, removeStoredEvidence, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -1594,6 +1594,8 @@ export class IterbarBarElement extends ElementBase {
     const saved = this.#draftStore?.save(drafts, this.#evidenceRemoved, this.#cancelled) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
     for (const store of this.#movingFrom) store.save(saved ? [] : drafts, this.#evidenceRemoved, this.#cancelled);
+    // Another tab may have moved a draft to a project that is not this tab's: evidence removed here is off there too.
+    removeStoredEvidence(this.#evidenceRemoved);
     if (saved) {
       this.#movingFrom = [];
       this.#keptFrom.clear();

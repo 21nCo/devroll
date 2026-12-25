@@ -974,6 +974,123 @@ describe("the bar's tray", () => {
     });
   });
 
+  describe("evidence turned off here on a draft that another tab moves to another project first", () => {
+    const OTHER = "/fake/other";
+    const listOf = (project: string | null) => JSON.parse(localStorage.getItem(draftsStorageKey(project)) ?? "[]") as StoredDraft[];
+    const removeEvidence = (bar: IterbarBarElement) => click(bar, "[data-role=draft-evidence-remove]");
+    const removeDraft = (bar: IterbarBarElement) => click(bar, "[data-role=draft-remove]");
+
+    /** Another tab's bar changes from the project `from` to `to`, and takes its tray along. */
+    function moveElsewhere(from: string | null = PROJECT, to: string | null = OTHER): void {
+      const [left, joined] = [new DraftStore(from), new DraftStore(to)];
+      const tray = left.load(100);
+      joined.save([...joined.load(100), ...tray]);
+      left.save([]);
+    }
+
+    /** The draft "save" is without evidence in the list of `project`, as a new attempt, and the draft next to it is as it was. */
+    function expectOff(project: string | null = OTHER): void {
+      expect(entries()).toEqual([]);
+      expect(listOf(project)).toMatchObject([
+        { id: "other", evidence: true, attemptId: "attempt-other" }, { id: "save", text: "Fake text of save", evidence: false },
+      ]);
+      expect(listOf(project)[1]!.attemptId).not.toBe("attempt-save");
+    }
+
+    const seedBoth = (project: string | null = OTHER) => {
+      seed(stored("save", { evidence: true }));
+      new DraftStore(project).save([stored("other", { evidence: true })]);
+    };
+
+    it.each([
+      ["on the draft", removeEvidence],
+      ["on the draft, which is then removed", (bar: IterbarBarElement) => {
+        removeEvidence(bar);
+        removeDraft(bar);
+      }],
+      ["on the bar", (bar: IterbarBarElement) => void (bar.evidence = false)],
+      ["on the bar, before the bar is told that the draft is gone", (bar: IterbarBarElement) => {
+        inDraftsTurn(told);
+        bar.evidence = false;
+      }],
+    ])("goes off in that project too: %s", async (_where, turnOff) => {
+      seedBoth();
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      inDraftsTurn(moveElsewhere);
+      turnOff(bar);
+      await release();
+      await locks.idle();
+      expectOff();
+    });
+
+    it.each([["a project after several moves", "/fake/third"], ["no project", null]])("goes off in %s", async (_name, last) => {
+      seedBoth(last);
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      inDraftsTurn(() => {
+        moveElsewhere();
+        moveElsewhere(OTHER, last);
+      });
+      removeEvidence(bar);
+      await release();
+      expectOff(last);
+    });
+
+    it("goes off there when the page closes first", async () => {
+      seedBoth();
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      moveElsewhere();
+      removeEvidence(bar);
+      leavePage();
+      expectOff();
+      await release();
+      expectOff();
+    });
+
+    it("goes off there in the room that drafts too old to be restored take up", async () => {
+      seedBoth();
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      moveElsewhere();
+      const key = draftsStorageKey(OTHER);
+      const aged = { ...stored("aged"), createdAt: Date.now() - MAX_DRAFT_AGE_MS - 1000 };
+      localStorage.setItem(key, JSON.stringify([aged, ...listOf(OTHER)]));
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+        if (name === key && value.includes('"aged"')) throw new DOMException("Fake full storage", "QuotaExceededError");
+        set.call(this, name, value);
+      });
+      removeEvidence(bar);
+      await release();
+      expectOff();
+    });
+
+    it("goes off a moved draft that is too old to be restored", async () => {
+      seedBoth();
+      const bar = await mounted(true);
+      const release = await locks.hold();
+      moveElsewhere();
+      const createdAt = Date.now() - MAX_DRAFT_AGE_MS - 1000;
+      localStorage.setItem(draftsStorageKey(OTHER), JSON.stringify(listOf(OTHER).map((entry) => ({ ...entry, createdAt }))));
+      removeEvidence(bar);
+      await release();
+      expectOff();
+    });
+
+    it("does not write a list that holds no such draft with evidence", async () => {
+      seed(stored("save", { evidence: true }));
+      const untouched = JSON.stringify([{ note: "Fake entry this version cannot read" }, { ...stored("other", { evidence: true }), createdAt: Date.now() }]);
+      localStorage.setItem(draftsStorageKey(OTHER), untouched);
+      const bar = await mounted(true);
+      removeEvidence(bar);
+      await locks.idle();
+      expect(entries()).toMatchObject([{ evidence: false }]);
+      expect(localStorage.getItem(draftsStorageKey(OTHER))).toBe(untouched);
+    });
+  });
+
   it.each([
     ["at the first restore", null],
     ["at a change of project", "/fake/other"],

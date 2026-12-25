@@ -191,6 +191,27 @@ function withoutRemovedEvidence(draft: StoredDraft, other: StoredDraft): StoredD
 }
 
 /**
+ * Takes the evidence off the drafts `removed`, by id, in every project's stored list: another tab may have moved one to a
+ * project this tab does not know of. Entries too old to be restored count too, and go when a list has no room otherwise.
+ */
+export function removeStoredEvidence(removed: ReadonlySet<string>): void {
+  if (removed.size === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(localStorage).filter((key) => key === DRAFTS_STORAGE_KEY || key.startsWith(`${DRAFTS_STORAGE_KEY}:`));
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const key of keys) {
+    const stored = readEntries(key, true) ?? [];
+    if (!stored.some(({ draft }) => draft.evidence && removed.has(draft.id))) continue;
+    const next = stored.map((entry) => (removed.has(entry.draft.id) ? { ...entry, draft: evidenceOff(entry.draft) } : entry));
+    if (!writeEntries(key, next)) writeEntries(key, next.filter(({ createdAt }) => !isAged(createdAt, now)));
+  }
+}
+
+/**
  * One tab's draft tray in local storage, so it survives a reload. Other tabs on the origin share the stored list, so
  * a save changes only what this tab changed: it keeps drafts this tab does not know, and does not bring back one
  * another tab has sent or removed.
