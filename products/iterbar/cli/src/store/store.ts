@@ -341,8 +341,11 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   /** Private folders of failed writes that Delete all removed but could not flush yet. */
   #unflushedStaging: string[] = [];
-  /** Items whose latest delivery rewrite is visible on disk, but whose directory sync has not succeeded yet. */
-  readonly #pendingDeliveryFlush = new Set<string>();
+  /**
+   * Items whose visible record this store has flushed to disk. Any other item, such as every item after a restart, may
+   * hold a rewrite an earlier attempt did not flush, so its directory is synced before a mark on it is confirmed.
+   */
+  readonly #flushedRecords = new Set<string>();
   /** Items whose latest delivery rewrite is visible on disk, but has not been announced yet. */
   readonly #pendingDeliveryAnnounce = new Set<string>();
   #closing: Promise<void> | undefined;
@@ -416,8 +419,9 @@ class FileFeedbackStore implements FeedbackStore {
   }
 
   async #writeRecord(id: string, record: object): Promise<void> {
+    this.#flushedRecords.delete(id);
     await writeFileAtomic(this.paths.tmpDirectory, feedbackRecordPath(this.#root, id), `${JSON.stringify(record, null, 2)}\n`);
-    this.#pendingDeliveryFlush.delete(id);
+    this.#flushedRecords.add(id);
   }
 
   /**
@@ -849,17 +853,17 @@ class FileFeedbackStore implements FeedbackStore {
   }
 
   /**
-   * Completes any pending directory sync and announcement for a visible delivery write on `feedbackId`.
+   * Completes any outstanding directory sync and announcement for the visible record of `feedbackId`.
    * Like `create`, a visible change is announced even if the directory sync fails; if `announce` throws or is absent
    * while the sync failed, it stays pending for the next retry. Only succeeds once the directory sync has succeeded.
    */
   async #finishDeliveryWrite(feedbackId: string, feedback: Feedback, options: DeliveryMarkOptions): Promise<void> {
     let flushError: unknown = null;
     let flushFailed = false;
-    if (this.#pendingDeliveryFlush.has(feedbackId)) {
+    if (!this.#flushedRecords.has(feedbackId)) {
       try {
         await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
-        this.#pendingDeliveryFlush.delete(feedbackId);
+        this.#flushedRecords.add(feedbackId);
       } catch (error) {
         flushError = error;
         flushFailed = true;
@@ -908,7 +912,7 @@ class FileFeedbackStore implements FeedbackStore {
       for (const [feedbackId, keys] of keysByFeedback) {
         const current = await this.#read(feedbackId);
         if (!current) {
-          this.#pendingDeliveryFlush.delete(feedbackId);
+          this.#flushedRecords.delete(feedbackId);
           this.#pendingDeliveryAnnounce.delete(feedbackId);
           continue;
         }
@@ -939,21 +943,19 @@ class FileFeedbackStore implements FeedbackStore {
           const updatedAt = timestamp ?? formatTimestamp(this.#clock.tick());
           const json = { ...current.json, delivery: nextDelivery, updatedAt };
           const feedback = parseMessage(feedbackSchema, json, "feedback");
+          this.#flushedRecords.delete(feedbackId);
           await replaceFileAtomic(
             this.paths.tmpDirectory,
             feedbackRecordPath(this.#root, feedbackId),
             `${JSON.stringify(json, null, 2)}\n`,
           );
-          // Once renamed into place, the updated record is visible to readers: track both durability and announcement
-          // so a failed directory sync or failed announcement is completed on retry instead of skipped as a no-op.
-          this.#pendingDeliveryFlush.add(feedbackId);
+          // Once renamed into place, the updated record is visible to readers: a failed directory sync or announcement
+          // is completed on retry instead of skipped as a no-op.
           this.#pendingDeliveryAnnounce.add(feedbackId);
           await this.#finishDeliveryWrite(feedbackId, feedback, options);
           stored.set(feedbackId, feedbackDelivery(feedback));
         } else {
-          if (matched && (this.#pendingDeliveryFlush.has(feedbackId) || this.#pendingDeliveryAnnounce.has(feedbackId))) {
-            await this.#finishDeliveryWrite(feedbackId, current.feedback, options);
-          }
+          if (matched) await this.#finishDeliveryWrite(feedbackId, current.feedback, options);
           stored.set(feedbackId, delivery);
         }
       }
@@ -1039,7 +1041,7 @@ class FileFeedbackStore implements FeedbackStore {
       // The delete is made durable before it is reported: if the sync fails, the removal could still be lost to a
       // crash, so the delete fails (the record may or may not be back after a restart; a listing shows which).
       await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
-      this.#pendingDeliveryFlush.delete(feedbackId);
+      this.#flushedRecords.delete(feedbackId);
       this.#pendingDeliveryAnnounce.delete(feedbackId);
       // The record is gone for good: what follows is cleanup. If it fails, the next open sweeps the directory, which no
       // longer has a record.

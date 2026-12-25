@@ -511,6 +511,43 @@ describe("store delivery and acknowledgement marks", () => {
     expect(secondAnnounced).toHaveLength(1);
   });
 
+  it("flushes the item's directory after a restart before confirming a mark an earlier store left unflushed", async () => {
+    let store = await openStore();
+    const item = await store.create(plainDraft);
+    const events = [{ feedbackId: item.id, key: feedbackEventKey(item.id) }];
+    const itemDirPattern = new RegExp(`[/\\\\]feedback[/\\\\]${item.id}$`);
+
+    const marks = [
+      { at: "2026-11-05T10:01:00.000Z", mark: () => store.markDelivered(events, "agent-a") },
+      { at: "2026-11-05T10:11:00.000Z", mark: () => store.acknowledge(events) },
+    ];
+    for (const { at, mark } of marks) {
+      // The mark is renamed into place, its directory sync fails, and the store stops before any retry.
+      setClock(at);
+      disk.failFlushOf = itemDirPattern;
+      await expect(mark()).rejects.toMatchObject({ code: "EIO" });
+      store = await reopenStore(store);
+      const visible = (await store.get(item.id)).delivery;
+
+      // The new store sees the mark, but must not confirm it while the directory still cannot be synced.
+      setClock("2026-11-05T10:20:00.000Z");
+      disk.failFlushOf = itemDirPattern;
+      await expect(mark()).rejects.toMatchObject({ code: "EIO" });
+      expect(disk.failFlushOf).toBeNull();
+
+      // Once the sync succeeds, the retry confirms the mark with its original timestamp.
+      const confirmed = await mark();
+      expect(confirmed).toEqual([{ ...events[0], delivery: visible?.[events[0]!.key] }]);
+      expect(Object.values(confirmed[0]!.delivery)).toContain(at);
+
+      // Flushed once by this store, a further retry needs no sync: the armed failure is not reached.
+      disk.failFlushOf = itemDirPattern;
+      expect(await mark()).toEqual(confirmed);
+      expect(disk.failFlushOf).toBe(itemDirPattern);
+      disk.failFlushOf = null;
+    }
+  });
+
   it("serializes concurrent acknowledgements and delivery marks through the single write queue", async () => {
     const store = await openStore();
     const item = await store.create(plainDraft);
