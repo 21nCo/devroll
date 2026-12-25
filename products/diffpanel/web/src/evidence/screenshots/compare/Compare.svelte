@@ -1,8 +1,8 @@
 <script lang="ts">
+  import Segments from "../../../shell/Segments.svelte";
   import Changes from "./Changes.svelte";
   import OnionSkin from "./OnionSkin.svelte";
   import { COMPARE_MODES, defaultMode, type CompareMode, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
-  import Segments from "./Segments.svelte";
   import SideBySide from "./SideBySide.svelte";
   import Slider from "./Slider.svelte";
   import Toggle from "./Toggle.svelte";

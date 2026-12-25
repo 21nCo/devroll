@@ -1,8 +1,8 @@
 <script lang="ts">
+  import Segments from "../../../shell/Segments.svelte";
   import CompareBar from "./CompareBar.svelte";
   import CompareStack from "./CompareStack.svelte";
   import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
-  import Segments from "./Segments.svelte";
 
   let { pair, threshold, marked = $bindable(false) }: {
     pair: ScreenshotPair;

@@ -1,3 +1,4 @@
+<!-- A labelled row of buttons that picks one of a few options. -->
 <script lang="ts" generics="Id extends string">
   let { label, options, value, onpick }: {
     label: string;
