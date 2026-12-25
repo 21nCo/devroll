@@ -5,6 +5,7 @@ export {
   inlineReportSegments,
   MAX_REPORT_NESTING,
   REPORT_BLOCK_TYPES,
+  reportLinks,
   type Report,
   type ReportBlock,
   type ReportLink,
