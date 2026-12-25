@@ -356,6 +356,71 @@ describe("the bar's tray", () => {
     expect(storedTexts()).toEqual(["Edited elsewhere"]);
   });
 
+  it.each([
+    ["removes the draft and the page closes", () => [], leavePage],
+    ["removes the draft and the bar is removed", () => [], (bar: IterbarBarElement) => bar.remove()],
+    ["changes its text back and the page closes", (draft: StoredDraft) => [draft], leavePage],
+    ["changes its text back and the bar is removed", (draft: StoredDraft) => [draft], (bar: IterbarBarElement) => bar.remove()],
+  ])("stores an edit another tab overtook when that tab then %s before the bar is told", async (_name, change, leave) => {
+    const before = stored("save");
+    seed(before);
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
+    await release();
+    expect(storedTexts()).toEqual(["Edited elsewhere"]);
+    otherTab(() => change(before));
+    leave(bar);
+    await locks.idle();
+    expect(storedTexts()).toEqual(["Edited here"]);
+    expect(texts(await mounted())).toEqual(["Edited here"]);
+  });
+
+  it.each([
+    ["the page closes", leavePage],
+    ["the bar is removed", (bar: IterbarBarElement) => bar.remove()],
+  ])("stores an edit another tab overtook, and then removed, when %s during Send all", async (_name, leave) => {
+    seed(stored("save"), stored("lead"));
+    const bar = await mounted();
+    const release = await locks.hold();
+    edit(bar, "Edited here");
+    vi.mocked(DaemonConnection.prototype.sendFeedback).mockImplementationOnce(() => new Promise(() => {}));
+    click(bar, "[data-role=drafts-send]");
+    await vi.waitFor(() => expect(DaemonConnection.prototype.sendFeedback).toHaveBeenCalledTimes(1));
+    otherTab(([draft, ...rest]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }, ...rest]);
+    await release();
+    expect(storedTexts()).toEqual(["Edited elsewhere", "Fake text of lead"]);
+    otherTab(([, ...rest]) => rest);
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    leave(bar);
+    await locks.idle();
+    expect([...storedTexts()].sort()).toEqual(["Edited here", "Fake text of lead"]);
+  });
+
+  it("gives up on an edit there is no room for once the bar is removed", async () => {
+    seed(stored("save"));
+    const bar = await mounted();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake full storage", "QuotaExceededError");
+    });
+    edit(bar, "Edited here");
+    bar.remove();
+    leavePage();
+    await locks.idle();
+    expect(storedTexts()).toEqual(["Fake text of save"]);
+  });
+
+  it("does not store the tray again when the page closes after its storage was cleared", async () => {
+    const bar = await mounted();
+    add(bar, "save", "Stored before");
+    await locks.idle();
+    expect(storedTexts()).toEqual(["Stored before"]);
+    localStorage.removeItem(KEY);
+    leavePage();
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
   it("stops listening for the page to close once a removed bar has stored its tray", async () => {
     const bar = await mounted();
     const release = await locks.hold();

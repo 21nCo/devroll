@@ -445,6 +445,8 @@ export class IterbarBarElement extends ElementBase {
   #ready = false;
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
   #movingFrom: DraftStore[] = [];
+  /** The tray was last stored as it was then, whole; not when another tab's text was in the way, or there was no room. */
+  #traySaved = true;
   /** The projects the bar was given whose stored drafts are not in the tray yet, in order. */
   readonly #moves: {
     readonly project: string | null;
@@ -1537,18 +1539,24 @@ export class IterbarBarElement extends ElementBase {
   }
 
   readonly #storeTray = (): void => {
+    this.#writeTray();
+    if (!this.isConnected) this.#keepConflicts();
+  };
+
+  #writeTray(): void {
     const drafts = this.#storedDrafts();
     const saved = this.#draftStore?.save(drafts) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
     for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
     if (saved) this.#movingFrom = [];
-    if (!this.isConnected) this.#keepConflicts();
-  };
+    this.#traySaved = saved;
+  }
 
   /**
    * Settles, in the tray and in storage, the drafts whose text another tab changed too, when no `storage` event may come
    * to do it: the page closes, or the bar was removed. Unlike {@link #syncDrafts} it may run while a batch is sent, so
-   * this tab's draft stays the one it is, under a new id, and the other tab's text joins the tray before it.
+   * this tab's draft stays the one it is, under a new id, and the other tab's text joins the tray before it. An edit the
+   * other tab's text kept out of storage is also stored when that text is gone by now, or changed back.
    */
   readonly #keepConflicts = (): void => {
     let settled = false;
@@ -1573,9 +1581,8 @@ export class IterbarBarElement extends ElementBase {
         settled = true;
       }
     }
-    if (!settled) return;
-    this.#storeTray();
-    this.#renderDrafts(true);
+    if (settled || !this.#traySaved) this.#writeTray();
+    if (settled) this.#renderDrafts(true);
   };
 
   readonly #onStorage = (event: StorageEvent): void => {
