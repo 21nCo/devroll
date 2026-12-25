@@ -52,30 +52,10 @@ export function place(value: number, start: number, end: number): number {
   return Number.isFinite(range) ? (value - start) / range : (value / 2 - start / 2) / (end / 2 - start / 2);
 }
 
-/** Whether `total`, the exact sum of `values`, is only the rounding error of the values a report computed. */
-function isResidue(total: number, values: readonly number[]): boolean {
-  const bound = (parts: readonly number[]) => parts.reduce((so, part) => so + Math.abs(part) * (Number.EPSILON / 4) * parts.length, 0);
-  if (Math.abs(total) > bound(values)) return false;
-  // Equal and opposite values cancel exactly, so only the others can leave an error.
-  const net = new Map<number, number>();
-  for (const value of values) net.set(Math.abs(value), (net.get(Math.abs(value)) ?? 0) + Math.sign(value));
-  const rest = values.filter((value) => net.get(Math.abs(value)) !== 0);
-  // Only a fraction with many digits can carry an error.
-  const computed = rest.filter((value) => !Number.isInteger(value) && value.toExponential().replace(/e.*|\D/g, "").length > 12);
-  if (Math.abs(total) <= extent(computed.map(Math.abs)).max / 1000 && Math.abs(total) <= bound(rest)) return true;
-  // The offset of a subtotal carries the errors of all its values, also of those that cancel. A value about as small as
-  // the total is no such offset: the errors of values that cancel can match it by chance, so they do not count for it.
-  return computed.some((offset) => {
-    const parts = Math.abs(total) <= Math.abs(offset) / 1000 ? values : rest;
-    const at = parts.indexOf(offset);
-    return parts.reduce((so, value, index) => (index === at ? so : so + value), 0) === -offset;
-  });
-}
-
 /**
  * The sum of `values` as written in decimals, so 0.1 + 0.2 - 0.3 is 0. A sum too large for a number is a whole bigint.
- * A value a report computed, such as -(0.1 + 0.2), carries a rounding error in its last digits; a sum that is no more
- * than such errors is 0 too. Equal and opposite values leave no error, so what stands beside them is kept.
+ * A sum below one trillionth of the largest value, by absolute value, is 0: values a report computed, such as
+ * -(0.1 + 0.2), carry rounding errors of that size.
  */
 export function sum(values: readonly number[]): number | bigint {
   const parts = values.map((value) => {
@@ -86,7 +66,7 @@ export function sum(values: readonly number[]): number | bigint {
   const { min: power } = extent(parts.map((part) => part.power));
   const total = parts.reduce((so, part) => so + part.digits * 10n ** BigInt(part.power - power), 0n);
   const value = Number(`${total}e${power}`);
-  if (value !== 0 && isResidue(value, values)) return 0;
+  if (Math.abs(value) < extent(values.map(Math.abs)).max * 1e-12) return 0;
   return Number.isFinite(value) ? value : total / 10n ** BigInt(-power);
 }
 

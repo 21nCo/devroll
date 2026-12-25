@@ -189,7 +189,7 @@ describe("a stacked chart", () => {
 
   it("keeps a small total beside large parts, and balances the legend's totals too", () => {
     const total = (...values: number[]) => stackColumns(stacked(["W1"], values.map((value, index) => ({ label: `s${index}`, values: [value] })))).columns[0]!.total;
-    expect([total(1e15, 0.5, -1e15), total(1e-200, 2e-200), total(1.25, -0.75)]).toEqual([0.5, 3e-200, 0.5]);
+    expect([total(1e9, 0.5, -1e9), total(1e-200, 2e-200), total(1.25, -0.75)]).toEqual([0.5, 3e-200, 0.5]);
     const chart = show(stacked(["W1", "W2", "W3"], [{ label: "net", values: [0.1, 0.2, -0.3] }]));
     expect(chart.querySelector(".legend")!.textContent!.trim()).toBe("net 0");
   });
@@ -207,39 +207,29 @@ describe("a stacked chart", () => {
     expect([offset(1000.1, -1000), offset(0.1, 0.2, -0.3), offset(286_296.1, 0.1, 1e8, -1e8), sum([1 / 3, 1 / 3, 1 / 3, -1])]).toEqual([0, 0, 0, 0]);
   });
 
-  it("keeps a small total that is no rounding error", () => {
-    expect(sum([1e15, 0.25, -1e15])).toBe(0.25);
-    expect(sum([Number.MAX_SAFE_INTEGER, 1 - Number.MAX_SAFE_INTEGER])).toBe(1);
-    expect(sum([1e15, -1e15, 0.1 + 0.2])).toBe(0.1 + 0.2);
-    expect(sum([1e17, 1, -1e17])).toBe(1);
+  it("shows a total below one trillionth of its largest part as 0, and every other total as it is", () => {
+    expect([sum([1, 0.99e-12, -1]), sum([1, 1.01e-12, -1])]).toEqual([0, 1.01e-12]);
+    // The limit is relative and by absolute value, so it holds for large, small and negative numbers too.
+    expect([sum([-1e15, 1e15, -999]), sum([-1e15, 1e15, -1001])]).toEqual([0, -1001]);
+    expect([sum([-4e-6, 3e-18, 4e-6]), sum([-4e-6, 5e-18, 4e-6])]).toEqual([0, 5e-18]);
+    expect([sum([0.1, 0.2, -0.3]), sum([0.000001, 0.000002]), sum([1e-20 / 3]), sum([0, 0])]).toEqual([0, 0.000003, 1e-20 / 3, 0]);
     expect(sum([0.1, 0.2, -(0.1 + 0.2), 1e-12])).toBeCloseTo(1e-12, 15);
-    expect(sum([1e-20 / 3])).toBe(1e-20 / 3);
   });
 
-  it("keeps a small value beside equal and opposite ones", () => {
-    const tiny = 2 ** -54;
-    expect(sum([1 / 3, -(1 / 3), tiny])).toBe(tiny);
-    expect([sum([tiny, 1 / 3, -(1 / 3)]), sum([1 / 3, tiny, -(1 / 3)]), sum([1 / 3, 1 / 7, tiny, -(1 / 7), -(1 / 3)])]).toEqual([tiny, tiny, tiny]);
-    expect(sum([1e15, -1e15, 1 / 3, -0.3333])).toBeCloseTo(1 / 30000, 12);
-    const block = stacked(["W1"], [{ label: "a", values: [1 / 3] }, { label: "b", values: [-(1 / 3)] }, { label: "c", values: [tiny] }]);
-    expect(show(block).querySelector(".total")!.textContent).toBe("0.0000000000000000555");
-    expect(chartText(block)[0]).toMatch(/^W1: 0\.0000000000000000555 in all /);
-    // A computed offset still cancels its subtotal beside such a pair.
-    expect([sum([1 / 3, -(1 / 3), 0.1, 0.2, -(0.1 + 0.2)]), sum([0.1, 0.2, -0.3])]).toEqual([0, 0]);
-  });
-
-  it("keeps a small value beside several pairs that cancel, whatever their own rounding error", () => {
-    const tiny = 2 ** -54;
-    const values = [1 / 3, tiny, 0.5, -(1 / 3), -0.5];
-    expect([sum(values), sum(values.map((value) => -value))]).toEqual([tiny, -tiny]);
-    // Also beside parts that balance without an error, and beside a far smaller one.
-    expect([sum([...values, 1, 2, -3]), sum([...values, 2 ** -110])]).toEqual([tiny, tiny]);
+  it("shows 0 for a tiny remainder in the drawing and the text, in whatever order the parts are listed", () => {
+    const values = [1 / 3, 2 ** -54, 0.5, -(1 / 3), -0.5];
     const block = stacked(["W1"], values.map((value, index) => ({ label: `s${index}`, values: [value] })));
-    expect(show(block).querySelector(".total")!.textContent).toBe("0.0000000000000000555");
-    expect(chartText(block)[0]).toMatch(/^W1: 0\.0000000000000000555 in all /);
-    // An offset computed from such pairs and other parts still gives 0.
-    const offset = (...parts: number[]) => sum([...parts, -parts.reduce((so, value) => so + value, 0)]);
-    expect([offset(1 / 3, 0.5, -(1 / 3), -0.5, 0.2), offset(1000.1, 0.2, -1000.1)]).toEqual([0, 0]);
+    expect(show(block).querySelector(".total")!.textContent).toBe("0");
+    expect(chartText(block)[0]).toMatch(/^W1: 0 in all /);
+    const offset = -(1000.1 + 0.2 - 1000.1);
+    expect([sum([1000.1, -1000.1, 0.2, offset]), sum([offset, 0.2, 1000.1, -1000.1])]).toEqual([0, 0]);
+    const balanced = (...parts: number[]) => sum([...parts, -parts.reduce((so, value) => so + value, 0)]);
+    expect([balanced(1 / 3, 0.5, -(1 / 3), -0.5, 0.2), balanced(1000.1, 0.2, -1000.1), sum([1 / 3, -(1 / 3), 0.1, 0.2, -(0.1 + 0.2)])]).toEqual([0, 0, 0]);
+  });
+
+  it("shows the real total of a column of small numbers", () => {
+    const block = stacked(["W1"], [{ label: "a", values: [0.000001] }, { label: "b", values: [0.000002] }]);
+    expect(show(block).querySelector(".total")!.textContent).toBe("0.000003");
   });
 
   it("gives each column at least the width of its category and its total", () => {
