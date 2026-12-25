@@ -118,6 +118,25 @@ describe("CSS values read as a browser reads them", () => {
     expect(() => declarations(":root", topLevelRules(":root { --dp-a: re/* x */d }"))).toThrow("Cannot read the declaration");
   });
 
+  it("refuses a value where a numeric escape would take the space beside a comment", () => {
+    const joined = ["\\72\r\n/**/ed", "\\72\f/**/ed", "\\72/**/ ed", "\\72/* x *//* y */\r\ned", "\\72/**/ /**/ed", "\\000072/**/\ted"];
+    for (const value of joined) {
+      expect(() => parseDeclarations(`--dp-a: ${value}; --dp-a: green`), JSON.stringify(value)).toThrow("Cannot read the declaration");
+    }
+  });
+
+  it("reads a value where a numeric escape keeps its meaning beside a comment", () => {
+    const values = { "\\72/**/  ed": "\\72  ed", "\\72 /**/ ed": "\\72  ed", "\\72\r/**/\ned": "\\72\n\ned", "\\72/**/ ,a": "\\72 ,a", "\\72/**/ !important": "\\72" };
+    for (const [value, read] of Object.entries(values)) expect(parseDeclarations(`--dp-a: ${value}`), JSON.stringify(value)).toEqual({ "--dp-a": read });
+  });
+
+  it("reads long runs of comments without slowing down", () => {
+    const run = "/**/".repeat(2_000);
+    expect(() => parseDeclarations(`--dp-a: re${run}d`)).toThrow("Cannot read the declaration");
+    expect(parseDeclarations(`--dp-a: a ${run}b`)).toEqual({ "--dp-a": "a b" });
+    expect(topLevelRules(`:ro${run}! {}`)).toEqual([{ selector: ":ro!", body: "" }]);
+  });
+
   it("reads a value whose comment joins nothing", () => {
     const values = { "/**/a/**/": "a", "a /**/b": "a b", "a/**/ b": "a b", "a/**/,/**/b": "a,b", "f(/**/a/**/)/**/b": "f(a)b", "'x'/**/a": "'x'a", '"/**/"': '"/**/"', "a/**/ /**/!important": "a", "a/**/!important": "a" };
     for (const [value, read] of Object.entries(values)) expect(parseDeclarations(`--dp-a: ${value}`), value).toEqual({ "--dp-a": read });

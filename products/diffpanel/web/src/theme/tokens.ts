@@ -18,10 +18,14 @@ export const SCHEME_INDEPENDENT = [
 // Read from disk: vitest hands CSS imports back empty, even with `?raw`.
 const appCss = readFileSync(`${import.meta.dirname}/../app.css`, "utf8");
 
-// One piece of CSS: a comment, an escape, a quoted string, an unquoted `url()` or a single character.
-const PIECE = /\/\*[^]*?\*\/|\\[^]|"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|url\(\s*(?!["'\s])(?:\\[^]|[^\\)])*\)|[^]/gi;
+// One piece of CSS: a comment, an escape with the space that ends it, a quoted string, an unquoted `url()` or a single character.
+const PIECE = /\/\*[^]*?\*\/|\\(?:[\da-f]{1,6}[ \t\n]?|[^])|"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|url\(\s*(?!["'\s])(?:\\[^]|[^\\)])*\)|[^]/gi;
 
 const isComment = (piece: string) => piece.startsWith("/*");
+
+/** The pieces of this CSS, with each run of comments as one comment. CSS reads every kind of line end as a newline first. */
+const pieces = (css: string): string[] =>
+  (css.replace(/\r\n?|\f/g, "\n").match(PIECE) ?? []).filter((piece, at, all) => !isComment(piece) || !isComment(all[at - 1] ?? ""));
 
 /** The bracket depth after this piece. */
 const depthAfter = (piece: string, depth: number) =>
@@ -29,12 +33,13 @@ const depthAfter = (piece: string, depth: number) =>
 
 /** The selector without its comments. One that splits a word stays, emptied: CSS reads two words there. */
 const withoutComments = (selector: string) =>
-  selector
-    .replace(PIECE, (piece, at: number) => {
+  pieces(selector)
+    .map((piece, at, all) => {
       if (!isComment(piece)) return piece;
-      const splits = /[\w\-\u{80}-\u{10ffff}]$/u.test(selector.slice(0, at)) && /^(?:\/\*[^]*?\*\/)*[\w\-\\\u{80}-\u{10ffff}]/u.test(selector.slice(at));
+      const splits = /[\w\-\u{80}-\u{10ffff}]$/u.test(all[at - 1] ?? "") && /^[\w\-\\\u{80}-\u{10ffff}]/u.test(all[at + 1] ?? "");
       return splits ? "/**/" : "";
     })
+    .join("")
     .trim();
 
 /** The declarations of each top-level rule, by selector. A rule inside `@media` or any other block never counts: it would not apply unconditionally. */
@@ -95,8 +100,8 @@ const GAP = /^[ \t\r\n\f;]*$/;
 const APART_BEFORE = /^(?:[ \t\r\n\f:,()[\]{}]|["'][^]+|url\([^]+)$/i;
 const APART_AFTER = /^(?:$|[ \t\r\n\f;,)[\]{}"'!/])/;
 
-// The space that ends a numeric escape belongs to it, so it keeps nothing apart.
-const ESCAPE_END = /\\[\da-f]{1,6}[ \t\r\n\f]$/i;
+// A numeric escape with no space of its own. It takes the next one when the comment between them goes, so that space keeps nothing apart.
+const OPEN_ESCAPE = /^\\[\da-f]{1,6}$/i;
 
 /**
  * The body without its empty statements, which the parser cannot read. A comment in a value is emptied, and throws if
@@ -107,16 +112,15 @@ function withoutEmptyStatements(body: string): string {
   let empty = true;
   let inValue = false;
   let depth = 0;
-  let previous = "";
-  return body.replace(PIECE, (piece, at: number) => {
+  const read = (piece: string, at: number, all: string[]) => {
     if (isComment(piece)) {
       if (!inValue) return " ";
-      const after = body.slice(at).replace(/^(?:\/\*[^]*?\*\/)+/, "");
-      const apart = APART_BEFORE.test(previous) && !ESCAPE_END.test(body.slice(0, at).replace(/(?:\/\*[^]*?\*\/)+$/, ""));
-      if (!apart && !APART_AFTER.test(after)) throw new Error(`Cannot read the declaration with a comment inside a word: ${body.trim()}`);
+      const before = all[at - 1] ?? "";
+      let next = at + 1;
+      if (OPEN_ESCAPE.test(before) && /^[ \t\n]$/.test(all[next] ?? "")) next += isComment(all[next + 1] ?? "") ? 2 : 1;
+      if (!APART_BEFORE.test(before) && !APART_AFTER.test(all[next] ?? "")) throw new Error(`Cannot read the declaration with a comment inside a word: ${body.trim()}`);
       return "/**/";
     }
-    previous = piece;
     if (piece === ";") {
       // The parser ends a declaration here; CSS does not.
       if (depth > 0) throw new Error(`Cannot read the declaration with a semicolon inside brackets: ${body.trim()}`);
@@ -129,7 +133,8 @@ function withoutEmptyStatements(body: string): string {
     if (piece === ":") inValue = true;
     if (!/^[ \t\r\n\f]$/.test(piece)) empty = false;
     return piece;
-  });
+  };
+  return pieces(body).map(read).join("");
 }
 
 /**
