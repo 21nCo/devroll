@@ -108,6 +108,21 @@ describe("CSS values read as a browser reads them", () => {
     expect(() => parseDeclarations("--dp-/**/a: 1")).toThrow("Cannot read the declaration");
   });
 
+  it("refuses a value whose tokens the parser would join across a comment", () => {
+    const joined = ["re/**/d", "re/* x *//* y */d", "1/**/px", "1/**/2", "1/**/%", "#/**/fff", "a/**/(b)", "f(a/**/b)", String.raw`re/**/\64`, String.raw`\72 /**/ed`, String.raw`\,/**/a`];
+    for (const value of joined) {
+      for (const marker of ["", " !important", String.raw` !\69mportant`]) {
+        expect(() => parseDeclarations(`--dp-a: ${value}${marker}; --dp-a: green`), value).toThrow("Cannot read the declaration");
+      }
+    }
+    expect(() => declarations(":root", topLevelRules(":root { --dp-a: re/* x */d }"))).toThrow("Cannot read the declaration");
+  });
+
+  it("reads a value whose comment joins nothing", () => {
+    const values = { "/**/a/**/": "a", "a /**/b": "a b", "a/**/ b": "a b", "a/**/,/**/b": "a,b", "f(/**/a/**/)/**/b": "f(a)b", "'x'/**/a": "'x'a", '"/**/"': '"/**/"', "a/**/ /**/!important": "a", "a/**/!important": "a" };
+    for (const [value, read] of Object.entries(values)) expect(parseDeclarations(`--dp-a: ${value}`), value).toEqual({ "--dp-a": read });
+  });
+
   it("does not join a selector's words across a comment", () => {
     for (const split of [":ro/**/ot", ":ro/* x *//**/ot", String.raw`:ro/**/\6ft`]) {
       const css = `${split} { --dp-a: blue !important } :root { --dp-a: green }`;

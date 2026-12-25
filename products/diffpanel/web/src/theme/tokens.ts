@@ -91,16 +91,32 @@ const NAME_END = /^[ \t\r\n\f]*:/;
 // What may stand between two declarations. The parser also skips other Unicode spaces there, which CSS reads as part of a name.
 const GAP = /^[ \t\r\n\f;]*$/;
 
+// Beside one of these, a comment in a value can be dropped. Between any others, dropping it could join two tokens into one.
+const APART_BEFORE = /^(?:[ \t\r\n\f:,()[\]{}]|["'][^]+|url\([^]+)$/i;
+const APART_AFTER = /^(?:$|[ \t\r\n\f;,)[\]{}"'!/])/;
+
+// The space that ends a numeric escape belongs to it, so it keeps nothing apart.
+const ESCAPE_END = /\\[\da-f]{1,6}[ \t\r\n\f]$/i;
+
 /**
- * The body without its empty statements, which the parser cannot read. A comment in a value is emptied. Any other
- * becomes a space, which may stand before the colon but still ends the name.
+ * The body without its empty statements, which the parser cannot read. A comment in a value is emptied, and throws if
+ * the parser would join what it separates. Any other becomes a space, which may stand before the colon but still ends
+ * the name.
  */
 function withoutEmptyStatements(body: string): string {
   let empty = true;
   let inValue = false;
   let depth = 0;
-  return body.replace(PIECE, (piece) => {
-    if (isComment(piece)) return inValue ? "/**/" : " ";
+  let previous = "";
+  return body.replace(PIECE, (piece, at: number) => {
+    if (isComment(piece)) {
+      if (!inValue) return " ";
+      const after = body.slice(at).replace(/^(?:\/\*[^]*?\*\/)+/, "");
+      const apart = APART_BEFORE.test(previous) && !ESCAPE_END.test(body.slice(0, at).replace(/(?:\/\*[^]*?\*\/)+$/, ""));
+      if (!apart && !APART_AFTER.test(after)) throw new Error(`Cannot read the declaration with a comment inside a word: ${body.trim()}`);
+      return "/**/";
+    }
+    previous = piece;
     if (piece === ";") {
       // The parser ends a declaration here; CSS does not.
       if (depth > 0) throw new Error(`Cannot read the declaration with a semicolon inside brackets: ${body.trim()}`);
@@ -119,7 +135,8 @@ function withoutEmptyStatements(body: string): string {
 /**
  * The `--dp-*` declarations in these rule bodies, in order. The last declaration of a token wins, except that one
  * marked `!important` beats any without it. The marker is not part of the value. An empty statement is skipped. A
- * declaration the parser cannot separate, whose name it cuts short or whose value has a `!` before anything else, throws.
+ * declaration the parser cannot separate, whose name it cuts short, whose value it joins across a comment or whose
+ * value has a `!` before anything else, throws.
  */
 export function parseDeclarations(...bodies: string[]): TokenMap {
   const tokens: TokenMap = {};
