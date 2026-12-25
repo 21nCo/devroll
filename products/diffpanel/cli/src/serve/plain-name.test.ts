@@ -5,7 +5,9 @@ import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readLocalNameClaims } from "@devfn/ports";
 import { startedProcessBirthSignature } from "@devfn/processes";
+import type * as DevfnAttach from "@devfn/proxy/attach";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, stopReviewDaemon } from "./index.js";
@@ -14,7 +16,11 @@ import { serve, stopReviewDaemon } from "./index.js";
 const fakes = vi.hoisted(() => ({
   ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(),
 }));
-vi.mock("@devfn/proxy/attach", () => ({ ensurePlainNames: fakes.ensurePlainNames, attach: fakes.attach }));
+vi.mock("@devfn/proxy/attach", async (original) => ({
+  ...await original<typeof DevfnAttach>(),
+  ensurePlainNames: fakes.ensurePlainNames,
+  attach: fakes.attach,
+}));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof ChildProcess>(), spawn: fakes.spawn }));
 
 const PLAIN_URL = "https://diffpanel.localhost";
@@ -206,11 +212,21 @@ describe("without the setup, where DevFn's shared proxy would need port 443", ()
     }
 
     expect(proxy.signalCode).toBeNull();
+    // Shared state holds the live name claim without writing proxy-owner.json or proxy-routes.json, so `devfn up`
+    // for another app keeps its own ports while `devfn up --name diffpanel` honors the live holder.
+    const liveClaims = await readLocalNameClaims(join(home, "devfn"));
+    expect(liveClaims.claims).toEqual([expect.objectContaining({
+      hostname: "diffpanel.localhost", kind: "attach", pid: process.pid, url: `${PLAIN_URL}:8443`,
+    })]);
+    expect(existsSync(join(home, "devfn", "proxy-owner.json"))).toBe(false);
+    expect(existsSync(join(home, "devfn", "proxy-routes.json"))).toBe(false);
+
     expect(await stopReviewDaemon(home)).toBe(true);
     expect(fakes.release).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
-    // DevFn's shared state stays as it was, so a later `devfn up` finds no other ports recorded.
-    expect(existsSync(join(home, "devfn"))).toBe(false);
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+    expect(existsSync(join(home, "devfn", "proxy-owner.json"))).toBe(false);
+    expect(existsSync(join(home, "devfn", "proxy-routes.json"))).toBe(false);
   });
 
   it("reuses the ports of its own proxy that an earlier serve left running", async () => {
@@ -366,7 +382,9 @@ it("uses its own 8443 proxy when only DEVFN_PROXY_HTTPS_PORT is unprivileged and
   }
   expect(await stopReviewDaemon(home)).toBe(true);
   await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
-  expect(existsSync(join(home, "devfn"))).toBe(false);
+  expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+  expect(existsSync(join(home, "devfn", "proxy-owner.json"))).toBe(false);
+  expect(existsSync(join(home, "devfn", "proxy-routes.json"))).toBe(false);
 });
 
 describe("when setup is ready but the port-less listener cannot start", () => {
@@ -470,5 +488,184 @@ describe("one live owner across the shared and separate proxy folders", () => {
     await startServing();
     expect(fakes.attach).toHaveBeenCalledTimes(1);
     expect(stdout).toBe(`${PLAIN_URL}\n`);
+  });
+
+  it("blocks a shared-directory DevFn attach for the same name while serving on its own 8443 proxy", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    const otherHolder = await startFakeProxy();
+    const otherSig = await startedProcessBirthSignature(otherHolder.pid!);
+    await mkdir(join(home, "devfn"), { recursive: true });
+    await writeFile(join(home, "devfn", "local-names.json"), JSON.stringify({
+      version: 1,
+      claims: [{
+        hostname: "other.localhost",
+        instanceId: `attach-other-pid-${otherHolder.pid!}-test`,
+        invocationId: "00000000-0000-4000-8000-000000000099",
+        holder: `attach (pid ${otherHolder.pid!})`,
+        kind: "attach",
+        pid: otherHolder.pid!,
+        birthSignature: otherSig!,
+        recordedAt: new Date().toISOString(),
+        targetHost: "127.0.0.1",
+        targetPort: 4000,
+        tls: "internal",
+        url: "https://other.localhost:8443",
+        urls: ["https://other.localhost:8443"],
+      }],
+    }));
+    const proxy = await startFakeProxy();
+    fakes.attach.mockImplementation(async () => {
+      await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+      return handle(`${PLAIN_URL}:8443`);
+    });
+    const port = await startServing();
+    expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+
+    const realAttach = (await vi.importActual<typeof DevfnAttach>("@devfn/proxy/attach")).attach;
+    await expect(realAttach({
+      name: "diffpanel",
+      port,
+      stateDir: join(home, "devfn"),
+      waitForHealth: false,
+      registerExitHandlers: false,
+    })).rejects.toMatchObject({
+      code: "DEVFN_LOCAL_NAME_HELD",
+      message: expect.stringContaining(`diffpanel.localhost is held by attach process pid ${process.pid}.`),
+    });
+
+    expect(await stopReviewDaemon(home)).toBe(true);
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    const remaining = await readLocalNameClaims(join(home, "devfn"));
+    expect(remaining.claims.map((claim) => claim.hostname)).toEqual(["other.localhost"]);
+  });
+
+  it("releases its shared name claim when starting the own 8443 proxy fails", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    fakes.attach.mockRejectedValue(new Error("Caddy listener port 8443 is occupied."));
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+  });
+
+  it("detects a live service route holder in proxy-routes.pending.json", async () => {
+    const holder = await startFakeProxy();
+    const signature = await startedProcessBirthSignature(holder.pid!);
+    await mkdir(join(home, "devfn-diffpanel"), { recursive: true });
+    await writeFile(join(home, "devfn-diffpanel", "proxy-routes.pending.json"), JSON.stringify({
+      version: 1,
+      routes: [{
+        id: "svc:diffpanel",
+        instanceId: "svc-instance",
+        hostname: "diffpanel.localhost",
+        targetHost: "127.0.0.1",
+        targetPort: 7377,
+        tls: "internal",
+        serviceProcess: { pid: holder.pid!, birthSignature: signature! },
+        updatedAt: new Date().toISOString(),
+      }],
+    }));
+    const port = await startServing();
+    expect(fakes.attach).not.toHaveBeenCalled();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(`diffpanel.localhost is held by service process pid ${holder.pid} (svc-instance).`);
+  });
+});
+
+describe("proxy listener lease and setup-declined shared listener retries", () => {
+  const leased443 = "diffpanel.localhost is not available: Proxy listener port 443 is leased by app-1/web. Move that service off port 443.";
+
+  it("retries on its own 8443 proxy when setup is ready and a DevFn service leases proxy listener port 443", async () => {
+    const proxy = await startFakeProxy();
+    fakes.attach
+      .mockResolvedValueOnce({ ...handle("http://diffpanel.localhost:1"), fallback: true, reason: leased443 } as unknown as AttachFallback)
+      .mockImplementationOnce(async () => {
+        await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+        return handle(`${PLAIN_URL}:8443`);
+      });
+    await startServing();
+    expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+    expect(stderr).toContain(leased443);
+    expect(fakes.attach).toHaveBeenCalledTimes(2);
+    expect(fakes.attach.mock.calls[1]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([
+      expect.objectContaining({ hostname: "diffpanel.localhost", kind: "attach", pid: process.pid }),
+    ]);
+
+    expect(await stopReviewDaemon(home)).toBe(true);
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+  });
+
+  it("does not retry on its own 8443 proxy when the target port is leased by a DevFn lifecycle", async () => {
+    const targetLeased = "diffpanel.localhost is not available: Port 7377 is leased by running DevFn lifecycle app-1 (service web).";
+    fakes.attach.mockResolvedValue({ ...handle("http://diffpanel.localhost:1"), fallback: true, reason: targetLeased } as unknown as AttachFallback);
+    const port = await startServing();
+    expect(fakes.attach).toHaveBeenCalledTimes(1);
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(targetLeased);
+  });
+
+  it.each([true, false])("retries on its own 8443 proxy without setup when a non-DevFn Caddy holds admin port 2019 (terminal: %s)", async (isTTY) => {
+    setTerminal(isTTY);
+    vi.stubEnv("DEVFN_PROXY_ADMIN_PORT", "2019");
+    vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "8080");
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "8443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    const adminBusy = "A non-DevFn Caddy admin endpoint is already running on port 2019.";
+    const proxy = await startFakeProxy();
+    fakes.attach
+      .mockRejectedValueOnce(new Error(adminBusy))
+      .mockImplementationOnce(async () => {
+        await recordProxy("devfn-diffpanel", proxy.pid!, { adminPort: 12019, httpPort: 10080, httpsPort: 8443 });
+        return handle(`${PLAIN_URL}:8443`);
+      });
+    const port = await startServing();
+    expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
+    expect(stderr).toContain(DECLINED.reason);
+    expect(stderr).toContain(adminBusy);
+    expect(fakes.attach).toHaveBeenCalledTimes(2);
+    expect(fakes.attach.mock.calls[0]![0]).not.toHaveProperty("stateDir");
+    expect(fakes.attach.mock.calls[1]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
+    const ownEnv = (fakes.attach.mock.calls[1]![0] as { env: NodeJS.ProcessEnv }).env;
+    expect(ownEnv.DEVFN_PROXY_HTTPS_PORT).toBe("8443");
+    expect(ownEnv.DEVFN_PROXY_ADMIN_PORT).not.toBe("2019");
+    expect(Number(ownEnv.DEVFN_PROXY_ADMIN_PORT)).toBeGreaterThanOrEqual(1024);
+    expect(Number(ownEnv.DEVFN_PROXY_HTTP_PORT)).toBeGreaterThanOrEqual(1024);
+    expect(await status(port, { "sec-fetch-site": "same-origin", host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
+
+    expect(await stopReviewDaemon(home)).toBe(true);
+    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+  });
+
+  it("does not retry on its own 8443 proxy without setup when DevFn's shared proxy is already running", async () => {
+    await recordProxy("devfn", process.pid, { adminPort: 2019, httpPort: 8080, httpsPort: 8443 });
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    const adminBusy = "A non-DevFn Caddy admin endpoint is already running on port 2019.";
+    fakes.attach.mockRejectedValue(new Error(adminBusy));
+    const port = await startServing();
+    expect(fakes.attach).toHaveBeenCalledTimes(1);
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(adminBusy);
+  });
+
+  it("falls back to loopback and cleans up its shared claim when a setup-declined own-proxy retry also fails", async () => {
+    vi.stubEnv("DEVFN_PROXY_ADMIN_PORT", "2019");
+    vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "8080");
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "8443");
+    fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+    const adminBusy = "A non-DevFn Caddy admin endpoint is already running on port 2019.";
+    fakes.attach
+      .mockRejectedValueOnce(new Error(adminBusy))
+      .mockRejectedValueOnce(new Error("Caddy listener port 8443 is occupied."));
+    const port = await startServing();
+    expect(fakes.attach).toHaveBeenCalledTimes(2);
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(adminBusy);
+    expect(stderr).toContain("Caddy listener port 8443 is occupied.");
+    expect(stderr).toContain(DECLINED.reason);
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
   });
 });
