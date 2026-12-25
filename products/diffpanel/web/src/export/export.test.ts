@@ -409,7 +409,10 @@ describe("what the file says about links and decisions", () => {
       ],
     });
     const source = JSON.parse(renderExport({ request, decisions: { ...noDecisions("sample-links"), open: ["shown", "other"], stale: ["shown", "other"] }, reportId: "main", exportedAt: EXPORTED_AT }).json);
-    expect(source.decisions).toEqual({ decided: [], open: ["shown"], stale: ["shown"] });
+    expect(source.decisions).toEqual({
+      decided: [], open: ["shown"], stale: ["shown"],
+      items: [{ id: "shown", title: "Choose", summary: "Pick one.", recommended: "yes", recommendedLabel: "Yes", recommendationReason: "Cheaper." }],
+    });
     expect(source.scope.linked.map((entry: { id: string }) => entry.id)).toEqual(["shown", "other"]);
   });
 

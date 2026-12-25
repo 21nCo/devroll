@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { deliveryContractProblems } from "./test-support/delivery.js";
-import { HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
+import { ITERBAR_MCP_INSTRUCTIONS } from "./server.js";
+import { ANNOUNCE_RULE, HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const skill = (path: string) => fileURLToPath(new URL(`../../../skills/iterbar/${path}`, import.meta.url));
 
@@ -136,5 +137,28 @@ describe("the shipped Iterbar skill", () => {
     expect(without("whatever its status, resolved and done ones included, ")).toEqual(["missing: a session starts by checking every item of every status"]);
     expect(without("Such a reply on a resolved or done thread reopens it: ")).toEqual(["missing: an unanswered reply reopens a resolved or done thread"]);
     expect(without(", with includeAttachments: false unless you need its screenshot or evidence")).toEqual(["missing: detail is read without attachments unless needed"]);
+  });
+
+  it("lists announce_update and tells agents to announce a preview update instead of replying", async () => {
+    const plain = (text: string) => text.replaceAll("`", "").replace(/\s+/g, " ");
+    const guide = plain(await readFile(skill("SKILL.md"), "utf8"));
+    expect(guide.slice(0, guide.indexOf("## Create N variants"))).toContain("announce_update");
+    expect(ITERBAR_MCP_INSTRUCTIONS).toContain(ANNOUNCE_RULE);
+    for (const text of [guide, ANNOUNCE_RULE]) {
+      expect(text).toContain("Before a change that interrupts the running preview");
+      expect(text).toContain("Announce instead of replying: never post a reply in a feedback thread only to say that the preview is about to change");
+      expect(text).toContain("Once the preview is ready again, call announce_update with clear: true");
+      expect(text).toContain("so do not count on the user having seen one");
+    }
+    expect(guide).toContain("If it fails with daemon_outdated, nothing was announced. Go on with the change without announcing it, do not reply in a thread instead");
+    // An MCP server older than the skill lacks only this tool, which must not stop the feedback loop.
+    expect(guide).toContain("If only announce_update is missing, the project's Iterbar MCP server is older than this skill: work through feedback as usual, without announcing");
+    expect(guide).toContain("If you have no announce_update tool while the other Iterbar tools are there, do the same, but ask the user to update Iterbar in the project and restart the MCP server");
+    expect(guide).toContain("If another agent's announcement has replaced yours, the clear leaves it in place and returns it");
+    const reference = plain(await readFile(skill("references/tools.md"), "utf8"));
+    expect(reference).toContain("## announce_update");
+    expect(reference).toContain("When another agent has replaced the announcement you made, clear: true leaves theirs in place and returns it.");
+    expect(reference).toContain("so do not count on the user having seen one");
+    expect(reference).toContain("lacks what the call needs (expectedStatus on set_status, or announce_update). Nothing was sent.");
   });
 });
