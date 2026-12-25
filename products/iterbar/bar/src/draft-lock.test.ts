@@ -167,21 +167,27 @@ describe("the bar's tray", () => {
   const texts = (bar: IterbarBarElement) => all(bar, ".draft p.draft-text").map((element) => element.textContent);
   const leavePage = () => window.dispatchEvent(new Event("pagehide"));
 
-  function add(bar: IterbarBarElement, id: string, text: string): void {
-    // Only the user's own (trusted) input picks, which jsdom cannot make: the picker's listener gets the click directly.
-    const listen = vi.spyOn(window, "addEventListener");
-    bar.commentMode = true;
-    const target = document.getElementById(id)!;
-    const event = {
-      type: "click", button: 0, isTrusted: true, target, composedPath: () => [target], preventDefault: () => {}, stopImmediatePropagation: () => {},
-    };
-    const onClick = listen.mock.calls.find(([type]) => type === "click")![1] as unknown as (event: object) => void;
-    listen.mockRestore();
-    onClick(event);
-    const box = all(bar, "[data-role=composer-text]")[0] as HTMLTextAreaElement;
+  /** Types `text` into the bar's text box with `role`, over what it holds. */
+  function type(bar: IterbarBarElement, role: "composer-text" | "draft-text", text: string): HTMLTextAreaElement {
+    const box = all(bar, `[data-role=${role}]`)[0] as HTMLTextAreaElement;
     box.value = text;
     box.dispatchEvent(new Event("input", { bubbles: true }));
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    return box;
+  }
+
+  /** A click of the user's own (trusted) on `target`: only such a one picks, and jsdom cannot make it. */
+  const trustedClick = (target: HTMLElement) => ({
+    type: "click", button: 0, isTrusted: true, target, composedPath: () => [target], preventDefault: () => {}, stopImmediatePropagation: () => {},
+  });
+
+  function add(bar: IterbarBarElement, id: string, text: string): void {
+    const listen = vi.spyOn(window, "addEventListener");
+    bar.commentMode = true;
+    // The picker's own listener gets the click directly.
+    const pick = listen.mock.calls.find(([name]) => name === "click")![1] as unknown as (event: object) => void;
+    listen.mockRestore();
+    pick(trustedClick(document.getElementById(id)!));
+    type(bar, "composer-text", text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
     bar.commentMode = false;
   }
 
@@ -282,9 +288,7 @@ describe("the bar's tray", () => {
     const release = await locks.hold();
     edit(bar, "Edited here");
     click(bar, "[data-role=draft-edit]");
-    const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
-    area.value = "Edited here, and on";
-    area.dispatchEvent(new Event("input", { bubbles: true }));
+    type(bar, "draft-text", "Edited here, and on");
     otherTab(([draft]) => [{ ...draft!, text: "Edited elsewhere", attemptId: "attempt-elsewhere" }]);
     leavePage();
     expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here", "Edited here, and on"]);
@@ -459,9 +463,7 @@ describe("the bar's tray", () => {
 
   function typeInEditor(bar: IterbarBarElement, text: string): void {
     click(bar, "[data-role=draft-edit]");
-    const area = all(bar, "[data-role=draft-text]")[0] as HTMLTextAreaElement;
-    area.value = text;
-    area.dispatchEvent(new Event("input", { bubbles: true }));
+    type(bar, "draft-text", text);
   }
 
   const evidenceShown = (bar: IterbarBarElement) => all(bar, "[data-role=draft-evidence-remove]").length;
