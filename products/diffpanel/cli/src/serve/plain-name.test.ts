@@ -1,8 +1,10 @@
 import type * as ChildProcess from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { startedProcessBirthSignature } from "@devfn/processes";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { serve, stopReviewDaemon } from "./index.js";
@@ -15,6 +17,7 @@ vi.mock("@devfn/proxy/attach", () => ({ ensurePlainNames: fakes.ensurePlainNames
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof ChildProcess>(), spawn: fakes.spawn }));
 
 const PLAIN_URL = "https://diffpanel.localhost";
+const PROXY_PORTS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const DECLINED: PlainNames = { ready: false, reason: "Plain names are turned off (test)." };
 
 let home: string;
@@ -34,6 +37,8 @@ function handle(url: string, extra: Partial<AttachHandle> = {}) {
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "diffpanel-plain-name-"));
   vi.stubEnv("DIFFPANEL_HOME", home);
+  vi.stubEnv("XDG_STATE_HOME", home);
+  for (const name of PROXY_PORTS) vi.stubEnv(name, undefined);
   tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
   setTerminal(true);
   stdout = "";
@@ -68,6 +73,12 @@ async function startServing(): Promise<number> {
   void serving.catch(() => undefined);
   await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
   return (await discovery()).port;
+}
+
+/** The proxy ports `serve` asked DevFn for: admin, HTTP and HTTPS. */
+function requestedPorts() {
+  const { env } = fakes.attach.mock.calls[0]![0] as { env: NodeJS.ProcessEnv };
+  return PROXY_PORTS.map((name) => env[name]);
 }
 
 const opened = () => fakes.spawn.mock.calls.map(([, args]) => (args as string[]).at(-1));
@@ -133,6 +144,32 @@ it("prints DevFn's port and the reason when the setup is declined", async () => 
   expect(fakes.attach.mock.calls[0]![0]).not.toHaveProperty("plainNames");
 });
 
+it("asks for ports that need no administrator when the setup is declined, and keeps the ones the user set", async () => {
+  vi.stubEnv("DEVFN_PROXY_HTTP_PORT", "18080");
+  fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+  await startServing();
+  expect(requestedPorts()).toEqual(["2019", "18080", "8443"]);
+});
+
+it.each([true, false])("shares DevFn's running proxy on its ports without the setup (terminal: %s)", async (isTTY) => {
+  setTerminal(isTTY);
+  await mkdir(join(home, "devfn"));
+  await writeFile(join(home, "devfn", "proxy-owner.json"), JSON.stringify({
+    pid: process.pid, birthSignature: await startedProcessBirthSignature(process.pid), startedAt: new Date().toISOString(),
+    ports: { adminPort: 12019, httpPort: 10080, httpsPort: 10443 },
+  }));
+  fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+  await startServing();
+  expect(requestedPorts()).toEqual(["12019", "10080", "10443"]);
+});
+
+it("leaves DevFn's default ports alone in the background, where the setup could not be offered", async () => {
+  setTerminal(false);
+  fakes.ensurePlainNames.mockResolvedValue(DECLINED);
+  await startServing();
+  expect(requestedPorts()).toEqual([undefined, undefined, undefined]);
+});
+
 it("prints the loopback address and the reason when DevFn has no route for the name", async () => {
   const reason = "diffpanel.localhost is held by attach process pid 12345.";
   fakes.attach.mockResolvedValue({
@@ -172,6 +209,36 @@ it("cancels an unfinished attach when serve is stopped, and prints no address", 
   await serving;
   expect(stdout).toBe("");
   expect(fakes.spawn).not.toHaveBeenCalled();
+});
+
+it("reports the stop only once the name is released", async () => {
+  let finishRelease!: () => void;
+  fakes.release.mockReturnValue(new Promise<void>((resolve) => { finishRelease = resolve; }));
+  await startServing();
+  let stopped = false;
+  const stop = stopReviewDaemon(home).then((result) => { stopped = true; return result; });
+  try {
+    await vi.waitFor(() => expect(fakes.release).toHaveBeenCalled(), { timeout: 4_000 });
+    // Several polls of the stop, which reports success as soon as the daemon's lock is gone.
+    await sleep(200);
+    expect(stopped).toBe(false);
+  } finally {
+    finishRelease();
+  }
+  expect(await stop).toBe(true);
+});
+
+it("releases a name that DevFn hands over while serve is stopping", async () => {
+  let finishAttach!: () => void;
+  fakes.attach.mockReturnValue(new Promise((resolve) => { finishAttach = () => resolve(handle(PLAIN_URL)); }));
+  serving = serve({ port: "0" });
+  await vi.waitFor(() => expect(fakes.attach).toHaveBeenCalled(), { timeout: 4_000 });
+  const { signal } = fakes.attach.mock.calls[0]![0] as { signal: AbortSignal };
+  signal.addEventListener("abort", () => finishAttach(), { once: true });
+  expect(await stopReviewDaemon(home)).toBe(true);
+  expect(fakes.release).toHaveBeenCalledTimes(1);
+  await serving;
+  expect(stdout).toBe("");
 });
 
 it("stops cleanly when the name cannot be released", async () => {

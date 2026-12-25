@@ -5,9 +5,12 @@ import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
-import { isFetchBlockedPort } from "@devfn/ports";
+import {
+  ADMIN_PORT_ENV, defaultProxySettings, defaultStateDir, effectiveProxySettings, HTTP_PORT_ENV, HTTPS_PORT_ENV,
+  isFetchBlockedPort,
+} from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
-import { attach, ensurePlainNames } from "@devfn/proxy/attach";
+import { attach, ensurePlainNames, type AttachFallback, type AttachHandle } from "@devfn/proxy/attach";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
@@ -92,7 +95,7 @@ function takeLinearKey(): string | undefined {
 
 export async function startReviewDaemon({
   home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory, renderer = rendererFrom(assets), now = () => new Date(),
-  extraHosts = () => [],
+  extraHosts = () => [], onClose,
 }: {
   home?: string; port?: number; assets?: string;
   /** Loads the export renderer; the one in the review app folder (`assets`) when left out. */
@@ -101,6 +104,8 @@ export async function startReviewDaemon({
   now?: () => Date;
   /** Exact hosts of the https proxy in front of the daemon, accepted besides its loopback address. */
   extraHosts?: () => readonly string[];
+  /** Runs while the daemon closes, before it gives up its lifetime lock. */
+  onClose?: () => Promise<void>;
 } = {}) {
   assertUsablePort(port);
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -149,6 +154,7 @@ export async function startReviewDaemon({
     async onClose() {
       streams.abort();
       autoArchive?.stop();
+      await onClose?.();
       await autoArchive?.idle();
       await Promise.allSettled(pending);
       await openingStore?.catch(() => undefined);
@@ -397,14 +403,36 @@ interface ServedAddress {
   readonly hosts: readonly string[];
   /** Why the address is not the plain name without a port. */
   readonly reason?: string;
-  release(): Promise<void>;
+}
+
+type Attached = AttachHandle | AttachFallback;
+
+/**
+ * The environment of an attach without the setup: the ports of DevFn's running proxy, else ports that need no
+ * administrator, because DevFn defaults to 80 and 443 on Linux. Ports the user set stay as they are.
+ */
+async function proxyEnvironment(interactive: boolean): Promise<NodeJS.ProcessEnv> {
+  const { env } = process;
+  const { running, settings } = await effectiveProxySettings(defaultStateDir(env), env);
+  // A proxy on 8443 keeps running and stops DevFn from offering the setup on Linux, so only a `serve` that could
+  // offer it first starts one.
+  if (!running && !interactive) return env;
+  const { httpPort, httpsPort } = running ? settings : defaultProxySettings("darwin");
+  return {
+    ...env,
+    [ADMIN_PORT_ENV]: env[ADMIN_PORT_ENV] || String(settings.adminPort),
+    [HTTP_PORT_ENV]: env[HTTP_PORT_ENV] || String(httpPort),
+    [HTTPS_PORT_ENV]: env[HTTPS_PORT_ENV] || String(httpsPort),
+  };
 }
 
 /** Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that. */
 async function attachPlainName(
   daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
+  /** Receives the claim on the name as soon as it begins, so that a stop can wait for it and release it. */
+  onClaim: (claim: Promise<Attached>) => void,
 ): Promise<ServedAddress> {
-  const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason, release: async () => undefined });
+  const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason });
   let setupReason: string | undefined;
   try {
     const plainNames = await ensurePlainNames({ app: PLAIN_NAME, interactive, signal });
@@ -412,13 +440,16 @@ async function attachPlainName(
     const target = { name: PLAIN_NAME, port: daemon.info.port, signal };
     // Without the setup, attach would answer with http and the daemon's own port when given `plainNames`. Left out, it
     // still serves the name on DevFn's https port, and throws when no proxy can run.
-    const attached = await (plainNames.ready ? attach({ ...target, plainNames }) : attach(target));
+    const claim: Promise<Attached> = plainNames.ready
+      ? attach({ ...target, plainNames })
+      : attach({ ...target, env: await proxyEnvironment(interactive) });
+    onClaim(claim);
+    const attached = await claim;
     if (attached.fallback) return loopback(attached.reason);
     return {
       url: attached.url,
       hosts: [attached.hostname, ...attached.urls.map((url) => new URL(url).host)],
       reason: attached.reason ?? setupReason,
-      release: () => attached.release(),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -450,10 +481,23 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
     throw new Error(`Expected a port from 0 to ${MAX_PORT}.`);
   }
   let address: ServedAddress | undefined;
-  const daemon = await startReviewDaemon({ port: selectedPort, extraHosts: () => address?.hosts ?? [] });
+  let claim: Promise<Attached> | undefined;
   const stopping = new AbortController();
   const abort = () => stopping.abort();
-  void daemon.closed.then(abort, abort);
+  const daemon = await startReviewDaemon({
+    port: selectedPort,
+    extraHosts: () => address?.hosts ?? [],
+    // Under the lifetime lock, so the name is free again once `serve --stop` reports success.
+    async onClose() {
+      abort();
+      // A failed or cancelled attach has taken its claim back itself.
+      const attached = await claim?.catch(() => undefined);
+      // DevFn takes the name back from an ended process, so a failed release does not fail the stop.
+      await attached?.release().catch((error: unknown) => {
+        process.stderr.write(`diffpanel: could not release ${attached.url}: ${String(error)}\n`);
+      });
+    },
+  });
   const close = () => {
     abort();
     void daemon.close().catch((error: unknown) => {
@@ -466,7 +510,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   try {
     // A daemon started in the background, as `diffpanel mcp` does, neither asks for the setup nor opens a browser.
     const interactive = process.stdout.isTTY === true;
-    address = await attachPlainName(daemon, interactive, stopping.signal);
+    address = await attachPlainName(daemon, interactive, stopping.signal, (started) => { claim = started; });
     if (!stopping.signal.aborted) {
       process.stdout.write(`${address.url}\n`);
       if (address.reason) process.stderr.write(`diffpanel: ${address.reason}\n`);
@@ -476,9 +520,5 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   } finally {
     process.removeListener("SIGINT", close);
     process.removeListener("SIGTERM", close);
-    // DevFn takes the name back from an ended process, so a failed release does not fail the stop.
-    await address?.release().catch((error: unknown) => {
-      process.stderr.write(`diffpanel: could not release ${address?.url}: ${String(error)}\n`);
-    });
   }
 }
