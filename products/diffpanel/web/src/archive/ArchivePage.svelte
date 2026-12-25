@@ -6,6 +6,7 @@
   import type { ArchiveClient, ReviewClient, ReviewSummary, SeriesClient, StoredReview } from "../lib/api";
   import { formatDay } from "../lib/review";
   import Icon from "../shell/Icon.svelte";
+  import Segments from "../shell/Segments.svelte";
   import {
     archivedRows, autoArchiveLine, BY_FILTERS, filterRows, KIND_FILTERS, KIND_LABEL, needsDetail, seriesCards,
     type ByFilter, type KindFilter,
@@ -317,16 +318,8 @@
           <Icon name="search" size={14} />
           <input bind:this={searchInput} placeholder="Search the archive" bind:value={query} aria-label="Search the archive" />
         </label>
-        <div class="seg" role="group" aria-label="Kind">
-          {#each KIND_FILTERS as option (option.id)}
-            <button type="button" aria-pressed={kind === option.id} onclick={() => (kind = option.id)}>{option.label}</button>
-          {/each}
-        </div>
-        <div class="seg" role="group" aria-label="Archived by">
-          {#each BY_FILTERS as option (option.id)}
-            <button type="button" aria-pressed={by === option.id} onclick={() => (by = option.id)}>{option.label}</button>
-          {/each}
-        </div>
+        <Segments label="Kind" options={KIND_FILTERS} value={kind} onpick={(next) => (kind = next)} />
+        <Segments label="Archived by" options={BY_FILTERS} value={by} onpick={(next) => (by = next)} />
       </div>
       <div class="table" role="table" aria-label="Archived items" bind:this={tableEl}>
         <div class="tr th xs" role="row">
@@ -396,10 +389,6 @@
   .search { display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 30px; border: 1px solid var(--dp-border); border-radius: 7px; background: var(--dp-card); color: var(--dp-faint); flex: 1 1 220px; }
   .search:focus-within { outline: 2px solid var(--dp-accent); outline-offset: 1px; }
   .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: var(--dp-text-sm); color: var(--dp-fg); }
-  .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-sunken); }
-  .seg button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
-  .seg button:hover { color: var(--dp-strong); }
-  .seg button[aria-pressed="true"] { background: var(--dp-card); color: var(--dp-strong); box-shadow: 0 0 0 1px var(--dp-border); }
   .table { position: relative; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); overflow: hidden; }
   .tr { display: grid; grid-template-columns: minmax(0, 1fr) 120px 70px 110px 96px; gap: 10px; align-items: center; padding: 9px 12px; border-top: 1px solid var(--dp-border); }
   .tr.th { border-top: 0; background: var(--dp-sunken); color: var(--dp-muted); font-weight: 500; padding: 6px 12px; }
