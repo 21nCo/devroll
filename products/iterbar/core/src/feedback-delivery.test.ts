@@ -101,6 +101,14 @@ describe("an item with a delivery record", () => {
     expect(pendingEventKeys(feedback)).toEqual(["feedback:fb_0001"]);
   });
 
+  it("leaves out well-formed entries for an agent reply and an unknown reply", () => {
+    const delivery = { "feedback:fb_0001": { acknowledgedAt: later }, "reply:rp_0002": { deliveredAt: updatedAt, deliveredTo: null } };
+    const extra = { "reply:rp_0001": { acknowledgedAt: later }, "reply:rp_9999": { acknowledgedAt: later } };
+    const feedback = read({ ...stored, delivery: { ...extra, ...delivery } });
+    expect(feedback).toEqual({ ...stored, delivery });
+    expect(pendingEventKeys(feedback)).toEqual(["reply:rp_0002"]);
+  });
+
   it("keeps an event pending until it is acknowledged, delivered or not", () => {
     expect(pendingEventKeys(read({ ...stored, status: "done", delivery: { "feedback:fb_0001": {} } }))).toEqual(allKeys);
     expect(pendingEventKeys(read({

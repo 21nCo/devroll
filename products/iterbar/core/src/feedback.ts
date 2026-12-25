@@ -279,22 +279,25 @@ const recordFields = {
  * Validates the `delivery` of a parsed record. A delivery record holds at least one event key of this item (see
  * {@link feedbackEvents}), and one with a malformed entry is refused. Older versions kept record fields they did not
  * know, so any value with none of this item's event keys is unrelated: it is dropped, and the record reads as one
- * without a delivery record. `feedback` is the parser's own copy, never the input.
+ * without a delivery record. A well-formed entry whose key is none of this item's events, such as an agent reply's, is
+ * left out rather than refused, so it never makes a stored record unreadable. `feedback` is the parser's own copy,
+ * never the input.
  */
 function checkDelivery(feedback: Feedback, context: z.RefinementCtx): void {
   const delivery: unknown = feedback.delivery;
+  const eventKeys = new Set(feedbackEvents(feedback).map(({ key }) => key));
   if (
     typeof delivery !== "object"
     || delivery === null
     || Array.isArray(delivery)
-    || !feedbackEvents(feedback).some(({ key }) => Object.hasOwn(delivery, key))
+    || ![...eventKeys].some((key) => Object.hasOwn(delivery, key))
   ) {
     delete feedback.delivery;
     return;
   }
   const result = deliveryRecordSchema.safeParse(delivery);
   if (result.success) {
-    feedback.delivery = result.data;
+    feedback.delivery = Object.fromEntries(Object.entries(result.data).filter(([key]) => eventKeys.has(key)));
     return;
   }
   for (const { path, message } of result.error.issues) {
