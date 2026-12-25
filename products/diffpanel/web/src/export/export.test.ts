@@ -554,12 +554,13 @@ describe("the colour schemes", () => {
           if (/^\(prefers-color-scheme:\s*dark\)$/.test(rule.media.mediaText) && scheme === "dark") apply(rule.cssRules);
         } else if (rule instanceof page.CSSStyleRule && rule.selectorText === ":root") {
           for (const name of rule.style) {
-            if (!name.startsWith("--dp-")) continue;
+            if (!name.startsWith("--dp-") && name !== "color-scheme") continue;
             if (rule.style.getPropertyPriority(name) === "important") important.add(name);
             else if (important.has(name)) continue;
-            tokens[name] = rule.style.getPropertyValue(name);
+            const value = rule.style.getPropertyValue(name);
+            if (name === "color-scheme") colorScheme = value;
+            else tokens[name] = value;
           }
-          colorScheme = rule.style.getPropertyValue("color-scheme") || colorScheme;
         }
       }
     };
@@ -575,6 +576,12 @@ describe("the colour schemes", () => {
   it("keep an !important value over a later one without the marker", () => {
     const page = open("<style>:root{--dp-radius:8px !important;--dp-font:a}:root{--dp-radius:9px;--dp-font:b}</style>");
     expect(rootStyle("light", page).tokens).toEqual({ "--dp-radius": "8px", "--dp-font": "b" });
+  });
+
+  it("keep an !important color-scheme over a later one without the marker", () => {
+    const page = open("<style>:root{color-scheme:light !important}:root{color-scheme:dark}</style>");
+    expect(rootStyle("light", page).colorScheme).toBe("light");
+    expect(rootStyle("light", open("<style>:root{color-scheme:light}:root{color-scheme:dark}</style>")).colorScheme).toBe("dark");
   });
 
   it("do not depend on the app's Appearance setting", () => {
