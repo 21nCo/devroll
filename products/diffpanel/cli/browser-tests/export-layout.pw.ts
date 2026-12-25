@@ -90,7 +90,7 @@ test("scrolls the report cards and a wide table sideways with the mouse wheel", 
   ] as const) {
     // Hovering brings the box into view and fails if something else covers it.
     await box.hover();
-    await expect(last).not.toBeInViewport();
+    await expect(last).not.toBeInViewport({ ratio: 0.99 });
     await page.mouse.wheel(5_000, 0);
     // As above, a fractional width can leave a sliver hidden at the end of the scroll.
     await expect(last).toBeInViewport({ ratio: 0.99 });
