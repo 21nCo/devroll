@@ -17,11 +17,13 @@ const plainName = (name: string) => name.replace(/\\(.)/g, "$1").toLowerCase();
 const simpleSelectors = (list: AST.CSS.SelectorList) =>
   list.children.flatMap((selector) => selector.children.flatMap((part) => part.selectors));
 
+const readsTheme = (simple: AST.CSS.AttributeSelector) => plainName(simple.name) === "data-theme";
+
 /** Every test of the `data-theme` attribute in the list, at any depth, with whether an odd number of `:not(...)` turns it round. */
 const themeTests = (list: AST.CSS.SelectorList, negated = false): { value: string | null; negated: boolean }[] =>
   simpleSelectors(list).flatMap((simple) => {
     if (simple.type === "AttributeSelector") {
-      return plainName(simple.name) === "data-theme" ? [{ value: simple.value, negated }] : [];
+      return readsTheme(simple) ? [{ value: simple.value, negated }] : [];
     }
     if ((simple.type !== "PseudoClassSelector" && simple.type !== "PseudoElementSelector") || !simple.args) return [];
     return themeTests(simple.args, plainName(simple.name) === "not" ? !negated : negated);
@@ -33,6 +35,29 @@ const themeTests = (list: AST.CSS.SelectorList, negated = false): { value: strin
  */
 const asksForDark = (list: AST.CSS.SelectorList) =>
   themeTests(list).some(({ value, negated }) => value !== null && value !== (negated ? "dark" : "light"));
+
+/**
+ * The value, or null, of every `data-theme` test on `:root` itself, at any depth. The root of an export has no
+ * `data-theme`, so such a test can turn out differently there. The arguments of `:has(...)` are other elements.
+ */
+const rootThemeValues = (list: AST.CSS.SelectorList, insideRoot = false): (string | null)[] =>
+  list.children.flatMap((selector) =>
+    selector.children.flatMap(({ selectors }) => {
+      const onRoot =
+        insideRoot ||
+        selectors.some((simple) => simple.type === "PseudoClassSelector" && plainName(simple.name) === "root");
+      return selectors.flatMap((simple) => {
+        if (simple.type === "AttributeSelector") return onRoot && readsTheme(simple) ? [simple.value] : [];
+        if (simple.type !== "PseudoClassSelector" || !simple.args) return [];
+        return rootThemeValues(simple.args, onRoot && plainName(simple.name) !== "has");
+      });
+    }),
+  );
+
+/** Whether a list of several selectors, at any depth, asks for a particular theme, so only some of it depends on the theme. */
+const listsTheme = (list: AST.CSS.SelectorList): boolean =>
+  (list.children.length > 1 && themeTests(list).some(({ value }) => value !== null)) ||
+  simpleSelectors(list).some((simple) => ("args" in simple && simple.args ? listsTheme(simple.args) : false));
 
 /** The stylesheet without its byte-order mark, which the parser drops before it counts positions. */
 const withoutBom = (css: string) => css.replace(/^\uFEFF/, "");
@@ -68,9 +93,17 @@ const movedWhole = (css: string, { start, end }: AST.CSS.Rule) => {
 const leftAlone = (css: string, { start, end }: AST.CSS.Rule) =>
   followSystemScheme(css.slice(0, end)) === `${followSystemScheme(css.slice(0, start))}${css.slice(start, end)}`;
 
-/** Whether an export carries the rule intact: moved whole, or left alone when it does not ask for dark. */
-const carriedIntact = (css: string, rule: AST.CSS.Rule) =>
-  movedWhole(css, rule) || (!asksForDark(rule.prelude) && leftAlone(css, rule));
+/**
+ * Whether an export carries the rule intact. A moved rule loses only its first theme test, so no other test on the root may
+ * need the attribute; one for `light` fails in the dark app and in an export alike. A rule left alone may not ask for
+ * dark, mix a theme with other selectors in a list, or ask whether the root has the attribute at all.
+ */
+const carriedIntact = (css: string, rule: AST.CSS.Rule) => {
+  const { prelude } = rule;
+  const rootValues = rootThemeValues(prelude);
+  if (movedWhole(css, rule)) return rootValues.slice(1).every((value) => value === "light");
+  return !asksForDark(prelude) && !listsTheme(prelude) && !rootValues.includes(null) && leftAlone(css, rule);
+};
 
 const selectorText = (css: string, { prelude }: AST.CSS.Rule) => css.slice(prelude.start, prelude.end);
 
@@ -149,6 +182,27 @@ describe("top-level dark rules in app.css", () => {
     expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
   });
 
+  it.each([
+    ':root[data-theme="dark"]:is([data-theme="dark"], .fallback)',
+    ':root[data-theme="dark"][data-theme]',
+    ':root[data-theme="dark"]:not([data-theme="dark"])',
+    ':root[data-theme="dark"] :is(:root[data-theme="dark"] .a, .b)',
+  ])("reports %j, which still tests the theme of the root once moved", (selector) => {
+    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
+  it.each([
+    ':is(:root:not([data-theme="dark"]), .x)',
+    ':is(:root[data-theme="light"], .x) .y',
+    ':where(:is(.x, :root[data-theme="light"]))',
+    ":root[data-theme]",
+    ":root[data-theme] .a",
+    ":root:not([data-theme])",
+    ":is(:root[data-theme], .x)",
+  ])("reports %j, which the rewrite leaves alone but an export matches differently", (selector) => {
+    expect(listedThemeSelectors(`${selector} { color: inherit }`)).toEqual([selector]);
+  });
+
   it("reports a lone dark rule with CSS nested in its body", () => {
     const selector = ':root[data-theme="dark"]';
     expect(listedThemeSelectors(`${selector} { & > .y { color: inherit } }`)).toEqual([selector]);
@@ -170,6 +224,10 @@ describe("top-level dark rules in app.css", () => {
     ':root:not([data-theme="dark"]) .a',
     ':root:not(:not([data-theme="light"]))',
     ".badge[data-theme]",
+    ":is(.badge[data-theme], .fallback)",
+    ':root[data-theme="dark"]:is([data-theme="light"], .a)',
+    ':root[data-theme="dark"]:has(.badge[data-theme])',
+    ":root:has(.badge[data-theme])",
   ])("accepts %j, which the rewrite moves whole or has no need to move", (selector) => {
     expect(listedThemeSelectors(`.a { color: inherit } ${selector} { color: inherit }`)).toEqual([]);
   });
