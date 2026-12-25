@@ -28,7 +28,7 @@ Requires Node.js 22.13 or newer.
 | `diffpanel archive <run-id>` / `unarchive <run-id>` | Hide a review from default listings, or restore it |
 | `diffpanel content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
-| `diffpanel serve` | Run the local review daemon and the review web app (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `diffpanel serve` | Run the local review daemon and the review web app on `https://diffpanel.localhost` (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
 | `diffpanel mcp` | Run the MCP server on stdin and stdout. Tools: `add_assets`, `publish_review`, `get_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply`, `wait_for_decisions`, `backup_status`. It starts `diffpanel serve` when no daemon answers |
 | `diffpanel export <review-id> [--report <item-id>] [--out <dir>]` | Write a review, or one of its reports, as a self-contained HTML file and its JSON source (`<review-id>-r<revision>[-<item-id>].html` and `.json`), by default into the `exports` folder of the Diffpanel data directory, and print both paths. A second export of the same revision replaces the files whole. The review app's Export sheet makes the same files |
 | `diffpanel assets add <file...>` | Store PNG, JPEG or WebP images (at most 10 MB and 8000 px per side) and print each distinct `sha256:` ref once; a file that is refused is named on stderr with the limit it ran into, the other files are still added, and the exit code is 1. `--json` prints `{ added: [{ path, created, asset }], failed: [{ path, error }] }` |
@@ -42,8 +42,20 @@ whole repository at a ref (`--repo [ref]`); with none of these it picks one auto
 
 The library lives in `~/Library/Application Support/Diffpanel` on macOS; set `DIFFPANEL_HOME` to use another folder.
 
-Start `diffpanel serve` and open the localhost URL it prints. The review app lists review requests sent over MCP
-and lets you read reports, make decisions and submit them from your browser.
+Start `diffpanel serve`. It prints the review app's address and, in a terminal, opens it in your browser. The review app
+lists review requests sent over MCP and lets you read reports, make decisions and submit them.
+
+The address is `https://diffpanel.localhost`, served by the local proxy of
+[DevFn](https://www.npmjs.com/package/@devfn/proxy), which comes with Diffpanel. The first `diffpanel serve` in a terminal
+lists the setup this needs on your computer and asks once before doing it. When the address is a different one, `serve`
+says why on stderr:
+
+- `https://diffpanel.localhost:8443` when you decline the setup, or port 443 does not reach the proxy. Your browser may warn
+  about the certificate.
+- `http://127.0.0.1:<port>` when the proxy cannot run, or another running process holds the name.
+
+Run `npx @devfn/cli setup` to do the setup later. A `serve` that runs outside a terminal, such as the one
+`diffpanel mcp` starts, never asks and never opens a browser. Links in MCP results keep the `http://127.0.0.1:<port>` address.
 
 The daemon also serves the stored images, read-only, to the review app and to callers with its token:
 `GET /api/assets/<ref>` returns an image, `GET /api/assets/diff?before=<ref>&after=<ref>` the PNG mask of the pixels that

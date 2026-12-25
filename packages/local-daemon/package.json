@@ -23,7 +23,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@devfn/ports": "0.1.2"
+    "@devfn/ports": "0.2.4"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",

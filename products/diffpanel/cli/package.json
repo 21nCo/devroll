@@ -34,8 +34,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@devfn/ports": "0.1.2",
-    "@devfn/processes": "0.1.2",
+    "@devfn/ports": "0.2.4",
+    "@devfn/processes": "0.1.5",
+    "@devfn/proxy": "0.3.0",
     "diffpanel": "workspace:*",
     "@diffpanel/git": ">=0.0.1 <0.1.0",
     "@diffpanel/storage": ">=0.0.3 <0.1.0",

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
@@ -6,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
 import { isFetchBlockedPort } from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
+import { attach, ensurePlainNames } from "@devfn/proxy/attach";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
@@ -23,6 +25,7 @@ import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
 import { startAutoArchive, type AutoArchiveSchedule } from "./auto-archive.js";
 
+const PLAIN_NAME = "diffpanel";
 const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
@@ -38,11 +41,15 @@ function lockOwnerPath(home: string): string {
   return join(home, "daemon.lock", "owner.json");
 }
 
-function readToken(request: IncomingMessage, info: LocalDaemonInfo | undefined): string | null {
+function readToken(
+  request: IncomingMessage, info: LocalDaemonInfo | undefined, extraHosts: () => readonly string[],
+): string | null {
   const bearer = extractBearerTokenFromHeader(request.headers.authorization);
   if (!info) return bearer;
   const { headers } = request;
-  const origin = `http://${info.host}:${info.port}`;
+  const origin = headers.host !== undefined && extraHosts().includes(headers.host)
+    ? `https://${headers.host}`
+    : `http://${info.host}:${info.port}`;
   if (headers.origin !== undefined && headers.origin !== origin) return bearer;
 
   // Follow a review link even from another site. Only top-level page navigation can bootstrap the shell.
@@ -85,12 +92,15 @@ function takeLinearKey(): string | undefined {
 
 export async function startReviewDaemon({
   home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory, renderer = rendererFrom(assets), now = () => new Date(),
+  extraHosts = () => [],
 }: {
   home?: string; port?: number; assets?: string;
   /** Loads the export renderer; the one in the review app folder (`assets`) when left out. */
   renderer?: () => Promise<ExportRenderer>;
   /** The clock an export is stamped with and the auto-archive pass counts ages from. */
   now?: () => Date;
+  /** Exact hosts of the https proxy in front of the daemon, accepted besides its loopback address. */
+  extraHosts?: () => readonly string[];
 } = {}) {
   assertUsablePort(port);
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -134,7 +144,8 @@ export async function startReviewDaemon({
       void openingStore.catch(() => undefined);
       return { ...address, lockOwnerToken: owner.token };
     },
-    readToken: (request) => readToken(request, info),
+    extraHosts,
+    readToken: (request) => readToken(request, info, extraHosts),
     async onClose() {
       streams.abort();
       autoArchive?.stop();
@@ -380,6 +391,51 @@ export async function stopReviewDaemon(home = defaultDiffpanelHome()): Promise<b
   throw new Error(detail ? `${message}: ${detail}` : `${message}.`, { cause });
 }
 
+interface ServedAddress {
+  readonly url: string;
+  /** `Host` values that DevFn's proxy forwards for this address. */
+  readonly hosts: readonly string[];
+  /** Why the address is not the plain name without a port. */
+  readonly reason?: string;
+  release(): Promise<void>;
+}
+
+/** Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that. */
+async function attachPlainName(
+  daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
+): Promise<ServedAddress> {
+  const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason, release: async () => undefined });
+  let setupReason: string | undefined;
+  try {
+    const plainNames = await ensurePlainNames({ app: PLAIN_NAME, interactive, signal });
+    if (!plainNames.ready) setupReason = plainNames.reason;
+    const target = { name: PLAIN_NAME, port: daemon.info.port, signal };
+    // Without the setup, attach would answer with http and the daemon's own port when given `plainNames`. Left out, it
+    // still serves the name on DevFn's https port, and throws when no proxy can run.
+    const attached = await (plainNames.ready ? attach({ ...target, plainNames }) : attach(target));
+    if (attached.fallback) return loopback(attached.reason);
+    return {
+      url: attached.url,
+      hosts: [attached.hostname, ...attached.urls.map((url) => new URL(url).host)],
+      reason: attached.reason ?? setupReason,
+      release: () => attached.release(),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return loopback(setupReason ? `${message} ${setupReason}` : message);
+  }
+}
+
+/** Opens the address in the default browser. The address is printed too, so a computer without one loses nothing. */
+function openInBrowser(url: string): void {
+  const [command, ...args] = process.platform === "darwin" ? ["open"]
+    : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler"]
+    : ["xdg-open"];
+  const child = spawn(command!, [...args, url], { detached: true, stdio: "ignore" });
+  child.once("error", () => undefined);
+  child.unref();
+}
+
 export async function serve({ port, stop }: { port?: string; stop?: boolean }): Promise<void> {
   if (stop) {
     if (port !== undefined) throw new Error("--stop uses the running daemon's port.");
@@ -393,18 +449,36 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   if (port !== undefined && (!/^\d+$/.test(port) || selectedPort > MAX_PORT)) {
     throw new Error(`Expected a port from 0 to ${MAX_PORT}.`);
   }
-  const daemon = await startReviewDaemon({ port: selectedPort });
-  const close = () => void daemon.close().catch((error: unknown) => {
-    process.stderr.write(`diffpanel: ${String(error)}\n`);
-    process.exitCode = 1;
-  });
+  let address: ServedAddress | undefined;
+  const daemon = await startReviewDaemon({ port: selectedPort, extraHosts: () => address?.hosts ?? [] });
+  const stopping = new AbortController();
+  const abort = () => stopping.abort();
+  void daemon.closed.then(abort, abort);
+  const close = () => {
+    abort();
+    void daemon.close().catch((error: unknown) => {
+      process.stderr.write(`diffpanel: ${String(error)}\n`);
+      process.exitCode = 1;
+    });
+  };
   process.once("SIGINT", close);
   process.once("SIGTERM", close);
   try {
-    process.stdout.write(`${daemon.url}\n`);
+    // A daemon started in the background, as `diffpanel mcp` does, neither asks for the setup nor opens a browser.
+    const interactive = process.stdout.isTTY === true;
+    address = await attachPlainName(daemon, interactive, stopping.signal);
+    if (!stopping.signal.aborted) {
+      process.stdout.write(`${address.url}\n`);
+      if (address.reason) process.stderr.write(`diffpanel: ${address.reason}\n`);
+      if (interactive) openInBrowser(address.url);
+    }
     await daemon.closed;
   } finally {
     process.removeListener("SIGINT", close);
     process.removeListener("SIGTERM", close);
+    // DevFn takes the name back from an ended process, so a failed release does not fail the stop.
+    await address?.release().catch((error: unknown) => {
+      process.stderr.write(`diffpanel: could not release ${address?.url}: ${String(error)}\n`);
+    });
   }
 }
