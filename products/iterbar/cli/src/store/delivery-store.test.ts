@@ -14,6 +14,7 @@ import {
   pendingEventKeys,
   replyEventKey,
   SCHEMA_VERSION,
+  type EventRef,
   type Feedback,
 } from "@iterbar/core";
 import { feedbackRecordPath } from "@iterbar/core/node";
@@ -544,6 +545,49 @@ describe("store delivery and acknowledgement marks", () => {
       disk.failFlushOf = itemDirPattern;
       expect(await mark()).toEqual(confirmed);
       expect(disk.failFlushOf).toBe(itemDirPattern);
+      disk.failFlushOf = null;
+    }
+  });
+
+  it("flushes the feedback folder before confirming a mark on an item whose creation could not flush it", async () => {
+    const store = await openStore();
+    const feedbackFolder = /[/\\]feedback$/;
+    const announced: Feedback[] = [];
+    const announce = (feedback: Feedback) => announced.push(feedback);
+    const marks = [
+      (events: EventRef[]) => store.markDelivered(events, "agent-a", { announce }),
+      (events: EventRef[]) => store.acknowledge(events, { announce }),
+    ];
+    for (const [index, mark] of marks.entries()) {
+      // The item is visible, but its name in the feedback folder is not flushed.
+      disk.failFlushOf = feedbackFolder;
+      await expect(store.create(plainDraft)).rejects.toMatchObject({ code: "EIO" });
+      expect(disk.failFlushOf).toBeNull();
+      const item = (await store.list()).at(-1)!;
+      expect(await store.list()).toHaveLength(index + 1);
+      const events = [{ feedbackId: item.id, key: feedbackEventKey(item.id) }];
+
+      // Neither the first mark nor a retry is confirmed while the folder still cannot be flushed.
+      announced.length = 0;
+      const at = new Date(clockMs + 60_000).toISOString();
+      setClock(at);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        disk.failFlushOf = feedbackFolder;
+        await expect(mark(events)).rejects.toMatchObject({ code: "EIO" });
+        expect(disk.failFlushOf).toBeNull();
+        clockMs += 60_000;
+      }
+
+      // Once the flush succeeds, the mark is confirmed with its original timestamp, announced only once.
+      const confirmed = await mark(events);
+      expect(confirmed).toHaveLength(1);
+      expect(Object.values(confirmed[0]!.delivery)).toContain(at);
+      expect(announced).toHaveLength(1);
+
+      // Flushed now, a further retry needs no sync: the armed failure is not reached.
+      disk.failFlushOf = feedbackFolder;
+      expect(await mark(events)).toEqual(confirmed);
+      expect(disk.failFlushOf).toBe(feedbackFolder);
       disk.failFlushOf = null;
     }
   });

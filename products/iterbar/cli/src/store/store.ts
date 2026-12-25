@@ -346,6 +346,11 @@ class FileFeedbackStore implements FeedbackStore {
    * hold a rewrite an earlier attempt did not flush, so its directory is synced before a mark on it is confirmed.
    */
   readonly #flushedRecords = new Set<string>();
+  /**
+   * Whether an item was put into the feedback folder since this store last flushed that folder, so a power loss could
+   * still drop it, marks included. Opening the store flushes the folder, so this starts out false.
+   */
+  #feedbackDirectoryUnflushed = false;
   /** Items whose latest delivery rewrite is visible on disk, but has not been announced yet. */
   readonly #pendingDeliveryAnnounce = new Set<string>();
   #closing: Promise<void> | undefined;
@@ -416,6 +421,12 @@ class FileFeedbackStore implements FeedbackStore {
     const record = await this.#read(feedbackId);
     if (!record) throw new IterbarStoreError("not_found", `Feedback ${feedbackId} does not exist`);
     return record;
+  }
+
+  /** Flushes the feedback folder, which holds the items' names. Runs in the write queue, as publishing an item does. */
+  async #syncFeedbackDirectory(): Promise<void> {
+    await syncDirectory(this.paths.feedbackDirectory);
+    this.#feedbackDirectoryUnflushed = false;
   }
 
   async #writeRecord(id: string, record: object): Promise<void> {
@@ -506,7 +517,7 @@ class FileFeedbackStore implements FeedbackStore {
         if (earlier) {
           // Its first write may have failed to flush it; it is answered only once it is on disk, and announced (if it was
           // not yet) since it is visible.
-          const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
+          const flushed = await this.#syncFeedbackDirectory().then(() => null, (error: unknown) => ({ error }));
           this.#announce(attemptId, earlier, options);
           if (flushed) throw flushed.error;
           return earlier;
@@ -579,6 +590,7 @@ class FileFeedbackStore implements FeedbackStore {
         // to rename, so the rename fails rather than publish there.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
         await this.#beforePublish?.(id);
+        this.#feedbackDirectoryUnflushed = true;
         await renameDirectory(staging, directory);
       } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => undefined);
@@ -627,7 +639,7 @@ class FileFeedbackStore implements FeedbackStore {
       // store rather than assume either.
       if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
       // Announced once it is visible, even if the flush then fails: the bar may find it by a lookup and never resend it.
-      const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
+      const flushed = await this.#syncFeedbackDirectory().then(() => null, (error: unknown) => ({ error }));
       this.#announce(attemptId, feedback, options);
       if (flushed) throw flushed.error;
       return feedback;
@@ -651,7 +663,7 @@ class FileFeedbackStore implements FeedbackStore {
     const moved = await statOrNull(away);
     if (moved !== undefined && sameFile(made, moved)) {
       // Unpublished once the move is on disk, which a refusal waits for; if removing it fails, the next open sweeps it.
-      if (!(await syncDirectory(this.paths.feedbackDirectory).then(() => true, () => false))) return "unflushed";
+      if (!(await this.#syncFeedbackDirectory().then(() => true, () => false))) return "unflushed";
       await removeStaging(away).catch(() => undefined);
       return "out";
     }
@@ -678,7 +690,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (stored.unresolved) {
       // Taken back out, but not durably: filed again only once a flush makes the take-back final.
       try {
-        await syncDirectory(this.paths.feedbackDirectory);
+        await this.#syncFeedbackDirectory();
       } catch (error) {
         throw new Error(`An earlier send of this draft (${stored.id}) was taken back out of the store, but that could not be saved yet`, { cause: error });
       }
@@ -853,21 +865,23 @@ class FileFeedbackStore implements FeedbackStore {
   }
 
   /**
-   * Completes any outstanding directory sync and announcement for the visible record of `feedbackId`.
+   * Completes any outstanding directory sync and announcement for the visible record of `feedbackId`, including the
+   * feedback folder's own sync when `create` could not finish it.
    * Like `create`, a visible change is announced even if the directory sync fails; if `announce` throws or is absent
    * while the sync failed, it stays pending for the next retry. Only succeeds once the directory sync has succeeded.
    */
   async #finishDeliveryWrite(feedbackId: string, feedback: Feedback, options: DeliveryMarkOptions): Promise<void> {
     let flushError: unknown = null;
     let flushFailed = false;
-    if (!this.#flushedRecords.has(feedbackId)) {
-      try {
+    try {
+      if (this.#feedbackDirectoryUnflushed) await this.#syncFeedbackDirectory();
+      if (!this.#flushedRecords.has(feedbackId)) {
         await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
         this.#flushedRecords.add(feedbackId);
-      } catch (error) {
-        flushError = error;
-        flushFailed = true;
       }
+    } catch (error) {
+      flushError = error;
+      flushFailed = true;
     }
     if (this.#pendingDeliveryAnnounce.has(feedbackId)) {
       if (options.announce !== undefined) {
@@ -1016,7 +1030,7 @@ class FileFeedbackStore implements FeedbackStore {
       // to remove now: without the flush, a power loss could still bring those folders back.
       const unflushed = [...new Set([...this.#unflushedStaging, ...staged])];
       if (deleted.length > 0 || unflushed.length > 0) {
-        await syncDirectory(this.paths.feedbackDirectory).then(
+        await this.#syncFeedbackDirectory().then(
           () => { this.#unflushedStaging = []; },
           () => {
             this.#unflushedStaging = unflushed;
@@ -1047,7 +1061,7 @@ class FileFeedbackStore implements FeedbackStore {
       // longer has a record.
       try {
         await rm(feedbackDirectoryPath(this.#root, feedbackId), { recursive: true, force: true });
-        await syncDirectory(this.paths.feedbackDirectory);
+        await this.#syncFeedbackDirectory();
       } catch {
         // Left for the sweep.
       }
