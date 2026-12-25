@@ -1,5 +1,4 @@
 import {
-  announcementResponseSchema,
   feedbackListResponseSchema,
   parseMessage,
   type Announcement,
@@ -14,7 +13,8 @@ import { waitForFeedback } from "../mcp/wait.js";
 import { temporaryProject } from "../store/test-support/helpers.js";
 import { suspendAwareElapsed, UpdateAnnouncement } from "./announcement.js";
 import { startDaemon, type RunningDaemon } from "./daemon.js";
-import { bearer, connectEvents, EventClient, json } from "./test-support/client.js";
+import { acceptedEvents, announced, currentAnnouncement as current } from "./test-support/announcement.js";
+import { bearer, EventClient, json } from "./test-support/client.js";
 
 const START = Date.parse("2026-11-03T10:00:00.000Z");
 
@@ -50,10 +50,9 @@ async function start(): Promise<RunningDaemon> {
 }
 
 async function events(daemon: RunningDaemon): Promise<EventClient> {
-  const result = await connectEvents(daemon.info);
-  if (!result.accepted) throw new Error(`events refused: ${result.status} ${result.text}`);
-  clients.push(result.client);
-  return result.client;
+  const client = await acceptedEvents(daemon);
+  clients.push(client);
+  return client;
 }
 
 function announce(daemon: RunningDaemon, body: Record<string, unknown>): Promise<Response> {
@@ -62,15 +61,6 @@ function announce(daemon: RunningDaemon, body: Record<string, unknown>): Promise
     headers: { ...bearer(daemon.info.token), ...json },
     body: JSON.stringify({ schemaVersion: 2, ...body }),
   });
-}
-
-async function announced(response: Response): Promise<Announcement | null> {
-  expect(response.status).toBe(200);
-  return parseMessage(announcementResponseSchema, await response.json(), "announcement response").announcement;
-}
-
-async function current(daemon: RunningDaemon): Promise<Announcement | null> {
-  return announced(await fetch(`${daemon.url}/announcement`, { headers: bearer(daemon.info.token) }));
 }
 
 async function errorCode(response: Response): Promise<string> {

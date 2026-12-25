@@ -66,7 +66,9 @@ in MCP results keep the `http://127.0.0.1:<port>` address.
 The daemon also serves the stored images, read-only, to the review app and to callers with its token:
 `GET /api/assets/<ref>` returns an image, `GET /api/assets/diff?before=<ref>&after=<ref>` the PNG mask of the pixels that
 changed between two stored images, and `GET /api/assets/diff.json` with the same query
-`{ beforeRef, afterRef, width, height, changedPixels, totalPixels, score, areas: [{ x, y, width, height }] }`. An unknown
+`{ beforeRef, afterRef, beforeSize: { width, height }, afterSize: { width, height }, width, height, changedPixels, totalPixels, score, areas: [{ x, y, width, height }] }`
+(`beforeSize` and `afterSize` give each image's stored pixel dimensions from its headers, without EXIF orientation or
+resolution scaling; `width` and `height` are the diff canvas). An unknown
 image is a 404, a malformed ref a 400, and a pair that cannot be compared a 422.
 
 Set a read-only Linear API key in `DIFFPANEL_LINEAR_API_KEY` before `diffpanel serve` so reviews can tell when a Linear issue changed after an item was written. Without it, Linear bases show as not re-checked, never stale.

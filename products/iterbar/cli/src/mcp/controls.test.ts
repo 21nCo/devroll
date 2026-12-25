@@ -1,42 +1,26 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { webSocketProtocols, type ControlRunEntry, type ControlsRequest } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { CONTROL_RUNS_FILE, CONTROL_TIMEOUT_MS, ControlRunLog, MAX_CONTROL_RUNS } from "../daemon/controls.js";
-import { startDaemon, type RunningDaemon } from "../daemon/index.js";
+import type { RunningDaemon } from "../daemon/index.js";
 import { bearer, json, send } from "../daemon/test-support/client.js";
-import { temporaryProject } from "../store/test-support/helpers.js";
-import { createIterbarMcpServer } from "./server.js";
+import { useMcpProject } from "./test-support/agent.js";
 
 const DEV_ORIGIN = "http://localhost:5173";
 const PAGE_URL = `${DEV_ORIGIN}/inbox`;
 const AGENT = { name: "test-agent", version: "1.0.0" };
 
-let root: string;
-/** Everything a test opened, closed in reverse order after it. */
-let teardown: (() => unknown)[] = [];
-const unexpected: unknown[] = [];
-
-beforeEach(async () => {
-  const project = await temporaryProject();
-  root = project.root;
-  teardown = [project.cleanup];
-});
-
-afterEach(async () => {
-  for (const step of teardown.reverse()) await step();
-  expect(unexpected.splice(0)).toEqual([]);
-});
+const project = useMcpProject(AGENT);
+const { connectAgent, unexpected } = project;
 
 /** A test daemon with the dev server's origin registered, as `iterbar dev` does. */
 async function start(): Promise<RunningDaemon> {
-  const daemon = await startDaemon({ projectRoot: root, onError: (error) => unexpected.push(error) });
-  teardown.push(() => daemon.close());
+  const daemon = await project.startDaemon();
   const response = await send(daemon.info, {
     method: "POST",
     path: "/origins",
@@ -45,18 +29,6 @@ async function start(): Promise<RunningDaemon> {
   });
   expect(response.status, response.text).toBe(200);
   return daemon;
-}
-
-/** An agent: the official SDK client, in process, connected to the Iterbar MCP server for the test project. */
-async function connectAgent(): Promise<Client> {
-  const mcp = createIterbarMcpServer({ projectRoot: root, onError: (error) => unexpected.push(error) });
-  teardown.push(() => mcp.close());
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await mcp.server.connect(serverTransport);
-  const client = new Client(AGENT);
-  await client.connect(clientTransport);
-  teardown.push(() => client.close());
-  return client;
 }
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
@@ -99,7 +71,7 @@ class FakePage {
       socket.once("error", reject);
     });
     const page = new FakePage(socket);
-    teardown.push(() => page.close());
+    project.onClose(() => page.close());
     socket.send(JSON.stringify({ schemaVersion: 2, type: "controls.page", pageUrl, pageId: "page-1" }));
     // The hello is handled before any later request the test sends over HTTP.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -332,7 +304,7 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
   });
 
   it("keeps the next run after a line a crash cut short", async () => {
-    const { directory } = iterbarPaths(root);
+    const { directory } = iterbarPaths(project.root);
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, CONTROL_RUNS_FILE), '{"schemaVersion":2,"id":"cr_cut');
     const daemon = await start();
@@ -346,7 +318,7 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
   });
 
   it("compacts the run log without losing or repeating runs appended while it rewrites", async () => {
-    const { directory, tmpDirectory } = iterbarPaths(root);
+    const { directory, tmpDirectory } = iterbarPaths(project.root);
     await mkdir(tmpDirectory, { recursive: true });
     const log = new ControlRunLog(directory, tmpDirectory, { onError: (error) => unexpected.push(error) });
     const run = { pageUrl: PAGE_URL, controlId: "seed.urgent", ok: true, agent: AGENT.name };
@@ -361,7 +333,7 @@ describe("Iterbar MCP dev controls", { timeout: 60_000 }, () => {
   });
 
   it("writes no run once another process owns the store, and still answers with the run", async () => {
-    const { directory, tmpDirectory } = iterbarPaths(root);
+    const { directory, tmpDirectory } = iterbarPaths(project.root);
     await mkdir(tmpDirectory, { recursive: true });
     const reported: unknown[] = [];
     const lost = new Error("lock_lost");

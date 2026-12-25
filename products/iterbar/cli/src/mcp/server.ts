@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { packageVersion } from "../version.js";
 import { registerControlTools } from "./controls.js";
 import { DaemonClient } from "./daemon-client.js";
-import { HANDLED_EVENT_RULE, registerTools, SESSION_RULE } from "./tools.js";
+import { ANNOUNCE_RULE, HANDLED_EVENT_RULE, registerTools, SESSION_RULE } from "./tools.js";
 
 /** The MCP server's name and version (the package's) as it reports them to clients. */
 export const ITERBAR_MCP_SERVER_INFO = Object.freeze({ name: "iterbar", version: packageVersion() });
@@ -16,7 +16,7 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
  * filtered listing hands the cursor back unchanged and the next wait would return its items again. Delivery is at
  * least once (a cursor compacted after a large burst, or cut short by a wait's timeout, can hand an event over again),
  * so it also gives the rule for recognising an event the agent already handled, and the session rule for what still
- * needs the agent when a session starts or ends.
+ * needs the agent when a session starts or ends. It also says when to announce a preview update instead of replying.
  */
 export const ITERBAR_MCP_INSTRUCTIONS = `Iterbar collects UI feedback that users leave on a running dev page (comments on elements and choices between
 variants) and shows your replies and statuses in its dev bar. Every tool talks to the project's Iterbar daemon; when it
@@ -30,6 +30,7 @@ its error. Items the user sent together from the bar's draft tray share a batchI
 the batch with get_batch and work through its unfinished items as one change, replying on and closing each of them.
 A later user reply on one item of a batch concerns that thread only. A filtered list_feedback (status, kind, since or batchId) hands your cursor back unchanged, so use it only to look
 things up, never to pick up work.
+${ANNOUNCE_RULE}
 ${SESSION_RULE}
 ${HANDLED_EVENT_RULE}`;
 
