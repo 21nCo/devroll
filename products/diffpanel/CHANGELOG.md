@@ -8,27 +8,30 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 
 ### Added
 
-- A Reports filter in a review that has reports. The filter buttons now sit above both reports and decisions.
+- A Reports filter in the item list of a review that has reports. The filter buttons now sit above both reports and
+  decisions, and Open, Decided and Stale show only decisions.
 - Above the report cards of a review, a summary line and a Collapse button. Each card also shows how many decisions its
   report still leaves open.
 - `GET /api/assets/diff.json` also returns the stored size of each of the two images (`beforeSize` and `afterSize`).
 - A saved file of one report now holds, in its JSON, the title, summary and recommendation of each decision the page shows.
-- `diffpanel` exports `reportLinks`, which lists every link in a report.
+- `diffpanel` exports `reportLinks`, which lists the links in a report, inline links included. It leaves out the
+  addresses of its evidence.
 
 ### Changed
 
 - A review that bundles several reports opens on its main report. A link to an item or a place in a report still opens that.
 - Report rows say "Partial run" and "N to look at", a report on its own is labelled "Standalone report", and a list of
   issues that all link to GitHub is headed "GitHub issues".
-- Line charts show only the labels that fit and scroll instead of shrinking until they cannot be read. Series that share
-  a colour get their own dash or fill pattern, in the legend too. Stacked charts make room for long labels, and graph
-  lines that lead back go around the boxes.
+- Line charts show only the labels that fit and scroll instead of shrinking until they cannot be read. When a line
+  or stacked chart has more series than automatic colours, the series that repeat a colour get their own dash or fill
+  pattern, in the legend too. Stacked charts make room for long labels, and graph lines that lead back go around the boxes.
 
 ### Fixed
 
 - Code excerpts from a patch email that keep only its Subject line show the right rows and the right counts of added and
   removed lines.
-- Charts with extremely large values are drawn correctly.
+- Charts with extremely large values no longer lose lines or bars. A stacked total smaller than one trillionth of its
+  largest part reads 0.
 - A timeline window that runs past midnight marks a run outside it at the nearer end.
 - While a newer revision loads, the keyboard focus stays where you were or goes to the notice about it.
 - When the review list cannot be loaded, the sidebar says so instead of saying that nothing is waiting.
