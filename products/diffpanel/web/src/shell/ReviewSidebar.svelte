@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ReviewSummary } from "../lib/api";
   import { formatDay } from "../lib/review";
-  import { ARCHIVE_PATH, reviewPath, SCHEMA_PATH } from "../lib/route";
+  import { ARCHIVE_PATH, parseRoute, reviewPath, SCHEMA_PATH } from "../lib/route";
   import { groupReviews, isArchived, normalizeFilter, type ReportEntry } from "../lib/sidebar";
   import { formatInstanceDate } from "../reports/series/model";
   import { isReportSummary } from "../reports/standalone/model";
@@ -71,6 +71,28 @@
     ...all.reports.map(({ review, title, reviewIds }) => ({ review, title, reviewIds })),
     ...[...all.submitted, ...all.older.flatMap((fold) => fold.reviews)].map((review) => ({ review, title: review.title, reviewIds: [review.reviewId] })),
   ]);
+
+  // A refresh can draw the focused review again in another section, which drops its focus to the page. This reads the
+  // focus before the lists update, because the update is what loses it.
+  $effect.pre(() => {
+    void groups;
+    void rail;
+    const held = document.activeElement;
+    if (!held?.matches(".row, .railitem") || !sidebar.contains(held)) return;
+    const route = parseRoute(held.getAttribute("href") ?? "");
+    if (route.kind === "review") void tick().then(() => followReview(route.reviewId));
+  });
+
+  /** Gives focus that fell to the page to the link that now stands for the review. */
+  function followReview(reviewId: string) {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const entry = all.reports.find(({ reviewIds }) => reviewIds.includes(reviewId));
+    const href = reviewPath(entry?.review.reviewId ?? reviewId);
+    const link = [...sidebar.querySelectorAll<HTMLElement>(".row, .railitem")].find((item) => item.getAttribute("href") === href);
+    // A link in a closed month cannot take focus, so the month's own line does.
+    const target = link?.closest("details:not([open])")?.querySelector<HTMLElement>("summary") ?? link;
+    target?.focus({ preventScroll: true });
+  }
   const waiting = $derived(all.open.length);
   const archivedCount = $derived(reviews.filter(isArchived).length);
   const filtering = $derived(!!filter.trim());
