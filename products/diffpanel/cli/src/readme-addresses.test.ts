@@ -17,9 +17,9 @@ describe.each(readmes)("the %s README", (_package, readme) => {
     const naming = (await paragraphs(readme)).filter((paragraph) => paragraph.includes("`CONDUCTOR_HOME`"));
     expect(naming).toHaveLength(1);
     expect(naming[0]).toContain(
-      "`CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set,",
+      "`CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set, "
+      + "and a library in another folder uses `http://127.0.0.1:<port>`.",
     );
-    expect(naming[0]).toContain("`http://127.0.0.1:<port>`");
   });
 
   it("says how port 443 and DevFn's proxy determine the address even if setup is declined", async () => {
