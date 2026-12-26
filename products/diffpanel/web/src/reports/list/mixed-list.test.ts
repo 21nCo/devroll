@@ -8,6 +8,8 @@ import monday from "../../../../examples/reports/monday-bundle.json";
 import { createReviewClient, type StoredReview } from "../../lib/api";
 import { reviewPath } from "../../lib/route";
 import Shell from "../../shell/Shell.svelte";
+import { runLabel } from "../model";
+import { attentionCount } from "./model";
 
 const AT = "2026-01-05T09:30:00Z";
 const fixture = validateReviewRequest(monday);
@@ -102,11 +104,13 @@ it("puts the report cards and rows first, and orders linked decisions by their r
   expect(within(decisions()).getAllByRole("button").map((row) => row.dataset.item)).toEqual([
     "trim-sitemap", "quarantine-test", "retry-nightly",
   ]);
-  expect(within(screen.getByRole("article", { name: "Remove 14 removed pages from the sitemap" })).getByText("1 of 3")).toBeTruthy();
+  expect(screen.getByRole("article", { name: "Weekly pulse" })).toBeTruthy();
   expect(screen.getByText("0 of 3 decided")).toBeTruthy();
   expect(screen.getByTestId("count-open").textContent).toBe("3");
-  expect(screen.getByText("0 of 5 reports read")).toBeTruthy();
-  expect(api.posts).toEqual([]);
+  expect(await screen.findByText("1 of 5 reports read")).toBeTruthy();
+  expect(api.posts).toEqual([{ action: "read-report", body: { revision: request.revision, itemId: "weekly-pulse" } }]);
+  await fireEvent.click(within(decisions()).getAllByRole("button")[0]!);
+  expect(within(await screen.findByRole("article", { name: "Remove 14 removed pages from the sitemap" })).getByText("1 of 3")).toBeTruthy();
 });
 
 it("marks a report read on open and saves or undoes each light action", async () => {
@@ -117,7 +121,7 @@ it("marks a report read on open and saves or undoes each light action", async ()
   await fireEvent.click(card);
   await screen.findByRole("heading", { name: "Flaky tests" });
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Flaky tests" }));
-  await screen.findByText("1 of 5 reports read");
+  await screen.findByText("2 of 5 reports read");
   expect(within(row()).queryByRole("img", { name: "Unread" })).toBeNull();
   expect(within(card).queryByRole("img", { name: "Unread" })).toBeNull();
   expect(row().getAttribute("aria-current")).toBe("true");
@@ -135,6 +139,7 @@ it("marks a report read on open and saves or undoes each light action", async ()
   const { revision } = mondayReview;
   const itemId = "flaky-tests";
   expect(api.posts).toEqual([
+    { action: "read-report", body: { revision, itemId: "weekly-pulse" } },
     { action: "read-report", body: { revision, itemId } },
     { action: "acknowledge-report", body: { revision, itemId } },
     { action: "unacknowledge-report", body: { revision, itemId } },
@@ -146,7 +151,7 @@ it("marks a report read on open and saves or undoes each light action", async ()
 it("skips reports with Accept the rest and locks acknowledgements and asks after Submit", async () => {
   const api = await open();
   await fireEvent.click(within(reports()).getByRole("button", { name: /^Flaky tests/ }));
-  await screen.findByText("1 of 5 reports read");
+  await screen.findByText("2 of 5 reports read");
   await fireEvent.click(button(/^Accept the rest as recommended/));
   const rest = screen.getByRole("dialog", { name: "Accept the rest as recommended" });
   expect(within(rest).getByText("Accept the rest skips reports.")).toBeTruthy();
@@ -158,7 +163,7 @@ it("skips reports with Accept the rest and locks acknowledgements and asks after
 
   await fireEvent.click(button("Submit"));
   const submit = screen.getByRole("dialog", { name: "Submit 3 decisions" });
-  expect(within(submit).getByText(/^1 of 5 reports read\./)).toBeTruthy();
+  expect(within(submit).getByText(/^2 of 5 reports read\./)).toBeTruthy();
   await fireEvent.click(within(submit).getByRole("button", { name: "Submit" }));
   await screen.findByTestId("submitted-view");
   expect((button("Acknowledge") as HTMLButtonElement).disabled).toBe(true);
@@ -174,12 +179,12 @@ it("marks both reports read when the first receipt is still in flight", async ()
   try {
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Build health/ }));
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
-    await screen.findByText("1 of 5 reports read");
-    expect(api.decisions().reports?.filter(({ readAt }) => readAt).map(({ itemId }) => itemId)).toEqual(["flaky-tests"]);
+    await screen.findByText("2 of 5 reports read");
+    expect(api.decisions().reports?.filter(({ readAt }) => readAt).map(({ itemId }) => itemId)).toEqual(["weekly-pulse", "flaky-tests"]);
   } finally {
     release();
   }
-  await screen.findByText("2 of 5 reports read");
+  await screen.findByText("3 of 5 reports read");
 });
 
 it("keeps the read retry available after reselection and acknowledgement", async () => {
@@ -191,7 +196,7 @@ it("keeps the read retry available after reselection and acknowledgement", async
       throw new Error("Test network interruption");
     },
   });
-  const row = within(reports()).getByRole("button", { name: /^Flaky tests/ });
+  const row = within(reports()).getByRole("button", { name: /^Weekly pulse/ });
   await fireEvent.click(row);
   await screen.findByRole("button", { name: "Retry marking read" });
   await fireEvent.click(row);
@@ -207,7 +212,7 @@ it("allows report actions on a new revision while the old revision's write is pe
   const delayed = new Promise<void>((resolve) => { release = resolve; });
   const api = await open(mondayReview, { beforePost: ({ action }) => action === "acknowledge-report" ? delayed : undefined });
   await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
-  await screen.findByText("1 of 5 reports read");
+  await screen.findByText("2 of 5 reports read");
   try {
     await fireEvent.click(button("Acknowledge"));
     api.publishRevision();
@@ -227,7 +232,7 @@ it("keeps Submit unavailable until a report action has saved", async () => {
   await fireEvent.click(button("Accept 3"));
   await screen.findByText("3 of 3 decided");
   await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
-  await screen.findByText("1 of 5 reports read");
+  await screen.findByText("2 of 5 reports read");
   try {
     await fireEvent.click(button("Acknowledge"));
     expect(button("Submit").getAttribute("aria-disabled")).toBe("true");
@@ -260,7 +265,7 @@ it("keeps report actions locked while an overlapping read forces Submit to reloa
     const sheet = screen.getByRole("dialog", { name: "Submit 3 decisions" });
     await fireEvent.click(within(sheet).getByRole("button", { name: "Submit" }));
     allowRead();
-    await within(sheet).findByText(/^1 of 5 reports read\./);
+    await within(sheet).findByText(/^2 of 5 reports read\./);
     allowSubmit();
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Submit 3 decisions" })).toBeNull());
     expect(api.decisions().state).toBe("submitted");
@@ -291,6 +296,7 @@ it("shows no report strip, group or read count for a decision-only review", asyn
 
 it("keeps a manually scrolled decision list in place across a snapshot refresh", async () => {
   const api = await open();
+  await fireEvent.click(within(decisions()).getAllByRole("button")[0]!);
   const nav = screen.getByRole("navigation", { name: "Items" });
   const scroller = nav.querySelector<HTMLElement>(".scroll")!;
   const selected = within(nav).getByRole("button", { current: true });
@@ -305,4 +311,136 @@ it("keeps a manually scrolled decision list in place across a snapshot refresh",
     rowRect.mockRestore();
     listRect.mockRestore();
   }
+});
+
+it("says in each row how a report ran and how much there is to look at", async () => {
+  await open();
+  const row = (name: RegExp) => within(reports()).getByRole("button", { name });
+  expect(within(row(/^Build health/)).getByText("Partial run")).toBeTruthy();
+  expect(within(row(/^Build health/)).queryByText(/to look at/)).toBeNull();
+  expect(row(/^Build health/).textContent).toContain("38 of 40");
+  expect(within(row(/^Weekly pulse/)).queryByText("Partial run")).toBeNull();
+  for (const [name, count] of [[/^Weekly pulse/, 3], [/^Flaky tests/, 2]] as const) expect(within(row(name)).getByText(`${count} to look at`)).toBeTruthy();
+});
+
+it("leaves out the run and the look-at count when there is nothing to say, and keeps a failed run's status", async () => {
+  const items = mondayReview.items.map((item) => item.type !== "report" ? item : {
+    ...item,
+    report: {
+      ...item.report, blocks: [{ type: "text" as const, text: "Nothing to look at." }],
+      run: { at: AT, status: item.id === "flaky-tests" ? "failed" as const : "success" as const },
+    },
+  });
+  await open({ ...mondayReview, items });
+  expect(within(reports()).queryByText(/to look at/)).toBeNull();
+  expect(within(reports()).queryByText("Partial run")).toBeNull();
+  expect(within(within(reports()).getByRole("button", { name: /^Flaky tests/ })).getByText(runLabel("failed"))).toBeTruthy();
+});
+
+const withoutBundle = () => {
+  const request = { ...mondayReview };
+  delete request.bundle;
+  return request;
+};
+
+it("opens a bundle on its main report, and marks it read", async () => {
+  const api = await open();
+  expect(screen.getByRole("article", { name: "Weekly pulse" })).toBeTruthy();
+  await screen.findByText("1 of 5 reports read");
+  expect(api.decisions().reports?.filter(({ readAt }) => readAt).map(({ itemId }) => itemId)).toEqual(["weekly-pulse"]);
+});
+
+it("opens a linked item of a bundle instead of its main report", async () => {
+  const api = fixtureApi();
+  history.replaceState(null, "", reviewPath(mondayReview.reviewId, { itemId: "retry-nightly" }));
+  render(Shell, { client: api.client });
+  await screen.findByRole("article", { name: "Retry the nightly build once when it stops early" });
+  expect(screen.queryByRole("article", { name: "Weekly pulse" })).toBeNull();
+  expect(api.posts).toEqual([]);
+});
+
+it("opens a review without a bundle on its first open decision", async () => {
+  const api = await open(withoutBundle());
+  expect(within(screen.getByRole("article")).getByText("1 of 3")).toBeTruthy();
+  expect(screen.getByText("0 of 5 reports read")).toBeTruthy();
+  expect(api.posts).toEqual([]);
+});
+
+const filters = () => screen.getByRole("group", { name: "Show items" });
+const filterButton = (name: RegExp) => within(filters()).getByRole("button", { name });
+const labels = () => within(filters()).getAllByRole("button").map((entry) => entry.textContent?.replace(/\s+/g, " ").trim());
+
+it("puts the filters above the reports, with one for the reports alone", async () => {
+  await open();
+  expect(filters().compareDocumentPosition(reports()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(labels()).toEqual(["All 3", "Open 3", "Decided 0", "Stale 0", "Reports 5"]);
+  expect(decisions()).toBeTruthy();
+
+  await fireEvent.click(filterButton(/^Reports/));
+  expect(filterButton(/^Reports/).getAttribute("aria-pressed")).toBe("true");
+  expect(within(reports()).getAllByRole("button")).toHaveLength(5);
+  expect(screen.queryByRole("region", { name: "Needs your decision" })).toBeNull();
+
+  for (const name of [/^Open/, /^Decided/, /^Stale/]) {
+    await fireEvent.click(filterButton(name));
+    expect(screen.queryByRole("region", { name: "This week's reports" })).toBeNull();
+  }
+  expect(screen.getByText("No stale items.")).toBeTruthy();
+  await fireEvent.click(filterButton(/^Open/));
+  expect(within(decisions()).getAllByRole("button")).toHaveLength(3);
+});
+
+it("goes back to All when the picked item is one the filter hides", async () => {
+  await open();
+  await fireEvent.click(filterButton(/^Open/));
+  await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
+  await waitFor(() => expect(filterButton(/^All/).getAttribute("aria-pressed")).toBe("true"));
+  expect(within(reports()).getByRole("button", { name: /^Flaky tests/ }).getAttribute("aria-current")).toBe("true");
+
+  await fireEvent.click(filterButton(/^Reports/));
+  await fireEvent.click(within(reports()).getByRole("button", { name: /^Build health/ }));
+  await screen.findByRole("article", { name: "Build health" });
+  expect(filterButton(/^Reports/).getAttribute("aria-pressed")).toBe("true");
+  await fireEvent.click(within(screen.getByRole("article")).getByRole("link", { name: "Open with evidence" }));
+  await waitFor(() => expect(filterButton(/^All/).getAttribute("aria-pressed")).toBe("true"));
+  expect(decisions()).toBeTruthy();
+});
+
+it("shows only the reports of a bundle that asks for no decision", async () => {
+  await open({ ...mondayReview, items: mondayReview.items.filter((item) => item.type === "report") });
+  expect(labels()).toEqual(["All 0", "Open 0", "Decided 0", "Stale 0", "Reports 5"]);
+  expect(within(reports()).getAllByRole("button")).toHaveLength(5);
+  expect(screen.queryByText(/^No .* items\.$|has no items/)).toBeNull();
+  await fireEvent.click(filterButton(/^Open/));
+  expect(screen.getByText("No open items.")).toBeTruthy();
+  expect(screen.queryByText("This review has no items.")).toBeNull();
+});
+
+it("sums up the reports, and hides and shows their cards", async () => {
+  await open();
+  const flagged = mondayReview.items.filter((item) => item.type === "report" && attentionCount(item.report)).length;
+  await screen.findByText(`Monday review: 5 reports · 1 read · ${flagged} with something to look at · nothing to decide here`);
+
+  const collapse = button("Collapse");
+  expect(collapse.getAttribute("aria-expanded")).toBe("true");
+  await fireEvent.click(collapse);
+  expect(screen.queryByRole("region", { name: "Report cards" })).toBeNull();
+  expect(button("Expand").getAttribute("aria-expanded")).toBe("false");
+  await fireEvent.click(within(reports()).getByRole("button", { name: /^Flaky tests/ }));
+  await screen.findByRole("article", { name: "Flaky tests" });
+  await fireEvent.click(button("Expand"));
+  expect(within(cards()).getAllByRole("button")).toHaveLength(5);
+});
+
+it("counts on each card the undecided decisions its report raised", async () => {
+  const items = mondayReview.items.map((item) => item.id === "quarantine-test" ? { ...item, fromReport: "build-health" } : item);
+  await open({ ...mondayReview, items });
+  const card = (name: RegExp) => within(cards()).getByRole("button", { name });
+  expect(within(card(/^Build health/)).getByText("2 decisions")).toBeTruthy();
+  expect(within(card(/^Site traffic/)).getByText("1 decision")).toBeTruthy();
+  expect(within(card(/^Flaky tests/)).queryByText(/\d decisions?$/)).toBeNull();
+  await fireEvent.click(button(/^Accept the rest as recommended/));
+  await fireEvent.click(button("Accept 3"));
+  await screen.findByText("3 of 3 decided");
+  expect(within(cards()).queryByText(/\d decisions?$/)).toBeNull();
 });
