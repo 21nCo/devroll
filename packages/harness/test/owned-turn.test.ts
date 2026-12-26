@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startOwnedTurn, type OwnedOptions, type OwnerProof, type Prepared, type StartSpec } from "../src/owned.js";
 import type { ProcessExit } from "../src/process.js";
 import { buildCliLaunch, type Platform } from "../src/protocol.js";
-import { fakeCli } from "./helpers.js";
+import { createFakeAgentCli, type FakeAgentCli } from "../src/testing.js";
 
 vi.mock("../src/process.js", () => { throw new Error("Owned turns imported the session process driver"); });
 vi.mock("node:child_process", () => { throw new Error("Owned turns imported child_process"); });
@@ -16,7 +16,12 @@ const unsupported = expect.objectContaining({ code: "HARNESSFN_UNSUPPORTED_PLATF
 const tick = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+// The shared test helpers start sessions, so they import the process driver this file forbids.
+const fakeClis: FakeAgentCli[] = [];
+afterEach(() => {
+  vi.useRealTimers();
+  for (const cli of fakeClis.splice(0)) cli.cleanup();
+});
 
 function fixture(platform: Platform = "linux") {
   const exited = Promise.withResolvers<ProcessExit>();
@@ -87,7 +92,8 @@ describe("owned admission", () => {
   it("waits for persistence, then authorizes once and joins exit and drain without a reader", async () => {
     const f = fixture("darwin");
     const steps = [{ raw: session }, { raw: success }];
-    const cli = fakeCli("codex", { turns: [steps] });
+    const cli = createFakeAgentCli({ kind: "codex", script: { turns: [steps] } });
+    fakeClis.push(cli);
     const gate = Promise.withResolvers<void>();
     f.persistAndCheck.mockReturnValue(gate.promise);
     const turn = await f.run();
