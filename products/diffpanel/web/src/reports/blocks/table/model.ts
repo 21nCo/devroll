@@ -68,6 +68,11 @@ export function sortRows(table: TableBlock, requested: TableSort | undefined): T
   });
 }
 
+/** What makes a table the same one across revisions: its id, or its title and column labels when it has none. */
+export function tableKey(table: TableBlock): string {
+  return JSON.stringify(table.id ?? [table.title, ...table.columns.map((column) => column.label)]);
+}
+
 /** The sort still in force: none once a revision makes its column unsortable or removes it. */
 export function activeSort(table: TableBlock, sort: TableSort | undefined): TableSort | undefined {
   return sort !== undefined && table.columns[sort.column]?.sort !== undefined ? sort : undefined;
