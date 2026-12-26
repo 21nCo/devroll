@@ -37,6 +37,13 @@
   const choice = $derived<ExportChoice>(choosable ? picked : "review");
   const plan = $derived(exportPlan(review, choice, reportId));
 
+  // Both files downloaded from one open sheet come from one export. `randomUUID` is missing on a page that is not secure.
+  const pair = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
+  function downloadUrl(format: "html" | "json", pairId?: string): string {
+    return exportUrl(reviewId, revision, format, plan.reportId, { item: place < 0 ? undefined : place, pair: pairId });
+  }
+
   let sheet: HTMLElement | undefined = $state();
   let mounted = false;
   onMount(() => {
@@ -169,14 +176,14 @@
         <div class="sm mono" data-testid="html-name">{plan.files.html}</div>
         <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
       </div>
-      <a class="btn sm" href={exportUrl(reviewId, revision, "html", plan.reportId)} download={plan.files.html}>Download HTML</a>
+      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => (event.currentTarget.href = downloadUrl("html", pair))} download={plan.files.html}>Download HTML</a>
     </div>
     <div class="file">
       <div class="grow">
         <div class="sm mono" data-testid="json-name">{plan.files.json}</div>
         <div class="xs muted">The source: {choice === "review" ? "the request, the decisions and the report receipts" : "this report, its receipt and the decisions it shows"} as they are now.</div>
       </div>
-      <a class="btn sm" href={exportUrl(reviewId, revision, "json", plan.reportId)} download={plan.files.json}>Download JSON</a>
+      <a class="btn sm" href={downloadUrl("json")} onclick={(event) => (event.currentTarget.href = downloadUrl("json", pair))} download={plan.files.json}>Download JSON</a>
     </div>
     <p class="xs muted">{plural(plan.reports, "report")}{plan.decisions ? `, ${plural(plan.decisions, "decision")} with their state at export` : ""}. Revision {revision}.</p>
   </section>

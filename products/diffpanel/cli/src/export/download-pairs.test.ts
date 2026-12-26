@@ -1,0 +1,181 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ReviewStore } from "@diffpanel/storage/reviews";
+import { isDecisionItem, type ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startReviewDaemon } from "../serve/index.js";
+import { decisionId, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
+
+const FIRST = "2026-12-20T09:21:00.000Z";
+const LATER = "2026-12-20T09:25:00.000Z";
+const LONG_ID = "r".repeat(20_000);
+
+let home: string;
+let request: ReviewRequest;
+let daemon: Awaited<ReturnType<typeof startReviewDaemon>>;
+let time: string;
+let builds: number;
+/** What a build waits for before it renders. */
+let gate: () => Promise<void>;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "diffpanel-download-pairs-"));
+  const bundle = await mondayBundle();
+  const report = bundle.items.find((item) => item.id === otherReport)!;
+  request = { ...bundle, items: [...bundle.items, { ...report, id: LONG_ID }] };
+  const store = await ReviewStore.open(home);
+  try {
+    await store.publish(request);
+  } finally {
+    await store.close();
+  }
+  time = FIRST;
+  builds = 0;
+  gate = async () => {};
+  daemon = await startReviewDaemon({
+    home, port: 0, now: () => new Date(time),
+    renderer: async () => {
+      builds += 1;
+      await gate();
+      return renderer();
+    },
+  });
+});
+
+afterEach(async () => {
+  try {
+    await daemon.close();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+const call = (action: string, init: RequestInit = {}) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/${action}`, {
+  ...init, headers: { ...init.headers, authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(8_000),
+});
+const download = (query: string) => call(`export?revision=1&${query}`);
+
+async function html(query: string): Promise<string> {
+  const response = await download(`format=html&${query}`);
+  expect(response.status).toBe(200);
+  return /Exported <time datetime="([^"]+)"/.exec(await response.text())![1]!;
+}
+
+async function json(query: string): Promise<{ exportedAt: string; decided: number; source: Record<string, unknown> }> {
+  const response = await download(`format=json&${query}`);
+  expect(response.status).toBe(200);
+  const source = await response.json() as { exportedAt: string; decisions: { decisions: unknown[] } };
+  return { exportedAt: source.exportedAt, decided: source.decisions.decisions?.length, source };
+}
+
+/** Decides an item and moves the clock, as between two clicks. */
+async function changeReview(to = LATER): Promise<void> {
+  const item = request.items.filter(isDecisionItem)[0]!;
+  const response = await call("decide", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ revision: 1, itemId: item.id, actionId: item.actions[0]!.id }),
+  });
+  expect(response.status).toBe(200);
+  time = to;
+}
+
+async function refusal(query: string): Promise<{ status: number; code: string }> {
+  const response = await call(`export?${query}`);
+  return { status: response.status, code: (await response.json() as { error: { code: string } }).error.code };
+}
+
+describe("the two downloads of one pair", () => {
+  it("carry the first time stamp and the first decisions, also when both change in between", async () => {
+    expect(await html("pair=sheet-1")).toBe(FIRST);
+    await changeReview();
+    expect(await json("pair=sheet-1")).toMatchObject({ exportedAt: FIRST, decided: 0 });
+    expect(builds).toBe(1);
+  });
+
+  it("are a new export each without a pair ID, and with another pair ID", async () => {
+    expect(await html("")).toBe(FIRST);
+    expect(await html("pair=sheet-1")).toBe(FIRST);
+    await changeReview();
+    expect(await json("")).toMatchObject({ exportedAt: LATER, decided: 1 });
+    expect(await json("pair=sheet-2")).toMatchObject({ exportedAt: LATER, decided: 1 });
+    expect(builds).toBe(4);
+  });
+
+  it("are a new export after 10 minutes, and not before", async () => {
+    await html("pair=sheet-1");
+    await changeReview("2026-12-20T09:30:59.999Z");
+    expect(await json("pair=sheet-1")).toMatchObject({ exportedAt: FIRST, decided: 0 });
+    time = "2026-12-20T09:31:00.000Z";
+    expect(await json("pair=sheet-1")).toMatchObject({ exportedAt: time, decided: 1 });
+  });
+
+  it("belong to one scope: a report and the whole review are not mixed", async () => {
+    await html("pair=sheet-1");
+    expect((await json(`pair=sheet-1&report=${reportId}`)).source).toMatchObject({ scope: { kind: "report", itemId: reportId } });
+    expect((await json("pair=sheet-1")).source).toMatchObject({ scope: { kind: "review" } });
+    expect(builds).toBe(2);
+  });
+
+  it("share one build when they are asked for at the same time", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    gate = () => held;
+    const both = Promise.all([html("pair=sheet-1"), json("pair=sheet-1")]);
+    // Long enough for the second request to arrive while the first build is held.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    release();
+    const [page, source] = await both;
+    expect([page, source.exportedAt]).toEqual([FIRST, FIRST]);
+    expect(builds).toBe(1);
+  });
+
+  it("keeps 4 pairs and lets the oldest go", async () => {
+    for (const pair of [1, 2, 3, 4]) await html(`pair=sheet-${pair}`);
+    time = LATER;
+    expect((await json("pair=sheet-1")).exportedAt).toBe(FIRST);
+    expect(await html("pair=sheet-5")).toBe(LATER);
+    expect((await json("pair=sheet-2")).exportedAt).toBe(FIRST);
+    expect((await json("pair=sheet-1")).exportedAt).toBe(LATER);
+  });
+
+  it("does not keep a build that failed", async () => {
+    gate = async () => { throw new Error("Synthetic render failure"); };
+    expect((await download("format=html&pair=sheet-1")).status).toBe(500);
+    gate = async () => {};
+    expect(await html("pair=sheet-1")).toBe(FIRST);
+  });
+
+  it("refuses a pair ID that is not 1 to 64 letters, digits or hyphens", async () => {
+    for (const pair of ["", "a".repeat(65), "a_b", "a%2Fb", "%C3%A9", "a%0A"]) {
+      expect(await refusal(`format=html&revision=1&pair=${pair}`)).toEqual({ status: 400, code: "invalid_request" });
+    }
+    expect(builds).toBe(0);
+    expect(await html(`pair=${"a".repeat(64)}`)).toBe(FIRST);
+  });
+});
+
+describe("a report named by its place in the revision", () => {
+  const place = (id: string) => request.items.findIndex((item) => item.id === id);
+
+  it("downloads both files of a report whose ID is too long for an address", async () => {
+    expect(await html(`item=${place(LONG_ID)}&pair=sheet-1`)).toBe(FIRST);
+    const { source } = await json(`item=${place(LONG_ID)}&pair=sheet-1`);
+    expect(source).toMatchObject({ exportedAt: FIRST, scope: { kind: "report", itemId: LONG_ID } });
+    expect(builds).toBe(1);
+  });
+
+  it("counts places from 0", async () => {
+    expect((await json(`item=${place(reportId)}`)).source).toMatchObject({ scope: { itemId: reportId } });
+    expect((await json("item=0")).source).toMatchObject({ scope: { itemId: request.items[0]!.id } });
+  });
+
+  it("refuses a wrong place, a decision, and a place without a revision", async () => {
+    expect(await refusal(`format=html&revision=1&item=${request.items.length}`)).toEqual({ status: 404, code: "unknown_item" });
+    expect(await refusal(`format=html&revision=1&item=${place(decisionId(request))}`)).toEqual({ status: 400, code: "not_a_report" });
+    expect(await refusal(`format=html&item=${place(reportId)}`)).toEqual({ status: 400, code: "invalid_request" });
+    expect(await refusal("format=html&revision=1&item=-1")).toEqual({ status: 400, code: "invalid_request" });
+    expect(await refusal(`format=html&revision=1&item=${place(reportId)}&report=${reportId}`)).toEqual({ status: 400, code: "invalid_request" });
+    expect(await refusal(`format=html&revision=7&item=${place(reportId)}`)).toEqual({ status: 404, code: "review_not_found" });
+  });
+});
