@@ -54,8 +54,8 @@ it.skipIf(process.platform !== "linux")("starts the library below XDG_DATA_HOME 
     const { port } = JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number };
     expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
   } finally {
-    // Also when the start ignored the variable, so that the failed test leaves no daemon.
-    await stopStartedDaemon(existsSync(ignored) ? ignored : folder, serving);
+    // Both folders, so that a start that ignored the variable leaves no daemon either, however late it comes.
+    await Promise.all([folder, ignored].map((library) => stopStartedDaemon(library, serving)));
     await serving;
   }
 }, 20_000);
