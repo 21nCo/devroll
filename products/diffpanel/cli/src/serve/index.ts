@@ -170,8 +170,14 @@ export async function startReviewDaemon({
         try {
           reason = String(error).replace(/[\r\n]+\s*/g, " ");
         } catch { /* Keep the fallback. */ }
+        // A closed pipe fails later, as an event that ends the process when nothing listens. The listener goes
+        // only after a good write: a failed one calls back before its event.
+        const ignore = () => undefined;
+        process.stderr.on("error", ignore);
         try {
-          process.stderr.write(`diffpanel: closing also failed: ${reason}\n`);
+          process.stderr.write(`diffpanel: closing also failed: ${reason}\n`, (error) => {
+            if (!error) process.stderr.off("error", ignore);
+          });
         } catch { /* The first error still has to be thrown. */ }
       }
       if (errors.length > 0) throw errors[0];

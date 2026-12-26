@@ -7,15 +7,26 @@ import { startReviewDaemon } from "./index.js";
 
 let home: string;
 let stderr: string;
+let listeners: ReturnType<typeof process.stderr.listeners>;
+
+type Written = (error?: Error | null) => void;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "diffpanel-close-errors-"));
   stderr = "";
-  vi.spyOn(process.stderr, "write").mockImplementation((text) => { stderr += String(text); return true; });
+  listeners = process.stderr.listeners("error");
+  vi.spyOn(process.stderr, "write").mockImplementation((text, written?: unknown) => {
+    stderr += String(text);
+    (written as Written | undefined)?.();
+    return true;
+  });
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const listener of process.stderr.listeners("error")) {
+    if (!listeners.includes(listener)) process.stderr.off("error", listener as () => void);
+  }
   await rm(home, { recursive: true, force: true });
 });
 
@@ -35,6 +46,7 @@ it("reports the callback's error and names the store's on stderr when both fail"
   });
   await expect(daemon.close()).rejects.toThrow("callback failed (test)");
   expect(stderr).toBe("diffpanel: closing also failed: Error: store failed (test) second line (test)\n");
+  expect(process.stderr.listeners("error")).toEqual(listeners);
   expect(closeStore).toHaveBeenCalledTimes(1);
 });
 
@@ -63,6 +75,29 @@ it("still reports the callback's error when stderr cannot be written", async () 
   });
   const write = vi.mocked(process.stderr.write).mockImplementation(() => { throw new Error("stderr failed (test)"); });
   await expect(daemon.close()).rejects.toThrow("callback failed (test)");
-  expect(write).toHaveBeenCalledWith("diffpanel: closing also failed: Error: store failed (test)\n");
+  expect(write).toHaveBeenCalledWith("diffpanel: closing also failed: Error: store failed (test)\n", expect.any(Function));
+  expect(closeStore).toHaveBeenCalledTimes(1);
+});
+
+it("still reports the callback's error when the stderr pipe turns out to be closed", async () => {
+  const closeStore = failStoreClose(new Error("store failed (test)"));
+  const daemon = await startReviewDaemon({
+    home, port: 0, assets: join(home, "web"), onClose: () => Promise.reject(new Error("callback failed (test)")),
+  });
+  // As Node does it: write() returns, then the callback gets the error, then the stream emits it.
+  let emitted: Promise<boolean> | undefined;
+  vi.mocked(process.stderr.write).mockImplementation((_text, written?: unknown) => {
+    emitted = new Promise((resolve, reject) => {
+      setImmediate(() => {
+        const error = new Error("write EPIPE (test)");
+        (written as Written | undefined)?.(error);
+        // Without a listener, emit throws the error, which would end the process.
+        try { resolve(process.stderr.emit("error", error)); } catch (thrown) { reject(thrown); }
+      });
+    });
+    return true;
+  });
+  await expect(daemon.close()).rejects.toThrow("callback failed (test)");
+  await expect(emitted).resolves.toBe(true);
   expect(closeStore).toHaveBeenCalledTimes(1);
 });
