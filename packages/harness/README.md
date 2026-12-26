@@ -89,6 +89,12 @@ Claude Code reports both: each assistant message in its stream carries the usage
 
 Every adapter also describes itself in `adapter.description`: the name to show, the home variable and what the home holds, the executable, install, sign-in and update commands, models to offer, whether MCP servers are given per session or read from the home, what a resumed conversation keeps, the permission presets, the version floor, how usage is counted and an optional one-colour mark. A host that reads the description needs no table of its own per CLI. Where servers are read from the home, `adapter.homeMcp` gives the CLI's arguments for adding and listing them (Codex: `codex mcp add <name> -- <command>`).
 
+## One-shot CLI protocol
+
+Hosts that supervise their own processes can opt into `@harnessfn/core/protocol`. It performs no I/O and leaves streaming sessions unchanged. Pass the executable’s raw `--version` output to `buildCliLaunch`. The one-shot ranges start at Codex 0.162.1 and Claude Code 2.1.296 and end before the next major. Use `cliEnvironment` for both the isolated login probe and launch. Require `parseLogin` to report `ownLogin` for an alternate home. Bind resume proof to the original session event, account, directory and permission.
+
+Run the returned arguments without a shell. Prompts in argv are visible in process listings. Codex also supports stdin. The host enforces OS argument limits, owns teardown and protects native records. Feed stdout bytes to `createCliParser`, stop on parser failure and call `finish` with the actual exit. Completion requires a successful terminal record and clean exit. Hosts using `normalizeRecord` directly must cap each line at 1 MiB before decoding and enforce completion themselves.
+
 ## Writing an adapter
 
 `AgentKind` is an open string, so another CLI needs only an adapter: an object with a `kind`, `capabilities`, a `description`, `probe` and `start`. Nothing in this package has to change. `@harnessfn/core/kit` exports what the two built-in adapters are made of, and `src/example-adapter.ts` (`@harnessfn/core/example`) is a complete adapter for a made-up CLI in about 200 lines.
