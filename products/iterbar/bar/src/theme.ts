@@ -417,6 +417,9 @@ button:disabled { cursor: default; opacity: 0.55; }
 .panel[data-mode="sheet"] .panel-body { flex: 1; min-height: 0; }
 /* The inbox keeps its filters and selection row in place; only its list scrolls. */
 .panel[data-panel="inbox"] .panel-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+/* With a notice in a preview too short for all of it, the whole body scrolls, so the threads stay within reach. */
+.dock:has(.update-notice) .panel[data-panel="inbox"] .panel-body { overflow-y: auto; }
+.dock:has(.update-notice) .threads-scroller { min-height: 64px; }
 /* Variants: a popover above the toolbar with one height whatever it lists; the list scrolls inside it. */
 .panel[data-mode="popover"] { height: min(420px, 62vh, var(--ib-panel-max)); max-height: none; }
 .panel[data-mode="popover"] .panel-body { flex: 1; min-height: 0; }

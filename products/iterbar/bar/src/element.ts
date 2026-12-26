@@ -99,7 +99,7 @@ const PANEL_TITLES: Readonly<Record<PanelName, string>> = {
 /** The Variants popover's smallest width; the toolbar widens to it while the popover is open. */
 const VARIANTS_MIN_WIDTH_PX = 340;
 const PANEL_GAP_PX = 8;
-/** Leave room for the panel header and scrollable controls when a long notice is also showing. */
+/** Leave this much of a panel's scrolling content, below its header and fixed controls, when a long notice also shows. */
 const NOTICE_PANEL_BODY_PX = 64;
 
 /**
@@ -2504,7 +2504,7 @@ export class IterbarBarElement extends ElementBase {
       const notice = this.#updateNotice.element;
       const otherHeight = toolbar.getBoundingClientRect().height - notice.getBoundingClientRect().height;
       const panelReserve = matched || underSheet
-        ? Math.ceil(this.#panel.firstElementChild!.getBoundingClientRect().height) + NOTICE_PANEL_BODY_PX + PANEL_GAP_PX
+        ? Math.ceil(this.#panel.firstElementChild!.getBoundingClientRect().height + this.#inboxControlsHeight()) + NOTICE_PANEL_BODY_PX + PANEL_GAP_PX
         : 0;
       this.#dock.style.setProperty("--ib-other-toolbar-height", `${Math.ceil(otherHeight)}px`);
       this.#dock.style.setProperty("--ib-notice-panel-reserve", `${panelReserve}px`);
@@ -2520,6 +2520,14 @@ export class IterbarBarElement extends ElementBase {
     if (this.#tooltipFor) this.#showTooltip(this.#tooltipFor);
     // Pins keep off the toolbar and the panel wherever they are now.
     this.#pins?.refresh();
+  }
+
+  /** The height the open inbox needs besides its header and list of threads; `0` for a panel whose whole body scrolls. */
+  #inboxControlsHeight(): number {
+    if (this.#state.panel !== "inbox") return 0;
+    const body = this.#panel.lastElementChild!;
+    const borders = this.#panel.offsetHeight - this.#panel.clientHeight;
+    return borders + this.#threads.listTop - body.getBoundingClientRect().top + body.scrollTop;
   }
 
   /**
