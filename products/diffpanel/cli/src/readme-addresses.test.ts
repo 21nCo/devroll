@@ -23,6 +23,6 @@ describe.each(readmes)("the %s README", (_package, readme) => {
   it("says with the address that its port can be the one DevFn's proxy uses", async () => {
     const address = (await paragraphs(readme)).filter((paragraph) => /[Tt]he address is `https:\/\/diffpanel\.localhost`/.test(paragraph));
     expect(address).toHaveLength(1);
-    expect(address[0]).toMatch(/DevFn proxy that runs, or is set to run, on another HTTPS port/);
+    expect(address[0]).toMatch(/DevFn proxy that runs, or is set to run, on another HTTPS port, it uses and prints the address with that port/);
   });
 });
