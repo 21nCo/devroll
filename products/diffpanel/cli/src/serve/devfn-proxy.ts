@@ -158,6 +158,20 @@ async function findLiveNameHolder(stateDir: string, hostname: string, signal?: A
 }
 
 /**
+ * Refuses a daemon port that a running DevFn lifecycle leases, as DevFn's own attach does for the state folder it uses.
+ * Callers hold the folder's routing lock.
+ */
+async function assertTargetPortNotLeased(registry: FilePortRegistry, port: number): Promise<void> {
+  const { allocations } = await registry.read();
+  for (const lease of allocations) {
+    if (lease.port !== port || lease.protocol !== "tcp" || (lease.state !== "active" && lease.state !== "planned")) continue;
+    if (await registry.instanceMayRun(lease.instanceId)) {
+      throw new Error(`Port ${port} is leased by running DevFn lifecycle ${lease.instanceId} (service ${lease.service}).`);
+    }
+  }
+}
+
+/**
  * Reserves `hostname` in DevFn's shared state the way DevFn's own attach does, without touching its shared proxy or
  * settings, while Diffpanel's separate 8443 proxy serves the route. It takes both records: `devfn attach` honours the
  * claim in `local-names.json` alone, but `devfn up` only one whose invocation is live in `registry.json`.
@@ -223,6 +237,7 @@ async function reserveSharedName(
       await sharedProxy.assertProxyShareable();
       const { holder, keptClaims } = await inspectStateDirClaims(sharedDir, hostname);
       if (holder) return holder;
+      await assertTargetPortNotLeased(registry, target.port);
       target.signal?.throwIfAborted();
       // No `proxyListenerPorts`: the shared proxy's listeners stay free for DevFn.
       await registry.reserve({

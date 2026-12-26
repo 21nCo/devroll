@@ -110,7 +110,7 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
   const token = randomBytes(32).toString("hex");
   const origins = new OriginAllowList();
   const policy = {
-    port: 0, token, origins, extraHosts: options.extraHosts, forbiddenOriginMessage: options.forbiddenOriginMessage,
+    port: 0, token, origins, extraHosts: options.extraHosts?.bind(options), forbiddenOriginMessage: options.forbiddenOriginMessage,
   };
   const upgrades = new Set<Duplex>();
   let info: Info | undefined;

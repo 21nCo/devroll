@@ -152,11 +152,14 @@ export async function startReviewDaemon({
     async onClose() {
       streams.abort();
       autoArchive?.stop();
-      await onClose?.();
-      await autoArchive?.idle();
-      await Promise.allSettled(pending);
-      await openingStore?.catch(() => undefined);
-      await store?.close();
+      try {
+        await onClose?.();
+      } finally {
+        await autoArchive?.idle();
+        await Promise.allSettled(pending);
+        await openingStore?.catch(() => undefined);
+        await store?.close();
+      }
     },
     routes: {
       match: matchRoute,

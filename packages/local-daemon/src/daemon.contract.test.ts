@@ -98,6 +98,20 @@ it("accepts a configured extra host with its own https Origin, and no other", as
   await expect(status(daemon, { authorization, host: "proxied.localhost" })).resolves.toBe(403);
 });
 
+it("reads extra hosts through a method that uses its receiver", async () => {
+  class ProxiedDaemonOptions extends ContractDaemonOptions {
+    readonly hosts = ["proxied.localhost"];
+    extraHosts(): readonly string[] {
+      return this.hosts;
+    }
+  }
+  const daemon = await startLocalDaemon(new ProxiedDaemonOptions((info) => info));
+  running.push(daemon);
+  const authorization = `Bearer ${daemon.info.token}`;
+  await expect(status(daemon, { authorization, host: "proxied.localhost" })).resolves.toBe(204);
+  await expect(status(daemon, { authorization, host: "evil.localhost" })).resolves.toBe(403);
+});
+
 it("publishes the running daemon, refuses a second start, and removes the file on close", async () => {
   const daemon = await start();
   const published = await readFile(file, "utf8");

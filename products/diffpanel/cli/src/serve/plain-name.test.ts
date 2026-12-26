@@ -9,8 +9,9 @@ import { FilePortRegistry, readLocalNameClaims } from "@devfn/ports";
 import { startedProcessBirthSignature } from "@devfn/processes";
 import type * as DevfnAttach from "@devfn/proxy/attach";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
+import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { serve, stopReviewDaemon } from "./index.js";
+import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
 const fakes = vi.hoisted(() => ({
@@ -90,6 +91,14 @@ async function startFakeProxy() {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
   proxies.push(child);
   return child;
+}
+
+/** Waits until serve has stopped the proxy: with SIGTERM, except on Windows, where a forced stop reports no signal. */
+async function proxyStopped(proxy: ChildProcess.ChildProcess) {
+  await vi.waitFor(() => {
+    if (process.platform === "win32") expect(proxy.exitCode ?? proxy.signalCode).not.toBeNull();
+    else expect(proxy.signalCode).toBe("SIGTERM");
+  });
 }
 
 /** Records a running proxy the way DevFn does in a state folder. */
@@ -229,7 +238,7 @@ describe("without the setup, where DevFn's shared proxy would need port 443", ()
 
     expect(await stopReviewDaemon(home)).toBe(true);
     expect(fakes.release).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
     expect(existsSync(join(home, "devfn", "proxy-owner.json"))).toBe(false);
     expect(existsSync(join(home, "devfn", "proxy-routes.json"))).toBe(false);
@@ -261,7 +270,7 @@ describe("without the setup, where DevFn's shared proxy would need port 443", ()
     await rm(routes);
     stdout = "";
     await startServing();
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
   });
 });
 
@@ -309,10 +318,11 @@ it("cancels an unfinished attach when serve is stopped, and prints no address", 
 it("reports the stop only once the name is released", async () => {
   let finishRelease!: () => void;
   fakes.release.mockReturnValue(new Promise<void>((resolve) => { finishRelease = resolve; }));
-  await startServing();
   let stopped = false;
-  const stop = stopReviewDaemon(home).then((result) => { stopped = true; return result; });
+  let stop: Promise<boolean> | undefined;
   try {
+    await startServing();
+    stop = stopReviewDaemon(home).then((result) => { stopped = true; return result; });
     await vi.waitFor(() => expect(fakes.release).toHaveBeenCalled(), { timeout: 4_000 });
     // Several polls of the stop, which reports success as soon as the daemon's lock is gone.
     await sleep(200);
@@ -342,6 +352,15 @@ it("stops cleanly when the name cannot be released", async () => {
   expect(await stopReviewDaemon(home)).toBe(true);
   await serving;
   expect(stderr).toContain("could not release https://diffpanel.localhost: Error: routing lock busy (test)");
+});
+
+it("closes its store when the close callback fails", async () => {
+  const closeStore = vi.spyOn(ReviewStore.prototype, "close");
+  const daemon = await startReviewDaemon({
+    home, port: 0, assets: join(home, "web"), onClose: () => Promise.reject(new Error("callback failed (test)")),
+  });
+  await expect(daemon.close()).rejects.toThrow("callback failed (test)");
+  expect(closeStore).toHaveBeenCalledTimes(1);
 });
 
 /** Records an attach claim for `diffpanel.localhost` the way DevFn does in a state folder. */
@@ -374,7 +393,7 @@ it("uses its own 8443 proxy when only DEVFN_PROXY_HTTPS_PORT is unprivileged and
   fakes.ensurePlainNames.mockResolvedValue(DECLINED);
   const proxy = await startOwnProxyServing();
   expect(await stopReviewDaemon(home)).toBe(true);
-  await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+  await proxyStopped(proxy);
   expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
   expect(existsSync(join(home, "devfn", "proxy-owner.json"))).toBe(false);
   expect(existsSync(join(home, "devfn", "proxy-routes.json"))).toBe(false);
@@ -407,7 +426,7 @@ describe("when setup is ready but the port-less listener cannot start", () => {
     expect(await status(port, { ...page, host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
     expect(await stopReviewDaemon(home)).toBe(true);
     expect(fakes.release).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
   });
 
   it("falls back to loopback when the 8443 proxy also fails", async () => {
@@ -528,7 +547,7 @@ describe("one live owner across the shared and separate proxy folders", () => {
     });
 
     expect(await stopReviewDaemon(home)).toBe(true);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
     const remaining = await readLocalNameClaims(join(home, "devfn"));
     expect(remaining.claims.map((claim) => claim.hostname)).toEqual(["other.localhost"]);
   });
@@ -583,9 +602,32 @@ describe("one live owner across the shared and separate proxy folders", () => {
     expect(await stopReviewDaemon(home)).toBe(true);
     await serving;
     expect(stderr).toContain(`could not release ${PLAIN_URL}:8443: Error: routing lock busy (test)`);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
     expect((await sharedInvocations()).map((item) => item.state)).toEqual(["stopped"]);
+  });
+
+  it("stays on loopback when a running DevFn lifecycle leases the daemon's port in the shared folder", async () => {
+    vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
+    const [pid, recordedAt] = [process.pid, new Date().toISOString()];
+    const birthSignature = (await startedProcessBirthSignature(pid))!;
+    // The daemon listens by the time serve asks for the setup, so its port is known here.
+    fakes.ensurePlainNames.mockImplementation(async () => {
+      const { port } = await vi.waitFor(discovery);
+      const registry = new FilePortRegistry(join(home, "devfn", "registry.json"), undefined, () => Promise.resolve(true));
+      await registry.reserve({
+        projectId: "app-1", instanceId: "app-1", invocationId: "app-1-run", profile: "dev", initialState: "ready",
+        requests: [{ name: "web", spec: { preferred: port, exact: true } }],
+        owners: [{ node: "web", process: { pid, birthSignature, recordedAt } }],
+      });
+      return DECLINED;
+    });
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(`Port ${port} is leased by running DevFn lifecycle app-1 (service web).`);
+    expect(fakes.attach).not.toHaveBeenCalled();
+    expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
+    expect((await sharedInvocations()).map((item) => item.id)).toEqual(["app-1-run"]);
   });
 
   it("ends its shared registration when its own 8443 proxy fails to start", async () => {
@@ -698,7 +740,7 @@ describe("proxy listener lease and setup-declined shared listener retries", () =
     ]);
 
     expect(await stopReviewDaemon(home)).toBe(true);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
   });
 
@@ -740,7 +782,7 @@ describe("proxy listener lease and setup-declined shared listener retries", () =
     expect(await status(port, { "sec-fetch-site": "same-origin", host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
 
     expect(await stopReviewDaemon(home)).toBe(true);
-    await vi.waitFor(() => expect(proxy.signalCode).toBe("SIGTERM"));
+    await proxyStopped(proxy);
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
   });
 
