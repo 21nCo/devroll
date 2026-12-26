@@ -155,6 +155,59 @@ describe("the two downloads of one pair", () => {
     expect((await json("pair=sheet-1")).exportedAt).toBe(LATER);
   });
 
+  it("share one build also when 4 other pairs finish while it runs", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    gate = () => held;
+    const page = html("pair=sheet-1");
+    try {
+      await vi.waitFor(() => expect(builds).toBe(1), 5_000);
+      gate = async () => {};
+      for (const pair of [2, 3, 4, 5]) await html(`pair=sheet-${pair}`);
+      const asked = vi.spyOn(DownloadPairs.prototype, "get");
+      const source = json("pair=sheet-1");
+      try {
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1), 5_000);
+      } finally {
+        asked.mockRestore();
+      }
+      release();
+      expect((await source).exportedAt).toBe(await page);
+    } finally {
+      release();
+      await page.catch(() => {});
+    }
+    expect(builds).toBe(5);
+    // It finished last, so it is the newest of the four that stay.
+    await json("pair=sheet-1");
+    expect(builds).toBe(5);
+    await json("pair=sheet-2");
+    expect(builds).toBe(6);
+  });
+
+  it("belong to the latest revision when the address names none", async () => {
+    const latest = async (query: string) => {
+      const response = await call(`export?format=json&${query}`);
+      expect(response.status).toBe(200);
+      return (await response.json() as { request: { revision: number } }).request.revision;
+    };
+    expect(await latest("pair=sheet-1")).toBe(1);
+    expect(await latest("pair=sheet-1&revision=1")).toBe(1);
+    expect(builds).toBe(1);
+    const published = await fetch(`${daemon.url}/api/reviews`, {
+      method: "POST", headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...request, revision: 2 }), signal: AbortSignal.timeout(8_000),
+    });
+    expect(published.status).toBe(200);
+    expect(await latest("pair=sheet-1")).toBe(2);
+    expect(await latest("pair=sheet-1&revision=1")).toBe(1);
+    expect(builds).toBe(2);
+    const unknown = await fetch(`${daemon.url}/api/reviews/no-such-review/export?format=json&pair=sheet-1`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(8_000),
+    });
+    expect(unknown.status).toBe(404);
+  });
+
   it("does not keep a build that failed", async () => {
     gate = async () => { throw new Error("Synthetic render failure"); };
     expect((await download("format=html&pair=sheet-1")).status).toBe(500);

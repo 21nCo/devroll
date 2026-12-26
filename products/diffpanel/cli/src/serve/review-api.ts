@@ -312,12 +312,16 @@ async function dispatch(
     const format = url.searchParams.get("format");
     if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
     const rawRevision = url.searchParams.get("revision");
-    const revision = rawRevision === null ? undefined : searchInteger(rawRevision, "revision");
+    const asked = rawRevision === null ? undefined : searchInteger(rawRevision, "revision");
     const pairId = url.searchParams.get("pair");
     if (pairId !== null && !/^[A-Za-z0-9-]{1,64}$/.test(pairId)) throw invalidRequest("pair must be 1 to 64 letters, digits or hyphens");
-    const wanted = { reviewId, reportId: await downloadReportId(store, reviewId, revision, url.searchParams), revision };
+    const reportId = await downloadReportId(store, reviewId, asked, url.searchParams);
+    // A pair belongs to one revision, so "the latest" is settled before the pair is looked up.
+    const revision = pairId === null ? asked : asked ?? (await store.getReview(reviewId))?.request.revision;
+    const wanted = { reviewId, reportId, revision };
     const build = () => buildExport(store, exports.renderer, wanted, exports.now);
-    const built = await (pairId === null ? build() : storeQueues(store).downloadPairs.get(pairId, wanted, exports.now, build));
+    const built = await (pairId === null || revision === undefined
+      ? build() : storeQueues(store).downloadPairs.get(pairId, { ...wanted, revision }, exports.now, build));
     const data = Buffer.from(format === "html" ? built.html : built.json);
     response.writeHead(200, {
       ...headers,
