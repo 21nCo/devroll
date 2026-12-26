@@ -214,8 +214,8 @@ async function withReleasedLock(lock: string, action: () => Promise<void>): Prom
 
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_MS = 30;
-/** A lock is held for milliseconds, so its process is only looked up (a `ps` call on macOS) once the lock is this old. */
-const LOCK_STALE_MS = 5_000;
+/** A lock is held for milliseconds, so its process is only looked up (a `ps` call on macOS) after so long without a change. */
+const HOLDER_CHECK_MS = 1_000;
 
 /**
  * A lock for drives without hard links, made with renames only. Each process makes a folder that records it and renames
@@ -235,6 +235,7 @@ async function withFolderLock(lock: string, action: () => Promise<void>): Promis
     await mkdir(waiting, { mode: 0o700 });
     await writeFile(join(waiting, "owner.json"), owner, { flag: "wx", mode: 0o600 });
     const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    let seen: { token?: string; checkAt: number } = { checkAt: 0 };
     for (;;) {
       try {
         await rename(waiting, lock);
@@ -244,8 +245,13 @@ async function withFolderLock(lock: string, action: () => Promise<void>): Promis
         if (Date.now() >= deadline) throw new Error("Timed out waiting for another export into the same folder.", { cause: error });
       }
       const holder = parseOwner(await readOwner(lock).catch(() => undefined));
-      if (holder && await hasEnded(holder)) await rename(lock, `${lock}.ended.${holder.token}`).catch(() => undefined);
-      else await delay(LOCK_RETRY_MS);
+      if (holder?.token !== seen.token) {
+        seen = { token: holder?.token, checkAt: Date.now() + HOLDER_CHECK_MS };
+      } else if (holder && Date.now() >= seen.checkAt) {
+        seen.checkAt = Date.now() + HOLDER_CHECK_MS;
+        if (await hasEnded(holder)) await rename(lock, `${lock}.ended.${holder.token}`).catch(() => undefined);
+      }
+      await delay(LOCK_RETRY_MS);
     }
     await thenRelease(async () => {
       await action();
@@ -258,14 +264,19 @@ async function withFolderLock(lock: string, action: () => Promise<void>): Promis
 
 /** Removes what ended processes left of `lock`, except what a process that still waits may need. Never fails. */
 async function removeEndedLocks(lock: string): Promise<void> {
-  const remove = (path: string) => rm(path, { recursive: true, force: true }).catch(() => undefined);
+  const remove = (path: string) => rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   const entries = await readdir(dirname(lock)).catch(() => []);
   const named = (kind: string) => entries.filter((name) => name.startsWith(`${basename(lock)}.${kind}.`)).map((name) => join(dirname(lock), name));
   let othersWait = false;
   for (const path of named("waiting")) {
-    const owner = parseOwner(await readOwner(path).catch(() => undefined));
-    if (owner && await hasEnded(owner)) await remove(path);
-    else othersWait = true;
+    const record = await readOwner(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? null : undefined);
+    // Without a record its process has not looked at any lock yet, or is done; it may still be making the folder.
+    if (record === null) continue;
+    const owner = parseOwner(record);
+    // One is enough to know, and the lock is held meanwhile; the last one to wait removes the rest.
+    othersWait = !owner || !await hasEnded(owner);
+    if (othersWait) break;
+    await remove(path);
   }
   await Promise.all([...named("released"), ...(othersWait ? [] : named("ended"))].map(remove));
 }
@@ -286,7 +297,6 @@ function parseOwner(text: string | undefined): LockOwner | undefined {
 
 /** Only a process that is known to be gone has ended, as in withFileLock; one that cannot be checked keeps its lock. */
 async function hasEnded({ pid, birthSignature, createdAt }: LockOwner): Promise<boolean> {
-  if (!(Date.now() - Date.parse(createdAt) > LOCK_STALE_MS)) return false;
   const status = await processIdentityStatus(pid, birthSignature, createdAt).catch(() => "unverified");
   return status === "exited" || status === "identity-mismatch";
 }
