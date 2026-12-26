@@ -89,6 +89,17 @@ Claude Code reports both: each assistant message in its stream carries the usage
 
 Every adapter also describes itself in `adapter.description`: the name to show, the home variable and what the home holds, the executable, install, sign-in and update commands, models to offer, whether MCP servers are given per session or read from the home, what a resumed conversation keeps, the permission presets, the version floor, how usage is counted and an optional one-colour mark. A host that reads the description needs no table of its own per CLI. Where servers are read from the home, `adapter.homeMcp` gives the CLI's arguments for adding and listing them (Codex: `codex mcp add <name> -- <command>`).
 
+## Choosing an execution API
+
+| Host | Imports from `@harnessfn/core` | Who owns the process and the event stream? |
+| --- | --- | --- |
+| Interactive chat with multiple turns | Package root and `/claude-code` or `/codex` | The session adapter starts and stops the CLI. The host consumes session events and responds to approval requests. |
+| Custom session adapter | Root, `/kit`, `/example` and `/testing` | The adapter controls its process. Test it with the conformance suite and a fake CLI. |
+| Host with its own supervisor and journal | `/protocol` | The host launches, frames output, records ownership and reconciles exit. The protocol only transforms data. |
+| Single turn with a host-provided process owner | `/owned` and `/protocol` | The host supplies a gated process and proves cleanup. The runner bounds the event queue and reports completion separately. |
+
+Existing session callers can keep their imports and permission presets. A one-shot launch requires its own version check and explicit resume proof.
+
 ## One-shot CLI protocol
 
 Hosts that supervise their own processes can opt into `@harnessfn/core/protocol`. It performs no I/O and leaves streaming sessions unchanged. Pass the executable’s raw `--version` output to `buildCliLaunch`. The one-shot ranges start at Codex 0.162.1 and Claude Code 2.1.296 and end before the next major. Use `cliEnvironment` for both the isolated login probe and launch. Require `parseLogin` to report `ownLogin` for an alternate home. Bind resume proof to the original session event, account, directory and permission.
