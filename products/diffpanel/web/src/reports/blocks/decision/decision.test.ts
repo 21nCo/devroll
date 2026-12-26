@@ -167,3 +167,36 @@ it("shows the stored comment after Submit and restores the unsaved draft after R
   expect(comment.value).toBe(draft);
   expect(comment.disabled).toBe(false);
 });
+
+it("hides the required-comment prompt once the review is submitted", async () => {
+  const other = { ...sampleRequest.items[1]!, id: "other-item", title: "Update the other sample" } as ReviewRequest["items"][number];
+  const report = { ...sampleReport.report, blocks: [...sampleReport.report.blocks, { type: "decision" as const, item: other.id }] };
+  const writes = await openReview({ ...sampleRequest, items: [{ ...sampleReport, report }, sampleRequest.items[1]!, other] });
+  await showReport();
+  const otherBlock = within(screen.getByRole("region", { name: other.title }));
+  await fireEvent.click(otherBlock.getByRole("button", { name: /^Accept/ }));
+  await otherBlock.findByRole("button", { name: "Clear decision" });
+  const decided = { type: "decide", body: { revision: 2, itemId: other.id, actionId: "accept" } };
+
+  await fireEvent.click(reportBlock().getByRole("button", { name: "Revise" }));
+  expect(reportBlock().getByRole("alert").textContent).toContain("Add a comment to choose Revise");
+  expect(reportBlock().getByRole("textbox").getAttribute("aria-invalid")).toBe("true");
+  expect(writes).toEqual([decided]);
+
+  await fireEvent.click(screen.getByRole("button", { name: "Submit 1" }));
+  await fireEvent.click(within(screen.getByRole("dialog", { name: "Submit 1 decision" })).getByRole("button", { name: "Submit" }));
+  await screen.findByTestId("submitted-view");
+  expect(reportBlock().queryByRole("alert")).toBeNull();
+  expect(reportBlock().getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
+  expect(reportBlock().getByRole("textbox").getAttribute("aria-invalid")).toBe("false");
+  expect(reportBlock().getByRole<HTMLButtonElement>("button", { name: "Revise" }).disabled).toBe(true);
+  const chosen = otherBlock.getByRole<HTMLButtonElement>("button", { name: /^Accept/ });
+  expect(chosen.disabled).toBe(true);
+  expect(chosen.getAttribute("aria-pressed")).toBe("true");
+
+  await fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+  await otherBlock.findByRole("button", { name: "Clear decision" });
+  await fireEvent.click(reportBlock().getByRole("button", { name: "Revise" }));
+  expect(reportBlock().getByRole("alert").textContent).toContain("Add a comment to choose Revise");
+  expect(writes.filter(({ body }) => body.itemId === ITEM_ID)).toEqual([]);
+});

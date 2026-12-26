@@ -30,11 +30,11 @@
   // The action the owner was asked about. Another change of the action while the prompt is open asks again.
   let confirmed = $state<string | null>(null);
   const confirmingSave = $derived(confirmed !== null && confirmed === movedUnder?.actionId);
-  const commentMissing = $derived(!!decision && required.includes(decision.actionId) && !comment.trim());
+  const commentMissing = $derived(!locked && !!decision && required.includes(decision.actionId) && !comment.trim());
 
-  // Another bar for this item may update the shared draft or save its comment.
+  // Another bar for this item may update the shared draft or save its comment, and a locked bar takes no comment.
   $effect(() => {
-    if (refused !== null && comment.trim()) refused = null;
+    if (refused !== null && (locked || comment.trim())) refused = null;
   });
   $effect(() => {
     if (!movedUnder || !commentChanged) confirmed = null;
@@ -121,8 +121,10 @@
         onclick={() => choose(action.id)}
       >
         <Icon name={icon[action.kind]} size={14} />
-        {action.label}
-        {#if action.id === item.recommended}<span class="recmark" title="Recommended by the agent"><Icon name="star" size={11} /> Recommended</span>{/if}
+        <span class="label">
+          {action.label}
+          {#if action.id === item.recommended}<span class="recmark" title="Recommended by the agent"><Icon name="star" size={11} /> Recommended</span>{/if}
+        </span>
       </button>
     {/each}
     {#if decision && !locked}
@@ -167,9 +169,9 @@
   .decide { display: grid; gap: 7px; }
   .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .act {
-    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 4px 12px;
     border-radius: 7px; border: 1px solid var(--dp-border-strong); background: var(--dp-card); color: var(--dp-strong);
-    font-size: var(--dp-text-sm); font-weight: 500; cursor: pointer; box-shadow: var(--dp-shadow-sm);
+    font-size: var(--dp-text-sm); font-weight: 500; text-align: left; cursor: pointer; box-shadow: var(--dp-shadow-sm);
   }
   .act:hover:not(:disabled) { border-color: var(--k); background: var(--k-soft); }
   .act.rec { border-color: var(--k); }
@@ -178,7 +180,9 @@
   .act[aria-disabled="true"] { cursor: progress; }
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
-  .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
+  /* The marker moves below a label that leaves it no room. */
+  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; }
+  .recmark { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
   .chosen .recmark { background: var(--k-wash); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }
   .outcome { color: var(--dp-fg); }
