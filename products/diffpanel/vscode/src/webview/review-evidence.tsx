@@ -1,22 +1,27 @@
 import React, { useId, useState } from "react";
 import type { Chapter } from "diffpanel";
 import { groupFiles, itemLocationLabel, moveDescription, otherFileChapters, partitionChanges, type ItemMatch } from "@diffpanel/presentation";
+import { Screenshots, screenshotsByItem, type ScreenshotsBlock } from "./screenshots.js";
 
 export interface EvidenceProps {
   matches: ItemMatch[];
   chapters: Chapter[];
   chapterId?: string;
+  /** The chapter's screenshots, each shown under the change it belongs to. */
+  visuals?: ScreenshotsBlock[];
   onOpen: (itemId: string) => void;
   onChapter: (chapter: Chapter) => void;
 }
 
 const PAGE_SIZE = 30;
 
-export function FileList({ matches, chapters, chapterId, onOpen, onChapter }: EvidenceProps): React.JSX.Element {
+export function FileList({ matches, chapters, chapterId, visuals = [], onOpen, onChapter }: EvidenceProps): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const listId = useId();
   const groups = groupFiles(matches);
+  const screenshots = screenshotsByItem(visuals, groups.flatMap(({ items }) => items.map(({ id }) => id)));
+  // A file whose changes have screenshots starts open, so they are not hidden.
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(groups.filter(({ items }) => items.some(({ id }) => screenshots.has(id))).map(({ file }) => file.id)));
   return <div className="files">
     {groups.slice(0, limit).map(({ file, items, additions, deletions }) => {
       const others = otherFileChapters(file, chapters, chapterId);
@@ -38,11 +43,12 @@ export function FileList({ matches, chapters, chapterId, onOpen, onChapter }: Ev
         {file.oldPath && <div className="old-path">From {file.oldPath} · {moveDescription(file)}</div>}
         {items.length > 1 && <div id={hunkListId} hidden={!isExpanded}>
           {chapterId && spansChapters && <p className="hunk-scope">Only this chapter’s changes are listed. Opening the saved diff shows the whole file.</p>}
-          <HunkList matches={items.map((item) => ({ file, item }))} onOpen={onOpen} />
+          <HunkList matches={items.map((item) => ({ file, item }))} screenshots={screenshots} onOpen={onOpen} />
         </div>}
         {items.length === 1 && items[0]!.kind === "file" && items[0]!.status !== "snapshot" && items[0]!.patch && <details>
           <summary>File metadata</summary><pre className="patch">{items[0]!.patch}</pre>
         </details>}
+        {items.length === 1 && screenshots.get(items[0]!.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
         {spansChapters && others.length > 0 && <details className="other-chapters">
           <summary>{chapterId ? "Also in" : "Chapters:"} {others.length} {others.length === 1 ? "chapter" : "chapters"}</summary>
           {others.map((chapter) => <button key={chapter.id} onClick={() => onChapter(chapter)}>{chapter.title}</button>)}
@@ -53,19 +59,23 @@ export function FileList({ matches, chapters, chapterId, onOpen, onChapter }: Ev
   </div>;
 }
 
-function HunkList({ matches, onOpen }: Pick<EvidenceProps, "matches" | "onOpen">): React.JSX.Element {
+function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: Map<string, ScreenshotsBlock[]> }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
   return <div className="hunk-list">
     {matches.slice(0, limit).map(({ item }) => <div key={item.id}>
       <button onClick={() => onOpen(item.id)}>{itemLocationLabel(item)}</button>
       {item.kind === "file" && item.status !== "snapshot" && item.patch && <pre className="patch">{item.patch}</pre>}
+      {screenshots.get(item.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
     </div>)}
     {limit < matches.length && <button onClick={() => setLimit((value) => value + PAGE_SIZE)}>Show more changes ({matches.length - limit} remaining)</button>}
   </div>;
 }
 
 export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
-  const { transformations, individual } = partitionChanges(props.matches);
+  // A change with screenshots is always listed by itself: inside a group of repeated edits they would be hidden.
+  const shown = new Set(screenshotsByItem(props.visuals ?? [], props.matches.map(({ item }) => item.id)).keys());
+  const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !shown.has(item.id)));
+  const individual = props.matches.filter((match) => shown.has(match.item.id) || others.includes(match));
   const [showAll, setShowAll] = useState(false);
   if (props.matches.length === 0) return null;
   return <div className="review-evidence">
