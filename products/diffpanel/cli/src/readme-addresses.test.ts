@@ -23,6 +23,12 @@ describe.each(readmes)("the %s README", (_package, readme) => {
   it("says with the address that its port can be the one DevFn's proxy uses", async () => {
     const address = (await paragraphs(readme)).filter((paragraph) => /[Tt]he address is `https:\/\/diffpanel\.localhost`/.test(paragraph));
     expect(address).toHaveLength(1);
-    expect(address[0]).toMatch(/DevFn proxy that runs, or is set to run, on another HTTPS port, and port 443 does not reach it, it uses and prints the address with that port/);
+    expect(address[0]).toMatch(/DevFn proxy that runs, or is set to run, on another HTTPS port, and port 443 does not reach it, it uses and prints the address with that port instead of 8443, also when you decline the setup/);
+  });
+
+  it("calls 8443 the fallback port, which declining the setup does not always give", async () => {
+    const fallback = (await paragraphs(readme)).filter((paragraph) => paragraph.includes("`https://diffpanel.localhost:8443`"));
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0]).toContain("`https://diffpanel.localhost:8443`, Diffpanel's fallback port,");
   });
 });

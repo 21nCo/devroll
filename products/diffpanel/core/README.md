@@ -64,15 +64,16 @@ npx diffpanel serve
 ```
 
 `serve` runs a local daemon and a web app, prints the app's address and, in a terminal, opens it in your browser. The
-address is `https://diffpanel.localhost`. The first `serve` in a terminal lists the setup this needs on your computer and
-asks once before doing it. Without the setup the address is `https://diffpanel.localhost:8443` when a usable Caddy binary
-is available (on `PATH`, or downloaded by an earlier DevFn setup), or `http://127.0.0.1:<port>` when no usable Caddy
-binary is present or the local proxy cannot serve the name (port 7377 unless you set `--port` or `DIFFPANEL_PORT`);
-`serve` says why. When `serve` uses a DevFn proxy that runs, or is set to run, on another HTTPS port, and port 443 does
-not reach it, it uses and prints the address with that port. Coding agents send reviews to it over MCP: add
-`npx -y diffpanel mcp` to your agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and
-offers `publish_review`, `list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`,
-`add_assets` and `backup_status` (which records where a backup of an export stands).
+address is `https://diffpanel.localhost`. The first `serve` in a terminal lists the setup this needs on your computer
+and asks once before doing it. Without the setup the address is `https://diffpanel.localhost:8443`, Diffpanel's fallback
+port, when a usable Caddy binary is available (on `PATH`, or downloaded by an earlier DevFn setup), or
+`http://127.0.0.1:<port>` when no usable Caddy binary is present or the local proxy cannot serve the name (port 7377
+unless you set `--port` or `DIFFPANEL_PORT`); `serve` says why. When `serve` uses a DevFn proxy that runs, or is set to
+run, on another HTTPS port, and port 443 does not reach it, it uses and prints the address with that port instead of
+8443, also when you decline the setup. Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your
+agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`,
+`list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and
+`backup_status` (which records where a backup of an export stands).
 
 After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
 

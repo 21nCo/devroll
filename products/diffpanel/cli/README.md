@@ -48,15 +48,17 @@ lists review requests sent over MCP and lets you read reports, make decisions an
 The address is `https://diffpanel.localhost`, served by the local proxy of
 [DevFn](https://www.npmjs.com/package/@devfn/proxy), which comes with Diffpanel. When `serve` uses a DevFn proxy that
 runs, or is set to run, on another HTTPS port, and port 443 does not reach it, it uses and prints the address with that
-port. The first `diffpanel serve` in a terminal lists the setup this needs on your computer and asks once before doing
-it. Only the library in the standard folder of your user account gets this name: with `DIFFPANEL_HOME`, or
-`XDG_DATA_HOME` on Linux, set to another folder, `serve` skips the setup and uses `http://127.0.0.1:<port>`.
-`CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set, and a library in another
-folder uses `http://127.0.0.1:<port>`. When the address is a different one, `serve` says why on stderr:
+port instead of 8443, also when you decline the setup. The first `diffpanel serve` in a terminal lists the setup this
+needs on your computer and asks once before doing it. Only the library in the standard folder of your user account gets
+this name: with `DIFFPANEL_HOME`, or `XDG_DATA_HOME` on Linux, set to another folder, `serve` skips the setup and uses
+`http://127.0.0.1:<port>`. `CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set,
+and a library in another folder uses `http://127.0.0.1:<port>`. When the address is a different one, `serve` says why on
+stderr:
 
-- `https://diffpanel.localhost:8443` when you decline the setup, or port 443 does not reach the proxy. This address needs
-  a usable Caddy binary (one on `PATH`, or one that an earlier DevFn setup downloaded); without it, `serve` uses
-  `http://127.0.0.1:<port>`. Your browser may warn about the certificate.
+- `https://diffpanel.localhost:8443`, Diffpanel's fallback port, when you decline the setup, or port 443 does not reach
+  the proxy, unless `serve` uses a DevFn proxy on another HTTPS port, as above. This address needs a usable Caddy binary
+  (one on `PATH`, or one that an earlier DevFn setup downloaded); without it, `serve` uses `http://127.0.0.1:<port>`.
+  Your browser may warn about the certificate.
 - `http://127.0.0.1:<port>` when no usable Caddy binary is present, the proxy cannot run, or another running process holds
   the name.
 
